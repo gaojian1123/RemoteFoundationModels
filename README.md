@@ -236,6 +236,8 @@ Every `DiscoveredModel` uses **tri-state `Bool?` capability flags** (`supportsVi
 - **Wire layer (`Sources/RemoteFoundationModels/Wire/`, zero `FoundationModels` imports)**: HTTP transport abstraction, ephemeral `URLSession` pooling & redirect guard, SSE parser with frame-level idle watchdog, insertion-ordered `JSONValue` / `JSONObject`, `x-order` JSON Schema normalization & `@Guide` validation, multi-dialect wire error decoding, `CoreGraphics`/`ImageIO` image encoding + LRU cache, and `ModelDiscoveryClient`.
 - **`FoundationModels` bridge (`Sources/RemoteFoundationModels/`)**: `OpenAIChatCompletionsModel`, `OpenAIResponsesModel`, and `GeminiInteractionsModel` conforming to `LanguageModel` / `LanguageModelExecutor`, plus transcript, schema, image, and error bridging.
 
+> **Migration from `0.1.0`**: The internal `RemoteFoundationModelsWire` module has been merged into `RemoteFoundationModels`. Consumers using unqualified symbols via `import RemoteFoundationModels` need no changes; if your code imports `RemoteFoundationModelsWire` or qualifies types with it (for example `RemoteFoundationModelsWire.JSONValue`), replace both the import and any module qualifiers with `RemoteFoundationModels`.
+
 ## Testing & Verification
 
 ### Full Local Verification (Static Guardrails + Offline Tests + Release Build)
