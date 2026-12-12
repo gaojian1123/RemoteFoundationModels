@@ -267,9 +267,12 @@ def rel(path):
 all_swift = [os.path.join(repo_root, "Package.swift")] + swift_files(["Sources", "Tests"])
 
 # 1. Zero UIKit / AppKit imports across the entire package
-forbidden_import_re = re.compile(
-    r'^\s*(?:(?:public|package|internal|fileprivate|private|@_exported|@testable|@_spi\([^)]*\))\s+)*import\s+(?:UIKit|AppKit)\b'
+import_prefix = (
+    r'^\s*(?:(?:public|package|internal|fileprivate|private'
+    r'|@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)\s+)*'
+    r'import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func|actor)\s+)?'
 )
+forbidden_import_re = re.compile(import_prefix + r'(?:UIKit|AppKit)\b')
 forbidden_canimport_re = re.compile(r'canImport\(\s*(?:UIKit|AppKit)\b')
 
 for path in all_swift:
@@ -285,9 +288,7 @@ for path in all_swift:
 wire_swift = swift_files(["Sources/RemoteFoundationModels/Wire"])
 if not wire_swift:
     errors.append("[wire-no-foundationmodels] Expected Swift files under Sources/RemoteFoundationModels/Wire; found none")
-wire_fm_import_re = re.compile(
-    r'^\s*(?:(?:public|package|internal|fileprivate|private|@_exported|@testable|@_spi\([^)]*\))\s+)*import\s+FoundationModels\b'
-)
+wire_fm_import_re = re.compile(import_prefix + r'FoundationModels\b')
 wire_fm_canimport_re = re.compile(r'canImport\(\s*FoundationModels\b')
 for path in wire_swift:
     raw = open(path, encoding="utf-8").read()

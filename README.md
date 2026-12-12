@@ -236,7 +236,9 @@ Every `DiscoveredModel` uses **tri-state `Bool?` capability flags** (`supportsVi
 - **Wire layer (`Sources/RemoteFoundationModels/Wire/`, zero `FoundationModels` imports)**: HTTP transport abstraction, ephemeral `URLSession` pooling & redirect guard, SSE parser with frame-level idle watchdog, insertion-ordered `JSONValue` / `JSONObject`, `x-order` JSON Schema normalization & `@Guide` validation, multi-dialect wire error decoding, `CoreGraphics`/`ImageIO` image encoding + LRU cache, and `ModelDiscoveryClient`.
 - **`FoundationModels` bridge (`Sources/RemoteFoundationModels/`)**: `OpenAIChatCompletionsModel`, `OpenAIResponsesModel`, and `GeminiInteractionsModel` conforming to `LanguageModel` / `LanguageModelExecutor`, plus transcript, schema, image, and error bridging.
 
-> **Migration from `0.1.0`**: The internal `RemoteFoundationModelsWire` module has been merged into `RemoteFoundationModels`. Consumers using unqualified symbols via `import RemoteFoundationModels` need no changes; if your code imports `RemoteFoundationModelsWire` or qualifies types with it (for example `RemoteFoundationModelsWire.JSONValue`), replace both the import and any module qualifiers with `RemoteFoundationModels`.
+> **Migration from `0.1.0`**: The internal `RemoteFoundationModelsWire` module has been merged into `RemoteFoundationModels`. Unqualified Swift references via `import RemoteFoundationModels` continue to compile unchanged, with two source/runtime migration cases to check:
+> - Replace any `import RemoteFoundationModelsWire` statements and module-qualified type names (for example `RemoteFoundationModelsWire.JSONValue`) with `RemoteFoundationModels`.
+> - Update any `NSError` domain-based handlers for moved public error types (`RemoteModelError`, `ImageEncodingError`, `JSONParsingError`): their bridged `NSError` domains change from `RemoteFoundationModelsWire.*` to `RemoteFoundationModels.*` (for example `RemoteFoundationModelsWire.RemoteModelError` becomes `RemoteFoundationModels.RemoteModelError`).
 
 ## Testing & Verification
 
