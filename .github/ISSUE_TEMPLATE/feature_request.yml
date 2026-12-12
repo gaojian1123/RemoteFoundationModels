@@ -1,0 +1,56 @@
+name: Feature or Provider Compatibility Request
+description: Propose a new feature, API enhancement, or third-party provider / gateway compatibility improvement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please keep `RemoteFoundationModels`'s core invariants in mind: zero `UIKit`/`AppKit` imports, Apple OS 27+ `FoundationModels` baseline, keyless `Hashable & Sendable` configurations, and stateless/privacy-preserving defaults.
+        For open-ended usage questions, please use [GitHub Discussions](https://github.com/gaojian1123/RemoteFoundationModels/discussions).
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Request category
+      description: Select the area that best matches your proposal.
+      options:
+        - Provider / Gateway Compatibility (OpenAI-compatible)
+        - Google Gemini Interactions API
+        - OpenAI Chat Completions / Responses API
+        - Model Discovery (ModelDiscoveryClient)
+        - Image Attachments / ImageEncoding
+        - Transport / Authentication / Observability
+        - Other Enhancement
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement / Use case
+      description: Describe what you are trying to accomplish and what is missing or incompatible today.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution or API design
+      description: Optional. Describe the behavior, options, or API shape you envision.
+    validations:
+      required: false
+
+  - type: textarea
+    id: provider_details
+    attributes:
+      label: Provider / Gateway wire details (for compatibility requests)
+      description: Optional. Include provider/gateway name, endpoint URL structure, official API doc links, observed SSE/JSON quirks, and whether `CompatibilityPolicy.adaptive` was tested (redact all API keys).
+      placeholder: |
+        - Provider / Gateway:
+        - Endpoint URL shape:
+        - Official docs URL:
+        - Observed wire request/response differences:
+        - Tested with CompatibilityPolicy.adaptive?:
+    validations:
+      required: false

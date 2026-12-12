@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   # Full `swift test` and `swift build -c release` require Xcode 27 / macOS 27+ (Apple OS 27
   # FoundationModels SDK). Run static guardrails and strict swift-format checks in the pinned

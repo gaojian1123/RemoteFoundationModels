@@ -1,6 +1,6 @@
 # RemoteFoundationModels
 
-Zero-dependency Swift Package providing Apple OS 27 `FoundationModels` (`LanguageModel` & `LanguageModelExecutor`) adapters for three remote inference protocols, stateless model discovery, and cross-platform native image attachment encoding:
+Swift Package providing Apple OS 27 `FoundationModels` (`LanguageModel` & `LanguageModelExecutor`) adapters for three remote inference protocols, stateless model discovery, and cross-platform native image attachment encoding:
 
 - **OpenAI Chat Completions API** (`OpenAIChatCompletionsModel`)
 - **OpenAI Responses API** (`OpenAIResponsesModel`)
@@ -8,7 +8,7 @@ Zero-dependency Swift Package providing Apple OS 27 `FoundationModels` (`Languag
 
 ## Highlights
 
-- **Zero external runtime dependencies**: Built exclusively on Apple system frameworks (`Foundation`, `FoundationModels`, `CoreGraphics`, `ImageIO`, `CryptoKit`, `UniformTypeIdentifiers`, `Synchronization`, `os`) with zero `UIKit` or `AppKit` imports.
+- **Zero `UIKit` / `AppKit` imports**: Built on cross-platform Apple system frameworks (`Foundation`, `FoundationModels`, `CoreGraphics`, `ImageIO`, `CryptoKit`, `UniformTypeIdentifiers`, `Synchronization`, `os`) so the same code runs across iOS, macOS, visionOS, and watchOS.
 - **Cross-platform OS 27.0+ baseline**: Targets iOS 27.0+, macOS 27.0+, visionOS 27.0+, and watchOS 27.0+ under Swift 6.2 strict concurrency (`ExistentialAny`, `InternalImportsByDefault`, `MemberImportVisibility`, `NonisolatedNonsendingByDefault`), allowing full offline `LanguageModelSession` tests to run natively on macOS.
 - **OS 27.2 conditional gating**: `Transcript.DataAttachment`, `Transcript.Entry.data`, and `supportsDataAttachmentType(_:)` are gated with `#if canImport(FoundationModels, _version: 2.1.14)` and `@available(..., 27.2, *)`.
 - **Single-import ergonomics**: Importing `RemoteFoundationModels` exposes the entire public API while keeping low-level wire parsers isolated inside the internal `RemoteFoundationModelsWire` target (which has zero `FoundationModels` imports).
