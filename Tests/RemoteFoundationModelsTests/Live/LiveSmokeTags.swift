@@ -1,5 +1,5 @@
 import Testing
 
 extension Tag {
-    @Tag static var liveNetwork: Self
+  @Tag static var liveNetwork: Self
 }

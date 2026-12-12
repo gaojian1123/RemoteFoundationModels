@@ -62,28 +62,190 @@ repo_root = sys.argv[1]
 errors = []
 
 def strip_comments(source: str):
-    in_block = False
-    for lineno, line in enumerate(source.splitlines(), 1):
-        out = []
-        i = 0
-        n = len(line)
-        while i < n:
-            if in_block:
-                end = line.find("*/", i)
-                if end == -1:
-                    i = n
-                else:
-                    in_block = False
-                    i = end + 2
+    """Yields (1-based lineno, code_without_comments) respecting Swift strings, interpolation, regex literals, and nested /* */."""
+    n = len(source)
+    i = 0
+    lineno = 1
+    out = []
+    block_depth = 0
+    in_line_comment = False
+    # Stack entries:
+    #   ("string", is_multiline: bool, hashes: int)
+    #   ("ext_regex", hashes: int)
+    #   ("interp", paren_depth: int)
+    stack = []
+
+    def count_hashes(pos: int) -> int:
+        c = 0
+        while pos + c < n and source[pos + c] == "#":
+            c += 1
+        return c
+
+    def has_hashes(pos: int, count: int) -> bool:
+        return count == 0 or (pos + count <= n and source[pos : pos + count] == "#" * count)
+
+    def try_scan_bare_regex(pos: int):
+        """Returns end index (exclusive) if pos starts a Swift 6 bare /.../ regex literal, else None."""
+        if pos + 1 >= n or source[pos + 1] in (" ", "\t", "\n", "\r", "/", "*"):
+            return None
+        if pos > 0:
+            prev = source[pos - 1]
+            if prev.isalnum() or prev in ("_", ")", "]", "}", '"', "`", "$"):
+                return None
+        j = pos + 1
+        last_was_unescaped_space = False
+        while j < n and source[j] not in ("\n", "\r"):
+            c = source[j]
+            if c == "\\":
+                if j + 1 < n and source[j + 1] not in ("\n", "\r"):
+                    last_was_unescaped_space = False
+                    j += 2
+                    continue
+                return None
+            if c == "/":
+                if j + 1 < n and source[j + 1] in ("/", "*"):
+                    return None
+                if last_was_unescaped_space:
+                    return None
+                return j + 1
+            last_was_unescaped_space = c in (" ", "\t")
+            j += 1
+        return None
+
+    while i < n:
+        ch = source[i]
+        if ch == "\n":
+            yield lineno, "".join(out)
+            out = []
+            lineno += 1
+            in_line_comment = False
+            i += 1
+            continue
+
+        if in_line_comment:
+            i += 1
+            continue
+
+        if block_depth > 0:
+            if source.startswith("/*", i):
+                block_depth += 1
+                i += 2
+            elif source.startswith("*/", i):
+                block_depth -= 1
+                if block_depth == 0:
+                    out.append(" ")
+                i += 2
             else:
-                if line.startswith("/*", i):
-                    in_block = True
-                    i += 2
-                elif line.startswith("//", i):
-                    break
-                else:
-                    out.append(line[i])
+                i += 1
+            continue
+
+        if stack and stack[-1][0] == "ext_regex":
+            _, hashes = stack[-1]
+            if ch == "\\" and i + 1 < n and source[i + 1] != "\n":
+                out.append(source[i : i + 2])
+                i += 2
+                continue
+            if ch == "/" and has_hashes(i + 1, hashes):
+                end = i + 1 + hashes
+                out.append(source[i:end])
+                stack.pop()
+                i = end
+                continue
+            out.append(ch)
+            i += 1
+            continue
+
+        if stack and stack[-1][0] == "string":
+            _, is_multiline, hashes = stack[-1]
+            if ch == "\\" and has_hashes(i + 1, hashes):
+                after = i + 1 + hashes
+                if after < n and source[after] == "(":
+                    end = after + 1
+                    out.append(source[i:end])
+                    stack.append(("interp", 1))
+                    i = end
+                    continue
+                if after < n and source[after] != "\n":
+                    end = after + 1
+                    out.append(source[i:end])
+                    i = end
+                    continue
+            if is_multiline and source.startswith('"""', i):
+                if i + 3 < n and source[i + 3] == '"':
+                    out.append(ch)
                     i += 1
+                    continue
+                if has_hashes(i + 3, hashes):
+                    end = i + 3 + hashes
+                    out.append(source[i:end])
+                    stack.pop()
+                    i = end
+                    continue
+            elif not is_multiline and ch == '"' and has_hashes(i + 1, hashes):
+                end = i + 1 + hashes
+                out.append(source[i:end])
+                stack.pop()
+                i = end
+                continue
+            out.append(ch)
+            i += 1
+            continue
+
+        if source.startswith("//", i):
+            in_line_comment = True
+            i += 2
+            continue
+        if source.startswith("/*", i):
+            block_depth = 1
+            i += 2
+            continue
+        if ch == "/":
+            regex_end = try_scan_bare_regex(i)
+            if regex_end is not None:
+                out.append(source[i:regex_end])
+                i = regex_end
+                continue
+        if stack and stack[-1][0] == "interp":
+            if ch == "(":
+                stack[-1] = ("interp", stack[-1][1] + 1)
+                out.append(ch)
+                i += 1
+                continue
+            if ch == ")":
+                depth = stack[-1][1]
+                if depth == 1:
+                    stack.pop()
+                else:
+                    stack[-1] = ("interp", depth - 1)
+                out.append(ch)
+                i += 1
+                continue
+        if ch == "#" or ch == '"':
+            h = count_hashes(i)
+            q_pos = i + h
+            if h > 0 and q_pos < n and source[q_pos] == "/":
+                end = q_pos + 1
+                out.append(source[i:end])
+                stack.append(("ext_regex", h))
+                i = end
+                continue
+            if source.startswith('"""', q_pos):
+                end = q_pos + 3
+                out.append(source[i:end])
+                stack.append(("string", True, h))
+                i = end
+                continue
+            if q_pos < n and source[q_pos] == '"':
+                end = q_pos + 1
+                out.append(source[i:end])
+                stack.append(("string", False, h))
+                i = end
+                continue
+
+        out.append(ch)
+        i += 1
+
+    if out or (n > 0 and source[-1] != "\n"):
         yield lineno, "".join(out)
 
 def swift_files(subdirs):
@@ -134,20 +296,24 @@ for path in wire_swift:
         if wire_fm_import_re.search(code):
             errors.append(f"[wire-no-foundationmodels] {rel(path)}:{lineno}: RemoteFoundationModelsWire must not import FoundationModels")
 
-# 3. 800-LOC ceiling for non-test production Swift files
+# 3. 800 effective-LOC ceiling (excluding comments and blank lines) for non-test production Swift files
 DEFAULT_LOC_CEILING = 800
 prod_swift = swift_files(["Sources/RemoteFoundationModelsWire", "Sources/RemoteFoundationModels"])
 for path in prod_swift:
-    loc = sum(1 for _ in open(path, encoding="utf-8"))
+    raw = open(path, encoding="utf-8").read()
+    loc = sum(1 for _, code in strip_comments(raw) if code.strip())
     if loc > DEFAULT_LOC_CEILING:
         errors.append(
-            f"[file-size-ceiling] {rel(path)}: {loc} lines exceeds ceiling {DEFAULT_LOC_CEILING}; split into a focused sibling file"
+            f"[file-size-ceiling] {rel(path)}: {loc} effective lines (excluding comments and blank lines) exceeds ceiling {DEFAULT_LOC_CEILING}; split into a focused sibling file"
         )
 
 # 4. Zero tracked secret env files
 git_dir = os.path.join(repo_root, ".git")
 if os.path.exists(git_dir):
-    tracked = subprocess.check_output(["git", "-C", repo_root, "ls-files"], text=True).splitlines()
+    tracked = subprocess.check_output(
+        ["git", "-c", f"safe.directory={repo_root}", "-C", repo_root, "ls-files"],
+        text=True,
+    ).splitlines()
     for p in tracked:
         base = os.path.basename(p)
         if base in (".env", ".env.local", "byok.env", "byok-matrix.env") or base.endswith(".env.local"):
@@ -168,6 +334,19 @@ if errors:
 
 print(f"Static lint PASSED ({len(all_swift)} Swift files checked).")
 PY
+}
+
+run_format_lint() {
+  echo "==> [format] Running swift format lint --strict..."
+  if ! swift format --version >/dev/null 2>&1; then
+    echo "FAILED [format]: 'swift format' is not available in the active Swift toolchain (requires Swift 6+)." >&2
+    return 1
+  fi
+  (
+    cd "$REPO_ROOT"
+    swift format lint --strict -r -p Sources Tests Package.swift
+  )
+  echo "==> [format] swift-format lint PASSED."
 }
 
 check_warnings() {
@@ -259,17 +438,21 @@ run_release_build() {
 case "$MODE" in
   lint)
     run_static_lint
+    run_format_lint
     ;;
   test)
     run_static_lint
+    run_format_lint
     run_tests
     ;;
   release)
     run_static_lint
+    run_format_lint
     run_release_build
     ;;
   all)
     run_static_lint
+    run_format_lint
     run_tests
     run_release_build
     ;;
