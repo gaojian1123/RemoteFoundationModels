@@ -2,6 +2,7 @@ name: Dependabot Auto-Merge
 
 on:
   pull_request_target:
+    types: [opened, synchronize, reopened, edited]
 
 permissions: {}
 
@@ -16,23 +17,34 @@ jobs:
     if: >-
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.base.ref == github.event.repository.default_branch
+      (github.event.action != 'edited' || github.event.changes.base != null)
     permissions:
       contents: write
       pull-requests: write
     steps:
-      - name: Verify single signed Dependabot commit
+      - name: Verify target branch and single signed Dependabot commit
+        id: verify
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
 
-          pr_meta="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '{head: .head.sha, commits: .commits}')"
+          pr_meta="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '{head: .head.sha, base: .base.ref, commits: .commits, changed_files: .changed_files}')"
           live_head="$(jq -r '.head' <<<"$pr_meta")"
+          live_base="$(jq -r '.base' <<<"$pr_meta")"
           expected_commits="$(jq -r '.commits' <<<"$pr_meta")"
+          changed_files="$(jq -r '.changed_files' <<<"$pr_meta")"
+
+          if [[ "$live_base" != "$DEFAULT_BRANCH" ]]; then
+            echo "PR targets non-default branch ($live_base != $DEFAULT_BRANCH); disabling auto-merge." >&2
+            gh pr merge --disable-auto "$PR_URL" 2>/dev/null || true
+            echo "proceed=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           if [[ "$live_head" != "$HEAD_SHA" ]]; then
             echo "PR head moved ($HEAD_SHA -> $live_head); aborting stale run." >&2
@@ -54,22 +66,56 @@ jobs:
             gh pr merge --disable-auto "$PR_URL" 2>/dev/null || true
             exit 1
           fi
+
+          echo "proceed=true" >>"$GITHUB_OUTPUT"
+          echo "changed_files=$changed_files" >>"$GITHUB_OUTPUT"
       - name: Fetch Dependabot metadata
         id: metadata
+        if: steps.verify.outputs.proceed == 'true'
         uses: dependabot/fetch-metadata@v3
       - name: Enable auto-merge and approve eligible Dependabot PR
         if: >-
-          steps.metadata.outputs.package-ecosystem == 'github_actions' ||
+          steps.verify.outputs.proceed == 'true' &&
+          (steps.metadata.outputs.package-ecosystem == 'github_actions' ||
           (steps.metadata.outputs.package-ecosystem == 'swift' &&
           (steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
-          steps.metadata.outputs.update-type == 'version-update:semver-patch'))
+          steps.metadata.outputs.update-type == 'version-update:semver-patch')))
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
+          EXPECTED_FILES: ${{ steps.verify.outputs.changed_files }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+
+          files_json="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" | jq -c 'add // []')"
+          case "$ECOSYSTEM" in
+            github_actions)
+              file_pattern='^\.github/workflows/[^/]+\.ya?ml$'
+              ;;
+            swift)
+              file_pattern='(^|/)Package\.(swift|resolved)$'
+              ;;
+            *)
+              echo "Unexpected ecosystem: $ECOSYSTEM" >&2
+              exit 1
+              ;;
+          esac
+
+          files_ok="$(jq -r --arg pat "$file_pattern" --argjson expected "$EXPECTED_FILES" '
+            (length > 0) and
+            (length == $expected) and
+            all(.[]; .filename | test($pat))
+          ' <<<"$files_json")"
+
+          if [[ "$files_ok" != "true" ]]; then
+            echo "Refusing auto-merge: changed files do not match expected $ECOSYSTEM files." >&2
+            gh pr merge --disable-auto "$PR_URL" 2>/dev/null || true
+            exit 1
+          fi
+
           gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
           gh api -X POST "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" \
             -f event=APPROVE \
