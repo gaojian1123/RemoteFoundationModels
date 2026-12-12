@@ -1,0 +1,11 @@
+version: 2
+updates:
+  # RemoteFoundationModels enforces a strict zero-external-Swift-dependency
+  # invariant, so Dependabot monitors only GitHub Actions workflows.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(ci)"
