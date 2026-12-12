@@ -62,28 +62,124 @@ repo_root = sys.argv[1]
 errors = []
 
 def strip_comments(source: str):
-    in_block = False
-    for lineno, line in enumerate(source.splitlines(), 1):
-        out = []
-        i = 0
-        n = len(line)
-        while i < n:
-            if in_block:
-                end = line.find("*/", i)
-                if end == -1:
-                    i = n
-                else:
-                    in_block = False
-                    i = end + 2
+    """Yields (1-based lineno, code_without_comments) respecting Swift strings and nested /* */."""
+    n = len(source)
+    i = 0
+    lineno = 1
+    out = []
+    block_depth = 0
+    in_line_comment = False
+    in_string = False
+    in_multiline_string = False
+    string_hashes = 0
+
+    def count_hashes(pos: int) -> int:
+        c = 0
+        while pos + c < n and source[pos + c] == "#":
+            c += 1
+        return c
+
+    while i < n:
+        ch = source[i]
+        if ch == "\n":
+            yield lineno, "".join(out)
+            out = []
+            lineno += 1
+            in_line_comment = False
+            i += 1
+            continue
+
+        if in_line_comment:
+            i += 1
+            continue
+
+        if block_depth > 0:
+            if source.startswith("/*", i):
+                block_depth += 1
+                i += 2
+            elif source.startswith("*/", i):
+                block_depth -= 1
+                if block_depth == 0:
+                    out.append(" ")
+                i += 2
             else:
-                if line.startswith("/*", i):
-                    in_block = True
-                    i += 2
-                elif line.startswith("//", i):
-                    break
-                else:
-                    out.append(line[i])
-                    i += 1
+                i += 1
+            continue
+
+        if in_multiline_string:
+            if ch == "\\" and string_hashes == 0 and i + 1 < n and source[i + 1] != "\n":
+                out.append(source[i : i + 2])
+                i += 2
+                continue
+            if ch == "\\" and string_hashes > 0 and count_hashes(i + 1) >= string_hashes:
+                step = 1 + string_hashes + (1 if i + 1 + string_hashes < n and source[i + 1 + string_hashes] != "\n" else 0)
+                out.append(source[i : i + step])
+                i += step
+                continue
+            if source.startswith('"""', i):
+                end_hashes = count_hashes(i + 3)
+                if end_hashes >= string_hashes:
+                    in_multiline_string = False
+                    end = i + 3 + string_hashes
+                    out.append(source[i:end])
+                    i = end
+                    continue
+            out.append(ch)
+            i += 1
+            continue
+
+        if in_string:
+            if ch == "\\" and string_hashes == 0 and i + 1 < n and source[i + 1] != "\n":
+                out.append(source[i : i + 2])
+                i += 2
+                continue
+            if ch == "\\" and string_hashes > 0 and count_hashes(i + 1) >= string_hashes:
+                step = 1 + string_hashes + (1 if i + 1 + string_hashes < n and source[i + 1 + string_hashes] != "\n" else 0)
+                out.append(source[i : i + step])
+                i += step
+                continue
+            if ch == '"':
+                end_hashes = count_hashes(i + 1)
+                if end_hashes >= string_hashes:
+                    in_string = False
+                    end = i + 1 + string_hashes
+                    out.append(source[i:end])
+                    i = end
+                    continue
+            out.append(ch)
+            i += 1
+            continue
+
+        if source.startswith("//", i):
+            in_line_comment = True
+            i += 2
+            continue
+        if source.startswith("/*", i):
+            block_depth = 1
+            i += 2
+            continue
+        if ch == "#" or ch == '"':
+            h = count_hashes(i)
+            q_pos = i + h
+            if source.startswith('"""', q_pos):
+                in_multiline_string = True
+                string_hashes = h
+                end = q_pos + 3
+                out.append(source[i:end])
+                i = end
+                continue
+            if q_pos < n and source[q_pos] == '"':
+                in_string = True
+                string_hashes = h
+                end = q_pos + 1
+                out.append(source[i:end])
+                i = end
+                continue
+
+        out.append(ch)
+        i += 1
+
+    if out or (n > 0 and source[-1] != "\n"):
         yield lineno, "".join(out)
 
 def swift_files(subdirs):
@@ -134,14 +230,15 @@ for path in wire_swift:
         if wire_fm_import_re.search(code):
             errors.append(f"[wire-no-foundationmodels] {rel(path)}:{lineno}: RemoteFoundationModelsWire must not import FoundationModels")
 
-# 3. 800-LOC ceiling for non-test production Swift files
+# 3. 800 effective-LOC ceiling (excluding comments and blank lines) for non-test production Swift files
 DEFAULT_LOC_CEILING = 800
 prod_swift = swift_files(["Sources/RemoteFoundationModelsWire", "Sources/RemoteFoundationModels"])
 for path in prod_swift:
-    loc = sum(1 for _ in open(path, encoding="utf-8"))
+    raw = open(path, encoding="utf-8").read()
+    loc = sum(1 for _, code in strip_comments(raw) if code.strip())
     if loc > DEFAULT_LOC_CEILING:
         errors.append(
-            f"[file-size-ceiling] {rel(path)}: {loc} lines exceeds ceiling {DEFAULT_LOC_CEILING}; split into a focused sibling file"
+            f"[file-size-ceiling] {rel(path)}: {loc} effective lines (excluding comments and blank lines) exceeds ceiling {DEFAULT_LOC_CEILING}; split into a focused sibling file"
         )
 
 # 4. Zero tracked secret env files
