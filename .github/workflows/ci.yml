@@ -23,7 +23,7 @@ jobs:
     container:
       image: swift:6.4.2-noble
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Ensure Python 3 is available
         run: |
           if ! command -v python3 >/dev/null 2>&1; then
