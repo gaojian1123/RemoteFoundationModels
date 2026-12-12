@@ -51,7 +51,8 @@ private struct LiveSmokeGreeting {
   .tags(.liveNetwork),
   .enabled(
     if: GeminiLiveSmokeEnv.isEnabled,
-    "Set RFM_LIVE_TESTS=1 and RFM_LIVE_GEMINI_API_KEY to run live Gemini smoke tests.", ),
+    "Set RFM_LIVE_TESTS=1 and RFM_LIVE_GEMINI_API_KEY to run live Gemini smoke tests.",
+  ),
 )
 struct GeminiLiveSmokeTests {
   @Test("GeminiInteractionsModel streams text and structured output with store: false")

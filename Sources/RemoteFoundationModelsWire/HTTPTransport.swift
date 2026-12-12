@@ -2,18 +2,24 @@ public import Foundation
 
 /// Case-insensitive HTTP header collection preserving original casing and multi-value headers.
 public struct HTTPHeaders: Sendable, Equatable, Hashable {
+  /// A single HTTP header name/value pair.
   public struct Entry: Sendable, Equatable, Hashable {
+    /// Original header field name.
     public var name: String
+    /// Header field value.
     public var value: String
 
+    /// Creates a header entry with the given name and value.
     public init(name: String, value: String) {
       self.name = name
       self.value = value
     }
   }
 
+  /// Ordered list of raw header entries.
   public var entries: [Entry]
 
+  /// Creates an `HTTPHeaders` collection from a dictionary, sorted case-insensitively by name.
   public init(_ dictionary: [String: String] = [:]) {
     self.entries =
       dictionary
@@ -21,10 +27,12 @@ public struct HTTPHeaders: Sendable, Equatable, Hashable {
       .map { Entry(name: $0.key, value: $0.value) }
   }
 
+  /// Creates an `HTTPHeaders` collection from ordered `(name, value)` tuples.
   public init(pairs: [(String, String)]) {
     self.entries = pairs.map { Entry(name: $0.0, value: $0.1) }
   }
 
+  /// Creates an `HTTPHeaders` collection from pre-built header entries.
   public init(entries: [Entry]) {
     self.entries = entries
   }
@@ -43,6 +51,7 @@ public struct HTTPHeaders: Sendable, Equatable, Hashable {
     }
   }
 
+  /// Dictionary representation mapping each header name to its last value in `entries`.
   public var dictionary: [String: String] {
     var result: [String: String] = [:]
     for entry in entries {
@@ -54,16 +63,23 @@ public struct HTTPHeaders: Sendable, Equatable, Hashable {
 
 /// Outbound HTTP request descriptor used by `HTTPTransport`.
 public struct HTTPRequest: Sendable, Equatable {
+  /// HTTP method verb (for example `"GET"` or `"POST"`).
   public var method: String
+  /// Destination request URL.
   public var url: URL
+  /// Outbound HTTP request headers.
   public var headers: [String: String]
+  /// Optional request payload body.
   public var body: Data?
+  /// Overall request/first-byte timeout duration.
   public var timeout: Duration
+  /// Optional maximum idle duration between SSE events on streaming responses.
   public var sseIdleTimeout: Duration?
   /// Lowercased header names holding credentials that must be restored on same-origin redirects
   /// and stripped before outbound request observation.
   public var sensitiveHeaderNames: Set<String>
 
+  /// Creates an outbound HTTP request descriptor.
   public init(
     method: String = "GET",
     url: URL,
@@ -85,11 +101,16 @@ public struct HTTPRequest: Sendable, Equatable {
 
 /// Buffered unary HTTP response.
 public struct HTTPResponse: Sendable, Equatable {
+  /// HTTP status code returned by the server.
   public var statusCode: Int
+  /// Response HTTP headers.
   public var headers: HTTPHeaders
+  /// Complete response payload bytes.
   public var body: Data
+  /// Final URL after any allowed redirects, if available.
   public var finalURL: URL?
 
+  /// Creates a buffered HTTP response.
   public init(
     statusCode: Int,
     headers: HTTPHeaders = HTTPHeaders(),
@@ -105,12 +126,17 @@ public struct HTTPResponse: Sendable, Equatable {
 
 /// Streaming HTTP response with explicit cancellation support for bounded error reads.
 public struct HTTPStreamResponse: Sendable {
+  /// HTTP status code returned by the server.
   public var statusCode: Int
+  /// Response HTTP headers.
   public var headers: HTTPHeaders
+  /// Final URL after any allowed redirects, if available.
   public var finalURL: URL?
+  /// Asynchronous byte-chunk stream for the response body.
   public var chunks: AsyncThrowingStream<Data, any Error>
   private let cancelHandler: @Sendable () -> Void
 
+  /// Creates a streaming HTTP response with an optional cancellation callback.
   public init(
     statusCode: Int,
     headers: HTTPHeaders = HTTPHeaders(),
@@ -125,6 +151,7 @@ public struct HTTPStreamResponse: Sendable {
     self.cancelHandler = onCancel
   }
 
+  /// Cancels the underlying network transfer and stops reading additional response bytes.
   public func cancel() {
     cancelHandler()
   }
@@ -155,6 +182,8 @@ public struct HTTPStreamResponse: Sendable {
 
 /// Concurrency-safe HTTP transport abstraction replacing global `URLProtocol` testing hooks.
 public protocol HTTPTransport: Sendable {
+  /// Executes an HTTP request and buffers the full response body.
   func data(for request: HTTPRequest) async throws -> HTTPResponse
+  /// Executes an HTTP request and returns a streaming response body.
   func stream(for request: HTTPRequest) async throws -> HTTPStreamResponse
 }

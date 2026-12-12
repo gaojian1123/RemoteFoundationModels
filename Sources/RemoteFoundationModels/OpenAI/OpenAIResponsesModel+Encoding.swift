@@ -361,7 +361,9 @@ extension OpenAIResponsesModel {
         // Replay held commentary items (e.g. suppressed during structured generation) before final message.
         if sameOrigin,
           let heldJSON = OpenAIReplayMetadata.string(
-            for: OpenAIReplayMetadata.heldCommentaryJSON, in: response.metadata, ),
+            for: OpenAIReplayMetadata.heldCommentaryJSON,
+            in: response.metadata,
+          ),
           let parsed = try? JSONValue.parse(heldJSON),
           case .array(let commentaryItems) = parsed
         {

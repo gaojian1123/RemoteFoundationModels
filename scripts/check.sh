@@ -170,6 +170,19 @@ print(f"Static lint PASSED ({len(all_swift)} Swift files checked).")
 PY
 }
 
+run_format_lint() {
+  echo "==> [format] Running swift format lint --strict..."
+  if ! swift format --version >/dev/null 2>&1; then
+    echo "FAILED [format]: 'swift format' is not available in the active Swift toolchain (requires Swift 6+)." >&2
+    return 1
+  fi
+  (
+    cd "$REPO_ROOT"
+    swift format lint --strict -r -p Sources Tests Package.swift
+  )
+  echo "==> [format] swift-format lint PASSED."
+}
+
 check_warnings() {
   local label="$1"
   local log_file="$2"
@@ -259,17 +272,21 @@ run_release_build() {
 case "$MODE" in
   lint)
     run_static_lint
+    run_format_lint
     ;;
   test)
     run_static_lint
+    run_format_lint
     run_tests
     ;;
   release)
     run_static_lint
+    run_format_lint
     run_release_build
     ;;
   all)
     run_static_lint
+    run_format_lint
     run_tests
     run_release_build
     ;;

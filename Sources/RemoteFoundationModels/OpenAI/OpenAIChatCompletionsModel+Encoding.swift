@@ -345,7 +345,9 @@ extension OpenAIChatCompletionsModel {
         .object([
           "role": .string("system"),
           "content": .string(schemaInstruction),
-        ]), at: 0, )
+        ]),
+        at: 0,
+      )
     }
 
     return (messages, hasImages)
@@ -452,7 +454,9 @@ extension OpenAIChatCompletionsModel {
         detectedDialect = detectedDialect ?? .reasoning
       }
       if let detailsJSON = OpenAIReplayMetadata.string(
-        for: OpenAIReplayMetadata.reasoningDetailsJSON, in: entry.metadata, ),
+        for: OpenAIReplayMetadata.reasoningDetailsJSON,
+        in: entry.metadata,
+      ),
         let parsed = try? JSONValue.parse(detailsJSON),
         case .array(let items) = parsed
       {
@@ -460,8 +464,9 @@ extension OpenAIChatCompletionsModel {
         detectedDialect = detectedDialect ?? .reasoning
       }
       if let verbatim = OpenAIReplayMetadata.string(
-        for: OpenAIReplayMetadata.taggedReasoningVerbatim, in: entry.metadata, )
-      {
+        for: OpenAIReplayMetadata.taggedReasoningVerbatim,
+        in: entry.metadata,
+      ) {
         taggedVerbatimParts.append(verbatim)
       }
       if let sig = OpenAIReplayMetadata.string(for: OpenAIReplayMetadata.googleThoughtSignature, in: entry.metadata) {

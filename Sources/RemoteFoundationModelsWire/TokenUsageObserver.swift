@@ -3,13 +3,19 @@ import Foundation
 /// Token usage snapshot reported by a remote `LanguageModel` after an inference attempt finishes,
 /// including attempts whose output later fails client-side schema or `@Guide` validation.
 public struct RemoteTokenUsage: Sendable, Hashable, Codable {
+  /// Number of prompt/input tokens billed or reported for the attempt.
   public var inputTokens: Int
+  /// Number of generated output tokens (including reasoning tokens when applicable).
   public var outputTokens: Int
+  /// Number of input tokens served from a server-side prompt cache.
   public var cachedInputTokens: Int
+  /// Number of internal reasoning/thinking tokens reported within output usage.
   public var reasoningTokens: Int
 
+  /// Token usage snapshot with all counters set to zero.
   public static let zero = RemoteTokenUsage()
 
+  /// Creates a token usage snapshot, clamping negative counts to zero.
   public init(
     inputTokens: Int = 0,
     outputTokens: Int = 0,
@@ -22,10 +28,12 @@ public struct RemoteTokenUsage: Sendable, Hashable, Codable {
     self.reasoningTokens = max(0, reasoningTokens)
   }
 
+  /// Sum of `inputTokens` and `outputTokens`.
   public var totalTokens: Int {
     inputTokens + outputTokens
   }
 
+  /// Whether all token counters are zero.
   public var isZero: Bool {
     inputTokens == 0 && outputTokens == 0 && cachedInputTokens == 0 && reasoningTokens == 0
   }

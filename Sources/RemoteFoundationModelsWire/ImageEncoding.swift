@@ -3,11 +3,16 @@ public import Foundation
 public import ImageIO
 import UniformTypeIdentifiers
 
+/// Errors thrown while decoding, normalizing, or JPEG-encoding an image attachment.
 public enum ImageEncodingError: Error, LocalizedError, Sendable, Equatable {
+  /// The supplied image bytes, file, or `CGImage` could not be decoded.
   case unreadableImageData
+  /// Creating the sRGB bitmap graphics context failed.
   case contextCreationFailed
+  /// Writing the metadata-free JPEG representation failed.
   case jpegEncodingFailed
 
+  /// Localized human-readable description of the image-encoding failure.
   public var errorDescription: String? {
     switch self {
     case .unreadableImageData:
@@ -22,11 +27,16 @@ public enum ImageEncodingError: Error, LocalizedError, Sendable, Equatable {
 
 /// Upright, metadata-free sRGB JPEG image ready for remote protocol serialization.
 public struct EncodedImage: Sendable, Equatable {
+  /// Encoded image payload bytes.
   public var data: Data
+  /// MIME type of the encoded payload (typically `"image/jpeg"`).
   public var mimeType: String
+  /// Encoded image width in pixels.
   public var pixelWidth: Int
+  /// Encoded image height in pixels.
   public var pixelHeight: Int
 
+  /// Creates an encoded image payload descriptor.
   public init(data: Data, mimeType: String = "image/jpeg", pixelWidth: Int, pixelHeight: Int) {
     self.data = data
     self.mimeType = mimeType
@@ -34,10 +44,12 @@ public struct EncodedImage: Sendable, Equatable {
     self.pixelHeight = pixelHeight
   }
 
+  /// Standard Base64 representation of `data`.
   public var base64String: String {
     data.base64EncodedString()
   }
 
+  /// RFC 2397 `data:` URI embedding `mimeType` and `base64String`.
   public var dataURI: String {
     "data:\(mimeType);base64,\(base64String)"
   }
@@ -47,16 +59,21 @@ public struct EncodedImage: Sendable, Equatable {
 /// to `maxLongEdge`, bakes EXIF orientation upright, flattens transparency onto opaque white sRGB,
 /// and strips all EXIF/GPS/TIFF metadata.
 public struct ImageEncoding: Sendable, Hashable, Codable {
+  /// Maximum allowed length in pixels for the image's longer edge.
   public var maxLongEdge: Int
+  /// JPEG compression quality clamped to `0.0...1.0`.
   public var quality: Double
 
+  /// Default image encoding policy (`maxLongEdge: 2048`, `quality: 0.85`).
   public static let `default` = ImageEncoding()
 
+  /// Creates an image encoding policy with clamped pixel and quality bounds.
   public init(maxLongEdge: Int = 2048, quality: Double = 0.85) {
     self.maxLongEdge = max(1, maxLongEdge)
     self.quality = min(max(0.0, quality), 1.0)
   }
 
+  /// Decodes raw image bytes and encodes them as an upright, metadata-free sRGB JPEG.
   public func encode(
     imageData: Data,
     orientation: CGImagePropertyOrientation? = nil,
@@ -67,6 +84,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     return try encode(source: source, orientationOverride: orientation)
   }
 
+  /// Loads an image from disk and encodes it as an upright, metadata-free sRGB JPEG.
   public func encode(
     fileURL: URL,
     orientation: CGImagePropertyOrientation? = nil,
@@ -77,6 +95,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     return try encode(source: source, orientationOverride: orientation)
   }
 
+  /// Downscales, orients upright, flattens alpha, and encodes a `CGImage` as a metadata-free JPEG.
   public func encode(
     cgImage: CGImage,
     orientation: CGImagePropertyOrientation = .up,

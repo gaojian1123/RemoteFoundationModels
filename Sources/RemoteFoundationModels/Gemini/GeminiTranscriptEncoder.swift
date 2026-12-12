@@ -308,10 +308,7 @@ package enum GeminiTranscriptEncoder {
         }
 
       case .toolCalls(let toolCalls):
-        for call in toolCalls {
-          guard pairing.isPaired(callID: call.id) else {
-            continue
-          }
+        for call in toolCalls where pairing.isPaired(callID: call.id) {
           if let record = extractStepRecord(
             from: call.metadata[GeminiStepMetadata.key],
             expectedOrigin: expectedOrigin,

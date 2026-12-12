@@ -162,7 +162,10 @@ struct OpenAIChatCompletionsReasoningTests {
       transport: replayTransport,
     )
     let replaySession = LanguageModelSession(
-      model: replayModel, tools: [EchoPriceTool()], transcript: session.transcript, )
+      model: replayModel,
+      tools: [EchoPriceTool()],
+      transcript: session.transcript,
+    )
     _ = try await replaySession.respond(to: "Another turn")
     let replayBody = try JSONObject.parse(try #require(replayTransport.recordedRequests[0].body))
     let replayMessages = try #require(replayBody["messages"]?.arrayValue)
@@ -217,7 +220,10 @@ struct OpenAIChatCompletionsReasoningTests {
       transport: notSentTransport,
     )
     let notSentSession = LanguageModelSession(
-      model: notSentModel, tools: [EchoPriceTool()], transcript: session.transcript, )
+      model: notSentModel,
+      tools: [EchoPriceTool()],
+      transcript: session.transcript,
+    )
     _ = try await notSentSession.respond(to: "Continue")
     let notSentBody = try JSONObject.parse(try #require(notSentTransport.recordedRequests[0].body))
     for msg in (notSentBody["messages"]?.arrayValue ?? []) where msg["role"] == .string("assistant") {
@@ -278,7 +284,10 @@ struct OpenAIChatCompletionsReasoningTests {
       transport: foreignTransport,
     )
     let foreignSession = LanguageModelSession(
-      model: foreignModel, tools: [EchoPriceTool()], transcript: session.transcript, )
+      model: foreignModel,
+      tools: [EchoPriceTool()],
+      transcript: session.transcript,
+    )
     _ = try await foreignSession.respond(to: "Another question")
     let foreignReq = try JSONObject.parse(try #require(foreignTransport.recordedRequests[0].body))
     let foreignAssistant = try #require(
@@ -299,7 +308,10 @@ struct OpenAIChatCompletionsReasoningTests {
       transport: openaiTransport,
     )
     let openaiSession = LanguageModelSession(
-      model: openaiModel, tools: [EchoPriceTool()], transcript: session.transcript, )
+      model: openaiModel,
+      tools: [EchoPriceTool()],
+      transcript: session.transcript,
+    )
     _ = try await openaiSession.respond(to: "Summarize")
     let openaiReq = try JSONObject.parse(try #require(openaiTransport.recordedRequests[0].body))
     let openaiAssistant = try #require(

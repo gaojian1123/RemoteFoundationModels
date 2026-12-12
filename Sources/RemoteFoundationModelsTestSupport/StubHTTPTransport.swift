@@ -2,9 +2,12 @@ public import Foundation
 import Synchronization
 public import RemoteFoundationModelsWire
 
+/// Errors thrown by `StubHTTPTransport` when its stub queue is exhausted.
 public enum StubHTTPTransportError: Error, LocalizedError, Sendable {
+  /// No queued stub response remained for the given request.
   case noStubbedResponse(method: String, url: URL)
 
+  /// Localized human-readable description of the stub exhaustion error.
   public var errorDescription: String? {
     switch self {
     case .noStubbedResponse(let method, let url):
@@ -13,8 +16,11 @@ public enum StubHTTPTransportError: Error, LocalizedError, Sendable {
   }
 }
 
+/// Scripted response emitted by `StubHTTPTransport` for a single HTTP request.
 public enum StubHTTPResponse: Sendable {
+  /// Returns a buffered unary `HTTPResponse`.
   case response(HTTPResponse)
+  /// Streams byte chunks with optional per-chunk delay and trailing error.
   case stream(
     statusCode: Int = 200,
     headers: HTTPHeaders = HTTPHeaders(["Content-Type": "text/event-stream"]),
@@ -22,8 +28,10 @@ public enum StubHTTPResponse: Sendable {
     delayPerChunk: Duration = .zero,
     trailingError: (any Error)? = nil,
   )
+  /// Throws an error immediately when handling the request.
   case error(any Error)
 
+  /// Convenience factory for a buffered JSON `HTTPResponse`.
   public static func json(
     statusCode: Int = 200,
     headers: [String: String] = [:],
@@ -41,6 +49,7 @@ public enum StubHTTPResponse: Sendable {
       ))
   }
 
+  /// Convenience factory loading and chunking a bundled SSE fixture file.
   public static func sseFixture(
     named name: String,
     subdirectory: String? = nil,
@@ -65,6 +74,7 @@ public enum StubHTTPResponse: Sendable {
 
 /// Parallel-safe, Mutex-backed stub `HTTPTransport` for deterministic offline unit tests.
 public final class StubHTTPTransport: HTTPTransport, Sendable {
+  /// Dynamic handler producing a `StubHTTPResponse` for an inbound `HTTPRequest`.
   public typealias Handler = @Sendable (HTTPRequest) async throws -> StubHTTPResponse
 
   private struct State: Sendable {
@@ -74,8 +84,10 @@ public final class StubHTTPTransport: HTTPTransport, Sendable {
 
   private let state = Mutex<State>(State())
 
+  /// Creates an empty `StubHTTPTransport`.
   public init() {}
 
+  /// Creates a `StubHTTPTransport` preloaded with an ordered queue of stub responses.
   public convenience init(_ responses: [StubHTTPResponse]) {
     self.init()
     for response in responses {
@@ -83,18 +95,22 @@ public final class StubHTTPTransport: HTTPTransport, Sendable {
     }
   }
 
+  /// Appends a static stub response to the FIFO response queue.
   public func enqueue(_ response: StubHTTPResponse) {
     state.withLock { $0.queue.append { _ in response } }
   }
 
+  /// Appends a dynamic request handler to the FIFO response queue.
   public func enqueue(_ handler: @escaping Handler) {
     state.withLock { $0.queue.append(handler) }
   }
 
+  /// All HTTP requests recorded by this transport in arrival order.
   public var recordedRequests: [HTTPRequest] {
     state.withLock { $0.recordedRequests }
   }
 
+  /// Returns the next stubbed unary response or collects a stubbed stream into an `HTTPResponse`.
   public func data(for request: HTTPRequest) async throws -> HTTPResponse {
     try Task.checkCancellation()
     let response = try await nextStub(for: request)
@@ -123,6 +139,7 @@ public final class StubHTTPTransport: HTTPTransport, Sendable {
     }
   }
 
+  /// Returns the next stubbed response as an `HTTPStreamResponse`.
   public func stream(for request: HTTPRequest) async throws -> HTTPStreamResponse {
     try Task.checkCancellation()
     let response = try await nextStub(for: request)

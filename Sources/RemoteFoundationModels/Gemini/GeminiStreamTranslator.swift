@@ -310,7 +310,7 @@ package final class GeminiStreamTranslator: @unchecked Sendable {
 
     case "function_call":
       let rawID = step["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-      let callID = (rawID?.isEmpty == false) ? rawID! : "call_\(UUID().uuidString.lowercased())"
+      let callID = rawID.flatMap { $0.isEmpty ? nil : $0 } ?? "call_\(UUID().uuidString.lowercased())"
       let name = step["name"]?.stringValue ?? ""
       let initialArgsObj = step["arguments"]?.objectValue
       let initialArgsStr = step["arguments"]?.stringValue

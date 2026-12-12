@@ -3,17 +3,28 @@ public import Foundation
 /// Structured English developer diagnostics for remote HTTP/provider failures
 /// that do not map directly to Apple `LanguageModelError`.
 public enum RemoteModelError: Error, LocalizedError, Sendable, Equatable {
+  /// Authentication credentials were missing or empty when constructing the request.
   case missingCredentials(message: String)
+  /// The remote server rejected authentication credentials (typically HTTP 401).
   case unauthorized(statusCode: Int = 401, providerCode: String? = nil, message: String)
+  /// The authenticated caller lacks permission for the requested resource (typically HTTP 403).
   case forbidden(statusCode: Int = 403, providerCode: String? = nil, message: String)
+  /// Account billing, balance, or usage quota has been exhausted (non-retryable).
   case quotaExceeded(statusCode: Int, providerCode: String? = nil, message: String)
+  /// The remote endpoint does not support the expected protocol or payload shape.
   case incompatibleEndpoint(statusCode: Int? = nil, providerCode: String? = nil, message: String)
+  /// An active streaming response terminated unexpectedly or timed out while idle.
   case streamInterrupted(message: String)
+  /// A cross-origin HTTP redirect was refused to protect credentials.
   case redirectRefused(originalURL: URL, redirectedURL: URL, statusCode: Int)
+  /// The network or remote host could not be reached.
   case networkUnavailable(message: String)
+  /// The remote server returned a 5xx transient server failure.
   case serverError(statusCode: Int, providerCode: String? = nil, retryAfter: Duration? = nil, message: String)
+  /// The remote server returned an unclassified HTTP error status.
   case httpError(statusCode: Int, providerCode: String? = nil, retryAfter: Duration? = nil, message: String)
 
+  /// Associated HTTP status code, if the error originated from an HTTP response.
   public var statusCode: Int? {
     switch self {
     case .missingCredentials, .streamInterrupted, .networkUnavailable:
@@ -31,6 +42,7 @@ public enum RemoteModelError: Error, LocalizedError, Sendable, Equatable {
     }
   }
 
+  /// Provider-specific machine-readable error code, if present in the response body.
   public var providerCode: String? {
     switch self {
     case .unauthorized(_, let code, _),
@@ -45,6 +57,7 @@ public enum RemoteModelError: Error, LocalizedError, Sendable, Equatable {
     }
   }
 
+  /// Server-suggested backoff delay parsed from `Retry-After` or `retry-after-ms`, if any.
   public var retryAfter: Duration? {
     switch self {
     case .serverError(_, _, let retryAfter, _),
@@ -55,6 +68,7 @@ public enum RemoteModelError: Error, LocalizedError, Sendable, Equatable {
     }
   }
 
+  /// Whether this error represents a transient failure eligible for pre-first-byte retries.
   public var isRetryable: Bool {
     switch self {
     case .networkUnavailable, .serverError:
@@ -72,6 +86,7 @@ public enum RemoteModelError: Error, LocalizedError, Sendable, Equatable {
     }
   }
 
+  /// Whether this error indicates exhausted account quota or billing balance.
   public var isQuotaExhausted: Bool {
     if case .quotaExceeded = self {
       return true
@@ -79,6 +94,7 @@ public enum RemoteModelError: Error, LocalizedError, Sendable, Equatable {
     return false
   }
 
+  /// Localized English diagnostic summary describing the remote failure.
   public var errorDescription: String? {
     switch self {
     case .missingCredentials(let message):

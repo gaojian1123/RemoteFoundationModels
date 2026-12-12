@@ -205,7 +205,10 @@ struct OpenAIResponsesTests {
       transport: foreignTransport,
     )
     let foreignSession = LanguageModelSession(
-      model: foreignModel, tools: [StockLookupTool()], transcript: session.transcript, )
+      model: foreignModel,
+      tools: [StockLookupTool()],
+      transcript: session.transcript,
+    )
     _ = try await foreignSession.respond(to: "Check again")
     let foreignBody = try JSONObject.parse(try #require(foreignTransport.recordedRequests[0].body))
     let foreignInput = try #require(foreignBody["input"]?.arrayValue)

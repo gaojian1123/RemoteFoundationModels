@@ -19,6 +19,22 @@ All changes must preserve these package-level invariants (enforced automatically
 6. **Zero compiler warnings**: Both Debug (`swift test`) and Release (`swift build -c release`) builds must succeed with zero warnings.
 7. **Focused files**: Keep non-test source files at or below 800 lines.
 
+## Code Formatting & Linting
+
+This repository uses the Swift toolchain's built-in `swift format` with `.swift-format` at the repository root (2-space indentation, 120-character line width, strict documentation and safety rules) and `Tests/.swift-format` (which relaxes `NeverForceUnwrap`, `NeverUseForceTry`, and `NeverUseImplicitlyUnwrappedOptionals` in test code).
+
+Format all Swift files in-place before committing:
+
+```bash
+./scripts/format.sh
+```
+
+To ignore bulk formatting commits in local `git blame` output:
+
+```bash
+git config blame.ignoreRevsFile .git-blame-ignore-revs
+```
+
 ## Verification
 
 Run the full check suite locally before opening a pull request:
@@ -27,7 +43,7 @@ Run the full check suite locally before opening a pull request:
 ./scripts/check.sh
 ```
 
-To run only the fast cross-platform static guardrails:
+To run only the fast cross-platform static guardrails and strict `swift format lint` checks:
 
 ```bash
 ./scripts/check.sh --lint

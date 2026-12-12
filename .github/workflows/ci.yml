@@ -7,12 +7,22 @@ on:
 
 jobs:
   # Full `swift test` and `swift build -c release` require Xcode 27 / macOS 27+ (Apple OS 27
-  # FoundationModels SDK). Run static guardrails on Ubuntu until GitHub-hosted macOS 27 runners
-  # are available; run `./scripts/check.sh` locally on macOS 27+.
+  # FoundationModels SDK). Run static guardrails and strict swift-format checks in the pinned
+  # official Swift Ubuntu container until GitHub-hosted macOS 27 runners are available; run
+  # `./scripts/check.sh` locally on macOS 27+.
   static-lint:
-    name: Static Guardrails & Script Syntax
+    name: Static Guardrails, Script Syntax & Swift Format
     runs-on: ubuntu-latest
+    container:
+      image: swift:6.4.2-noble
     steps:
       - uses: actions/checkout@v4
-      - name: Run static invariants and script checks
+      - name: Ensure Python 3 is available
+        run: |
+          if ! command -v python3 >/dev/null 2>&1; then
+            apt-get -q update && apt-get -q install -y --no-install-recommends python3-minimal
+          fi
+      - name: Show pinned Swift toolchain version
+        run: swift --version && swift format --version
+      - name: Run static invariants, script checks, and swift-format lint
         run: ./scripts/check.sh --lint

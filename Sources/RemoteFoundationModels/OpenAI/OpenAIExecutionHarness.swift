@@ -264,7 +264,10 @@ extension OpenAIExecutableModel {
 
       guard (200...299).contains(response.statusCode) else {
         return try classifyNon2xxOutcome(
-          statusCode: response.statusCode, headers: response.headers, body: response.body, )
+          statusCode: response.statusCode,
+          headers: response.headers,
+          body: response.body,
+        )
       }
 
       return try await processNonStreamingJSON(

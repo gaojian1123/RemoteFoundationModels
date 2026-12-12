@@ -3,12 +3,18 @@ public import Foundation
 /// Stateless, vendor-agnostic model discovery client supporting OpenAI-compatible `/models`,
 /// Google Gemini native `/{version}/models`, and caller-injected custom discovery endpoints.
 public struct ModelDiscoveryClient: Sendable {
+  /// HTTP transport used to send discovery requests.
   public let transport: any HTTPTransport
+  /// Retry policy applied to pre-first-byte transient discovery failures.
   public let retryPolicy: RetryPolicy
+  /// Per-request timeout duration for each discovery page.
   public let timeout: Duration
+  /// Maximum number of paginated responses fetched in a single `listModels` call.
   public let maxPages: Int
+  /// Optional sanitized observer notified before each outbound discovery request.
   public let outboundRequestObserver: OutboundRequestObserver?
 
+  /// Creates a stateless model discovery client.
   public init(
     transport: any HTTPTransport = URLSessionHTTPTransport.shared,
     retryPolicy: RetryPolicy = .default,
@@ -23,6 +29,7 @@ public struct ModelDiscoveryClient: Sendable {
     self.outboundRequestObserver = outboundRequestObserver
   }
 
+  /// Discovers available models from a standard OpenAI-compatible or Gemini native endpoint.
   public func listModels(
     baseURL: URL,
     protocol discoveryProtocol: ModelDiscoveryProtocol,
@@ -54,6 +61,7 @@ public struct ModelDiscoveryClient: Sendable {
     }
   }
 
+  /// Discovers available models using a caller-supplied custom endpoint and optional parser.
   public func listModels(
     endpoint: ModelDiscoveryCustomEndpoint,
     authentication: RemoteAuthentication,

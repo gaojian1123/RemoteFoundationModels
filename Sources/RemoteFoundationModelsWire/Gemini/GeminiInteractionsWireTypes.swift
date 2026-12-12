@@ -1,6 +1,7 @@
 package import Foundation
 
 /// Aggregated token usage reported by Gemini Interactions (`interaction.completed` / unary response).
+///
 /// Note: `totalOutputTokens` on the wire EXCLUDES `totalThoughtTokens`; the bridge maps
 /// `output.totalTokenCount = totalOutputTokens + totalThoughtTokens`.
 package struct GeminiInteractionsUsage: Sendable, Equatable {

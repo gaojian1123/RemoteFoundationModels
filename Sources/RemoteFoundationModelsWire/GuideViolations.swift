@@ -270,11 +270,9 @@ package enum GuideViolations {
     }
     if schema["uniqueItems"]?.boolValue == true {
       for i in 0..<items.count {
-        for j in (i + 1)..<items.count {
-          if items[i].isJSONSchemaEqual(to: items[j]) {
-            violations.append(GuideViolation(path: "\(path)[\(j)]", reason: "Duplicate item violates uniqueItems."))
-            break
-          }
+        for j in (i + 1)..<items.count where items[i].isJSONSchemaEqual(to: items[j]) {
+          violations.append(GuideViolation(path: "\(path)[\(j)]", reason: "Duplicate item violates uniqueItems."))
+          break
         }
       }
     }

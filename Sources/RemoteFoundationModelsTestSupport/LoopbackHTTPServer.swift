@@ -5,11 +5,16 @@ import Synchronization
 
 /// Parsed raw HTTP/1.1 request received by `LoopbackHTTPServer`.
 public struct LoopbackRequest: Sendable, Equatable {
+  /// HTTP method verb (for example `"GET"` or `"POST"`).
   public var method: String
+  /// Request target path and query string.
   public var path: String
+  /// Ordered HTTP header name/value pairs as received on the wire.
   public var headers: [(name: String, value: String)]
+  /// Decoded HTTP request body bytes.
   public var body: Data
 
+  /// Creates a parsed loopback HTTP request.
   public init(method: String, path: String, headers: [(name: String, value: String)], body: Data) {
     self.method = method
     self.path = path
@@ -17,11 +22,13 @@ public struct LoopbackRequest: Sendable, Equatable {
     self.body = body
   }
 
+  /// Performs a case-insensitive lookup for the first header value matching `name`.
   public func header(_ name: String) -> String? {
     let needle = name.lowercased()
     return headers.first(where: { $0.name.lowercased() == needle })?.value
   }
 
+  /// Returns whether two loopback requests have identical method, path, headers, and body.
   public static func == (lhs: LoopbackRequest, rhs: LoopbackRequest) -> Bool {
     lhs.method == rhs.method
       && lhs.path == rhs.path
@@ -31,10 +38,14 @@ public struct LoopbackRequest: Sendable, Equatable {
   }
 }
 
+/// Errors thrown by `LoopbackHTTPServer` and `LoopbackConnection`.
 public enum LoopbackServerError: Error, LocalizedError, Sendable {
+  /// The loopback listener failed to bind or enter the ready state.
   case failedToStart(String)
+  /// The remote test client closed the connection before a write completed.
   case clientDisconnected
 
+  /// Localized human-readable description of the loopback server error.
   public var errorDescription: String? {
     switch self {
     case .failedToStart(let reason):
@@ -54,6 +65,7 @@ public final class LoopbackConnection: Sendable {
     self.connection = connection
   }
 
+  /// Whether the connected loopback client has closed or errored the TCP stream.
   public var isClientDisconnected: Bool {
     disconnected.withLock { $0 }
   }
@@ -75,6 +87,7 @@ public final class LoopbackConnection: Sendable {
     }
   }
 
+  /// Writes raw bytes directly to the underlying TCP connection.
   public func sendRaw(_ data: Data) async throws {
     if isClientDisconnected {
       throw LoopbackServerError.clientDisconnected
@@ -89,10 +102,12 @@ public final class LoopbackConnection: Sendable {
           } else {
             continuation.resume()
           }
-        }, )
+        },
+      )
     }
   }
 
+  /// Sends a complete unary HTTP/1.1 response and closes the connection.
   public func sendResponse(
     statusCode: Int,
     statusText: String = "OK",
@@ -121,6 +136,7 @@ public final class LoopbackConnection: Sendable {
     close()
   }
 
+  /// Sends HTTP/1.1 response headers with `Transfer-Encoding: chunked`.
   public func startChunkedResponse(
     statusCode: Int,
     statusText: String = "OK",
@@ -135,6 +151,7 @@ public final class LoopbackConnection: Sendable {
     try await sendRaw(Data(headerLines.utf8))
   }
 
+  /// Sends a single HTTP/1.1 chunked-encoding frame for `data`.
   public func sendChunk(_ data: Data) async throws {
     guard !data.isEmpty else { return }
     var frame = Data("\(String(data.count, radix: 16))\r\n".utf8)
@@ -143,11 +160,13 @@ public final class LoopbackConnection: Sendable {
     try await sendRaw(frame)
   }
 
+  /// Writes the terminating zero-length chunk and closes the connection.
   public func finishChunkedResponse() async throws {
     try await sendRaw(Data("0\r\n\r\n".utf8))
     close()
   }
 
+  /// Marks the connection disconnected and cancels the underlying `NWConnection`.
   public func close() {
     markDisconnected()
     connection.cancel()
@@ -157,6 +176,7 @@ public final class LoopbackConnection: Sendable {
 /// Zero-dependency localhost TCP HTTP/1.1 server built on `Network.framework` (`NWListener`)
 /// for testing real `URLSessionHTTPTransport` redirects, SSE idle watchdogs, and stream cancellation.
 public final class LoopbackHTTPServer: Sendable {
+  /// Asynchronous callback handling each accepted loopback HTTP request.
   public typealias RequestHandler = @Sendable (LoopbackRequest, LoopbackConnection) async -> Void
 
   private struct State: Sendable {
@@ -171,12 +191,17 @@ public final class LoopbackHTTPServer: Sendable {
   private let handler: RequestHandler
   private let state = Mutex<State>(State())
 
+  /// Ephemeral TCP port bound by this loopback server.
   public var port: UInt16 {
     state.withLock { $0.port }
   }
 
+  /// Base HTTP URL pointing to this server on `127.0.0.1`.
   public var baseURL: URL {
-    URL(string: "http://127.0.0.1:\(port)")!
+    guard let url = URL(string: "http://127.0.0.1:\(port)") else {
+      preconditionFailure("Failed to construct loopback URL for port \(port).")
+    }
+    return url
   }
 
   private init(listener: NWListener, queue: DispatchQueue, handler: @escaping RequestHandler) {
@@ -189,6 +214,7 @@ public final class LoopbackHTTPServer: Sendable {
     state.withLock { $0.port = port }
   }
 
+  /// Starts a new loopback HTTP/1.1 server bound to an ephemeral local TCP port.
   public static func start(handler: @escaping RequestHandler) async throws -> LoopbackHTTPServer {
     let params = NWParameters.tcp
     params.allowLocalEndpointReuse = true
@@ -244,6 +270,7 @@ public final class LoopbackHTTPServer: Sendable {
     return server
   }
 
+  /// Stops listening and cancels all active client tasks and TCP connections.
   public func stop() {
     let (connections, tasks) = state.withLock { state -> ([NWConnection], [Task<Void, Never>]) in
       state.stopped = true

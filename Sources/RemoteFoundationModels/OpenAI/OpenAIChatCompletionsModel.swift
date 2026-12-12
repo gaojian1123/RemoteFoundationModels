@@ -5,13 +5,18 @@ public import UniformTypeIdentifiers
 
 /// Remote `LanguageModel` targeting the OpenAI Chat Completions wire protocol (`POST .../chat/completions`).
 public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
+  /// Stateless `LanguageModelExecutor` for `OpenAIChatCompletionsModel`.
   public struct Executor: LanguageModelExecutor, Sendable {
     /// Pure-value `Hashable & Sendable` executor configuration (strictly keyless and closure-free).
     public struct Configuration: Hashable, Sendable {
+      /// Base URL of the OpenAI-compatible Chat Completions endpoint.
       public var baseURL: URL
+      /// Target model identifier sent in the request payload.
       public var modelID: String
+      /// Pure-value Chat Completions protocol options.
       public var options: OpenAIChatCompletionsOptions
 
+      /// Creates a keyless executor configuration for Chat Completions.
       public init(
         baseURL: URL,
         modelID: String,
@@ -23,15 +28,19 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       }
     }
 
+    /// Concrete `LanguageModel` type served by this executor.
     public typealias Model = OpenAIChatCompletionsModel
 
+    /// Pure-value configuration used by this executor instance.
     public let configuration: Configuration
 
+    /// Creates and validates an executor from a pure-value configuration.
     public init(configuration: Configuration) throws {
       try OpenAIEndpointURL.validate(baseURL: configuration.baseURL, modelID: configuration.modelID)
       self.configuration = configuration
     }
 
+    /// Streams a generation request to the Chat Completions endpoint and emits results into `channel`.
     public nonisolated(nonsending) func respond(
       to request: LanguageModelExecutorGenerationRequest,
       model: OpenAIChatCompletionsModel,
@@ -42,18 +51,27 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     }
   }
 
+  /// Pure-value executor configuration for this model instance.
   public let configuration: Executor.Configuration
+  /// Capabilities exposed to `FoundationModels` for this model instance.
   public let capabilities: LanguageModelCapabilities
+  /// Authentication strategy used to authorize outbound requests.
   public let authentication: RemoteAuthentication
+  /// HTTP transport used to execute streaming and unary requests.
   public let transport: any HTTPTransport
+  /// Optional sanitized observer invoked immediately before dispatching each request.
   public let outboundRequestObserver: OutboundRequestObserver?
+  /// Optional read-only observer notified of adaptive compatibility downgrades.
   public let compatibilityEventObserver: CompatibilityEventObserver?
+  /// Optional observer invoked whenever an inference attempt reports token usage.
   public let tokenUsageObserver: TokenUsageObserver?
 
   package let adaptiveState: OpenAIAdaptiveStateBox
 
+  /// Pure-value executor configuration required by `LanguageModel`.
   public var executorConfiguration: Executor.Configuration { configuration }
 
+  /// Creates a remote OpenAI Chat Completions `LanguageModel`.
   public init(
     baseURL: URL,
     modelID: String,
@@ -82,6 +100,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   }
 
   #if canImport(FoundationModels, _version: 2.1.14)
+    /// Reports whether this model accepts data attachments conforming to `type`.
     @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
     public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
       capabilities.contains(.vision) && type.conforms(to: .image)

@@ -1,6 +1,7 @@
 package import Foundation
 
 /// Byte-level line splitter conforming to WHATWG SSE end-of-line rules (`\r\n`, `\n`, `\r`).
+///
 /// Unlike `URLSession.AsyncBytes.lines`, this preserves blank lines, handles split multi-byte
 /// UTF-8 sequences and split CRLF pairs across chunk boundaries, strips a leading UTF-8 BOM,
 /// and never splits on Unicode U+2028 / U+2029 inside JSON payloads.

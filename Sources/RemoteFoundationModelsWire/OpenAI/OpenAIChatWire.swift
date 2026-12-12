@@ -286,7 +286,11 @@ package struct OpenAIChatToolCallAssembler: Sendable {
       let candidate = Place(index: idx, order: currentOrder)
       if let existing = slots[candidate],
         shouldSplitCollision(
-          existing: existing, incomingID: incomingID, incomingName: incomingName, incomingArgs: incomingArgs, )
+          existing: existing,
+          incomingID: incomingID,
+          incomingName: incomingName,
+          incomingArgs: incomingArgs,
+        )
       {
         let nextOrder = currentOrder + 1
         maxOrderForIndex[idx] = nextOrder
@@ -307,8 +311,11 @@ package struct OpenAIChatToolCallAssembler: Sendable {
         return Place(index: nextIdx, order: 0)
       }
       if shouldSplitCollision(
-        existing: existing, incomingID: incomingID, incomingName: incomingName, incomingArgs: incomingArgs, )
-      {
+        existing: existing,
+        incomingID: incomingID,
+        incomingName: incomingName,
+        incomingArgs: incomingArgs,
+      ) {
         let nextOrder = (maxOrderForIndex[last.index] ?? last.order) + 1
         maxOrderForIndex[last.index] = nextOrder
         return Place(index: last.index, order: nextOrder)

@@ -3,13 +3,19 @@ public import RemoteFoundationModelsWire
 
 /// API version path segment used by `GeminiInteractionsModel`.
 public enum GeminiInteractionsAPIVersion: Sendable, Hashable, Codable {
+  /// Public beta Interactions API segment (`v1beta`).
   case v1beta
+  /// Stable Interactions API segment (`v1`).
   case v1
+  /// Alpha Interactions API segment (`v1alpha`).
   case v1alpha
+  /// Custom version segment supplied by the caller.
   case custom(String)
 
+  /// Default API version segment (`.v1beta`).
   public static let `default`: GeminiInteractionsAPIVersion = .v1beta
 
+  /// Normalized path segment string without leading or trailing slashes.
   public var pathSegment: String {
     switch self {
     case .v1beta:
@@ -27,22 +33,32 @@ public enum GeminiInteractionsAPIVersion: Sendable, Hashable, Codable {
 
 /// Controls `generation_config.thinking_summaries` on Gemini Interactions requests.
 public enum GeminiThinkingSummaries: String, Sendable, Hashable, Codable {
+  /// Allows Gemini to emit thinking summaries automatically.
   case auto
+  /// Requests no thinking summaries in response streams.
   case none
 
+  /// Default thinking summaries policy (`.auto`).
   public static let `default`: GeminiThinkingSummaries = .auto
 }
 
 /// Optional default `generation_config.thinking_level` used when `ContextOptions.reasoningLevel`
 /// is not specified on an individual request.
 public enum GeminiThinkingLevel: Sendable, Hashable, Codable {
+  /// Minimal reasoning budget (`"minimal"`).
   case minimal
+  /// Low reasoning budget (`"low"`).
   case low
+  /// Medium reasoning budget (`"medium"`).
   case medium
+  /// High reasoning budget (`"high"`).
   case high
+  /// Extra-high reasoning budget (`"xhigh"`).
   case xhigh
+  /// Custom provider-specific thinking level string.
   case custom(String)
 
+  /// Wire string value serialized into `generation_config.thinking_level`.
   public var wireValue: String {
     switch self {
     case .minimal:
@@ -65,13 +81,19 @@ public enum GeminiThinkingLevel: Sendable, Hashable, Codable {
 public enum GeminiImageResolution: String, Sendable, Hashable, Codable {
   /// Omits `"resolution"`, letting the Gemini endpoint choose its default.
   case providerDefault
+  /// Low image tokenization resolution (`"low"`).
   case low
+  /// Medium image tokenization resolution (`"medium"`).
   case medium
+  /// High image tokenization resolution (`"high"`).
   case high
+  /// Ultra-high image tokenization resolution (`"ultra_high"`).
   case ultraHigh = "ultra_high"
 
+  /// Default resolution policy (`.providerDefault`).
   public static let `default`: GeminiImageResolution = .providerDefault
 
+  /// Optional wire string value serialized into inline image blocks, or `nil` when omitted.
   public var wireValue: String? {
     switch self {
     case .providerDefault:
@@ -122,6 +144,7 @@ public struct GeminiInteractionsOptions: Sendable, Hashable, Codable {
   /// Frame-level SSE idle watchdog timeout passed to `HTTPTransport`.
   public var sseIdleTimeout: Duration
 
+  /// Creates pure-value protocol options for `GeminiInteractionsModel`.
   public init(
     apiVersion: GeminiInteractionsAPIVersion = .v1beta,
     storagePolicy: ServerStoragePolicy = .notStored,

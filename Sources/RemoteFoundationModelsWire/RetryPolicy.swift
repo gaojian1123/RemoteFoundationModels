@@ -2,13 +2,18 @@ import Foundation
 
 /// Pre-first-byte transient retry configuration shared across remote protocols and discovery.
 public struct RetryPolicy: Sendable, Hashable, Codable {
+  /// Maximum number of retry attempts after the initial failure.
   public var maxRetries: Int
+  /// Base delay before the first retry attempt.
   public var initialDelay: Duration
+  /// Upper bound for exponential backoff delays.
   public var maxDelay: Duration
+  /// Maximum server-requested `Retry-After` wait duration honored before failing fast.
   public var longestServerWait: Duration
   /// Fractional symmetric jitter around computed backoff (e.g. `0.25` yields `0.75...1.25`).
   public var jitterFactor: Double
 
+  /// Creates a retry policy with clamped retry count and jitter factor.
   public init(
     maxRetries: Int = 2,
     initialDelay: Duration = .milliseconds(500),
@@ -23,7 +28,9 @@ public struct RetryPolicy: Sendable, Hashable, Codable {
     self.jitterFactor = min(max(0, jitterFactor), 1.0)
   }
 
+  /// Default retry policy (2 retries with exponential backoff and 25% jitter).
   public static let `default` = RetryPolicy()
+  /// Retry policy that performs zero retries.
   public static let disabled = RetryPolicy(maxRetries: 0)
 }
 

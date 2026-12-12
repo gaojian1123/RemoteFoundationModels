@@ -20,7 +20,8 @@ package enum SchemaNormalizer {
     "type",
   ]
 
-  /// Normalizes a JSON Schema object:
+  /// Normalizes a JSON Schema object for strict structured-output compatibility.
+  ///
   /// - Reorders `properties` and `required` according to `x-order`
   /// - Strips `$schema`, `x-order`, and any sibling keywords next to `$ref`
   /// - Rewrites `oneOf` to `anyOf`

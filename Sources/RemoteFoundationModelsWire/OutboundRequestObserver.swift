@@ -1,14 +1,21 @@
 public import Foundation
 
 /// Sanitized snapshot of an outbound HTTP request delivered to `OutboundRequestObserver`.
+///
 /// All authentication headers are unconditionally stripped prior to observation.
 public struct OutboundRequestSnapshot: Sendable, Equatable {
+  /// Destination URL of the outbound request.
   public var url: URL
+  /// HTTP method verb for the outbound request.
   public var method: String
+  /// Sanitized HTTP headers with all authentication and session credentials removed.
   public var headers: [String: String]
+  /// Whether the serialized request payload contains encoded image attachments.
   public var hasImageAttachments: Bool
+  /// Raw serialized request body bytes, if any.
   public var bodyData: Data?
 
+  /// Creates a sanitized outbound request snapshot.
   public init(
     url: URL,
     method: String,

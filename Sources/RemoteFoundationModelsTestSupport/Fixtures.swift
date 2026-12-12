@@ -1,8 +1,11 @@
 public import Foundation
 
+/// Errors thrown when loading bundled test fixtures.
 public enum FixtureError: Error, LocalizedError, Sendable, Equatable {
+  /// The requested fixture resource could not be found in the test support bundle.
   case notFound(name: String, subdirectory: String?)
 
+  /// Localized human-readable description of the missing fixture error.
   public var errorDescription: String? {
     switch self {
     case .notFound(let name, let subdirectory):
@@ -14,6 +17,7 @@ public enum FixtureError: Error, LocalizedError, Sendable, Equatable {
   }
 }
 
+/// Chunking strategies used to stress streaming parsers with bundled fixtures.
 public enum FixtureChunkingMode: Sendable, Equatable {
   /// Delivers the payload as a single chunk.
   case whole
@@ -27,7 +31,9 @@ public enum FixtureChunkingMode: Sendable, Equatable {
   case perFrame
 }
 
+/// Utilities for loading and chunking bundled SSE and JSON test fixtures.
 public enum Fixtures {
+  /// Loads raw fixture bytes from the `Fixtures` resource bundle.
   public static func loadData(named name: String, subdirectory: String? = nil) throws -> Data {
     let baseSubdirectory = subdirectory.map { "Fixtures/\($0)" } ?? "Fixtures"
     let nsName = name as NSString
@@ -44,6 +50,7 @@ public enum Fixtures {
     throw FixtureError.notFound(name: name, subdirectory: subdirectory)
   }
 
+  /// Loads a bundled fixture and splits it according to `chunking`.
   public static func loadChunks(
     named name: String,
     subdirectory: String? = nil,
@@ -53,6 +60,7 @@ public enum Fixtures {
     return chunk(data, mode: chunking)
   }
 
+  /// Splits raw bytes into chunks using the specified `FixtureChunkingMode`.
   public static func chunk(_ data: Data, mode: FixtureChunkingMode) -> [Data] {
     guard !data.isEmpty else { return [] }
     switch mode {

@@ -9,10 +9,18 @@ import os
 /// Native Google Gemini Interactions API (`POST /{version}/interactions`) `LanguageModel` bridge.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 public struct GeminiInteractionsModel: LanguageModel, Sendable {
+  /// Executor type responsible for streaming Gemini Interactions requests.
   public typealias Executor = GeminiInteractionsExecutor
 
-  public static let defaultBaseURL = URL(string: "https://generativelanguage.googleapis.com")!
+  /// Default Google Gemini API base URL (`https://generativelanguage.googleapis.com`).
+  public static let defaultBaseURL: URL = {
+    guard let url = URL(string: "https://generativelanguage.googleapis.com") else {
+      preconditionFailure("Invalid default Gemini base URL literal.")
+    }
+    return url
+  }()
 
+  /// Default capability set advertised by `GeminiInteractionsModel`.
   public static let defaultCapabilities = LanguageModelCapabilities([
     .vision,
     .guidedGeneration,
@@ -20,15 +28,24 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
     .toolCalling,
   ])
 
+  /// Target Gemini model identifier (for example `"gemini-3-flash"`).
   public let modelID: String
+  /// Capabilities exposed to `FoundationModels` for this model instance.
   public let capabilities: LanguageModelCapabilities
+  /// Pure-value executor configuration shared across requests.
   public let executorConfiguration: GeminiInteractionsExecutor.Configuration
+  /// Authentication strategy used to authorize outbound Gemini requests.
   public let authentication: RemoteAuthentication
+  /// HTTP transport used to execute streaming requests.
   public let transport: any HTTPTransport
+  /// Additional HTTP headers sent with each outbound request.
   public let extraHeaders: [String: String]
+  /// Optional sanitized observer invoked immediately before dispatching each request.
   public let outboundRequestObserver: OutboundRequestObserver?
+  /// Optional observer invoked whenever an inference attempt reports token usage.
   public let tokenUsageObserver: TokenUsageObserver?
 
+  /// Creates a native Google Gemini Interactions `LanguageModel`.
   public init(
     modelID: String,
     baseURL: URL = GeminiInteractionsModel.defaultBaseURL,
@@ -62,6 +79,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
   }
 
   #if canImport(FoundationModels, _version: 2.1.14)
+    /// Reports whether this model accepts data attachments conforming to `type`.
     @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
     public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
       capabilities.contains(.vision) && type.conforms(to: .image)
@@ -72,13 +90,17 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
 /// Stateless `LanguageModelExecutor` for `GeminiInteractionsModel`.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
+  /// Concrete `LanguageModel` type served by this executor.
   public typealias Model = GeminiInteractionsModel
 
   /// Keyless, closure-free pure-value executor configuration.
   public struct Configuration: Sendable, Hashable, Codable {
+    /// Base URL for the Gemini API endpoint.
     public var baseURL: URL
+    /// Pure-value Gemini Interactions protocol options.
     public var options: GeminiInteractionsOptions
 
+    /// Creates a keyless executor configuration for `GeminiInteractionsExecutor`.
     public init(
       baseURL: URL = GeminiInteractionsModel.defaultBaseURL,
       options: GeminiInteractionsOptions = GeminiInteractionsOptions(),
@@ -88,12 +110,15 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
     }
   }
 
+  /// Pure-value configuration used by this executor instance.
   public let configuration: Configuration
 
+  /// Creates an executor from a validated pure-value configuration.
   public init(configuration: Configuration) throws {
     self.configuration = configuration
   }
 
+  /// Streams a generation request to the Gemini Interactions endpoint and emits results into `channel`.
   public nonisolated(nonsending) func respond(
     to request: LanguageModelExecutorGenerationRequest,
     model: GeminiInteractionsModel,

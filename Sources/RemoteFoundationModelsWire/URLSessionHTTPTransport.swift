@@ -52,6 +52,7 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
   }
 
   /// Per-request `URLSessionTaskDelegate` enforcing same-origin redirects and restoring headers.
+  ///
   /// Uses the synchronous completion-handler delegate form to avoid async ObjC delegate thunks
   /// under Swift 6 `NonisolatedNonsendingByDefault`.
   private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
@@ -247,11 +248,14 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
     }
   }
 
+  /// Shared singleton transport backed by ephemeral `URLSession` pools.
   public static let shared = URLSessionHTTPTransport()
 
+  /// Maximum error response body size in bytes read before canceling the transfer.
   public let maxErrorBodyBytes: Int
   private let sessions = Mutex<[TimeoutBucket: URLSession]>([:])
 
+  /// Creates an ephemeral `URLSession`-backed HTTP transport.
   public init(maxErrorBodyBytes: Int = 65_536) {
     self.maxErrorBodyBytes = max(1, maxErrorBodyBytes)
   }
@@ -260,6 +264,7 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
     invalidateAndCancel()
   }
 
+  /// Invalidates and cancels all pooled `URLSession` instances held by this transport.
   public func invalidateAndCancel() {
     let activeSessions = sessions.withLock { map -> [URLSession] in
       let values = Array(map.values)
@@ -271,6 +276,7 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
     }
   }
 
+  /// Executes an HTTP request and buffers the response body (bounded on error statuses).
   public func data(for request: HTTPRequest) async throws -> HTTPResponse {
     try Task.checkCancellation()
     let session = session(for: request.timeout)
@@ -337,6 +343,7 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
     )
   }
 
+  /// Executes an HTTP request and returns an `HTTPStreamResponse` with optional SSE idle timeout.
   public func stream(for request: HTTPRequest) async throws -> HTTPStreamResponse {
     try Task.checkCancellation()
     let session = session(for: request.timeout)
@@ -395,8 +402,7 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
           guard !buffer.isEmpty else { return }
           let chunk = Data(buffer)
           buffer.removeAll(keepingCapacity: true)
-          if sseActivityParser != nil {
-            let events = sseActivityParser!.feed(chunk)
+          if let events = sseActivityParser?.feed(chunk) {
             if !events.isEmpty {
               controller.recordActivity()
             }
