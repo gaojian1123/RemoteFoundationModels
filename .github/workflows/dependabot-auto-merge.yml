@@ -21,6 +21,37 @@ jobs:
       contents: write
       pull-requests: write
     steps:
+      - name: Verify every commit is a signed Dependabot commit
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          pr_meta="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '{head: .head.sha, commits: .commits}')"
+          live_head="$(jq -r '.head' <<<"$pr_meta")"
+          expected_commits="$(jq -r '.commits' <<<"$pr_meta")"
+
+          if [[ "$live_head" != "$HEAD_SHA" ]]; then
+            echo "PR head moved ($HEAD_SHA -> $live_head); aborting stale run." >&2
+            exit 1
+          fi
+
+          commits_json="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/commits?per_page=100" | jq -c 'add // []')"
+          valid="$(jq -r --arg head "$HEAD_SHA" --argjson expected "$expected_commits" '
+            (length > 0) and
+            (length == $expected) and
+            (last.sha == $head) and
+            all(.[]; .author.login == "dependabot[bot]" and .committer.login == "web-flow" and .commit.verification.verified == true)
+          ' <<<"$commits_json")"
+
+          if [[ "$valid" != "true" ]]; then
+            echo "Refusing auto-merge: PR contains commits not verified as signed dependabot[bot] commits." >&2
+            gh pr merge --disable-auto "$PR_URL" 2>/dev/null || true
+            exit 1
+          fi
       - name: Fetch Dependabot metadata
         id: metadata
         uses: dependabot/fetch-metadata@v3
@@ -31,8 +62,13 @@ jobs:
           (steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
           steps.metadata.outputs.update-type == 'version-update:semver-patch'))
         env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh pr merge --auto --squash "$PR_URL"
-          gh pr review --approve "$PR_URL"
+          set -euo pipefail
+          gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" \
+            -f event=APPROVE \
+            -f commit_id="$HEAD_SHA"
