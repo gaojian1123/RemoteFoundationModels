@@ -24,13 +24,13 @@ package struct ResolvedAuthenticationHeaders: Sendable, Equatable {
 public enum RemoteAuthentication: Sendable {
   /// Static API key mapped automatically to the protocol's native authentication header.
   case apiKey(String)
-  /// Lazy async API key provider (e.g. Keychain lookup) mapped to the protocol's native header.
+  /// Lazy async API key provider (such as a Keychain lookup) mapped to the protocol's native header.
   case apiKeyProvider(@Sendable () async throws -> String)
-  /// Custom single authentication header (e.g. Azure `api-key`).
+  /// Custom single authentication header (such as Azure `api-key`).
   case header(name: String, valueProvider: @Sendable () async throws -> String)
   /// Custom multi-header authentication provider for proxy gateways.
   case headersProvider(@Sendable () async throws -> [String: String])
-  /// No authentication headers (e.g. local Ollama / vLLM / LM Studio).
+  /// No authentication headers (such as local Ollama, vLLM, or LM Studio).
   case none
 
   package func resolvedHeaders(style: ProtocolAuthHeaderStyle) async throws -> ResolvedAuthenticationHeaders {

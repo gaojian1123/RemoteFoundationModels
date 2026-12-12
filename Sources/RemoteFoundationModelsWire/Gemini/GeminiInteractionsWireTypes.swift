@@ -147,7 +147,7 @@ package enum GeminiInteractionsWireEvent: Sendable, Equatable {
   }
 }
 
-/// Maps Gemini Interactions semantic error codes (e.g. from mid-stream SSE `error` or
+/// Maps Gemini Interactions semantic error codes (such as mid-stream SSE `error` or
 /// `interaction.completed` `status == "failed"`) to an appropriate HTTP status code for
 /// `WireErrorDecoder.decode`.
 package enum GeminiInteractionsErrorHelpers {

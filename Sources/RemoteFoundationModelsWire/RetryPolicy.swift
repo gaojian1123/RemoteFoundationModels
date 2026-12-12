@@ -10,7 +10,7 @@ public struct RetryPolicy: Sendable, Hashable, Codable {
   public var maxDelay: Duration
   /// Maximum server-requested `Retry-After` wait duration honored before failing fast.
   public var longestServerWait: Duration
-  /// Fractional symmetric jitter around computed backoff (e.g. `0.25` yields `0.75...1.25`).
+  /// Fractional symmetric jitter around computed backoff (for example, `0.25` yields `0.75...1.25`).
   public var jitterFactor: Double
 
   /// Creates a retry policy with clamped retry count and jitter factor.

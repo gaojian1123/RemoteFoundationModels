@@ -199,7 +199,7 @@ package enum OpenAIWireFormatting {
     return true
   }
 
-  /// Strips a single outer Markdown code fence (e.g. ```json ... ```) for opt-in Tier 3 `json_object` mode.
+  /// Strips a single outer Markdown code fence (such as ```json ... ```) for opt-in Tier 3 `json_object` mode.
   package static func stripMarkdownCodeFence(_ raw: String) -> String {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard trimmed.hasPrefix("```") else {

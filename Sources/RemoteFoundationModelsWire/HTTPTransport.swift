@@ -157,7 +157,7 @@ public struct HTTPStreamResponse: Sendable {
   }
 
   /// Reads at most `maxBytes` from `chunks` and immediately invokes `cancel()` to stop
-  /// downloading remaining response body bytes (e.g. large HTML error pages).
+  /// downloading remaining response body bytes such as large HTML error pages.
   public func collectBoundedBody(maxBytes: Int = 65_536) async throws -> Data {
     let limit = max(0, maxBytes)
     defer { cancel() }

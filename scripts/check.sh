@@ -62,22 +62,24 @@ repo_root = sys.argv[1]
 errors = []
 
 def strip_comments(source: str):
-    """Yields (1-based lineno, code_without_comments) respecting Swift strings and nested /* */."""
+    """Yields (1-based lineno, code_without_comments) respecting Swift strings, interpolation, and nested /* */."""
     n = len(source)
     i = 0
     lineno = 1
     out = []
     block_depth = 0
     in_line_comment = False
-    in_string = False
-    in_multiline_string = False
-    string_hashes = 0
+    # Stack entries: ("string", is_multiline: bool, hashes: int) | ("interp", paren_depth: int)
+    stack = []
 
     def count_hashes(pos: int) -> int:
         c = 0
         while pos + c < n and source[pos + c] == "#":
             c += 1
         return c
+
+    def has_hashes(pos: int, count: int) -> bool:
+        return count == 0 or (pos + count <= n and source[pos : pos + count] == "#" * count)
 
     while i < n:
         ch = source[i]
@@ -106,46 +108,38 @@ def strip_comments(source: str):
                 i += 1
             continue
 
-        if in_multiline_string:
-            if ch == "\\" and string_hashes == 0 and i + 1 < n and source[i + 1] != "\n":
-                out.append(source[i : i + 2])
-                i += 2
-                continue
-            if ch == "\\" and string_hashes > 0 and count_hashes(i + 1) >= string_hashes:
-                step = 1 + string_hashes + (1 if i + 1 + string_hashes < n and source[i + 1 + string_hashes] != "\n" else 0)
-                out.append(source[i : i + step])
-                i += step
-                continue
-            if source.startswith('"""', i):
-                end_hashes = count_hashes(i + 3)
-                if end_hashes >= string_hashes:
-                    in_multiline_string = False
-                    end = i + 3 + string_hashes
+        if stack and stack[-1][0] == "string":
+            _, is_multiline, hashes = stack[-1]
+            if ch == "\\" and has_hashes(i + 1, hashes):
+                after = i + 1 + hashes
+                if after < n and source[after] == "(":
+                    end = after + 1
+                    out.append(source[i:end])
+                    stack.append(("interp", 1))
+                    i = end
+                    continue
+                if after < n and source[after] != "\n":
+                    end = after + 1
                     out.append(source[i:end])
                     i = end
                     continue
-            out.append(ch)
-            i += 1
-            continue
-
-        if in_string:
-            if ch == "\\" and string_hashes == 0 and i + 1 < n and source[i + 1] != "\n":
-                out.append(source[i : i + 2])
-                i += 2
-                continue
-            if ch == "\\" and string_hashes > 0 and count_hashes(i + 1) >= string_hashes:
-                step = 1 + string_hashes + (1 if i + 1 + string_hashes < n and source[i + 1 + string_hashes] != "\n" else 0)
-                out.append(source[i : i + step])
-                i += step
-                continue
-            if ch == '"':
-                end_hashes = count_hashes(i + 1)
-                if end_hashes >= string_hashes:
-                    in_string = False
-                    end = i + 1 + string_hashes
+            if is_multiline and source.startswith('"""', i):
+                if i + 3 < n and source[i + 3] == '"':
+                    out.append(ch)
+                    i += 1
+                    continue
+                if has_hashes(i + 3, hashes):
+                    end = i + 3 + hashes
                     out.append(source[i:end])
+                    stack.pop()
                     i = end
                     continue
+            elif not is_multiline and ch == '"' and has_hashes(i + 1, hashes):
+                end = i + 1 + hashes
+                out.append(source[i:end])
+                stack.pop()
+                i = end
+                continue
             out.append(ch)
             i += 1
             continue
@@ -158,21 +152,34 @@ def strip_comments(source: str):
             block_depth = 1
             i += 2
             continue
+        if stack and stack[-1][0] == "interp":
+            if ch == "(":
+                stack[-1] = ("interp", stack[-1][1] + 1)
+                out.append(ch)
+                i += 1
+                continue
+            if ch == ")":
+                depth = stack[-1][1]
+                if depth == 1:
+                    stack.pop()
+                else:
+                    stack[-1] = ("interp", depth - 1)
+                out.append(ch)
+                i += 1
+                continue
         if ch == "#" or ch == '"':
             h = count_hashes(i)
             q_pos = i + h
             if source.startswith('"""', q_pos):
-                in_multiline_string = True
-                string_hashes = h
                 end = q_pos + 3
                 out.append(source[i:end])
+                stack.append(("string", True, h))
                 i = end
                 continue
             if q_pos < n and source[q_pos] == '"':
-                in_string = True
-                string_hashes = h
                 end = q_pos + 1
                 out.append(source[i:end])
+                stack.append(("string", False, h))
                 i = end
                 continue
 
