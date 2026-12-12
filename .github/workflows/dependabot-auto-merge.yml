@@ -21,7 +21,7 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - name: Verify every commit is a signed Dependabot commit
+      - name: Verify single signed Dependabot commit
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_URL: ${{ github.event.pull_request.html_url }}
@@ -41,14 +41,16 @@ jobs:
 
           commits_json="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/commits?per_page=100" | jq -c 'add // []')"
           valid="$(jq -r --arg head "$HEAD_SHA" --argjson expected "$expected_commits" '
-            (length > 0) and
-            (length == $expected) and
-            (last.sha == $head) and
-            all(.[]; .author.login == "dependabot[bot]" and .committer.login == "web-flow" and .commit.verification.verified == true)
+            ($expected == 1) and
+            (length == 1) and
+            (.[0].sha == $head) and
+            (.[0].author.login == "dependabot[bot]") and
+            (.[0].committer.login == "web-flow") and
+            (.[0].commit.verification.verified == true)
           ' <<<"$commits_json")"
 
           if [[ "$valid" != "true" ]]; then
-            echo "Refusing auto-merge: PR contains commits not verified as signed dependabot[bot] commits." >&2
+            echo "Refusing auto-merge: PR must contain a single verified dependabot[bot] commit matching head." >&2
             gh pr merge --disable-auto "$PR_URL" 2>/dev/null || true
             exit 1
           fi

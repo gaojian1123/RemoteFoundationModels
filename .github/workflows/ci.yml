@@ -48,10 +48,12 @@ jobs:
               if not re.fullmatch(r"\d+(?:\.\d+)*", ver_str):
                   continue
               ver_tuple = tuple(int(p) for p in ver_str.split("."))
+              if ver_tuple < (27, 2):
+                  continue
               candidates.append((ver_tuple, real))
 
           if not candidates:
-              sys.exit("No stable Xcode installation found in /Applications")
+              sys.exit("No stable Xcode >= 27.2 installation found in /Applications")
 
           candidates.sort()
           print(candidates[-1][1])
