@@ -1,0 +1,32 @@
+event: interaction.created
+data: {"event_type":"interaction.created","interaction":{"id":"int_tool_1","model":"gemini-4-hydrogen","status":"in_progress"}}
+
+event: step.start
+data: {"event_type":"step.start","index":0,"step":{"type":"thought"}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"PURE_SIG_ROUND_1_XYZ=="}}
+
+event: step.stop
+data: {"event_type":"step.stop","index":0}
+
+event: step.start
+data: {"event_type":"step.start","index":1,"step":{"type":"function_call","id":"call_weather_1","name":"get_weather"}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":1,"delta":{"type":"arguments_delta","arguments":"{\"ci"}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":1,"delta":{"type":"arguments_delta","arguments":"ty\":\"Tok"}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":1,"delta":{"type":"arguments_delta","arguments":"yo\",\"unit\":\"celsius\"}"}}
+
+event: step.stop
+data: {"event_type":"step.stop","index":1}
+
+event: interaction.completed
+data: {"event_type":"interaction.completed","interaction":{"id":"int_tool_1","model":"gemini-4-hydrogen","status":"requires_action","usage":{"total_input_tokens":80,"total_cached_tokens":10,"total_output_tokens":20,"total_thought_tokens":45,"total_tokens":145}}}
+
+data: [DONE]
+

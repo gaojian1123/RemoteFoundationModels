@@ -1,0 +1,45 @@
+# Contributing to RemoteFoundationModels
+
+Thank you for your interest in contributing to `RemoteFoundationModels`!
+
+## Requirements
+
+- **Swift 6.2+** (`swift-tools-version: 6.2`, Swift 6 language mode with `ExistentialAny`, `InternalImportsByDefault`, `MemberImportVisibility`, and `NonisolatedNonsendingByDefault`)
+- **Xcode 27.0+ on macOS 27.0+** to build and run the offline test suite (`Xcode 27.2+` for `Transcript.DataAttachment` paths)
+
+## Architectural Invariants
+
+All changes must preserve these package-level invariants (enforced automatically by `./scripts/check.sh`):
+
+1. **Zero external runtime dependencies**: Only Apple system frameworks are allowed.
+2. **Zero UIKit / AppKit imports**: Keep all code strictly cross-platform across iOS, macOS, visionOS, and watchOS (use `CoreGraphics` / `ImageIO` for image processing).
+3. **Target isolation**: `Sources/RemoteFoundationModelsWire/` must have zero `FoundationModels` imports.
+4. **Keyless configurations**: Every `Executor.Configuration` must remain a pure `Hashable & Sendable` value with no secrets or closures.
+5. **Privacy & stateless defaults**: Never persist cookies/caches in default `URLSession` pools, never emit stateful server-storage defaults, strip all auth headers before invoking `OutboundRequestObserver`, and refuse cross-origin redirects.
+6. **Zero compiler warnings**: Both Debug (`swift test`) and Release (`swift build -c release`) builds must succeed with zero warnings.
+7. **Focused files**: Keep non-test source files at or below 800 lines.
+
+## Verification
+
+Run the full check suite locally before opening a pull request:
+
+```bash
+./scripts/check.sh
+```
+
+To run only the fast cross-platform static guardrails:
+
+```bash
+./scripts/check.sh --lint
+```
+
+To run optional live smoke tests against real endpoints (skipped by default):
+
+```bash
+RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_API_KEY="..." swift test --filter OpenAILiveSmokeTests
+RFM_LIVE_TESTS=1 RFM_LIVE_GEMINI_API_KEY="..." swift test --filter GeminiLiveSmokeTests
+```
+
+## License
+
+By contributing, you agree that your contributions will be licensed under the [Apache License, Version 2.0](LICENSE).

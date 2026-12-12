@@ -1,0 +1,9 @@
+data: {"choices":[{"index":0,"delta":{"reasoning_details":[{"type":"reasoning.text","index":0,"id":"r1","format":"anthropic-claude-v1","text":"Unsigned "},{"type":"reasoning.text","index":1,"id":"r2","format":"anthropic-claude-v1","text":"Signed ","signature":"sig-valid"}]},"finish_reason":null}]}
+
+data: {"choices":[{"index":0,"delta":{"reasoning_details":[{"type":"reasoning.text","index":0,"id":"r1","format":"anthropic-claude-v1","text":"thought"},{"type":"reasoning.text","index":1,"id":"r2","format":"anthropic-claude-v1","text":"thought"}]},"finish_reason":null}]}
+
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_or_1","type":"function","function":{"name":"lookup_price","arguments":"{\"item\":\"espresso\"}"}}]},"finish_reason":null}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: [DONE]

@@ -1,0 +1,5 @@
+: keep-alive
+
+data: {"text":"你好，世界"}
+
+data: [DONE]

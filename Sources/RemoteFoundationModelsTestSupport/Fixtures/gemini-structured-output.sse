@@ -1,0 +1,35 @@
+event: interaction.created
+data: {"event_type":"interaction.created","interaction":{"id":"int_struct_1","model":"gemini-4-hydrogen","status":"in_progress"}}
+
+event: step.start
+data: {"event_type":"step.start","index":0,"step":{"type":"thought","signature":"SIG_STRUCT_1"}}
+
+event: step.stop
+data: {"event_type":"step.stop","index":0}
+
+event: step.start
+data: {"event_type":"step.start","index":1,"step":{"type":"model_output"}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":1,"delta":{"type":"text","text":"{\"merchant\":\"Blue "}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":1,"delta":{"type":"text","text":"Bottle\",\"rating\":9,\"note\":null}"}}
+
+event: step.stop
+data: {"event_type":"step.stop","index":1}
+
+event: step.start
+data: {"event_type":"step.start","index":2,"step":{"type":"model_output"}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":2,"delta":{"type":"text","text":"{}"}}
+
+event: step.stop
+data: {"event_type":"step.stop","index":2}
+
+event: interaction.completed
+data: {"event_type":"interaction.completed","interaction":{"id":"int_struct_1","model":"gemini-4-hydrogen","status":"completed","usage":{"total_input_tokens":60,"total_cached_tokens":0,"total_output_tokens":25,"total_thought_tokens":15}}}
+
+data: [DONE]
+

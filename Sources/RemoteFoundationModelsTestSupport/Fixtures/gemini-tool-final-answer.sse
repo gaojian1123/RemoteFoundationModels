@@ -1,0 +1,26 @@
+event: interaction.created
+data: {"event_type":"interaction.created","interaction":{"id":"int_tool_2","model":"gemini-4-hydrogen","status":"in_progress"}}
+
+event: step.start
+data: {"event_type":"step.start","index":0,"step":{"type":"thought","signature":"SIG_ROUND_2_SEEDED"}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","content":{"type":"text","text":"Formatting weather result."}}}
+
+event: step.stop
+data: {"event_type":"step.stop","index":0}
+
+event: step.start
+data: {"event_type":"step.start","index":1,"step":{"type":"model_output"}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":1,"delta":{"type":"text","text":"Tokyo is 22C and sunny."}}
+
+event: step.stop
+data: {"event_type":"step.stop","index":1}
+
+event: interaction.completed
+data: {"event_type":"interaction.completed","interaction":{"id":"int_tool_2","model":"gemini-4-hydrogen","status":"completed","usage":{"total_input_tokens":150,"total_cached_tokens":60,"total_output_tokens":12,"total_thought_tokens":18,"total_tokens":180}}}
+
+data: [DONE]
+

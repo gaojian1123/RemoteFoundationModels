@@ -1,0 +1,211 @@
+import Foundation
+import FoundationModels
+import Synchronization
+import Testing
+import RemoteFoundationModels
+import RemoteFoundationModelsTestSupport
+
+@Suite("OpenAIChatCompletionsModel Core")
+struct OpenAIChatCompletionsTests {
+    @Test("Executor.Configuration is pure-value Hashable & Sendable with keyless defaults")
+    func configurationIsKeylessPureValue() throws {
+        let baseURL = try #require(URL(string: "https://api.openai.com/v1"))
+        let configA = OpenAIChatCompletionsModel.Executor.Configuration(
+            baseURL: baseURL,
+            modelID: "gpt-5.2"
+        )
+        let configB = OpenAIChatCompletionsModel.Executor.Configuration(
+            baseURL: baseURL,
+            modelID: "gpt-5.2",
+            options: OpenAIChatCompletionsOptions()
+        )
+        #expect(configA == configB)
+        #expect(configA.hashValue == configB.hashValue)
+        #expect(configA.options.compatibilityPolicy == .strict)
+        #expect(configA.options.replaysPriorTurnReasoning == false)
+        #expect(configA.options.allowsJSONObjectFallback == false)
+        #expect(configA.options.extractsTaggedReasoning == true)
+        #expect(configA.options.reasoningDialect == .auto)
+    }
+
+    @Test("Streams Chat Completions response via LanguageModelSession with sanitized outbound observation and usage")
+    func streamsBasicResponseAndSanitizesObserver() async throws {
+        let transport = StubHTTPTransport([
+            try .sseFixture(named: "openai-chat-basic-stream.sse", chunking: .splitUTF8AndCRLF),
+        ])
+        let observed = Mutex<[OutboundRequestSnapshot]>([])
+
+        let model = OpenAIChatCompletionsModel(
+            baseURL: try #require(URL(string: "https://api.openai.com")),
+            modelID: "gpt-5.2",
+            authentication: .apiKey("sk-secret-key-123"),
+            transport: transport,
+            outboundRequestObserver: { snapshot in
+                observed.withLock { $0.append(snapshot) }
+            }
+        )
+
+        let session = LanguageModelSession(model: model, instructions: "Be brief.")
+        var streamedSnapshots: [String] = []
+        for try await partial in session.streamResponse(to: "Greet me") {
+            streamedSnapshots.append(partial.content)
+        }
+        let finalText = streamedSnapshots.last ?? ""
+        #expect(finalText == "Hello world! 你好")
+        #expect(streamedSnapshots.count >= 2)
+        #expect(session.usage.input.totalTokenCount == 20)
+        #expect(session.usage.input.cachedTokenCount == 5)
+        #expect(session.usage.output.totalTokenCount == 12)
+        #expect(session.usage.output.reasoningTokenCount == 4)
+
+        let recorded = transport.recordedRequests
+        #expect(recorded.count == 1)
+        #expect(recorded[0].url.absoluteString == "https://api.openai.com/v1/chat/completions")
+        #expect(recorded[0].headers["Authorization"] == "Bearer sk-secret-key-123")
+
+        let snapshots = observed.withLock { $0 }
+        #expect(snapshots.count == 1)
+        #expect(snapshots[0].headers["Authorization"] == nil)
+        #expect(snapshots[0].hasImageAttachments == false)
+        let body = try JSONObject.parse(try #require(snapshots[0].bodyData))
+        #expect(body["model"] == .string("gpt-5.2"))
+        #expect(body["stream"] == .bool(true))
+        #expect(body["stream_options"]?["include_usage"] == .bool(true))
+    }
+
+    @Test("Counts unlisted reasoning tokens when total_tokens exceeds prompt + completion tokens")
+    func countsUnlistedReasoningTokens() async throws {
+        let sse = """
+        data: {"choices":[{"index":0,"delta":{"content":"42"},"finish_reason":"stop"}]}
+
+        data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":25}}
+
+        data: [DONE]
+
+        """
+        let transport = StubHTTPTransport([
+            .stream(chunks: [Data(sse.utf8)]),
+        ])
+        let model = OpenAIChatCompletionsModel(
+            baseURL: try #require(URL(string: "https://api.example.com/v1")),
+            modelID: "gemini-compat-model",
+            authentication: .none,
+            transport: transport
+        )
+        let session = LanguageModelSession(model: model)
+        let response = try await session.respond(to: "Answer")
+        #expect(response.content == "42")
+        #expect(response.usage.input.totalTokenCount == 10)
+        #expect(response.usage.output.reasoningTokenCount == 10)
+        #expect(response.usage.output.totalTokenCount == 15)
+    }
+
+    @Test("Throws RemoteModelError.streamInterrupted on premature EOF without [DONE] or finish_reason")
+    func prematureEOFThrowsStreamInterrupted() async throws {
+        let truncated = """
+        data: {"choices":[{"index":0,"delta":{"content":"Partial"},"finish_reason":null}]}
+
+        """
+        let transport = StubHTTPTransport([
+            .stream(chunks: [Data(truncated.utf8)]),
+        ])
+        let model = OpenAIChatCompletionsModel(
+            baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+            modelID: "gpt-5.2",
+            authentication: .apiKey("sk-test"),
+            options: .init(retryPolicy: .disabled),
+            transport: transport
+        )
+        let session = LanguageModelSession(model: model)
+        do {
+            _ = try await session.respond(to: "Hello")
+            Issue.record("Expected RemoteModelError.streamInterrupted")
+        } catch let error as RemoteModelError {
+            if case .streamInterrupted = error {
+                // expected
+            } else {
+                Issue.record("Expected streamInterrupted, got \(error)")
+            }
+        }
+    }
+
+    @Test("Retries transient 503 pre-first-byte under RetryPolicy, never retries after visible output")
+    func retriesPreFirstByteOnly() async throws {
+        let okSSE = """
+        data: {"choices":[{"index":0,"delta":{"content":"Recovered"},"finish_reason":"stop"}]}
+
+        data: [DONE]
+
+        """
+        let transport = StubHTTPTransport([
+            .json(statusCode: 503, body: #"{"error":{"message":"Temporarily overloaded"}}"#),
+            .stream(chunks: [Data(okSSE.utf8)]),
+        ])
+        let model = OpenAIChatCompletionsModel(
+            baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+            modelID: "gpt-5.2",
+            authentication: .apiKey("sk-test"),
+            options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
+            transport: transport
+        )
+        let session = LanguageModelSession(model: model)
+        let response = try await session.respond(to: "Hi")
+        #expect(response.content == "Recovered")
+        #expect(transport.recordedRequests.count == 2)
+
+        // Post-first-byte error must NOT be retried even when maxRetries > 0
+        let postOutputTransport = StubHTTPTransport([
+            .stream(
+                chunks: [
+                    Data("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Started\"},\"finish_reason\":null}]}\n\n".utf8),
+                ],
+                trailingError: URLError(.networkConnectionLost)
+            ),
+            .stream(chunks: [Data(okSSE.utf8)]),
+        ])
+        let postModel = OpenAIChatCompletionsModel(
+            baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+            modelID: "gpt-5.2",
+            authentication: .apiKey("sk-test"),
+            options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
+            transport: postOutputTransport
+        )
+        let postSession = LanguageModelSession(model: postModel)
+        do {
+            _ = try await postSession.respond(to: "Hi again")
+            Issue.record("Expected failure without retry after visible output")
+        } catch is RemoteModelError {
+            #expect(postOutputTransport.recordedRequests.count == 1)
+        }
+    }
+
+    @Test("Handles non-streaming application/json response gracefully even when stream: true was requested")
+    func handlesNonStreamingJSONFallback() async throws {
+        let jsonBody = """
+        {
+          "id": "chatcmpl-json",
+          "choices": [
+            {
+              "index": 0,
+              "message": { "role": "assistant", "content": "Unary reply" },
+              "finish_reason": "stop"
+            }
+          ],
+          "usage": { "prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12 }
+        }
+        """
+        let transport = StubHTTPTransport([
+            .json(statusCode: 200, body: jsonBody),
+        ])
+        let model = OpenAIChatCompletionsModel(
+            baseURL: try #require(URL(string: "https://proxy.example.com/compatible-mode")),
+            modelID: "qwen-test",
+            authentication: .apiKey("sk-test"),
+            transport: transport
+        )
+        let session = LanguageModelSession(model: model)
+        let response = try await session.respond(to: "Ping")
+        #expect(response.content == "Unary reply")
+        #expect(transport.recordedRequests[0].url.absoluteString == "https://proxy.example.com/compatible-mode/chat/completions")
+    }
+}

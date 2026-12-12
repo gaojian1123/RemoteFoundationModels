@@ -1,0 +1,18 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  # Full `swift test` and `swift build -c release` require Xcode 27 / macOS 27+ (Apple OS 27
+  # FoundationModels SDK). Run static guardrails on Ubuntu until GitHub-hosted macOS 27 runners
+  # are available; run `./scripts/check.sh` locally on macOS 27+.
+  static-lint:
+    name: Static Guardrails & Script Syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run static invariants and script checks
+        run: ./scripts/check.sh --lint

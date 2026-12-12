@@ -1,0 +1,276 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Canonical verification & guardrail script for RemoteFoundationModels.
+#
+# Usage:
+#   ./scripts/check.sh [--lint] [--test] [--release] [--all] [--scratch-path <dir>]
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+MODE="all"
+SCRATCH_PATH=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --lint)
+      MODE="lint"
+      shift
+      ;;
+    --test)
+      MODE="test"
+      shift
+      ;;
+    --release)
+      MODE="release"
+      shift
+      ;;
+    --all)
+      MODE="all"
+      shift
+      ;;
+    --scratch-path)
+      if [[ -z "${2:-}" ]]; then
+        echo "Missing value for --scratch-path" >&2
+        exit 1
+      fi
+      SCRATCH_PATH="$2"
+      shift 2
+      ;;
+    -h|--help)
+      sed -n '4,10p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+run_static_lint() {
+  echo "==> [lint] Checking platform isolation, target boundaries, file-size ceilings, and script syntax..."
+  python3 - "$REPO_ROOT" <<'PY'
+import glob
+import os
+import re
+import subprocess
+import sys
+
+repo_root = sys.argv[1]
+errors = []
+
+def strip_comments(source: str):
+    in_block = False
+    for lineno, line in enumerate(source.splitlines(), 1):
+        out = []
+        i = 0
+        n = len(line)
+        while i < n:
+            if in_block:
+                end = line.find("*/", i)
+                if end == -1:
+                    i = n
+                else:
+                    in_block = False
+                    i = end + 2
+            else:
+                if line.startswith("/*", i):
+                    in_block = True
+                    i += 2
+                elif line.startswith("//", i):
+                    break
+                else:
+                    out.append(line[i])
+                    i += 1
+        yield lineno, "".join(out)
+
+def swift_files(subdirs):
+    found = []
+    for sub in subdirs:
+        base = os.path.join(repo_root, sub)
+        if not os.path.isdir(base):
+            continue
+        for root, _, files in os.walk(base):
+            for name in files:
+                if name.endswith(".swift"):
+                    found.append(os.path.join(root, name))
+    found.sort()
+    return found
+
+def rel(path):
+    return os.path.relpath(path, repo_root)
+
+all_swift = [os.path.join(repo_root, "Package.swift")] + swift_files(["Sources", "Tests"])
+
+# 1. Zero UIKit / AppKit imports across the entire package
+forbidden_import_re = re.compile(
+    r'^\s*(?:(?:public|package|internal|fileprivate|private|@_exported|@testable|@_spi\([^)]*\))\s+)*import\s+(?:UIKit|AppKit)\b'
+)
+forbidden_canimport_re = re.compile(r'canImport\(\s*(?:UIKit|AppKit)\b')
+
+for path in all_swift:
+    raw = open(path, encoding="utf-8").read()
+    for lineno, line in enumerate(raw.splitlines(), 1):
+        if forbidden_canimport_re.search(line):
+            errors.append(f"[platform-isolation] {rel(path)}:{lineno}: UIKit/AppKit are forbidden in RemoteFoundationModels")
+    for lineno, code in strip_comments(raw):
+        if forbidden_import_re.search(code):
+            errors.append(f"[platform-isolation] {rel(path)}:{lineno}: forbidden UIKit/AppKit import")
+
+# 2. RemoteFoundationModelsWire must have ZERO FoundationModels imports
+wire_swift = swift_files(["Sources/RemoteFoundationModelsWire"])
+wire_fm_import_re = re.compile(
+    r'^\s*(?:(?:public|package|internal|fileprivate|private|@_exported|@testable|@_spi\([^)]*\))\s+)*import\s+FoundationModels\b'
+)
+wire_fm_canimport_re = re.compile(r'canImport\(\s*FoundationModels\b')
+for path in wire_swift:
+    raw = open(path, encoding="utf-8").read()
+    for lineno, line in enumerate(raw.splitlines(), 1):
+        if wire_fm_canimport_re.search(line):
+            errors.append(f"[wire-no-foundationmodels] {rel(path)}:{lineno}: RemoteFoundationModelsWire must not reference FoundationModels")
+    for lineno, code in strip_comments(raw):
+        if wire_fm_import_re.search(code):
+            errors.append(f"[wire-no-foundationmodels] {rel(path)}:{lineno}: RemoteFoundationModelsWire must not import FoundationModels")
+
+# 3. 800-LOC ceiling for non-test production Swift files
+DEFAULT_LOC_CEILING = 800
+prod_swift = swift_files(["Sources/RemoteFoundationModelsWire", "Sources/RemoteFoundationModels"])
+for path in prod_swift:
+    loc = sum(1 for _ in open(path, encoding="utf-8"))
+    if loc > DEFAULT_LOC_CEILING:
+        errors.append(
+            f"[file-size-ceiling] {rel(path)}: {loc} lines exceeds ceiling {DEFAULT_LOC_CEILING}; split into a focused sibling file"
+        )
+
+# 4. Zero tracked secret env files
+git_dir = os.path.join(repo_root, ".git")
+if os.path.exists(git_dir):
+    tracked = subprocess.check_output(["git", "-C", repo_root, "ls-files"], text=True).splitlines()
+    for p in tracked:
+        base = os.path.basename(p)
+        if base in (".env", ".env.local", "byok.env", "byok-matrix.env") or base.endswith(".env.local"):
+            errors.append(f"[tracked-secret-file] {p}: secret env file must never be committed to git")
+
+# 5. Shell script syntax check
+for sh_path in sorted(glob.glob(os.path.join(repo_root, "scripts", "**", "*.sh"), recursive=True)):
+    res = subprocess.run(["bash", "-n", sh_path], capture_output=True, text=True)
+    if res.returncode != 0:
+        msg = (res.stderr or res.stdout).strip().splitlines()[0] if (res.stderr or res.stdout) else "syntax error"
+        errors.append(f"[script-syntax] {rel(sh_path)}: {msg}")
+
+if errors:
+    print(f"Static lint FAILED with {len(errors)} violation(s):", file=sys.stderr)
+    for err in errors:
+        print(f"  - {err}", file=sys.stderr)
+    sys.exit(1)
+
+print(f"Static lint PASSED ({len(all_swift)} Swift files checked).")
+PY
+}
+
+check_warnings() {
+  local label="$1"
+  local log_file="$2"
+  local warnings
+  warnings="$(python3 - "$REPO_ROOT" "$log_file" <<'PY'
+import os, sys
+repo_root, log_path = sys.argv[1:3]
+real_root = os.path.realpath(repo_root)
+seen = set()
+matches = []
+with open(log_path, encoding="utf-8", errors="replace") as f:
+    for line in f:
+        stripped = line.strip()
+        is_compiler_warn = ": warning:" in line and (
+            repo_root in line or real_root in line or "RemoteFoundationModels" in line
+        )
+        is_manifest_warn = stripped.startswith("warning:")
+        if (is_compiler_warn or is_manifest_warn) and stripped not in seen:
+            seen.add(stripped)
+            matches.append(stripped)
+for m in matches:
+    print(m)
+PY
+)"
+  if [[ -n "$warnings" ]]; then
+    echo "FAILED [$label]: compiler warning(s) emitted (full log: $log_file):" >&2
+    echo "$warnings" >&2
+    return 1
+  fi
+}
+
+run_tests() {
+  local log_file
+  log_file="$(mktemp -t rfm-test-XXXXXX.log)"
+  trap 'rm -f "$log_file"' RETURN
+
+  local args=(test --package-path "$REPO_ROOT")
+  if [[ -n "$SCRATCH_PATH" ]]; then
+    args+=(--scratch-path "$SCRATCH_PATH")
+  fi
+
+  echo "==> [test] swift ${args[*]}"
+  set +e
+  swift "${args[@]}" >"$log_file" 2>&1
+  local rc=$?
+  set -e
+
+  if [[ $rc -ne 0 ]]; then
+    echo "FAILED [test] (exit $rc). Relevant log:" >&2
+    grep -E '(error:|✘|FAILED|Test Case.*failed|Issue recorded|failed after)' "$log_file" | tail -n 60 >&2 || true
+    echo "--- last 30 lines ---" >&2
+    tail -n 30 "$log_file" >&2
+    return $rc
+  fi
+
+  check_warnings "test" "$log_file"
+  grep -E 'Test run with .* passed' "$log_file" || true
+  echo "==> [test] PASSED with zero warnings."
+}
+
+run_release_build() {
+  local log_file
+  log_file="$(mktemp -t rfm-release-XXXXXX.log)"
+  trap 'rm -f "$log_file"' RETURN
+
+  local args=(build -c release --package-path "$REPO_ROOT")
+  if [[ -n "$SCRATCH_PATH" ]]; then
+    args+=(--scratch-path "$SCRATCH_PATH")
+  fi
+
+  echo "==> [release] swift ${args[*]}"
+  set +e
+  swift "${args[@]}" >"$log_file" 2>&1
+  local rc=$?
+  set -e
+
+  if [[ $rc -ne 0 ]]; then
+    echo "FAILED [release] (exit $rc). Relevant log:" >&2
+    grep -E '(error:|warning:)' "$log_file" | tail -n 60 >&2 || true
+    return $rc
+  fi
+
+  check_warnings "release" "$log_file"
+  echo "==> [release] PASSED with zero warnings."
+}
+
+case "$MODE" in
+  lint)
+    run_static_lint
+    ;;
+  test)
+    run_static_lint
+    run_tests
+    ;;
+  release)
+    run_static_lint
+    run_release_build
+    ;;
+  all)
+    run_static_lint
+    run_tests
+    run_release_build
+    ;;
+esac

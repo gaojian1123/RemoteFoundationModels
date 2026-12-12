@@ -1,0 +1,11 @@
+data: {"choices":[{"index":0,"delta":{"content":"{\"merchant\":"},"finish_reason":null}]}
+
+data: {"choices":[{"index":0,"delta":{"content":"\"Blue Bottle\","},"finish_reason":null}]}
+
+data: {"choices":[{"index":0,"delta":{"content":"\"score\":9,\"note\":null}"},"finish_reason":null}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":25,"completion_tokens":15,"total_tokens":40}}
+
+data: [DONE]

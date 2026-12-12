@@ -1,0 +1,37 @@
+event: interaction.created
+data: {"event_type":"interaction.created","interaction":{"id":"int_text_001","model":"gemini-4-hydrogen","status":"in_progress"}}
+
+: keep-alive
+
+event: future.telemetry
+data: {"event_type":"future.telemetry","metrics":{"latency_ms":12}}
+
+event: step.start
+data: {"event_type":"step.start","index":0,"step":{"type":"thought"}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","content":{"type":"text","text":"Thinking about greeting."}}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"SIG_TEXT_001"}}
+
+event: step.stop
+data: {"event_type":"step.stop","index":0}
+
+event: step.start
+data: {"event_type":"step.start","index":1,"step":{"type":"model_output","content":[{"type":"text","text":"你好，"}]}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":1,"delta":{"type":"future_citation","uri":"https://example.com"}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":1,"delta":{"type":"text","text":"世界！"}}
+
+event: step.stop
+data: {"event_type":"step.stop","index":1}
+
+event: interaction.completed
+data: {"event_type":"interaction.completed","interaction":{"id":"int_text_001","model":"gemini-4-hydrogen","status":"completed","usage":{"total_input_tokens":120,"total_cached_tokens":40,"total_output_tokens":15,"total_thought_tokens":35,"total_tokens":170}}}
+
+data: [DONE]
+

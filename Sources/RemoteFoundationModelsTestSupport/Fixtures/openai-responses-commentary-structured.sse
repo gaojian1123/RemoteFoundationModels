@@ -1,0 +1,25 @@
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"id":"msg_comm","type":"message","role":"assistant","phase":"commentary","status":"in_progress","content":[]}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","output_index":0,"item_id":"msg_comm","delta":"Let me format the JSON carefully."}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"id":"msg_comm","type":"message","role":"assistant","phase":"commentary","status":"completed","content":[{"type":"output_text","text":"Let me format the JSON carefully."}]}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":1,"item":{"id":"msg_final","type":"message","role":"assistant","phase":"final_answer","status":"in_progress","content":[]}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","output_index":1,"item_id":"msg_final","delta":"{\"title\":"}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","output_index":1,"item_id":"msg_final","delta":"\"Espresso\",\"rating\":5}"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":1,"item":{"id":"msg_final","type":"message","role":"assistant","phase":"final_answer","status":"completed","content":[{"type":"output_text","text":"{\"title\":\"Espresso\",\"rating\":5}"}]}}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_struct","status":"completed","usage":{"input_tokens":22,"output_tokens":16,"total_tokens":38}}}
+
+data: [DONE]
