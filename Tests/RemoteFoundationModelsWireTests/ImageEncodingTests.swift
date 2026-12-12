@@ -3,7 +3,7 @@ import Foundation
 import ImageIO
 import Testing
 import UniformTypeIdentifiers
-import RemoteFoundationModelsWire
+import RemoteFoundationModels
 
 @Suite("CoreGraphics/ImageIO ImageEncoding and EncodedImageCache")
 struct ImageEncodingTests {

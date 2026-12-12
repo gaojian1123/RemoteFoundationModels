@@ -2,8 +2,7 @@ import Foundation
 import FoundationModels
 import Synchronization
 import Testing
-// Intentionally imports ONLY `RemoteFoundationModels` (NOT `RemoteFoundationModelsWire`)
-// to verify single-import ergonomics for all OpenAI public API types.
+// Verifies single-import public API ergonomics for all OpenAI public types without `@testable`.
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
 

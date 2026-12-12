@@ -2,8 +2,7 @@ import CoreGraphics
 import Foundation
 import FoundationModels
 import Testing
-// Intentionally imports ONLY `RemoteFoundationModels` (NOT `RemoteFoundationModelsWire`)
-// to verify single-import consumer ergonomics under Swift 6.2 MemberImportVisibility.
+// Verifies single-import public API ergonomics under Swift 6.2 MemberImportVisibility without `@testable`.
 import RemoteFoundationModels
 
 private struct DummyConsumerTransport: HTTPTransport {

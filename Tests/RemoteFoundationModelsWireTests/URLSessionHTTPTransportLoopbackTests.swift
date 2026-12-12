@@ -1,7 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
-import RemoteFoundationModelsWire
+import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
 
 @Suite("URLSessionHTTPTransport Loopback Integration")

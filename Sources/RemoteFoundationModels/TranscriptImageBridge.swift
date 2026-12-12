@@ -1,6 +1,5 @@
 import Foundation
 package import FoundationModels
-package import RemoteFoundationModelsWire
 import UniformTypeIdentifiers
 
 /// Encoded image extracted from a `Transcript.AttachmentSegment`, paired with its optional label.

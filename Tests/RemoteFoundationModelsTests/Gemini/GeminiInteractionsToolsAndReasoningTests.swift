@@ -4,7 +4,6 @@ import Synchronization
 import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
-import RemoteFoundationModelsWire
 
 @Generable
 private struct WeatherArguments {

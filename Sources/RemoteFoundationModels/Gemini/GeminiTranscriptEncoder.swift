@@ -1,18 +1,17 @@
 import Foundation
-package import FoundationModels
-package import RemoteFoundationModelsWire
+import FoundationModels
 
-package enum GeminiStepMetadata {
-  package static let key = "gemini.steps"
+enum GeminiStepMetadata {
+  static let key = "gemini.steps"
 }
 
 /// Translates `LanguageModelExecutorGenerationRequest` and its `Transcript` into a deterministic
 /// insertion-ordered Gemini Interactions API wire JSON body.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
-package enum GeminiTranscriptEncoder {
-  package struct EncodedRequest: Sendable {
-    package var body: JSONObject
-    package var hasImageAttachments: Bool
+enum GeminiTranscriptEncoder {
+  struct EncodedRequest: Sendable {
+    var body: JSONObject
+    var hasImageAttachments: Bool
   }
 
   private struct SequencedStep {
@@ -22,7 +21,7 @@ package enum GeminiTranscriptEncoder {
     var step: JSONObject
   }
 
-  package static func encode(
+  static func encode(
     request: LanguageModelExecutorGenerationRequest,
     modelID: String,
     options: GeminiInteractionsOptions,

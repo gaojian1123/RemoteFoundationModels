@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import RemoteFoundationModelsWire
+import RemoteFoundationModels
 
 @Suite("SchemaNormalizer, portableSchema, and GuideViolations")
 struct SchemaAndGuideTests {

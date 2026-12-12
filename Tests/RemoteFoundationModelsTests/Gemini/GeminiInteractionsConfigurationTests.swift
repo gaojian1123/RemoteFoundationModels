@@ -2,7 +2,6 @@ import Foundation
 import FoundationModels
 import Testing
 import RemoteFoundationModels
-import RemoteFoundationModelsWire
 
 @Suite("GeminiInteractions Configuration & URL Normalization")
 struct GeminiInteractionsConfigurationTests {

@@ -1,38 +1,37 @@
 import Foundation
-package import FoundationModels
-package import RemoteFoundationModelsWire
+import FoundationModels
 import Synchronization
 
 /// Thread-safe one-way flag tracking whether any visible channel output has been committed.
-package final class OpenAICommittedOutputFlag: Sendable {
+final class OpenAICommittedOutputFlag: Sendable {
   private let mutex = Mutex<Bool>(false)
 
-  package init() {}
+  init() {}
 
-  package var isCommitted: Bool {
+  var isCommitted: Bool {
     mutex.withLock { $0 }
   }
 
-  package func markCommitted() {
+  func markCommitted() {
     mutex.withLock { $0 = true }
   }
 }
 
 /// Per-model Mutex box holding learned adaptive capabilities so concurrent tests and sessions
 /// remain completely isolated while multi-round tool loops share latches cleanly.
-package final class OpenAIAdaptiveStateBox: Sendable {
+final class OpenAIAdaptiveStateBox: Sendable {
   private let mutex: Mutex<OpenAICompatibilityCapabilities>
 
-  package init(initial: OpenAICompatibilityCapabilities) {
+  init(initial: OpenAICompatibilityCapabilities) {
     self.mutex = Mutex(initial)
   }
 
-  package func snapshot() -> OpenAICompatibilityCapabilities {
+  func snapshot() -> OpenAICompatibilityCapabilities {
     mutex.withLock { $0 }
   }
 
   @discardableResult
-  package func update(
+  func update(
     _ mutation: (inout OpenAICompatibilityCapabilities) -> Bool
   ) -> Bool {
     mutex.withLock { state in
@@ -42,23 +41,23 @@ package final class OpenAIAdaptiveStateBox: Sendable {
 }
 
 /// Metadata keys persisted inside `Transcript.Entry` metadata for same-origin lossless replay.
-package enum OpenAIReplayMetadata {
-  package static let origin = "rfm.origin"
-  package static let wireKind = "rfm.wire_kind"
-  package static let reasoningDialect = "rfm.reasoning_dialect"
-  package static let reasoningContent = "rfm.reasoning_content"
-  package static let reasoningText = "rfm.reasoning_text"
-  package static let reasoningDetailsJSON = "rfm.reasoning_details_json"
-  package static let taggedReasoningVerbatim = "rfm.tagged_reasoning_verbatim"
-  package static let googleThoughtSignature = "rfm.google_thought_signature"
-  package static let rawArguments = "rfm.raw_arguments"
-  package static let itemJSON = "rfm.item_json"
-  package static let encryptedContent = "rfm.encrypted_content"
-  package static let phase = "rfm.phase"
-  package static let outputOrder = "rfm.output_order"
-  package static let heldCommentaryJSON = "rfm.held_commentary_json"
+enum OpenAIReplayMetadata {
+  static let origin = "rfm.origin"
+  static let wireKind = "rfm.wire_kind"
+  static let reasoningDialect = "rfm.reasoning_dialect"
+  static let reasoningContent = "rfm.reasoning_content"
+  static let reasoningText = "rfm.reasoning_text"
+  static let reasoningDetailsJSON = "rfm.reasoning_details_json"
+  static let taggedReasoningVerbatim = "rfm.tagged_reasoning_verbatim"
+  static let googleThoughtSignature = "rfm.google_thought_signature"
+  static let rawArguments = "rfm.raw_arguments"
+  static let itemJSON = "rfm.item_json"
+  static let encryptedContent = "rfm.encrypted_content"
+  static let phase = "rfm.phase"
+  static let outputOrder = "rfm.output_order"
+  static let heldCommentaryJSON = "rfm.held_commentary_json"
 
-  package static func string(for key: String, in metadata: [String: GeneratedContent]) -> String? {
+  static func string(for key: String, in metadata: [String: GeneratedContent]) -> String? {
     guard let value = metadata[key],
       let decoded = try? value.value(String.self),
       !decoded.isEmpty
@@ -68,7 +67,7 @@ package enum OpenAIReplayMetadata {
     return decoded
   }
 
-  package static func int(for key: String, in metadata: [String: GeneratedContent]) -> Int? {
+  static func int(for key: String, in metadata: [String: GeneratedContent]) -> Int? {
     guard let value = metadata[key] else { return nil }
     if let decoded = try? value.value(Int.self) {
       return decoded
@@ -80,7 +79,7 @@ package enum OpenAIReplayMetadata {
   }
 
   /// Strict origin match: metadata with an absent or mismatched `rfm.origin` is NEVER replayed.
-  package static func matchesOrigin(
+  static func matchesOrigin(
     _ metadata: [String: GeneratedContent],
     expectedOrigin: String,
   ) -> Bool {
@@ -92,8 +91,8 @@ package enum OpenAIReplayMetadata {
 }
 
 /// Shared transcript helpers for OpenAI Chat Completions and Responses bridges.
-package enum OpenAITranscriptHelpers {
-  package static func lastPromptIndex(in transcript: Transcript) -> Int? {
+enum OpenAITranscriptHelpers {
+  static func lastPromptIndex(in transcript: Transcript) -> Int? {
     var lastIdx: Int?
     for (idx, entry) in transcript.enumerated() {
       if case .prompt = entry {
@@ -103,7 +102,7 @@ package enum OpenAITranscriptHelpers {
     return lastIdx
   }
 
-  package static func shouldIncludeReasoning(
+  static func shouldIncludeReasoning(
     at index: Int,
     lastPromptIndex: Int?,
     replaysPriorTurnReasoning: Bool,
@@ -117,7 +116,7 @@ package enum OpenAITranscriptHelpers {
     return index > lastPromptIndex
   }
 
-  package static func plainText(from segments: [Transcript.Segment]) -> String {
+  static func plainText(from segments: [Transcript.Segment]) -> String {
     var parts: [String] = []
     for segment in segments {
       switch segment {
@@ -139,7 +138,7 @@ package enum OpenAITranscriptHelpers {
     return parts.joined(separator: "\n")
   }
 
-  package static func isDataEntry(_ entry: Transcript.Entry) -> Bool {
+  static func isDataEntry(_ entry: Transcript.Entry) -> Bool {
     #if canImport(FoundationModels, _version: 2.1.14)
       if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
         if case .data = entry {
@@ -153,7 +152,7 @@ package enum OpenAITranscriptHelpers {
 
 /// Outcome returned from a single HTTP attempt inside `RetryExecutor` so only genuine
 /// pre-first-byte retryable errors throw `WireRetryableError` into `RetryExecutor`.
-package enum OpenAIAttemptOutcome: Sendable {
+enum OpenAIAttemptOutcome: Sendable {
   case completed
   case httpFailure(OpenAIWireHTTPFailure)
   case corruptedStreamingToolCall(OpenAICorruptedStreamingToolCallError)
@@ -161,13 +160,13 @@ package enum OpenAIAttemptOutcome: Sendable {
 }
 
 /// Non-retryable HTTP failure captured for adaptive L1/L2/L3 and Tier 1/2/3 evaluation.
-package struct OpenAIWireHTTPFailure: Sendable {
-  package var statusCode: Int
-  package var providerCode: String?
-  package var message: String
-  package var classification: WireErrorClassification
+struct OpenAIWireHTTPFailure: Sendable {
+  var statusCode: Int
+  var providerCode: String?
+  var message: String
+  var classification: WireErrorClassification
 
-  package init(
+  init(
     statusCode: Int,
     providerCode: String?,
     message: String,
@@ -182,49 +181,49 @@ package struct OpenAIWireHTTPFailure: Sendable {
 
 /// Corrupted streaming tool call signal used internally to trigger L2 non-streaming tool retry
 /// under `CompatibilityPolicy.adaptive` before any channel events are emitted.
-package struct OpenAICorruptedStreamingToolCallError: Error, Sendable {
-  package var reason: String
+struct OpenAICorruptedStreamingToolCallError: Error, Sendable {
+  var reason: String
 
-  package init(reason: String) {
+  init(reason: String) {
     self.reason = reason
   }
 }
 
 /// Tracks which features were active on an outbound OpenAI request so adaptive L1/L2/L3
 /// degradation rules only strip parameters that were actually sent.
-package struct OpenAISentRequestFeatures: Sendable {
-  package var isChatCompletions: Bool
-  package var streaming: Bool
-  package var tools: Bool
-  package var strictTools: Bool
-  package var parallelToolCalls: Bool
-  package var nonAutoToolChoice: Bool
-  package var streamOptions: Bool
-  package var includeEncryptedReasoning: Bool
-  package var toolStream: Bool
-  package var temperature: Bool
-  package var maxCompletionTokens: Bool
-  package var replayItemIDs: Bool
-  package var structuredTier: OpenAIStructuredOutputTier?
-  package var allowsJSONObjectFallback: Bool
+struct OpenAISentRequestFeatures: Sendable {
+  var isChatCompletions: Bool
+  var streaming: Bool
+  var tools: Bool
+  var strictTools: Bool
+  var parallelToolCalls: Bool
+  var nonAutoToolChoice: Bool
+  var streamOptions: Bool
+  var includeEncryptedReasoning: Bool
+  var toolStream: Bool
+  var temperature: Bool
+  var maxCompletionTokens: Bool
+  var replayItemIDs: Bool
+  var structuredTier: OpenAIStructuredOutputTier?
+  var allowsJSONObjectFallback: Bool
 }
 
-package enum OpenAIStructuredOutputTier: Sendable, Equatable {
+enum OpenAIStructuredOutputTier: Sendable, Equatable {
   case strictSchema
   case portableSchema
   case jsonObject
 }
 
 /// Shared adaptive L1 / L2 / L3 + Tier 1/2/3 downgrade classifier for both OpenAI protocols.
-package enum OpenAICompatibilityClassifier {
-  package enum Action: Sendable {
+enum OpenAICompatibilityClassifier {
+  enum Action: Sendable {
     case retryWithPortableSchema(reason: String)
     case retryWithAdaptiveMutation(CompatibilityEvent)
     case latchToolCallingUnsupported(reason: String)
     case none
   }
 
-  package static func evaluateHTTPFailure(
+  static func evaluateHTTPFailure(
     statusCode: Int,
     providerCode: String?,
     message: String,

@@ -12,7 +12,7 @@ Thank you for your interest in contributing to `RemoteFoundationModels`!
 All changes must preserve these package-level invariants (enforced automatically by `./scripts/check.sh`):
 
 1. **Zero UIKit / AppKit imports**: Keep all code strictly cross-platform across iOS, macOS, visionOS, and watchOS (use `CoreGraphics` / `ImageIO` for image processing).
-2. **Target isolation**: `Sources/RemoteFoundationModelsWire/` must have zero `FoundationModels` imports.
+2. **Wire-layer isolation**: `Sources/RemoteFoundationModels/Wire/` must have zero `FoundationModels` imports.
 3. **Keyless configurations**: Every `Executor.Configuration` must remain a pure `Hashable & Sendable` value with no secrets or closures.
 4. **Privacy & stateless defaults**: Never persist cookies/caches in default `URLSession` pools, never emit stateful server-storage defaults, strip all auth headers before invoking `OutboundRequestObserver`, and refuse cross-origin redirects.
 5. **Zero compiler warnings**: Both Debug (`swift test`) and Release (`swift build -c release`) builds must succeed with zero warnings.

@@ -1,6 +1,5 @@
 import Foundation
 package import FoundationModels
-package import RemoteFoundationModelsWire
 
 /// Bridges Apple `FoundationModels.GenerationSchema` to deterministic wire JSON Schema
 /// normalization, `portableSchema` fallback, and client-side `GuideViolations` checking.

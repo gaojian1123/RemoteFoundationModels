@@ -31,7 +31,7 @@ public struct OutboundRequestSnapshot: Sendable, Equatable {
   }
 
   /// Standard authentication and session header names always stripped before observation.
-  package static let standardSensitiveHeaderNames: Set<String> = [
+  static let standardSensitiveHeaderNames: Set<String> = [
     "authorization",
     "proxy-authorization",
     "x-goog-api-key",

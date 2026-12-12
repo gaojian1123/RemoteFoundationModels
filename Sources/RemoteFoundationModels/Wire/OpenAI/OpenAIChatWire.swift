@@ -2,10 +2,10 @@ import Foundation
 
 /// 4-state incremental `<think>...</think>` / `<thinking>...</thinking>` splitter with
 /// partial-tag lookahead across arbitrary chunk boundaries.
-package struct TaggedReasoningSplitter: Sendable {
-  package struct Output: Sendable, Equatable {
-    package var reasoningDelta: String = ""
-    package var answerDelta: String = ""
+struct TaggedReasoningSplitter: Sendable {
+  struct Output: Sendable, Equatable {
+    var reasoningDelta: String = ""
+    var answerDelta: String = ""
   }
 
   private enum State: Sendable {
@@ -21,12 +21,12 @@ package struct TaggedReasoningSplitter: Sendable {
   ]
 
   private var state: State = .opening(buffer: "")
-  package private(set) var capturedVerbatimBlock: String = ""
-  package private(set) var didMatchTag: Bool = false
+  private(set) var capturedVerbatimBlock: String = ""
+  private(set) var didMatchTag: Bool = false
 
-  package init() {}
+  init() {}
 
-  package mutating func feed(_ chunk: String) -> Output {
+  mutating func feed(_ chunk: String) -> Output {
     guard !chunk.isEmpty else { return Output() }
     var out = Output()
 
@@ -116,7 +116,7 @@ package struct TaggedReasoningSplitter: Sendable {
     }
   }
 
-  package mutating func finish() -> Output {
+  mutating func finish() -> Output {
     var out = Output()
     switch state {
     case .opening(let buffer):
@@ -166,17 +166,17 @@ package struct TaggedReasoningSplitter: Sendable {
 /// 4. Arguments arriving before `name`.
 /// 5. Missing `id` (synthesizes `call_<UUID>`).
 /// 6. Empty arguments normalized to `"{}"`.
-package struct OpenAIChatToolCallAssembler: Sendable {
-  package struct Place: Hashable, Comparable, Sendable {
-    package var index: Int
-    package var order: Int
+struct OpenAIChatToolCallAssembler: Sendable {
+  struct Place: Hashable, Comparable, Sendable {
+    var index: Int
+    var order: Int
 
-    package init(index: Int, order: Int) {
+    init(index: Int, order: Int) {
       self.index = index
       self.order = order
     }
 
-    package static func < (lhs: Place, rhs: Place) -> Bool {
+    static func < (lhs: Place, rhs: Place) -> Bool {
       if lhs.index != rhs.index {
         return lhs.index < rhs.index
       }
@@ -184,12 +184,12 @@ package struct OpenAIChatToolCallAssembler: Sendable {
     }
   }
 
-  package struct AssembledToolCall: Sendable, Equatable {
-    package var place: Place
-    package var id: String
-    package var name: String
-    package var arguments: String
-    package var googleThoughtSignature: String?
+  struct AssembledToolCall: Sendable, Equatable {
+    var place: Place
+    var id: String
+    var name: String
+    var arguments: String
+    var googleThoughtSignature: String?
   }
 
   private struct Slot: Sendable {
@@ -204,13 +204,13 @@ package struct OpenAIChatToolCallAssembler: Sendable {
   private var lastPlace: Place?
   private var nextSyntheticIndex: Int = 0
 
-  package init() {}
+  init() {}
 
-  package var isEmpty: Bool {
+  var isEmpty: Bool {
     slots.isEmpty
   }
 
-  package mutating func ingest(deltaToolCall obj: JSONObject) {
+  mutating func ingest(deltaToolCall obj: JSONObject) {
     let incomingIndex = obj["index"]?.intValue
     let incomingID = obj["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let functionObj = obj["function"]?.objectValue
@@ -253,7 +253,7 @@ package struct OpenAIChatToolCallAssembler: Sendable {
     }
   }
 
-  package func finalize() -> [AssembledToolCall] {
+  func finalize() -> [AssembledToolCall] {
     slots.keys.sorted().map { place in
       let slot = slots[place] ?? Slot()
       let finalID: String
@@ -368,7 +368,7 @@ package struct OpenAIChatToolCallAssembler: Sendable {
 }
 
 /// Merged OpenRouter `reasoning_details` entry accumulator.
-package struct OpenRouterReasoningDetailsMerger: Sendable {
+struct OpenRouterReasoningDetailsMerger: Sendable {
   private struct Key: Hashable, Sendable {
     var type: String
     var index: Int
@@ -378,11 +378,11 @@ package struct OpenRouterReasoningDetailsMerger: Sendable {
   private var orderedKeys: [Key] = []
   private var entries: [Key: JSONObject] = [:]
 
-  package init() {}
+  init() {}
 
-  package var isEmpty: Bool { orderedKeys.isEmpty }
+  var isEmpty: Bool { orderedKeys.isEmpty }
 
-  package mutating func ingest(_ details: [JSONValue]) {
+  mutating func ingest(_ details: [JSONValue]) {
     for (fallbackIdx, raw) in details.enumerated() {
       guard case .object(let obj) = raw else { continue }
       let type = obj["type"]?.stringValue ?? "reasoning.text"
@@ -417,7 +417,7 @@ package struct OpenRouterReasoningDetailsMerger: Sendable {
     }
   }
 
-  package func mergedArray() -> [JSONValue] {
+  func mergedArray() -> [JSONValue] {
     orderedKeys.compactMap { key in
       entries[key].map { .object($0) }
     }
@@ -425,7 +425,7 @@ package struct OpenRouterReasoningDetailsMerger: Sendable {
 
   /// Filters merged `reasoning_details` for replay, dropping unsigned `reasoning.text` items
   /// for `anthropic-claude-v1` and `google-gemini-v1` formats.
-  package static func filteredForReplay(_ rawDetails: [JSONValue]) -> [JSONValue] {
+  static func filteredForReplay(_ rawDetails: [JSONValue]) -> [JSONValue] {
     rawDetails.filter { item in
       guard case .object(let obj) = item else { return false }
       let type = obj["type"]?.stringValue ?? ""
@@ -442,36 +442,36 @@ package struct OpenRouterReasoningDetailsMerger: Sendable {
 }
 
 /// Incremental SSE & unary JSON accumulator for OpenAI Chat Completions.
-package struct OpenAIChatSSEAccumulator: Sendable {
-  package enum Emission: Sendable, Equatable {
+struct OpenAIChatSSEAccumulator: Sendable {
+  enum Emission: Sendable, Equatable {
     case reasoningDelta(String)
     case textDelta(String)
   }
 
-  package var extractsTaggedReasoning: Bool
+  var extractsTaggedReasoning: Bool
   private var taggedSplitter = TaggedReasoningSplitter()
-  package private(set) var hasStructuredReasoning: Bool = false
+  private(set) var hasStructuredReasoning: Bool = false
 
-  package private(set) var reasoningContentText: String = ""
-  package private(set) var genericReasoningText: String = ""
-  package private(set) var reasoningDetailsMerger = OpenRouterReasoningDetailsMerger()
-  package private(set) var messageGoogleThoughtSignature: String?
-  package private(set) var taggedReasoningText: String = ""
-  package private(set) var taggedVerbatimBlock: String = ""
+  private(set) var reasoningContentText: String = ""
+  private(set) var genericReasoningText: String = ""
+  private(set) var reasoningDetailsMerger = OpenRouterReasoningDetailsMerger()
+  private(set) var messageGoogleThoughtSignature: String?
+  private(set) var taggedReasoningText: String = ""
+  private(set) var taggedVerbatimBlock: String = ""
 
-  package private(set) var answerText: String = ""
-  package private(set) var refusalText: String = ""
-  package private(set) var finishReason: String?
-  package private(set) var seenDoneSentinel: Bool = false
-  package private(set) var usage: OpenAITokenUsage?
-  package private(set) var toolCallAssembler = OpenAIChatToolCallAssembler()
-  package private(set) var streamError: WireErrorClassification?
+  private(set) var answerText: String = ""
+  private(set) var refusalText: String = ""
+  private(set) var finishReason: String?
+  private(set) var seenDoneSentinel: Bool = false
+  private(set) var usage: OpenAITokenUsage?
+  private(set) var toolCallAssembler = OpenAIChatToolCallAssembler()
+  private(set) var streamError: WireErrorClassification?
 
-  package init(extractsTaggedReasoning: Bool = true) {
+  init(extractsTaggedReasoning: Bool = true) {
     self.extractsTaggedReasoning = extractsTaggedReasoning
   }
 
-  package mutating func process(event: SSEEvent) -> [Emission] {
+  mutating func process(event: SSEEvent) -> [Emission] {
     let trimmed = event.data.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return [] }
     if event.isDoneSentinel {
@@ -524,7 +524,7 @@ package struct OpenAIChatSSEAccumulator: Sendable {
     return ingestMessageOrDelta(delta)
   }
 
-  package mutating func ingestNonStreamingJSON(_ root: JSONObject) -> [Emission] {
+  mutating func ingestNonStreamingJSON(_ root: JSONObject) -> [Emission] {
     if root["error"] != nil {
       streamError = WireErrorDecoder.decode(
         statusCode: 500,
@@ -552,7 +552,7 @@ package struct OpenAIChatSSEAccumulator: Sendable {
     return emissions
   }
 
-  package mutating func finish() -> [Emission] {
+  mutating func finish() -> [Emission] {
     guard extractsTaggedReasoning && !hasStructuredReasoning else {
       return []
     }

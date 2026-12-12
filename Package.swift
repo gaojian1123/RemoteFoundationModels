@@ -24,21 +24,13 @@ let package = Package(
   ],
   targets: [
     .target(
-      name: "RemoteFoundationModelsWire",
-      swiftSettings: sharedSwiftSettings,
-    ),
-    .target(
       name: "RemoteFoundationModels",
-      dependencies: [
-        "RemoteFoundationModelsWire"
-      ],
       swiftSettings: sharedSwiftSettings,
     ),
     .target(
       name: "RemoteFoundationModelsTestSupport",
       dependencies: [
-        "RemoteFoundationModelsWire",
-        "RemoteFoundationModels",
+        "RemoteFoundationModels"
       ],
       resources: [
         .copy("Fixtures")
@@ -48,7 +40,7 @@ let package = Package(
     .testTarget(
       name: "RemoteFoundationModelsWireTests",
       dependencies: [
-        "RemoteFoundationModelsWire",
+        "RemoteFoundationModels",
         "RemoteFoundationModelsTestSupport",
       ],
       swiftSettings: sharedSwiftSettings,
@@ -57,7 +49,6 @@ let package = Package(
       name: "RemoteFoundationModelsTests",
       dependencies: [
         "RemoteFoundationModels",
-        "RemoteFoundationModelsWire",
         "RemoteFoundationModelsTestSupport",
       ],
       swiftSettings: sharedSwiftSettings,

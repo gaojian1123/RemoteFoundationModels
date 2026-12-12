@@ -5,7 +5,6 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 import RemoteFoundationModels
-import RemoteFoundationModelsWire
 
 @Suite("TranscriptImageBridge")
 struct TranscriptImageBridgeTests {

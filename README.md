@@ -11,7 +11,7 @@ Swift Package providing Apple OS 27 `FoundationModels` (`LanguageModel` & `Langu
 - **Zero `UIKit` / `AppKit` imports**: Built on cross-platform Apple system frameworks (`Foundation`, `FoundationModels`, `CoreGraphics`, `ImageIO`, `CryptoKit`, `UniformTypeIdentifiers`, `Synchronization`, `os`) so the same code runs across iOS, macOS, visionOS, and watchOS.
 - **Cross-platform OS 27.0+ baseline**: Targets iOS 27.0+, macOS 27.0+, visionOS 27.0+, and watchOS 27.0+ under Swift 6.2 strict concurrency (`ExistentialAny`, `InternalImportsByDefault`, `MemberImportVisibility`, `NonisolatedNonsendingByDefault`), allowing full offline `LanguageModelSession` tests to run natively on macOS.
 - **OS 27.2 conditional gating**: `Transcript.DataAttachment`, `Transcript.Entry.data`, and `supportsDataAttachmentType(_:)` are gated with `#if canImport(FoundationModels, _version: 2.1.14)` and `@available(..., 27.2, *)`.
-- **Single-import ergonomics**: Importing `RemoteFoundationModels` exposes the entire public API while keeping low-level wire parsers isolated inside the internal `RemoteFoundationModelsWire` target (which has zero `FoundationModels` imports).
+- **Single-target ergonomics**: Importing `RemoteFoundationModels` exposes the entire unified public API in a single module (with clean Swift Package Index / DocC documentation and no `@_exported` shim) while keeping low-level wire parsers isolated under `Sources/RemoteFoundationModels/Wire/` (zero `FoundationModels` imports).
 - **Privacy & stateless defaults**:
   - `ServerStoragePolicy.notStored` (`"store": false`) by default on OpenAI Responses and Gemini Interactions, never emitting `previous_response_id`, `previous_interaction_id`, or `background: true`.
   - Ephemeral `URLSession` pools (`urlCache = nil`, zero cookies/disk cache) with same-origin redirect authentication preservation and cross-origin redirect refusal (`RemoteModelError.redirectRefused`).
@@ -231,10 +231,10 @@ Every `DiscoveredModel` uses **tri-state `Bool?` capability flags** (`supportsVi
 
 ## Architecture
 
-`RemoteFoundationModels` exposes a single public library product (`RemoteFoundationModels`) backed by two cleanly separated internal source targets:
+`RemoteFoundationModels` is a single library target organized into two cleanly isolated layers (enforced by `./scripts/check.sh`):
 
-- **`RemoteFoundationModelsWire`** (internal `package` layer, zero `FoundationModels` imports): HTTP transport abstraction, ephemeral `URLSession` pooling & redirect guard, SSE parser with frame-level idle watchdog, insertion-ordered `JSONValue` / `JSONObject`, `x-order` JSON Schema normalization & `@Guide` validation, multi-dialect wire error decoding, `CoreGraphics`/`ImageIO` image encoding + LRU cache, and `ModelDiscoveryClient`.
-- **`RemoteFoundationModels`** (public `FoundationModels` bridge): `OpenAIChatCompletionsModel`, `OpenAIResponsesModel`, and `GeminiInteractionsModel` conforming to `LanguageModel` / `LanguageModelExecutor`, plus `@_exported public import RemoteFoundationModelsWire` for single-import consumer ergonomics.
+- **Wire layer (`Sources/RemoteFoundationModels/Wire/`, zero `FoundationModels` imports)**: HTTP transport abstraction, ephemeral `URLSession` pooling & redirect guard, SSE parser with frame-level idle watchdog, insertion-ordered `JSONValue` / `JSONObject`, `x-order` JSON Schema normalization & `@Guide` validation, multi-dialect wire error decoding, `CoreGraphics`/`ImageIO` image encoding + LRU cache, and `ModelDiscoveryClient`.
+- **`FoundationModels` bridge (`Sources/RemoteFoundationModels/`)**: `OpenAIChatCompletionsModel`, `OpenAIResponsesModel`, and `GeminiInteractionsModel` conforming to `LanguageModel` / `LanguageModelExecutor`, plus transcript, schema, image, and error bridging.
 
 ## Testing & Verification
 

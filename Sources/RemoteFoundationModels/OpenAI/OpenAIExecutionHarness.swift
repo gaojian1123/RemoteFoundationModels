@@ -1,14 +1,13 @@
-package import Foundation
-package import FoundationModels
-package import RemoteFoundationModelsWire
+import Foundation
+import FoundationModels
 
 /// Outbound OpenAI HTTP request paired with feature flags used by adaptive compatibility downgrade rules.
-package struct OpenAIBuiltRequest: Sendable {
-  package var httpRequest: HTTPRequest
-  package var features: OpenAISentRequestFeatures
-  package var hasImageAttachments: Bool
+struct OpenAIBuiltRequest: Sendable {
+  var httpRequest: HTTPRequest
+  var features: OpenAISentRequestFeatures
+  var hasImageAttachments: Bool
 
-  package init(
+  init(
     httpRequest: HTTPRequest,
     features: OpenAISentRequestFeatures,
     hasImageAttachments: Bool,
@@ -22,7 +21,7 @@ package struct OpenAIBuiltRequest: Sendable {
 /// Shared execution contract implemented by both `OpenAIChatCompletionsModel` and `OpenAIResponsesModel`
 /// so the adaptive compatibility loop, pre-first-byte retry executor, HTTP/SSE dispatch, and non-2xx
 /// error classifier live in a single canonical harness.
-package protocol OpenAIExecutableModel: Sendable {
+protocol OpenAIExecutableModel: Sendable {
   var baseURL: URL { get }
   var modelID: String { get }
   var protocolEndpoint: OpenAIEndpointURL.ProtocolEndpoint { get }
@@ -70,7 +69,7 @@ package protocol OpenAIExecutableModel: Sendable {
 extension OpenAIExecutableModel {
   private static var maxAdaptiveAttempts: Int { 8 }
 
-  package nonisolated(nonsending) func executeRespond(
+  nonisolated(nonsending) func executeRespond(
     to request: LanguageModelExecutorGenerationRequest,
     streamingInto channel: LanguageModelExecutorGenerationChannel,
   ) async throws {

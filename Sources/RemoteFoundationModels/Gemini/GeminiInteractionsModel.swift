@@ -1,6 +1,5 @@
 public import Foundation
 public import FoundationModels
-public import RemoteFoundationModelsWire
 import os
 #if canImport(FoundationModels, _version: 2.1.14)
   public import UniformTypeIdentifiers

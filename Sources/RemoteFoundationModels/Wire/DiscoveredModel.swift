@@ -85,7 +85,7 @@ public enum ModelDiscoveryAuthStyle: Sendable, Hashable {
   /// Sends credentials via Google's `x-goog-api-key` header.
   case googleAPIKey
 
-  package var wireStyle: ProtocolAuthHeaderStyle {
+  var wireStyle: ProtocolAuthHeaderStyle {
     switch self {
     case .bearer: return .bearer
     case .googleAPIKey: return .googleAPIKey

@@ -1,34 +1,34 @@
 import Foundation
 
 /// Incremental SSE & unary JSON accumulator for the OpenAI Responses API (`POST .../responses`).
-package struct OpenAIResponsesSSEAccumulator: Sendable {
-  package struct DecodedReasoningItem: Sendable, Equatable {
-    package var outputIndex: Int
-    package var itemID: String?
-    package var visibleText: String
-    package var encryptedContent: String?
-    package var verbatimJSON: String?
+struct OpenAIResponsesSSEAccumulator: Sendable {
+  struct DecodedReasoningItem: Sendable, Equatable {
+    var outputIndex: Int
+    var itemID: String?
+    var visibleText: String
+    var encryptedContent: String?
+    var verbatimJSON: String?
   }
 
-  package struct DecodedFunctionCall: Sendable, Equatable {
-    package var outputIndex: Int
-    package var itemID: String?
-    package var callID: String
-    package var name: String
-    package var arguments: String
-    package var verbatimJSON: String?
-    package var hasConflictingDoneArguments: Bool
+  struct DecodedFunctionCall: Sendable, Equatable {
+    var outputIndex: Int
+    var itemID: String?
+    var callID: String
+    var name: String
+    var arguments: String
+    var verbatimJSON: String?
+    var hasConflictingDoneArguments: Bool
   }
 
-  package struct DecodedMessageItem: Sendable, Equatable {
-    package var outputIndex: Int
-    package var itemID: String?
-    package var phase: String?
-    package var text: String
-    package var verbatimJSON: String?
+  struct DecodedMessageItem: Sendable, Equatable {
+    var outputIndex: Int
+    var itemID: String?
+    var phase: String?
+    var text: String
+    var verbatimJSON: String?
   }
 
-  package enum Emission: Sendable, Equatable {
+  enum Emission: Sendable, Equatable {
     case reasoningDelta(outputIndex: Int, text: String)
     case textDelta(entryID: String, text: String)
   }
@@ -50,22 +50,22 @@ package struct OpenAIResponsesSSEAccumulator: Sendable {
     var hasConflictingDoneArguments: Bool = false
   }
 
-  package var suppressesCommentaryForStructuredOutput: Bool
+  var suppressesCommentaryForStructuredOutput: Bool
   private var itemsByIndex: [Int: ItemSlot] = [:]
   private var indexByItemID: [String: Int] = [:]
 
-  package private(set) var usage: OpenAITokenUsage = .zero
-  package private(set) var fallbackOutputText: String = ""
-  package private(set) var seenCompleted: Bool = false
-  package private(set) var seenDoneSentinel: Bool = false
-  package private(set) var incompleteReason: String?
-  package private(set) var failedError: WireErrorClassification?
+  private(set) var usage: OpenAITokenUsage = .zero
+  private(set) var fallbackOutputText: String = ""
+  private(set) var seenCompleted: Bool = false
+  private(set) var seenDoneSentinel: Bool = false
+  private(set) var incompleteReason: String?
+  private(set) var failedError: WireErrorClassification?
 
-  package init(suppressesCommentaryForStructuredOutput: Bool = false) {
+  init(suppressesCommentaryForStructuredOutput: Bool = false) {
     self.suppressesCommentaryForStructuredOutput = suppressesCommentaryForStructuredOutput
   }
 
-  package mutating func process(event: SSEEvent) -> [Emission] {
+  mutating func process(event: SSEEvent) -> [Emission] {
     let trimmed = event.data.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return [] }
     if event.isDoneSentinel {
@@ -261,7 +261,7 @@ package struct OpenAIResponsesSSEAccumulator: Sendable {
     }
   }
 
-  package mutating func ingestNonStreamingJSON(_ root: JSONObject) -> [Emission] {
+  mutating func ingestNonStreamingJSON(_ root: JSONObject) -> [Emission] {
     if let usageObj = root["usage"]?.objectValue {
       usage = OpenAITokenUsage.parse(from: usageObj)
     }
@@ -293,7 +293,7 @@ package struct OpenAIResponsesSSEAccumulator: Sendable {
 
   // MARK: - Extraction
 
-  package func extractReasoningItems() -> [DecodedReasoningItem] {
+  func extractReasoningItems() -> [DecodedReasoningItem] {
     itemsByIndex.keys.sorted().compactMap { idx in
       guard let slot = itemsByIndex[idx], slot.type == "reasoning" else { return nil }
       let hasContent =
@@ -311,7 +311,7 @@ package struct OpenAIResponsesSSEAccumulator: Sendable {
     }
   }
 
-  package func extractFunctionCalls() -> [DecodedFunctionCall] {
+  func extractFunctionCalls() -> [DecodedFunctionCall] {
     itemsByIndex.keys.sorted().compactMap { idx in
       guard let slot = itemsByIndex[idx], slot.type == "function_call" else { return nil }
       let trimmedArgs = slot.arguments.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -328,7 +328,7 @@ package struct OpenAIResponsesSSEAccumulator: Sendable {
     }
   }
 
-  package func extractHeldCommentaryItems() -> [DecodedMessageItem] {
+  func extractHeldCommentaryItems() -> [DecodedMessageItem] {
     guard suppressesCommentaryForStructuredOutput else { return [] }
     return itemsByIndex.keys.sorted().compactMap { idx in
       guard let slot = itemsByIndex[idx],
@@ -347,7 +347,7 @@ package struct OpenAIResponsesSSEAccumulator: Sendable {
     }
   }
 
-  package func extractVisibleMessages() -> [DecodedMessageItem] {
+  func extractVisibleMessages() -> [DecodedMessageItem] {
     itemsByIndex.keys.sorted().compactMap { idx in
       guard let slot = itemsByIndex[idx],
         slot.type == "message",
@@ -365,7 +365,7 @@ package struct OpenAIResponsesSSEAccumulator: Sendable {
     }
   }
 
-  package func extractPreferredMessageText() -> String {
+  func extractPreferredMessageText() -> String {
     let visible = extractVisibleMessages().map(\.text).filter { !$0.isEmpty }
     if !visible.isEmpty {
       return visible.joined(separator: "\n")
@@ -373,7 +373,7 @@ package struct OpenAIResponsesSSEAccumulator: Sendable {
     return fallbackOutputText
   }
 
-  package func extractRefusals() -> [String] {
+  func extractRefusals() -> [String] {
     itemsByIndex.keys.sorted().compactMap { idx in
       guard let slot = itemsByIndex[idx], !slot.refusal.isEmpty else { return nil }
       return slot.refusal

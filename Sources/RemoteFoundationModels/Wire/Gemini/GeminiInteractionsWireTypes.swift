@@ -1,18 +1,18 @@
-package import Foundation
+import Foundation
 
 /// Aggregated token usage reported by Gemini Interactions (`interaction.completed` / unary response).
 ///
 /// Note: `totalOutputTokens` on the wire EXCLUDES `totalThoughtTokens`; the bridge maps
 /// `output.totalTokenCount = totalOutputTokens + totalThoughtTokens`.
-package struct GeminiInteractionsUsage: Sendable, Equatable {
-  package var totalInputTokens: Int
-  package var totalCachedTokens: Int
-  package var totalOutputTokens: Int
-  package var totalThoughtTokens: Int
-  package var totalToolUseTokens: Int
-  package var totalTokens: Int
+struct GeminiInteractionsUsage: Sendable, Equatable {
+  var totalInputTokens: Int
+  var totalCachedTokens: Int
+  var totalOutputTokens: Int
+  var totalThoughtTokens: Int
+  var totalToolUseTokens: Int
+  var totalTokens: Int
 
-  package init(
+  init(
     totalInputTokens: Int = 0,
     totalCachedTokens: Int = 0,
     totalOutputTokens: Int = 0,
@@ -28,7 +28,7 @@ package struct GeminiInteractionsUsage: Sendable, Equatable {
     self.totalTokens = totalTokens
   }
 
-  package init?(from object: JSONObject?) {
+  init?(from object: JSONObject?) {
     guard let object else { return nil }
     let input = object["total_input_tokens"]?.intValue ?? 0
     let cached = object["total_cached_tokens"]?.intValue ?? 0
@@ -46,7 +46,7 @@ package struct GeminiInteractionsUsage: Sendable, Equatable {
     )
   }
 
-  package mutating func formAccumulate(_ other: GeminiInteractionsUsage) {
+  mutating func formAccumulate(_ other: GeminiInteractionsUsage) {
     totalInputTokens += other.totalInputTokens
     totalCachedTokens += other.totalCachedTokens
     totalOutputTokens += other.totalOutputTokens
@@ -57,7 +57,7 @@ package struct GeminiInteractionsUsage: Sendable, Equatable {
 }
 
 /// Decoded wire event from a Gemini Interactions SSE stream.
-package enum GeminiInteractionsWireEvent: Sendable, Equatable {
+enum GeminiInteractionsWireEvent: Sendable, Equatable {
   case interactionCreated(interaction: JSONObject?)
   case interactionStatusUpdate(status: String?, continuationToken: String?, usage: GeminiInteractionsUsage?)
   case stepStart(index: Int, step: JSONObject)
@@ -68,7 +68,7 @@ package enum GeminiInteractionsWireEvent: Sendable, Equatable {
   case done
   case unknown
 
-  package static func parse(from sseEvent: SSEEvent) throws -> GeminiInteractionsWireEvent {
+  static func parse(from sseEvent: SSEEvent) throws -> GeminiInteractionsWireEvent {
     if sseEvent.isDoneSentinel {
       return .done
     }
@@ -150,8 +150,8 @@ package enum GeminiInteractionsWireEvent: Sendable, Equatable {
 /// Maps Gemini Interactions semantic error codes (such as mid-stream SSE `error` or
 /// `interaction.completed` `status == "failed"`) to an appropriate HTTP status code for
 /// `WireErrorDecoder.decode`.
-package enum GeminiInteractionsErrorHelpers {
-  package static func inferredHTTPStatus(from payload: JSONObject) -> Int {
+enum GeminiInteractionsErrorHelpers {
+  static func inferredHTTPStatus(from payload: JSONObject) -> Int {
     let errorObj = payload["error"]?.objectValue ?? payload
     if let numeric = errorObj["code"]?.intValue, (400...599).contains(numeric) {
       return numeric

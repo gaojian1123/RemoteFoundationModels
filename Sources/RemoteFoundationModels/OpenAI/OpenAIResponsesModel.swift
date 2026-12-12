@@ -1,6 +1,5 @@
 public import Foundation
 public import FoundationModels
-public import RemoteFoundationModelsWire
 public import UniformTypeIdentifiers
 
 /// Remote `LanguageModel` targeting the OpenAI Responses wire protocol (`POST .../responses`).
@@ -66,7 +65,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
   /// Optional observer invoked whenever an inference attempt reports token usage.
   public let tokenUsageObserver: TokenUsageObserver?
 
-  package let adaptiveState: OpenAIAdaptiveStateBox
+  let adaptiveState: OpenAIAdaptiveStateBox
 
   /// Pure-value executor configuration required by `LanguageModel`.
   public var executorConfiguration: Executor.Configuration { configuration }
@@ -109,18 +108,18 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
   // MARK: - OpenAIExecutableModel Conformance
 
-  package var baseURL: URL { configuration.baseURL }
-  package var modelID: String { configuration.modelID }
-  package var protocolEndpoint: OpenAIEndpointURL.ProtocolEndpoint { .responses }
-  package var roundPrefixTag: String { "r" }
-  package var retryPolicy: RetryPolicy { configuration.options.retryPolicy }
-  package var compatibilityPolicy: CompatibilityPolicy { configuration.options.compatibilityPolicy }
-  package var allowsJSONObjectFallback: Bool { configuration.options.allowsJSONObjectFallback }
-  package var allowsPortableSchemaFallback: Bool { configuration.options.allowsPortableSchemaFallback }
+  var baseURL: URL { configuration.baseURL }
+  var modelID: String { configuration.modelID }
+  var protocolEndpoint: OpenAIEndpointURL.ProtocolEndpoint { .responses }
+  var roundPrefixTag: String { "r" }
+  var retryPolicy: RetryPolicy { configuration.options.retryPolicy }
+  var compatibilityPolicy: CompatibilityPolicy { configuration.options.compatibilityPolicy }
+  var allowsJSONObjectFallback: Bool { configuration.options.allowsJSONObjectFallback }
+  var allowsPortableSchemaFallback: Bool { configuration.options.allowsPortableSchemaFallback }
 
   // MARK: - SSE & Non-Streaming Consumption
 
-  package nonisolated(nonsending) func consumeSSEStream(
+  nonisolated(nonsending) func consumeSSEStream(
     streamResponse: HTTPStreamResponse,
     roundPrefix: String,
     origin: String,
@@ -200,7 +199,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     )
   }
 
-  package nonisolated(nonsending) func processNonStreamingJSON(
+  nonisolated(nonsending) func processNonStreamingJSON(
     body: Data,
     roundPrefix: String,
     origin: String,

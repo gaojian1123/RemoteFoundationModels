@@ -1,5 +1,4 @@
 import Foundation
-public import RemoteFoundationModelsWire
 
 /// API version path segment used by `GeminiInteractionsModel`.
 public enum GeminiInteractionsAPIVersion: Sendable, Hashable, Codable {

@@ -126,13 +126,13 @@ package struct RetryExecutor: Sendable {
   }
 }
 
-package extension Duration {
+extension Duration {
   var secondsDouble: Double {
     let (seconds, attoseconds) = components
     return Double(seconds) + (Double(attoseconds) / 1e18)
   }
 
-  static func fromSeconds(_ seconds: Double) -> Duration {
+  package static func fromSeconds(_ seconds: Double) -> Duration {
     guard seconds.isFinite, seconds > 0 else { return .zero }
     // Bound well below Int64.max (~9.22e18, where Double(Int64.max) rounds up to 2^63 and traps)
     // while staying far above any practical retry cap (~31.7 million years).
