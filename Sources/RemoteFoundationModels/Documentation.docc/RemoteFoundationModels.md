@@ -1,6 +1,6 @@
 # ``RemoteFoundationModels``
 
-Zero-dependency Apple `FoundationModels` adapters for remote OpenAI and Google Gemini inference protocols, stateless model discovery, and cross-platform image attachment encoding.
+Apple `FoundationModels` adapters for remote OpenAI and Google Gemini inference protocols, model discovery, and cross-platform image attachment encoding.
 
 ## Overview
 
@@ -11,14 +11,6 @@ Three protocol adapters conform directly to `LanguageModel` and plug into `Langu
 - ``OpenAIChatCompletionsModel`` for OpenAI Chat Completions and OpenAI-compatible gateways.
 - ``OpenAIResponsesModel`` for the OpenAI Responses API with stateless encrypted reasoning continuity.
 - ``GeminiInteractionsModel`` for the native Google Gemini Interactions `steps` SSE protocol.
-
-### Privacy and Stateless Defaults
-
-- Every executor configuration is a keyless `Hashable & Sendable` value with zero secrets or closures; credentials live on the model via ``RemoteAuthentication``.
-- ``ServerStoragePolicy/notStored`` (`"store": false`) is enabled by default on OpenAI Responses and Gemini Interactions.
-- ``URLSessionHTTPTransport`` uses ephemeral `URLSession` pools (`urlCache = nil`, no cookie/credential persistence), preserves auth headers across same-origin redirects, and refuses cross-origin redirects with ``RemoteModelError/redirectRefused(originalURL:redirectedURL:statusCode:)``.
-- ``OutboundRequestObserver`` strips all authentication headers before delivering ``OutboundRequestSnapshot`` values.
-- ``ImageEncoding`` strips EXIF/GPS/TIFF metadata and normalizes orientation to opaque sRGB JPEG using `CoreGraphics` and `ImageIO`.
 
 ### Quick Start
 
