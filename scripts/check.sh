@@ -284,20 +284,27 @@ for path in all_swift:
         if forbidden_import_re.search(code):
             errors.append(f"[platform-isolation] {rel(path)}:{lineno}: forbidden UIKit/AppKit import")
 
-# 2. Wire layer (Sources/RemoteFoundationModels/Wire) must have ZERO FoundationModels imports
-wire_swift = swift_files(["Sources/RemoteFoundationModels/Wire"])
-if not wire_swift:
-    errors.append("[wire-no-foundationmodels] Expected Swift files under Sources/RemoteFoundationModels/Wire; found none")
+# 2. Isolated non-FoundationModels layers must have ZERO FoundationModels imports
+wire_dirs = [
+    "Sources/RemoteFoundationModels/Shared",
+    "Sources/RemoteFoundationModels/OpenAI/Wire",
+    "Sources/RemoteFoundationModels/Gemini/Wire",
+]
 wire_fm_import_re = re.compile(import_prefix + r'FoundationModels\b')
 wire_fm_canimport_re = re.compile(r'canImport\(\s*FoundationModels\b')
-for path in wire_swift:
-    raw = open(path, encoding="utf-8").read()
-    for lineno, line in enumerate(raw.splitlines(), 1):
-        if wire_fm_canimport_re.search(line):
-            errors.append(f"[wire-no-foundationmodels] {rel(path)}:{lineno}: Sources/RemoteFoundationModels/Wire must not reference FoundationModels")
-    for lineno, code in strip_comments(raw):
-        if wire_fm_import_re.search(code):
-            errors.append(f"[wire-no-foundationmodels] {rel(path)}:{lineno}: Sources/RemoteFoundationModels/Wire must not import FoundationModels")
+for wire_dir in wire_dirs:
+    dir_swift = swift_files([wire_dir])
+    if not dir_swift:
+        errors.append(f"[wire-no-foundationmodels] Expected Swift files under {wire_dir}; found none")
+        continue
+    for path in dir_swift:
+        raw = open(path, encoding="utf-8").read()
+        for lineno, line in enumerate(raw.splitlines(), 1):
+            if wire_fm_canimport_re.search(line):
+                errors.append(f"[wire-no-foundationmodels] {rel(path)}:{lineno}: {wire_dir} must not reference FoundationModels")
+        for lineno, code in strip_comments(raw):
+            if wire_fm_import_re.search(code):
+                errors.append(f"[wire-no-foundationmodels] {rel(path)}:{lineno}: {wire_dir} must not import FoundationModels")
 
 # 3. 800 effective-LOC ceiling (excluding comments and blank lines) for non-test production Swift files
 DEFAULT_LOC_CEILING = 800

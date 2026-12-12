@@ -38,14 +38,6 @@ let package = Package(
       swiftSettings: sharedSwiftSettings,
     ),
     .testTarget(
-      name: "RemoteFoundationModelsWireTests",
-      dependencies: [
-        "RemoteFoundationModels",
-        "RemoteFoundationModelsTestSupport",
-      ],
-      swiftSettings: sharedSwiftSettings,
-    ),
-    .testTarget(
       name: "RemoteFoundationModelsTests",
       dependencies: [
         "RemoteFoundationModels",
