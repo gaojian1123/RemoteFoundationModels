@@ -244,7 +244,10 @@ for path in prod_swift:
 # 4. Zero tracked secret env files
 git_dir = os.path.join(repo_root, ".git")
 if os.path.exists(git_dir):
-    tracked = subprocess.check_output(["git", "-C", repo_root, "ls-files"], text=True).splitlines()
+    tracked = subprocess.check_output(
+        ["git", "-c", f"safe.directory={repo_root}", "-C", repo_root, "ls-files"],
+        text=True,
+    ).splitlines()
     for p in tracked:
         base = os.path.basename(p)
         if base in (".env", ".env.local", "byok.env", "byok-matrix.env") or base.endswith(".env.local"):
