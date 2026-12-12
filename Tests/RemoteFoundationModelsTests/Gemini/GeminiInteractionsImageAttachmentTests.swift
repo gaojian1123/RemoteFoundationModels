@@ -7,7 +7,6 @@ import Testing
 import UniformTypeIdentifiers
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
-import RemoteFoundationModelsWire
 
 @Suite("GeminiInteractions Native Image Attachments")
 struct GeminiInteractionsImageAttachmentTests {

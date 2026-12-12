@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import RemoteFoundationModelsWire
+import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
 
 @Suite("WireErrorDecoder and RemoteModelError")

@@ -1,6 +1,6 @@
 public import Foundation
 import Synchronization
-public import RemoteFoundationModelsWire
+public import RemoteFoundationModels
 
 /// Errors thrown by `StubHTTPTransport` when its stub queue is exhausted.
 public enum StubHTTPTransportError: Error, LocalizedError, Sendable {

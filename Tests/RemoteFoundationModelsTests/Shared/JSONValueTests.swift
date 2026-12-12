@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import RemoteFoundationModelsWire
+import RemoteFoundationModels
 
 @Suite("Ordered JSONValue and JSONObject")
 struct JSONValueTests {

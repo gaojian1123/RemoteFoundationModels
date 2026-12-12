@@ -2,7 +2,6 @@ import Foundation
 import FoundationModels
 import Testing
 import RemoteFoundationModels
-import RemoteFoundationModelsWire
 
 @Generable
 private struct SampleGuidedReceipt {

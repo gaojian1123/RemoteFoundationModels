@@ -320,7 +320,7 @@ public struct ModelDiscoveryClient: Sendable {
 
   // MARK: - Lenient Multi-Envelope Decoding
 
-  package static func parseLenientPage(
+  static func parseLenientPage(
     from data: Data,
     isGeminiNative: Bool,
   ) throws -> ModelDiscoveryPage {

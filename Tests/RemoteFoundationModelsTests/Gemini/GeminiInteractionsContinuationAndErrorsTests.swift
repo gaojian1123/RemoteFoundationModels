@@ -3,7 +3,6 @@ import FoundationModels
 import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
-import RemoteFoundationModelsWire
 
 @Generable
 private struct ContinuationPayload {

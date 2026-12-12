@@ -337,7 +337,7 @@ public enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible
     String(decoding: encodedData(prettyPrinted: prettyPrinted), as: UTF8.self)
   }
 
-  package func isJSONSchemaEqual(to other: JSONValue) -> Bool {
+  func isJSONSchemaEqual(to other: JSONValue) -> Bool {
     switch (self, other) {
     case (.null, .null):
       return true

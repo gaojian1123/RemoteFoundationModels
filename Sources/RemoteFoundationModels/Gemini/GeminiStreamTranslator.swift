@@ -1,13 +1,12 @@
-package import Foundation
-package import FoundationModels
-package import RemoteFoundationModelsWire
+import Foundation
+import FoundationModels
 import Synchronization
 
 /// Stateful per-turn translator converting Gemini Interactions `steps` SSE streams
 /// (or unary `application/json` responses) into `LanguageModelExecutorGenerationChannel` events.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
-package final class GeminiStreamTranslator: @unchecked Sendable {
-  package enum HopOutcome: Sendable, Equatable {
+final class GeminiStreamTranslator: @unchecked Sendable {
+  enum HopOutcome: Sendable, Equatable {
     case completed(status: String)
     case requiresContinuation(token: String?)
   }
@@ -68,7 +67,7 @@ package final class GeminiStreamTranslator: @unchecked Sendable {
 
   private let committedFlag = Mutex<Bool>(false)
 
-  package init(
+  init(
     turnID: String = UUID().uuidString,
     canonicalOrigin: String,
     isStructuredOutput: Bool,
@@ -84,19 +83,19 @@ package final class GeminiStreamTranslator: @unchecked Sendable {
     self.toolCallsEntryID = "\(turnID)_tool_calls"
   }
 
-  package var hasCommittedOutput: Bool {
+  var hasCommittedOutput: Bool {
     committedFlag.withLock { $0 }
   }
 
-  package var finalStructuredText: String? {
+  var finalStructuredText: String? {
     lastSubstantiveStructuredText ?? latestStructuredText
   }
 
-  package var didEmitToolCalls: Bool {
+  var didEmitToolCalls: Bool {
     emittedToolCallCount > 0
   }
 
-  package var observedTokenUsage: RemoteTokenUsage? {
+  var observedTokenUsage: RemoteTokenUsage? {
     guard hasUsage else { return nil }
     let usage = RemoteTokenUsage(
       inputTokens: accumulatedUsage.totalInputTokens,
@@ -114,7 +113,7 @@ package final class GeminiStreamTranslator: @unchecked Sendable {
 
   // MARK: - SSE Stream Hop Processing
 
-  package func processSSEStream(
+  func processSSEStream(
     chunks: AsyncThrowingStream<Data, any Error>
   ) async throws -> HopOutcome {
     activeSteps.removeAll(keepingCapacity: true)
@@ -149,7 +148,7 @@ package final class GeminiStreamTranslator: @unchecked Sendable {
 
   // MARK: - Unary JSON Fallback Processing
 
-  package func processUnaryJSON(_ data: Data) async throws -> HopOutcome {
+  func processUnaryJSON(_ data: Data) async throws -> HopOutcome {
     let root: JSONObject
     do {
       root = try JSONObject.parse(data)
@@ -172,7 +171,7 @@ package final class GeminiStreamTranslator: @unchecked Sendable {
 
   // MARK: - Usage Finalization
 
-  package func emitAccumulatedUsage(finalStatus: String) async {
+  func emitAccumulatedUsage(finalStatus: String) async {
     guard hasUsage else { return }
 
     let input = LanguageModelExecutorGenerationChannel.Usage.Input(

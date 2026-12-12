@@ -1,11 +1,10 @@
-package import Foundation
-package import FoundationModels
-package import RemoteFoundationModelsWire
+import Foundation
+import FoundationModels
 
 extension OpenAIResponsesModel {
   // MARK: - Request Builder
 
-  package func buildRequest(
+  func buildRequest(
     endpointURL: URL,
     origin: String,
     authHeaders: ResolvedAuthenticationHeaders,

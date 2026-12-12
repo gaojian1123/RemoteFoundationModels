@@ -1,13 +1,13 @@
-package import Foundation
+import Foundation
 
 /// Smart URL resolver and wire-level JSON/usage utilities shared by OpenAI protocols.
-package enum OpenAIEndpointURL {
-  package enum ProtocolEndpoint: String, Sendable {
+enum OpenAIEndpointURL {
+  enum ProtocolEndpoint: String, Sendable {
     case chatCompletions = "chat_completions"
     case responses = "responses"
   }
 
-  package static func validate(baseURL: URL, modelID: String) throws {
+  static func validate(baseURL: URL, modelID: String) throws {
     guard let scheme = baseURL.scheme?.lowercased(),
       (scheme == "https" || scheme == "http"),
       let host = baseURL.host, !host.isEmpty
@@ -27,7 +27,7 @@ package enum OpenAIEndpointURL {
 
   /// Resolves `/chat/completions` or `/responses` from a caller-provided base URL without
   /// duplicating version/stage segments (`v1`, `v2`, `v3`, `v4`, `v1beta`, `openai`, `beta`, `compatible-mode`).
-  package static func resolve(baseURL: URL, endpoint: ProtocolEndpoint) throws -> URL {
+  static func resolve(baseURL: URL, endpoint: ProtocolEndpoint) throws -> URL {
     guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: true),
       let scheme = components.scheme?.lowercased(),
       (scheme == "https" || scheme == "http"),
@@ -107,20 +107,20 @@ package enum OpenAIEndpointURL {
   }
 }
 
-package struct OpenAITokenUsage: Sendable, Equatable {
-  package var inputTokens: Int
-  package var cachedInputTokens: Int
-  package var outputTokens: Int
-  package var reasoningTokens: Int
+struct OpenAITokenUsage: Sendable, Equatable {
+  var inputTokens: Int
+  var cachedInputTokens: Int
+  var outputTokens: Int
+  var reasoningTokens: Int
 
-  package static let zero = OpenAITokenUsage(
+  static let zero = OpenAITokenUsage(
     inputTokens: 0,
     cachedInputTokens: 0,
     outputTokens: 0,
     reasoningTokens: 0,
   )
 
-  package init(
+  init(
     inputTokens: Int,
     cachedInputTokens: Int,
     outputTokens: Int,
@@ -132,11 +132,11 @@ package struct OpenAITokenUsage: Sendable, Equatable {
     self.reasoningTokens = reasoningTokens
   }
 
-  package var hasAnyNonZero: Bool {
+  var hasAnyNonZero: Bool {
     inputTokens > 0 || cachedInputTokens > 0 || outputTokens > 0 || reasoningTokens > 0
   }
 
-  package static func parse(from usage: JSONObject) -> OpenAITokenUsage {
+  static func parse(from usage: JSONObject) -> OpenAITokenUsage {
     let inputTokens = max(0, usage["input_tokens"]?.intValue ?? usage["prompt_tokens"]?.intValue ?? 0)
     var outputTokens = max(0, usage["output_tokens"]?.intValue ?? usage["completion_tokens"]?.intValue ?? 0)
     let totalTokens = max(0, usage["total_tokens"]?.intValue ?? 0)
@@ -173,8 +173,8 @@ package struct OpenAITokenUsage: Sendable, Equatable {
   }
 }
 
-package enum OpenAIWireFormatting {
-  package static func sanitizeSchemaName(_ raw: String) -> String {
+enum OpenAIWireFormatting {
+  static func sanitizeSchemaName(_ raw: String) -> String {
     let mapped = raw.map { ch -> Character in
       if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "_" || ch == "-") {
         return ch
@@ -188,7 +188,7 @@ package enum OpenAIWireFormatting {
     return String(trimmed.prefix(64))
   }
 
-  package static func isValidJSONObjectString(_ raw: String) -> Bool {
+  static func isValidJSONObjectString(_ raw: String) -> Bool {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty,
       let value = try? JSONValue.parse(trimmed),
@@ -200,7 +200,7 @@ package enum OpenAIWireFormatting {
   }
 
   /// Strips a single outer Markdown code fence (such as ```json ... ```) for opt-in Tier 3 `json_object` mode.
-  package static func stripMarkdownCodeFence(_ raw: String) -> String {
+  static func stripMarkdownCodeFence(_ raw: String) -> String {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard trimmed.hasPrefix("```") else {
       return trimmed

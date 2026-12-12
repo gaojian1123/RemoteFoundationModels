@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import RemoteFoundationModelsWire
+import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
 
 @Suite("ByteLines and WHATWG SSE Parser")

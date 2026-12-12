@@ -50,7 +50,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 run_static_lint() {
-  echo "==> [lint] Checking platform isolation, target boundaries, file-size ceilings, and script syntax..."
+  echo "==> [lint] Checking platform isolation, wire-layer boundaries, file-size ceilings, and script syntax..."
   python3 - "$REPO_ROOT" <<'PY'
 import glob
 import os
@@ -267,9 +267,12 @@ def rel(path):
 all_swift = [os.path.join(repo_root, "Package.swift")] + swift_files(["Sources", "Tests"])
 
 # 1. Zero UIKit / AppKit imports across the entire package
-forbidden_import_re = re.compile(
-    r'^\s*(?:(?:public|package|internal|fileprivate|private|@_exported|@testable|@_spi\([^)]*\))\s+)*import\s+(?:UIKit|AppKit)\b'
+import_prefix = (
+    r'^\s*(?:(?:public|package|internal|fileprivate|private'
+    r'|@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)\s+)*'
+    r'import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func|actor)\s+)?'
 )
+forbidden_import_re = re.compile(import_prefix + r'(?:UIKit|AppKit)\b')
 forbidden_canimport_re = re.compile(r'canImport\(\s*(?:UIKit|AppKit)\b')
 
 for path in all_swift:
@@ -281,24 +284,31 @@ for path in all_swift:
         if forbidden_import_re.search(code):
             errors.append(f"[platform-isolation] {rel(path)}:{lineno}: forbidden UIKit/AppKit import")
 
-# 2. RemoteFoundationModelsWire must have ZERO FoundationModels imports
-wire_swift = swift_files(["Sources/RemoteFoundationModelsWire"])
-wire_fm_import_re = re.compile(
-    r'^\s*(?:(?:public|package|internal|fileprivate|private|@_exported|@testable|@_spi\([^)]*\))\s+)*import\s+FoundationModels\b'
-)
+# 2. Isolated non-FoundationModels layers must have ZERO FoundationModels imports
+wire_dirs = [
+    "Sources/RemoteFoundationModels/Shared",
+    "Sources/RemoteFoundationModels/OpenAI/Wire",
+    "Sources/RemoteFoundationModels/Gemini/Wire",
+]
+wire_fm_import_re = re.compile(import_prefix + r'FoundationModels\b')
 wire_fm_canimport_re = re.compile(r'canImport\(\s*FoundationModels\b')
-for path in wire_swift:
-    raw = open(path, encoding="utf-8").read()
-    for lineno, line in enumerate(raw.splitlines(), 1):
-        if wire_fm_canimport_re.search(line):
-            errors.append(f"[wire-no-foundationmodels] {rel(path)}:{lineno}: RemoteFoundationModelsWire must not reference FoundationModels")
-    for lineno, code in strip_comments(raw):
-        if wire_fm_import_re.search(code):
-            errors.append(f"[wire-no-foundationmodels] {rel(path)}:{lineno}: RemoteFoundationModelsWire must not import FoundationModels")
+for wire_dir in wire_dirs:
+    dir_swift = swift_files([wire_dir])
+    if not dir_swift:
+        errors.append(f"[wire-no-foundationmodels] Expected Swift files under {wire_dir}; found none")
+        continue
+    for path in dir_swift:
+        raw = open(path, encoding="utf-8").read()
+        for lineno, line in enumerate(raw.splitlines(), 1):
+            if wire_fm_canimport_re.search(line):
+                errors.append(f"[wire-no-foundationmodels] {rel(path)}:{lineno}: {wire_dir} must not reference FoundationModels")
+        for lineno, code in strip_comments(raw):
+            if wire_fm_import_re.search(code):
+                errors.append(f"[wire-no-foundationmodels] {rel(path)}:{lineno}: {wire_dir} must not import FoundationModels")
 
 # 3. 800 effective-LOC ceiling (excluding comments and blank lines) for non-test production Swift files
 DEFAULT_LOC_CEILING = 800
-prod_swift = swift_files(["Sources/RemoteFoundationModelsWire", "Sources/RemoteFoundationModels"])
+prod_swift = swift_files(["Sources/RemoteFoundationModels"])
 for path in prod_swift:
     raw = open(path, encoding="utf-8").read()
     loc = sum(1 for _, code in strip_comments(raw) if code.strip())

@@ -1,8 +1,7 @@
 import Foundation
-package import FoundationModels
-package import RemoteFoundationModelsWire
+import FoundationModels
 
-package extension WireCapability {
+extension WireCapability {
   var foundationModelsCapability: LanguageModelCapabilities.Capability {
     switch self {
     case .vision:

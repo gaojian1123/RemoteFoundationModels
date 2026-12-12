@@ -1,7 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
-import RemoteFoundationModelsWire
+import RemoteFoundationModels
 
 @Suite("RetryPolicy and Pre-First-Byte RetryExecutor")
 struct RetryPolicyTests {
