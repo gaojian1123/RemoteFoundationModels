@@ -272,8 +272,12 @@ struct GeminiInteractionsContinuationAndErrorsTests {
 
   @Test("Propagates CancellationError strictly without retrying")
   func propagatesCancellationStrictly() async throws {
-    let transport = StubHTTPTransport([
-      .stream(
+    let (requestStarted, requestStartedContinuation) = AsyncStream<Void>.makeStream()
+    let transport = StubHTTPTransport()
+    transport.enqueue { _ in
+      requestStartedContinuation.yield()
+      requestStartedContinuation.finish()
+      return .stream(
         statusCode: 200,
         headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
         chunks: [
@@ -287,9 +291,9 @@ struct GeminiInteractionsContinuationAndErrorsTests {
             "event: step.delta\ndata: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"Slow...\"}}\n\n"
               .utf8),
         ],
-        delayPerChunk: .milliseconds(200),
+        delayPerChunk: .seconds(10),
       )
-    ])
+    }
     let model = GeminiInteractionsModel(
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
@@ -301,9 +305,12 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     let session = LanguageModelSession(model: model)
 
     let task = Task {
-      try await session.respond(to: Prompt("Wait"))
+      defer { requestStartedContinuation.finish() }
+      return try await session.respond(to: Prompt("Wait"))
     }
-    try await Task.sleep(for: .milliseconds(50))
+    for await _ in requestStarted {
+      break
+    }
     task.cancel()
 
     do {
