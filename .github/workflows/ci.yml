@@ -4,32 +4,66 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Full `swift test` and `swift build -c release` require Xcode 27 / macOS 27+ (Apple OS 27
-  # FoundationModels SDK). Run static guardrails and strict swift-format checks in the pinned
-  # official Swift Ubuntu container until GitHub-hosted macOS 27 runners are available; run
-  # `./scripts/check.sh` locally on macOS 27+.
-  static-lint:
-    name: Static Guardrails, Script Syntax & Swift Format
-    runs-on: ubuntu-latest
-    container:
-      image: swift:6.4.2-noble
+  macos:
+    name: Build & Test (macOS)
+    # GitHub's `macos-latest` still points to macOS 26; switch to `macos-latest` once it moves to macOS 27+.
+    runs-on: xcode-27
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - name: Ensure Python 3 is available
+      - uses: actions/checkout@v7
+      - name: Select latest stable Xcode
         run: |
-          if ! command -v python3 >/dev/null 2>&1; then
-            apt-get -q update && apt-get -q install -y --no-install-recommends python3-minimal
-          fi
-      - name: Show pinned Swift toolchain version
-        run: swift --version && swift format --version
-      - name: Run static invariants, script checks, and swift-format lint
-        run: ./scripts/check.sh --lint
+          set -euo pipefail
+          latest_xcode="$(python3 - <<'PY'
+          import glob, os, plistlib, re, sys
+
+          candidates = []
+          seen = set()
+          for path in glob.glob("/Applications/Xcode*.app"):
+              real = os.path.realpath(path)
+              if real in seen or not os.path.isdir(real):
+                  continue
+              seen.add(real)
+              name = os.path.basename(real)
+              if re.search(r"(beta|rc|release[_ -]?candidate)", name, re.IGNORECASE):
+                  continue
+              info_plist = os.path.join(real, "Contents", "Info.plist")
+              if not os.path.isfile(info_plist):
+                  continue
+              with open(info_plist, "rb") as f:
+                  info = plistlib.load(f)
+              ver_str = str(info.get("CFBundleShortVersionString", ""))
+              if not re.fullmatch(r"\d+(?:\.\d+)*", ver_str):
+                  continue
+              ver_tuple = tuple(int(p) for p in ver_str.split("."))
+              if ver_tuple < (27, 2):
+                  continue
+              candidates.append((ver_tuple, real))
+
+          if not candidates:
+              sys.exit("No stable Xcode >= 27.2 installation found in /Applications")
+
+          candidates.sort()
+          print(candidates[-1][1])
+          PY
+          )"
+          echo "Selected Xcode: $latest_xcode"
+          sudo xcode-select -s "$latest_xcode"
+          sw_vers
+          xcodebuild -version
+          swift --version
+          swift format --version
+      - name: Run full verification suite (lint, swift-format, offline tests, release build)
+        run: ./scripts/check.sh
