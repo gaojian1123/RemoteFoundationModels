@@ -3,156 +3,156 @@ public import RemoteFoundationModelsWire
 
 /// API version path segment used by `GeminiInteractionsModel`.
 public enum GeminiInteractionsAPIVersion: Sendable, Hashable, Codable {
-    case v1beta
-    case v1
-    case v1alpha
-    case custom(String)
+  case v1beta
+  case v1
+  case v1alpha
+  case custom(String)
 
-    public static let `default`: GeminiInteractionsAPIVersion = .v1beta
+  public static let `default`: GeminiInteractionsAPIVersion = .v1beta
 
-    public var pathSegment: String {
-        switch self {
-        case .v1beta:
-            return "v1beta"
-        case .v1:
-            return "v1"
-        case .v1alpha:
-            return "v1alpha"
-        case .custom(let raw):
-            let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: "/ \t\r\n"))
-            return trimmed.isEmpty ? "v1beta" : trimmed
-        }
+  public var pathSegment: String {
+    switch self {
+    case .v1beta:
+      return "v1beta"
+    case .v1:
+      return "v1"
+    case .v1alpha:
+      return "v1alpha"
+    case .custom(let raw):
+      let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: "/ \t\r\n"))
+      return trimmed.isEmpty ? "v1beta" : trimmed
     }
+  }
 }
 
 /// Controls `generation_config.thinking_summaries` on Gemini Interactions requests.
 public enum GeminiThinkingSummaries: String, Sendable, Hashable, Codable {
-    case auto
-    case none
+  case auto
+  case none
 
-    public static let `default`: GeminiThinkingSummaries = .auto
+  public static let `default`: GeminiThinkingSummaries = .auto
 }
 
 /// Optional default `generation_config.thinking_level` used when `ContextOptions.reasoningLevel`
 /// is not specified on an individual request.
 public enum GeminiThinkingLevel: Sendable, Hashable, Codable {
-    case minimal
-    case low
-    case medium
-    case high
-    case xhigh
-    case custom(String)
+  case minimal
+  case low
+  case medium
+  case high
+  case xhigh
+  case custom(String)
 
-    public var wireValue: String {
-        switch self {
-        case .minimal:
-            return "minimal"
-        case .low:
-            return "low"
-        case .medium:
-            return "medium"
-        case .high:
-            return "high"
-        case .xhigh:
-            return "xhigh"
-        case .custom(let value):
-            return value.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
+  public var wireValue: String {
+    switch self {
+    case .minimal:
+      return "minimal"
+    case .low:
+      return "low"
+    case .medium:
+      return "medium"
+    case .high:
+      return "high"
+    case .xhigh:
+      return "xhigh"
+    case .custom(let value):
+      return value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+  }
 }
 
 /// Controls the `resolution` field on inline image content blocks for Gemini Interactions.
 public enum GeminiImageResolution: String, Sendable, Hashable, Codable {
-    /// Omits `"resolution"`, letting the Gemini endpoint choose its default.
-    case providerDefault
-    case low
-    case medium
-    case high
-    case ultraHigh = "ultra_high"
+  /// Omits `"resolution"`, letting the Gemini endpoint choose its default.
+  case providerDefault
+  case low
+  case medium
+  case high
+  case ultraHigh = "ultra_high"
 
-    public static let `default`: GeminiImageResolution = .providerDefault
+  public static let `default`: GeminiImageResolution = .providerDefault
 
-    public var wireValue: String? {
-        switch self {
-        case .providerDefault:
-            return nil
-        case .low:
-            return "low"
-        case .medium:
-            return "medium"
-        case .high:
-            return "high"
-        case .ultraHigh:
-            return "ultra_high"
-        }
+  public var wireValue: String? {
+    switch self {
+    case .providerDefault:
+      return nil
+    case .low:
+      return "low"
+    case .medium:
+      return "medium"
+    case .high:
+      return "high"
+    case .ultraHigh:
+      return "ultra_high"
     }
+  }
 }
 
 /// Pure-value protocol options for `GeminiInteractionsModel` (zero credentials or closures).
 public struct GeminiInteractionsOptions: Sendable, Hashable, Codable {
-    /// API version segment appended when the base URL omits one (default: `.v1beta`).
-    public var apiVersion: GeminiInteractionsAPIVersion
-    /// Server-side storage policy (default: `.notStored` -> `"store": false`).
-    public var storagePolicy: ServerStoragePolicy
-    /// Implicit server-side prefix caching control (default: `.providerDefault`; `.off` emits `"cache_control": "off"`).
-    public var cacheControl: ImplicitCacheControl
-    /// Optional fallback `thinking_level` when `ContextOptions.reasoningLevel` is `nil` (default: `nil`).
-    public var thinkingLevel: GeminiThinkingLevel?
-    /// Controls `generation_config.thinking_summaries` (default: `.auto`).
-    public var thinkingSummaries: GeminiThinkingSummaries
-    /// Controls inline image `resolution` (default: `.providerDefault`).
-    public var imageResolution: GeminiImageResolution
-    /// Cross-platform `CoreGraphics`/`ImageIO` image encoder settings.
-    public var imageEncoding: ImageEncoding
-    /// Maximum automatic intra-turn `requires_continuation` hops (default: `4`; `0` disables).
-    public var maxContinuations: Int
-    /// Whether to replay prior-turn `thought` steps before the last `user_input` (default: `false`).
-    public var replaysPriorTurnReasoning: Bool
-    /// Opt-in escape hatch to emit deprecated `temperature`, `top_p`, and `top_k` sampling fields
-    /// for legacy Gemini 2.5 models (default: `false`).
-    public var sendsDeprecatedSamplingParameters: Bool
-    /// Opt-in flag to emit `v1beta`-only `stream_function_call_arguments: true` (default: `false`, omitted).
-    public var streamFunctionCallArguments: Bool
-    /// Opt-in Tier 2 portable-schema fallback on HTTP 400 schema rejection (default: `true`).
-    public var allowsPortableSchemaFallback: Bool
-    /// Pre-first-byte retry policy for transient network / 429 / 5xx errors.
-    public var retryPolicy: RetryPolicy
-    /// HTTP request timeout passed to `HTTPTransport`.
-    public var requestTimeout: Duration
-    /// Frame-level SSE idle watchdog timeout passed to `HTTPTransport`.
-    public var sseIdleTimeout: Duration
+  /// API version segment appended when the base URL omits one (default: `.v1beta`).
+  public var apiVersion: GeminiInteractionsAPIVersion
+  /// Server-side storage policy (default: `.notStored` -> `"store": false`).
+  public var storagePolicy: ServerStoragePolicy
+  /// Implicit server-side prefix caching control (default: `.providerDefault`; `.off` emits `"cache_control": "off"`).
+  public var cacheControl: ImplicitCacheControl
+  /// Optional fallback `thinking_level` when `ContextOptions.reasoningLevel` is `nil` (default: `nil`).
+  public var thinkingLevel: GeminiThinkingLevel?
+  /// Controls `generation_config.thinking_summaries` (default: `.auto`).
+  public var thinkingSummaries: GeminiThinkingSummaries
+  /// Controls inline image `resolution` (default: `.providerDefault`).
+  public var imageResolution: GeminiImageResolution
+  /// Cross-platform `CoreGraphics`/`ImageIO` image encoder settings.
+  public var imageEncoding: ImageEncoding
+  /// Maximum automatic intra-turn `requires_continuation` hops (default: `4`; `0` disables).
+  public var maxContinuations: Int
+  /// Whether to replay prior-turn `thought` steps before the last `user_input` (default: `false`).
+  public var replaysPriorTurnReasoning: Bool
+  /// Opt-in escape hatch to emit deprecated `temperature`, `top_p`, and `top_k` sampling fields
+  /// for legacy Gemini 2.5 models (default: `false`).
+  public var sendsDeprecatedSamplingParameters: Bool
+  /// Opt-in flag to emit `v1beta`-only `stream_function_call_arguments: true` (default: `false`, omitted).
+  public var streamFunctionCallArguments: Bool
+  /// Opt-in Tier 2 portable-schema fallback on HTTP 400 schema rejection (default: `true`).
+  public var allowsPortableSchemaFallback: Bool
+  /// Pre-first-byte retry policy for transient network / 429 / 5xx errors.
+  public var retryPolicy: RetryPolicy
+  /// HTTP request timeout passed to `HTTPTransport`.
+  public var requestTimeout: Duration
+  /// Frame-level SSE idle watchdog timeout passed to `HTTPTransport`.
+  public var sseIdleTimeout: Duration
 
-    public init(
-        apiVersion: GeminiInteractionsAPIVersion = .v1beta,
-        storagePolicy: ServerStoragePolicy = .notStored,
-        cacheControl: ImplicitCacheControl = .providerDefault,
-        thinkingLevel: GeminiThinkingLevel? = nil,
-        thinkingSummaries: GeminiThinkingSummaries = .auto,
-        imageResolution: GeminiImageResolution = .providerDefault,
-        imageEncoding: ImageEncoding = .default,
-        maxContinuations: Int = 4,
-        replaysPriorTurnReasoning: Bool = false,
-        sendsDeprecatedSamplingParameters: Bool = false,
-        streamFunctionCallArguments: Bool = false,
-        allowsPortableSchemaFallback: Bool = true,
-        retryPolicy: RetryPolicy = .default,
-        requestTimeout: Duration = .seconds(120),
-        sseIdleTimeout: Duration = .seconds(60)
-    ) {
-        self.apiVersion = apiVersion
-        self.storagePolicy = storagePolicy
-        self.cacheControl = cacheControl
-        self.thinkingLevel = thinkingLevel
-        self.thinkingSummaries = thinkingSummaries
-        self.imageResolution = imageResolution
-        self.imageEncoding = imageEncoding
-        self.maxContinuations = max(0, maxContinuations)
-        self.replaysPriorTurnReasoning = replaysPriorTurnReasoning
-        self.sendsDeprecatedSamplingParameters = sendsDeprecatedSamplingParameters
-        self.streamFunctionCallArguments = streamFunctionCallArguments
-        self.allowsPortableSchemaFallback = allowsPortableSchemaFallback
-        self.retryPolicy = retryPolicy
-        self.requestTimeout = requestTimeout
-        self.sseIdleTimeout = sseIdleTimeout
-    }
+  public init(
+    apiVersion: GeminiInteractionsAPIVersion = .v1beta,
+    storagePolicy: ServerStoragePolicy = .notStored,
+    cacheControl: ImplicitCacheControl = .providerDefault,
+    thinkingLevel: GeminiThinkingLevel? = nil,
+    thinkingSummaries: GeminiThinkingSummaries = .auto,
+    imageResolution: GeminiImageResolution = .providerDefault,
+    imageEncoding: ImageEncoding = .default,
+    maxContinuations: Int = 4,
+    replaysPriorTurnReasoning: Bool = false,
+    sendsDeprecatedSamplingParameters: Bool = false,
+    streamFunctionCallArguments: Bool = false,
+    allowsPortableSchemaFallback: Bool = true,
+    retryPolicy: RetryPolicy = .default,
+    requestTimeout: Duration = .seconds(120),
+    sseIdleTimeout: Duration = .seconds(60),
+  ) {
+    self.apiVersion = apiVersion
+    self.storagePolicy = storagePolicy
+    self.cacheControl = cacheControl
+    self.thinkingLevel = thinkingLevel
+    self.thinkingSummaries = thinkingSummaries
+    self.imageResolution = imageResolution
+    self.imageEncoding = imageEncoding
+    self.maxContinuations = max(0, maxContinuations)
+    self.replaysPriorTurnReasoning = replaysPriorTurnReasoning
+    self.sendsDeprecatedSamplingParameters = sendsDeprecatedSamplingParameters
+    self.streamFunctionCallArguments = streamFunctionCallArguments
+    self.allowsPortableSchemaFallback = allowsPortableSchemaFallback
+    self.retryPolicy = retryPolicy
+    self.requestTimeout = requestTimeout
+    self.sseIdleTimeout = sseIdleTimeout
+  }
 }

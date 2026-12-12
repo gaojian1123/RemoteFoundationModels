@@ -7,351 +7,358 @@ import RemoteFoundationModelsWire
 
 @Generable
 private struct ContinuationPayload {
-    var message: String
+  var message: String
 }
 
 @Suite("GeminiInteractions Continuation, Errors, Retry & Cancellation")
 struct GeminiInteractionsContinuationAndErrorsTests {
-    @Test("Follows requires_continuation with continuation_token while keeping store: false and summing usage across hops")
-    func followsContinuationAndAccumulatesUsage() async throws {
-        let transport = StubHTTPTransport([
-            try StubHTTPResponse.sseFixture(named: "gemini-continuation-hop1.sse", chunking: .splitUTF8AndCRLF),
-            try StubHTTPResponse.sseFixture(named: "gemini-continuation-hop2.sse", chunking: .splitUTF8AndCRLF),
-        ])
+  @Test(
+    "Follows requires_continuation with continuation_token while keeping store: false and summing usage across hops")
+  func followsContinuationAndAccumulatesUsage() async throws {
+    let transport = StubHTTPTransport([
+      try StubHTTPResponse.sseFixture(named: "gemini-continuation-hop1.sse", chunking: .splitUTF8AndCRLF),
+      try StubHTTPResponse.sseFixture(named: "gemini-continuation-hop2.sse", chunking: .splitUTF8AndCRLF),
+    ])
 
-        let model = GeminiInteractionsModel(
-            modelID: "gemini-4-hydrogen",
-            authentication: .apiKey("gm-key"),
-            options: GeminiInteractionsOptions(maxContinuations: 4),
-            transport: transport
-        )
-        let session = LanguageModelSession(model: model)
-        let response = try await session.respond(to: Prompt("Write a two-part sentence."))
+    let model = GeminiInteractionsModel(
+      modelID: "gemini-4-hydrogen",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(maxContinuations: 4),
+      transport: transport,
+    )
+    let session = LanguageModelSession(model: model)
+    let response = try await session.respond(to: Prompt("Write a two-part sentence."))
 
-        #expect(response.content == "Part one and part two.")
-        #expect(transport.recordedRequests.count == 2)
+    #expect(response.content == "Part one and part two.")
+    #expect(transport.recordedRequests.count == 2)
 
-        let req1Body = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
-        #expect(req1Body["continuation_token"] == nil)
-        #expect(req1Body["store"] == .bool(false))
+    let req1Body = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    #expect(req1Body["continuation_token"] == nil)
+    #expect(req1Body["store"] == .bool(false))
 
-        let req2Body = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
-        #expect(req2Body["continuation_token"] == .string("cont_tok_abc123"))
-        #expect(req2Body["store"] == .bool(false))
-        #expect(req2Body["previous_interaction_id"] == nil)
+    let req2Body = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+    #expect(req2Body["continuation_token"] == .string("cont_tok_abc123"))
+    #expect(req2Body["store"] == .bool(false))
+    #expect(req2Body["previous_interaction_id"] == nil)
 
-        // Accumulated across hop 1 + hop 2
-        #expect(response.usage.input.totalTokenCount == 110)
-        #expect(response.usage.input.cachedTokenCount == 30)
-        #expect(response.usage.output.totalTokenCount == 30)
-        #expect(response.usage.output.reasoningTokenCount == 15)
+    // Accumulated across hop 1 + hop 2
+    #expect(response.usage.input.totalTokenCount == 110)
+    #expect(response.usage.input.cachedTokenCount == 30)
+    #expect(response.usage.output.totalTokenCount == 30)
+    #expect(response.usage.output.reasoningTokenCount == 15)
+  }
+
+  @Test("Respects maxContinuations == 0: finishes free-text gracefully and throws ParsingError for structured output")
+  func maxContinuationsDisabledBehavior() async throws {
+    // Free-text finishes gracefully with accumulated partial text and 1 request
+    let freeTextTransport = StubHTTPTransport([
+      try StubHTTPResponse.sseFixture(named: "gemini-continuation-hop1.sse", chunking: .whole)
+    ])
+    let freeTextModel = GeminiInteractionsModel(
+      modelID: "gemini-4-hydrogen",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(maxContinuations: 0),
+      transport: freeTextTransport,
+    )
+    let freeSession = LanguageModelSession(model: freeTextModel)
+    let freeResponse = try await freeSession.respond(to: Prompt("Tell a story"))
+    #expect(freeResponse.content == "Part one ")
+    #expect(freeResponse.usage.input.totalTokenCount == 50)
+    #expect(freeResponse.usage.output.totalTokenCount == 20)
+    #expect(freeResponse.usage.output.reasoningTokenCount == 12)
+    #expect(freeTextTransport.recordedRequests.count == 1)
+
+    // Structured output throws GeneratedContent.ParsingError when continuations are disabled/exhausted
+    let structTransport = StubHTTPTransport([
+      try StubHTTPResponse.sseFixture(named: "gemini-continuation-hop1.sse", chunking: .whole)
+    ])
+    let structModel = GeminiInteractionsModel(
+      modelID: "gemini-4-hydrogen",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(maxContinuations: 0),
+      transport: structTransport,
+    )
+    let structSession = LanguageModelSession(model: structModel)
+    await #expect(throws: GeneratedContent.ParsingError.self) {
+      _ = try await structSession.respond(to: Prompt("Generate JSON"), generating: ContinuationPayload.self)
     }
+    #expect(structTransport.recordedRequests.count == 1)
+  }
 
-    @Test("Respects maxContinuations == 0: finishes free-text gracefully and throws ParsingError for structured output")
-    func maxContinuationsDisabledBehavior() async throws {
-        // Free-text finishes gracefully with accumulated partial text and 1 request
-        let freeTextTransport = StubHTTPTransport([
-            try StubHTTPResponse.sseFixture(named: "gemini-continuation-hop1.sse", chunking: .whole),
-        ])
-        let freeTextModel = GeminiInteractionsModel(
-            modelID: "gemini-4-hydrogen",
-            authentication: .apiKey("gm-key"),
-            options: GeminiInteractionsOptions(maxContinuations: 0),
-            transport: freeTextTransport
-        )
-        let freeSession = LanguageModelSession(model: freeTextModel)
-        let freeResponse = try await freeSession.respond(to: Prompt("Tell a story"))
-        #expect(freeResponse.content == "Part one ")
-        #expect(freeResponse.usage.input.totalTokenCount == 50)
-        #expect(freeResponse.usage.output.totalTokenCount == 20)
-        #expect(freeResponse.usage.output.reasoningTokenCount == 12)
-        #expect(freeTextTransport.recordedRequests.count == 1)
+  @Test("Classifies HTTP 402 resource_exhausted as non-retryable quotaExceeded before rate-limiting")
+  func classifies402QuotaExceededWithoutRetry() async throws {
+    let transport = StubHTTPTransport([
+      StubHTTPResponse.json(
+        statusCode: 402,
+        body: #"{"error":{"code":"resource_exhausted","message":"Billing account quota exhausted."}}"#,
+      ),
+      try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
+    ])
 
-        // Structured output throws GeneratedContent.ParsingError when continuations are disabled/exhausted
-        let structTransport = StubHTTPTransport([
-            try StubHTTPResponse.sseFixture(named: "gemini-continuation-hop1.sse", chunking: .whole),
-        ])
-        let structModel = GeminiInteractionsModel(
-            modelID: "gemini-4-hydrogen",
-            authentication: .apiKey("gm-key"),
-            options: GeminiInteractionsOptions(maxContinuations: 0),
-            transport: structTransport
-        )
-        let structSession = LanguageModelSession(model: structModel)
-        await #expect(throws: GeneratedContent.ParsingError.self) {
-            _ = try await structSession.respond(to: Prompt("Generate JSON"), generating: ContinuationPayload.self)
-        }
-        #expect(structTransport.recordedRequests.count == 1)
+    let model = GeminiInteractionsModel(
+      modelID: "gemini-4-hydrogen",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(
+        retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .milliseconds(1))
+      ),
+      transport: transport,
+    )
+    let session = LanguageModelSession(model: model)
+
+    do {
+      _ = try await session.respond(to: Prompt("Hello"))
+      Issue.record("Expected RemoteModelError.quotaExceeded")
+    } catch let error as RemoteModelError {
+      #expect(error.isQuotaExhausted == true)
+      #expect(error.isRetryable == false)
+      #expect(error.statusCode == 402)
+    } catch {
+      Issue.record("Expected RemoteModelError.quotaExceeded, got \(error)")
     }
+    // Must NEVER retry depleted quota
+    #expect(transport.recordedRequests.count == 1)
+  }
 
-    @Test("Classifies HTTP 402 resource_exhausted as non-retryable quotaExceeded before rate-limiting")
-    func classifies402QuotaExceededWithoutRetry() async throws {
-        let transport = StubHTTPTransport([
-            StubHTTPResponse.json(
-                statusCode: 402,
-                body: #"{"error":{"code":"resource_exhausted","message":"Billing account quota exhausted."}}"#
-            ),
-            try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
-        ])
-
-        let model = GeminiInteractionsModel(
-            modelID: "gemini-4-hydrogen",
-            authentication: .apiKey("gm-key"),
-            options: GeminiInteractionsOptions(
-                retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .milliseconds(1))
-            ),
-            transport: transport
-        )
-        let session = LanguageModelSession(model: model)
-
-        do {
-            _ = try await session.respond(to: Prompt("Hello"))
-            Issue.record("Expected RemoteModelError.quotaExceeded")
-        } catch let error as RemoteModelError {
-            #expect(error.isQuotaExhausted == true)
-            #expect(error.isRetryable == false)
-            #expect(error.statusCode == 402)
-        } catch {
-            Issue.record("Expected RemoteModelError.quotaExceeded, got \(error)")
-        }
-        // Must NEVER retry depleted quota
-        #expect(transport.recordedRequests.count == 1)
-    }
-
-    @Test("Maps Google RPC 1-element array API_KEY_INVALID on HTTP 400 to RemoteModelError.unauthorized")
-    func mapsGoogleRPCInvalidAPIKeyToUnauthorized() async throws {
-        let rpcArrayBody = """
-        [
-          {
-            "error": {
-              "code": 400,
-              "message": "API key not valid. Please pass a valid API key.",
-              "status": "INVALID_ARGUMENT",
-              "details": [
-                {
-                  "@type": "type.googleapis.com/google.rpc.ErrorInfo",
-                  "reason": "API_KEY_INVALID"
-                }
-              ]
-            }
+  @Test("Maps Google RPC 1-element array API_KEY_INVALID on HTTP 400 to RemoteModelError.unauthorized")
+  func mapsGoogleRPCInvalidAPIKeyToUnauthorized() async throws {
+    let rpcArrayBody = """
+      [
+        {
+          "error": {
+            "code": 400,
+            "message": "API key not valid. Please pass a valid API key.",
+            "status": "INVALID_ARGUMENT",
+            "details": [
+              {
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                "reason": "API_KEY_INVALID"
+              }
+            ]
           }
-        ]
-        """
-        let transport = StubHTTPTransport([
-            StubHTTPResponse.json(statusCode: 400, body: rpcArrayBody),
-        ])
-        let model = GeminiInteractionsModel(
-            modelID: "gemini-4-hydrogen",
-            authentication: .apiKey("bad-key"),
-            options: GeminiInteractionsOptions(retryPolicy: .disabled),
-            transport: transport
-        )
-        let session = LanguageModelSession(model: model)
-
-        do {
-            _ = try await session.respond(to: Prompt("Hello"))
-            Issue.record("Expected RemoteModelError.unauthorized")
-        } catch let error as RemoteModelError {
-            if case .unauthorized(_, let code, _) = error {
-                #expect(code == "API_KEY_INVALID")
-            } else {
-                Issue.record("Expected unauthorized, got \(error)")
-            }
-        } catch {
-            Issue.record("Expected RemoteModelError.unauthorized, got \(error)")
         }
+      ]
+      """
+    let transport = StubHTTPTransport([
+      StubHTTPResponse.json(statusCode: 400, body: rpcArrayBody)
+    ])
+    let model = GeminiInteractionsModel(
+      modelID: "gemini-4-hydrogen",
+      authentication: .apiKey("bad-key"),
+      options: GeminiInteractionsOptions(retryPolicy: .disabled),
+      transport: transport,
+    )
+    let session = LanguageModelSession(model: model)
+
+    do {
+      _ = try await session.respond(to: Prompt("Hello"))
+      Issue.record("Expected RemoteModelError.unauthorized")
+    } catch let error as RemoteModelError {
+      if case .unauthorized(_, let code, _) = error {
+        #expect(code == "API_KEY_INVALID")
+      } else {
+        Issue.record("Expected unauthorized, got \(error)")
+      }
+    } catch {
+      Issue.record("Expected RemoteModelError.unauthorized, got \(error)")
     }
+  }
 
-    @Test("Maps mid-stream SSE safety error to LanguageModelError.guardrailViolation")
-    func mapsMidStreamSSESafetyErrorToGuardrailViolation() async throws {
-        let safetySSE = """
-        event: interaction.created
-        data: {"event_type":"interaction.created","interaction":{"id":"int_safe","status":"in_progress"}}
+  @Test("Maps mid-stream SSE safety error to LanguageModelError.guardrailViolation")
+  func mapsMidStreamSSESafetyErrorToGuardrailViolation() async throws {
+    let safetySSE = """
+      event: interaction.created
+      data: {"event_type":"interaction.created","interaction":{"id":"int_safe","status":"in_progress"}}
 
-        event: error
-        data: {"event_type":"error","error":{"code":"safety","message":"Response blocked by safety policy."}}
+      event: error
+      data: {"event_type":"error","error":{"code":"safety","message":"Response blocked by safety policy."}}
 
-        """
-        let transport = StubHTTPTransport([
-            .stream(
-                statusCode: 200,
-                headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
-                chunks: [Data(safetySSE.utf8)]
-            ),
-        ])
-        let model = GeminiInteractionsModel(
-            modelID: "gemini-4-hydrogen",
-            authentication: .apiKey("gm-key"),
-            options: GeminiInteractionsOptions(retryPolicy: .disabled),
-            transport: transport
-        )
-        let session = LanguageModelSession(model: model)
+      """
+    let transport = StubHTTPTransport([
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
+        chunks: [Data(safetySSE.utf8)],
+      )
+    ])
+    let model = GeminiInteractionsModel(
+      modelID: "gemini-4-hydrogen",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(retryPolicy: .disabled),
+      transport: transport,
+    )
+    let session = LanguageModelSession(model: model)
 
-        do {
-            _ = try await session.respond(to: Prompt("Unsafe"))
-            Issue.record("Expected LanguageModelError.guardrailViolation")
-        } catch let error as LanguageModelError {
-            if case .guardrailViolation = error {
-                // expected
-            } else {
-                Issue.record("Expected guardrailViolation, got \(error)")
-            }
-        } catch {
-            Issue.record("Expected LanguageModelError.guardrailViolation, got \(error)")
-        }
+    do {
+      _ = try await session.respond(to: Prompt("Unsafe"))
+      Issue.record("Expected LanguageModelError.guardrailViolation")
+    } catch let error as LanguageModelError {
+      if case .guardrailViolation = error {
+        // expected
+      } else {
+        Issue.record("Expected guardrailViolation, got \(error)")
+      }
+    } catch {
+      Issue.record("Expected LanguageModelError.guardrailViolation, got \(error)")
     }
+  }
 
-    @Test("Retries transient 503 pre-first-byte, but never retries after first visible channel output")
-    func retriesPreOutputOnly() async throws {
-        // Pre-output 503 retries and succeeds
-        let preOutputTransport = StubHTTPTransport([
-            StubHTTPResponse.json(
-                statusCode: 503,
-                body: #"{"error":{"code":"service_unavailable","message":"Temporary overload"}}"#
-            ),
-            try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
-        ])
-        let retryPolicy = RetryPolicy(
-            maxRetries: 2,
-            initialDelay: .milliseconds(1),
-            maxDelay: .milliseconds(5),
-            jitterFactor: 0
-        )
-        let modelA = GeminiInteractionsModel(
-            modelID: "gemini-4-hydrogen",
-            authentication: .apiKey("gm-key"),
-            options: GeminiInteractionsOptions(retryPolicy: retryPolicy),
-            transport: preOutputTransport
-        )
-        let sessionA = LanguageModelSession(model: modelA)
-        let responseA = try await sessionA.respond(to: Prompt("Hi"))
-        #expect(responseA.content == "你好，世界！")
-        #expect(preOutputTransport.recordedRequests.count == 2)
+  @Test("Retries transient 503 pre-first-byte, but never retries after first visible channel output")
+  func retriesPreOutputOnly() async throws {
+    // Pre-output 503 retries and succeeds
+    let preOutputTransport = StubHTTPTransport([
+      StubHTTPResponse.json(
+        statusCode: 503,
+        body: #"{"error":{"code":"service_unavailable","message":"Temporary overload"}}"#,
+      ),
+      try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
+    ])
+    let retryPolicy = RetryPolicy(
+      maxRetries: 2,
+      initialDelay: .milliseconds(1),
+      maxDelay: .milliseconds(5),
+      jitterFactor: 0,
+    )
+    let modelA = GeminiInteractionsModel(
+      modelID: "gemini-4-hydrogen",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(retryPolicy: retryPolicy),
+      transport: preOutputTransport,
+    )
+    let sessionA = LanguageModelSession(model: modelA)
+    let responseA = try await sessionA.respond(to: Prompt("Hi"))
+    #expect(responseA.content == "你好，世界！")
+    #expect(preOutputTransport.recordedRequests.count == 2)
 
-        // Post-output mid-stream 503 MUST NOT retry
-        let postOutputErrorSSE = """
-        event: interaction.created
-        data: {"event_type":"interaction.created","interaction":{"id":"int_mid","status":"in_progress"}}
+    // Post-output mid-stream 503 MUST NOT retry
+    let postOutputErrorSSE = """
+      event: interaction.created
+      data: {"event_type":"interaction.created","interaction":{"id":"int_mid","status":"in_progress"}}
 
-        event: step.start
-        data: {"event_type":"step.start","index":0,"step":{"type":"model_output"}}
+      event: step.start
+      data: {"event_type":"step.start","index":0,"step":{"type":"model_output"}}
 
-        event: step.delta
-        data: {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"Already emitted"}}
+      event: step.delta
+      data: {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"Already emitted"}}
 
-        event: error
-        data: {"event_type":"error","error":{"code":"service_unavailable","message":"Dropped mid-stream"}}
+      event: error
+      data: {"event_type":"error","error":{"code":"service_unavailable","message":"Dropped mid-stream"}}
 
-        """
-        let postOutputTransport = StubHTTPTransport([
-            .stream(
-                statusCode: 200,
-                headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
-                chunks: [Data(postOutputErrorSSE.utf8)]
-            ),
-            try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
-        ])
-        let modelB = GeminiInteractionsModel(
-            modelID: "gemini-4-hydrogen",
-            authentication: .apiKey("gm-key"),
-            options: GeminiInteractionsOptions(retryPolicy: retryPolicy),
-            transport: postOutputTransport
-        )
-        let sessionB = LanguageModelSession(model: modelB)
+      """
+    let postOutputTransport = StubHTTPTransport([
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
+        chunks: [Data(postOutputErrorSSE.utf8)],
+      ),
+      try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
+    ])
+    let modelB = GeminiInteractionsModel(
+      modelID: "gemini-4-hydrogen",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(retryPolicy: retryPolicy),
+      transport: postOutputTransport,
+    )
+    let sessionB = LanguageModelSession(model: modelB)
 
-        do {
-            _ = try await sessionB.respond(to: Prompt("Hi"))
-            Issue.record("Expected RemoteModelError.serverError")
-        } catch let error as RemoteModelError {
-            #expect(error.statusCode == 503)
-        } catch {
-            Issue.record("Expected RemoteModelError.serverError, got \(error)")
-        }
-        #expect(postOutputTransport.recordedRequests.count == 1)
+    do {
+      _ = try await sessionB.respond(to: Prompt("Hi"))
+      Issue.record("Expected RemoteModelError.serverError")
+    } catch let error as RemoteModelError {
+      #expect(error.statusCode == 503)
+    } catch {
+      Issue.record("Expected RemoteModelError.serverError, got \(error)")
     }
+    #expect(postOutputTransport.recordedRequests.count == 1)
+  }
 
-    @Test("Propagates CancellationError strictly without retrying")
-    func propagatesCancellationStrictly() async throws {
-        let transport = StubHTTPTransport([
-            .stream(
-                statusCode: 200,
-                headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
-                chunks: [
-                    Data("event: interaction.created\ndata: {\"event_type\":\"interaction.created\",\"interaction\":{\"id\":\"c\",\"status\":\"in_progress\"}}\n\n".utf8),
-                    Data("event: step.start\ndata: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}\n\n".utf8),
-                    Data("event: step.delta\ndata: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"Slow...\"}}\n\n".utf8),
-                ],
-                delayPerChunk: .milliseconds(200)
-            ),
-        ])
-        let model = GeminiInteractionsModel(
-            modelID: "gemini-4-hydrogen",
-            authentication: .apiKey("gm-key"),
-            options: GeminiInteractionsOptions(
-                retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .milliseconds(1))
-            ),
-            transport: transport
-        )
-        let session = LanguageModelSession(model: model)
+  @Test("Propagates CancellationError strictly without retrying")
+  func propagatesCancellationStrictly() async throws {
+    let transport = StubHTTPTransport([
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
+        chunks: [
+          Data(
+            "event: interaction.created\ndata: {\"event_type\":\"interaction.created\",\"interaction\":{\"id\":\"c\",\"status\":\"in_progress\"}}\n\n"
+              .utf8),
+          Data(
+            "event: step.start\ndata: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}\n\n"
+              .utf8),
+          Data(
+            "event: step.delta\ndata: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"Slow...\"}}\n\n"
+              .utf8),
+        ],
+        delayPerChunk: .milliseconds(200),
+      )
+    ])
+    let model = GeminiInteractionsModel(
+      modelID: "gemini-4-hydrogen",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(
+        retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .milliseconds(1))
+      ),
+      transport: transport,
+    )
+    let session = LanguageModelSession(model: model)
 
-        let task = Task {
-            try await session.respond(to: Prompt("Wait"))
-        }
-        try await Task.sleep(for: .milliseconds(50))
-        task.cancel()
-
-        do {
-            _ = try await task.value
-            Issue.record("Expected CancellationError")
-        } catch is CancellationError {
-            // expected
-        } catch {
-            Issue.record("Expected CancellationError, got \(error)")
-        }
-        #expect(transport.recordedRequests.count == 1)
+    let task = Task {
+      try await session.respond(to: Prompt("Wait"))
     }
+    try await Task.sleep(for: .milliseconds(50))
+    task.cancel()
 
-    @Test("Falls back usage attachment to .reasoning when a turn emits only reasoning steps")
-    func fallsBackUsageToReasoningEntry() async throws {
-        let reasoningOnlySSE = """
-        event: interaction.created
-        data: {"event_type":"interaction.created","interaction":{"id":"int_r_only","status":"in_progress"}}
-
-        event: step.start
-        data: {"event_type":"step.start","index":0,"step":{"type":"thought","signature":"SIG_ONLY"}}
-
-        event: step.delta
-        data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","content":{"type":"text","text":"Silent reasoning"}}}
-
-        event: step.stop
-        data: {"event_type":"step.stop","index":0}
-
-        event: interaction.completed
-        data: {"event_type":"interaction.completed","interaction":{"id":"int_r_only","status":"completed","usage":{"total_input_tokens":25,"total_cached_tokens":5,"total_output_tokens":0,"total_thought_tokens":40}}}
-
-        data: [DONE]
-
-        """
-        let transport = StubHTTPTransport([
-            .stream(
-                statusCode: 200,
-                headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
-                chunks: [Data(reasoningOnlySSE.utf8)]
-            ),
-        ])
-        let model = GeminiInteractionsModel(
-            modelID: "gemini-4-hydrogen",
-            authentication: .apiKey("gm-key"),
-            transport: transport
-        )
-        let session = LanguageModelSession(model: model)
-        // LanguageModelSession expects a response entry when returning String, so it throws
-        // an empty-response error, while still ingesting the usage attached to `.reasoning`.
-        _ = try? await session.respond(to: Prompt("Think only"))
-
-        #expect(session.usage.input.totalTokenCount == 25)
-        #expect(session.usage.input.cachedTokenCount == 5)
-        #expect(session.usage.output.totalTokenCount == 40)
-        #expect(session.usage.output.reasoningTokenCount == 40)
+    do {
+      _ = try await task.value
+      Issue.record("Expected CancellationError")
+    } catch is CancellationError {
+      // expected
+    } catch {
+      Issue.record("Expected CancellationError, got \(error)")
     }
+    #expect(transport.recordedRequests.count == 1)
+  }
+
+  @Test("Falls back usage attachment to .reasoning when a turn emits only reasoning steps")
+  func fallsBackUsageToReasoningEntry() async throws {
+    let reasoningOnlySSE = """
+      event: interaction.created
+      data: {"event_type":"interaction.created","interaction":{"id":"int_r_only","status":"in_progress"}}
+
+      event: step.start
+      data: {"event_type":"step.start","index":0,"step":{"type":"thought","signature":"SIG_ONLY"}}
+
+      event: step.delta
+      data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","content":{"type":"text","text":"Silent reasoning"}}}
+
+      event: step.stop
+      data: {"event_type":"step.stop","index":0}
+
+      event: interaction.completed
+      data: {"event_type":"interaction.completed","interaction":{"id":"int_r_only","status":"completed","usage":{"total_input_tokens":25,"total_cached_tokens":5,"total_output_tokens":0,"total_thought_tokens":40}}}
+
+      data: [DONE]
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
+        chunks: [Data(reasoningOnlySSE.utf8)],
+      )
+    ])
+    let model = GeminiInteractionsModel(
+      modelID: "gemini-4-hydrogen",
+      authentication: .apiKey("gm-key"),
+      transport: transport,
+    )
+    let session = LanguageModelSession(model: model)
+    // LanguageModelSession expects a response entry when returning String, so it throws
+    // an empty-response error, while still ingesting the usage attached to `.reasoning`.
+    _ = try? await session.respond(to: Prompt("Think only"))
+
+    #expect(session.usage.input.totalTokenCount == 25)
+    #expect(session.usage.input.cachedTokenCount == 5)
+    #expect(session.usage.output.totalTokenCount == 40)
+    #expect(session.usage.output.reasoningTokenCount == 40)
+  }
 }
