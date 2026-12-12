@@ -62,14 +62,17 @@ repo_root = sys.argv[1]
 errors = []
 
 def strip_comments(source: str):
-    """Yields (1-based lineno, code_without_comments) respecting Swift strings, interpolation, and nested /* */."""
+    """Yields (1-based lineno, code_without_comments) respecting Swift strings, interpolation, regex literals, and nested /* */."""
     n = len(source)
     i = 0
     lineno = 1
     out = []
     block_depth = 0
     in_line_comment = False
-    # Stack entries: ("string", is_multiline: bool, hashes: int) | ("interp", paren_depth: int)
+    # Stack entries:
+    #   ("string", is_multiline: bool, hashes: int)
+    #   ("ext_regex", hashes: int)
+    #   ("interp", paren_depth: int)
     stack = []
 
     def count_hashes(pos: int) -> int:
@@ -80,6 +83,34 @@ def strip_comments(source: str):
 
     def has_hashes(pos: int, count: int) -> bool:
         return count == 0 or (pos + count <= n and source[pos : pos + count] == "#" * count)
+
+    def try_scan_bare_regex(pos: int):
+        """Returns end index (exclusive) if pos starts a Swift 6 bare /.../ regex literal, else None."""
+        if pos + 1 >= n or source[pos + 1] in (" ", "\t", "\n", "\r", "/", "*"):
+            return None
+        if pos > 0:
+            prev = source[pos - 1]
+            if prev.isalnum() or prev in ("_", ")", "]", "}", '"', "`", "$"):
+                return None
+        j = pos + 1
+        last_was_unescaped_space = False
+        while j < n and source[j] not in ("\n", "\r"):
+            c = source[j]
+            if c == "\\":
+                if j + 1 < n and source[j + 1] not in ("\n", "\r"):
+                    last_was_unescaped_space = False
+                    j += 2
+                    continue
+                return None
+            if c == "/":
+                if j + 1 < n and source[j + 1] in ("/", "*"):
+                    return None
+                if last_was_unescaped_space:
+                    return None
+                return j + 1
+            last_was_unescaped_space = c in (" ", "\t")
+            j += 1
+        return None
 
     while i < n:
         ch = source[i]
@@ -106,6 +137,22 @@ def strip_comments(source: str):
                 i += 2
             else:
                 i += 1
+            continue
+
+        if stack and stack[-1][0] == "ext_regex":
+            _, hashes = stack[-1]
+            if ch == "\\" and i + 1 < n and source[i + 1] != "\n":
+                out.append(source[i : i + 2])
+                i += 2
+                continue
+            if ch == "/" and has_hashes(i + 1, hashes):
+                end = i + 1 + hashes
+                out.append(source[i:end])
+                stack.pop()
+                i = end
+                continue
+            out.append(ch)
+            i += 1
             continue
 
         if stack and stack[-1][0] == "string":
@@ -152,6 +199,12 @@ def strip_comments(source: str):
             block_depth = 1
             i += 2
             continue
+        if ch == "/":
+            regex_end = try_scan_bare_regex(i)
+            if regex_end is not None:
+                out.append(source[i:regex_end])
+                i = regex_end
+                continue
         if stack and stack[-1][0] == "interp":
             if ch == "(":
                 stack[-1] = ("interp", stack[-1][1] + 1)
@@ -170,6 +223,12 @@ def strip_comments(source: str):
         if ch == "#" or ch == '"':
             h = count_hashes(i)
             q_pos = i + h
+            if h > 0 and q_pos < n and source[q_pos] == "/":
+                end = q_pos + 1
+                out.append(source[i:end])
+                stack.append(("ext_regex", h))
+                i = end
+                continue
             if source.startswith('"""', q_pos):
                 end = q_pos + 3
                 out.append(source[i:end])
