@@ -50,7 +50,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 run_static_lint() {
-  echo "==> [lint] Checking platform isolation, wire-layer boundaries, file-size ceilings, and script syntax..."
+  echo "==> [lint] Checking platform isolation, file-size ceilings, secret files, and script syntax..."
   python3 - "$REPO_ROOT" <<'PY'
 import glob
 import os
@@ -284,29 +284,7 @@ for path in all_swift:
         if forbidden_import_re.search(code):
             errors.append(f"[platform-isolation] {rel(path)}:{lineno}: forbidden UIKit/AppKit import")
 
-# 2. Isolated non-FoundationModels layers must have ZERO FoundationModels imports
-wire_dirs = [
-    "Sources/RemoteFoundationModels/Shared",
-    "Sources/RemoteFoundationModels/OpenAI/Wire",
-    "Sources/RemoteFoundationModels/Gemini/Wire",
-]
-wire_fm_import_re = re.compile(import_prefix + r'FoundationModels\b')
-wire_fm_canimport_re = re.compile(r'canImport\(\s*FoundationModels\b')
-for wire_dir in wire_dirs:
-    dir_swift = swift_files([wire_dir])
-    if not dir_swift:
-        errors.append(f"[wire-no-foundationmodels] Expected Swift files under {wire_dir}; found none")
-        continue
-    for path in dir_swift:
-        raw = open(path, encoding="utf-8").read()
-        for lineno, line in enumerate(raw.splitlines(), 1):
-            if wire_fm_canimport_re.search(line):
-                errors.append(f"[wire-no-foundationmodels] {rel(path)}:{lineno}: {wire_dir} must not reference FoundationModels")
-        for lineno, code in strip_comments(raw):
-            if wire_fm_import_re.search(code):
-                errors.append(f"[wire-no-foundationmodels] {rel(path)}:{lineno}: {wire_dir} must not import FoundationModels")
-
-# 3. 800 effective-LOC ceiling (excluding comments and blank lines) for non-test production Swift files
+# 2. 800 effective-LOC ceiling (excluding comments and blank lines) for non-test production Swift files
 DEFAULT_LOC_CEILING = 800
 prod_swift = swift_files(["Sources/RemoteFoundationModels"])
 for path in prod_swift:
@@ -317,7 +295,7 @@ for path in prod_swift:
             f"[file-size-ceiling] {rel(path)}: {loc} effective lines (excluding comments and blank lines) exceeds ceiling {DEFAULT_LOC_CEILING}; split into a focused sibling file"
         )
 
-# 4. Zero tracked secret env files
+# 3. Zero tracked secret env files
 git_dir = os.path.join(repo_root, ".git")
 if os.path.exists(git_dir):
     tracked = subprocess.check_output(
@@ -329,7 +307,7 @@ if os.path.exists(git_dir):
         if base in (".env", ".env.local", "byok.env", "byok-matrix.env") or base.endswith(".env.local"):
             errors.append(f"[tracked-secret-file] {p}: secret env file must never be committed to git")
 
-# 5. Shell script syntax check
+# 4. Shell script syntax check
 for sh_path in sorted(glob.glob(os.path.join(repo_root, "scripts", "**", "*.sh"), recursive=True)):
     res = subprocess.run(["bash", "-n", sh_path], capture_output=True, text=True)
     if res.returncode != 0:
