@@ -1,0 +1,401 @@
+name: PR Label Check
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, converted_to_draft, labeled, unlabeled, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label-check:
+    name: Check Release Label
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify PR has at least one valid release label
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          import urllib.error
+          import urllib.request
+
+
+          def strip_comment(line: str) -> str:
+              in_single = False
+              in_double = False
+              escaped = False
+              for idx, ch in enumerate(line):
+                  if in_double:
+                      if escaped:
+                          escaped = False
+                      elif ch == "\\":
+                          escaped = True
+                      elif ch == '"':
+                          in_double = False
+                  elif in_single:
+                      if ch == "'":
+                          in_single = False
+                  else:
+                      if ch == "'":
+                          in_single = True
+                      elif ch == '"':
+                          in_double = True
+                      elif ch == "#" and (idx == 0 or line[idx - 1].isspace()):
+                          return line[:idx]
+              return line
+
+
+          def parse_flow_list(inner: str):
+              items = []
+              buf = []
+              in_single = False
+              in_double = False
+              escaped = False
+              for ch in inner:
+                  if in_double:
+                      buf.append(ch)
+                      if escaped:
+                          escaped = False
+                      elif ch == "\\":
+                          escaped = True
+                      elif ch == '"':
+                          in_double = False
+                  elif in_single:
+                      buf.append(ch)
+                      if ch == "'":
+                          in_single = False
+                  else:
+                      if ch == "'":
+                          in_single = True
+                          buf.append(ch)
+                      elif ch == '"':
+                          in_double = True
+                          buf.append(ch)
+                      elif ch == ",":
+                          token = "".join(buf).strip()
+                          if token:
+                              items.append(parse_scalar(token))
+                          buf = []
+                      else:
+                          buf.append(ch)
+              token = "".join(buf).strip()
+              if token:
+                  items.append(parse_scalar(token))
+              return items
+
+
+          def parse_scalar(raw: str):
+              s = raw.strip()
+              if not s:
+                  return ""
+              if s.startswith("[") and s.endswith("]"):
+                  return parse_flow_list(s[1:-1])
+              if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+                  try:
+                      return json.loads(s)
+                  except json.JSONDecodeError:
+                      return s[1:-1]
+              if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
+                  return s[1:-1].replace("''", "'")
+              return s
+
+
+          def split_mapping(text: str):
+              in_single = False
+              in_double = False
+              escaped = False
+              for idx, ch in enumerate(text):
+                  if in_double:
+                      if escaped:
+                          escaped = False
+                      elif ch == "\\":
+                          escaped = True
+                      elif ch == '"':
+                          in_double = False
+                  elif in_single:
+                      if ch == "'":
+                          in_single = False
+                  else:
+                      if ch == "'":
+                          in_single = True
+                      elif ch == '"':
+                          in_double = True
+                      elif ch == ":" and (idx + 1 == len(text) or text[idx + 1].isspace()):
+                          key = str(parse_scalar(text[:idx]))
+                          rest = text[idx + 1 :].strip()
+                          return key, rest
+              return None
+
+
+          def parse_yaml_subset(content: str):
+              tokens = []
+              for raw_line in content.splitlines():
+                  cleaned = strip_comment(raw_line).rstrip()
+                  stripped = cleaned.strip()
+                  if not stripped or stripped in ("---", "..."):
+                      continue
+                  indent = len(cleaned) - len(cleaned.lstrip(" "))
+                  tokens.append((indent, cleaned.lstrip(" ")))
+
+              def is_seq_line(text: str) -> bool:
+                  return text == "-" or text.startswith("- ")
+
+              def parse_block(idx: int):
+                  indent, text = tokens[idx]
+                  if is_seq_line(text):
+                      return parse_sequence(idx, indent)
+                  return parse_mapping(idx, indent)
+
+              def parse_sequence(idx: int, seq_indent: int):
+                  items = []
+                  while idx < len(tokens) and tokens[idx][0] == seq_indent and is_seq_line(tokens[idx][1]):
+                      after_dash = tokens[idx][1][1:]
+                      if not after_dash.strip():
+                          idx += 1
+                          if idx < len(tokens) and tokens[idx][0] > seq_indent:
+                              item, idx = parse_block(idx)
+                          else:
+                              item = None
+                      else:
+                          leading = len(after_dash) - len(after_dash.lstrip(" "))
+                          item_indent = seq_indent + 1 + leading
+                          item_text = after_dash.lstrip(" ")
+                          mapping = split_mapping(item_text)
+                          if mapping is not None:
+                              key, val = mapping
+                              obj = {}
+                              idx += 1
+                              if val:
+                                  obj[key] = parse_scalar(val)
+                              elif idx < len(tokens) and (
+                                  tokens[idx][0] > item_indent
+                                  or (tokens[idx][0] == item_indent and is_seq_line(tokens[idx][1]))
+                              ):
+                                  obj[key], idx = parse_block(idx)
+                              else:
+                                  obj[key] = None
+                              while (
+                                  idx < len(tokens)
+                                  and tokens[idx][0] == item_indent
+                                  and not is_seq_line(tokens[idx][1])
+                              ):
+                                  more, idx = parse_mapping(idx, item_indent)
+                                  obj.update(more)
+                              item = obj
+                          else:
+                              item = parse_scalar(item_text)
+                              idx += 1
+                      items.append(item)
+                  return items, idx
+
+              def parse_mapping(idx: int, map_indent: int):
+                  result = {}
+                  while idx < len(tokens) and tokens[idx][0] == map_indent and not is_seq_line(tokens[idx][1]):
+                      mapping = split_mapping(tokens[idx][1])
+                      if mapping is None:
+                          raise ValueError(f"Unsupported YAML mapping line: {tokens[idx][1]!r}")
+                      key, val = mapping
+                      idx += 1
+                      if val:
+                          result[key] = parse_scalar(val)
+                      elif idx < len(tokens) and (
+                          tokens[idx][0] > map_indent
+                          or (tokens[idx][0] == map_indent and is_seq_line(tokens[idx][1]))
+                      ):
+                          result[key], idx = parse_block(idx)
+                      else:
+                          result[key] = None
+                  return result, idx
+
+              if not tokens:
+                  return {}
+              data, next_idx = parse_block(0)
+              if next_idx != len(tokens):
+                  raise ValueError(f"Unexpected trailing YAML content at token {next_idx}: {tokens[next_idx]!r}")
+              return data
+
+
+          def load_allowed_labels(release_yml_path: str):
+              with open(release_yml_path, encoding="utf-8") as fh:
+                  doc = parse_yaml_subset(fh.read())
+
+              changelog = doc.get("changelog")
+              if not isinstance(changelog, dict):
+                  raise ValueError(f"{release_yml_path}: missing top-level 'changelog' mapping")
+
+              groups = []
+              allowed_by_key = {}
+
+              categories = changelog.get("categories") or []
+              if not isinstance(categories, list):
+                  raise ValueError(f"{release_yml_path}: 'changelog.categories' must be a list")
+              for category in categories:
+                  if not isinstance(category, dict):
+                      continue
+                  title = str(category.get("title") or "Category")
+                  labels = category.get("labels") or []
+                  if not isinstance(labels, list):
+                      raise ValueError(f"{release_yml_path}: category {title!r} labels must be a list")
+                  valid = []
+                  for raw_label in labels:
+                      if not isinstance(raw_label, str):
+                          continue
+                      label = raw_label.strip()
+                      if not label or label == "*":
+                          continue
+                      key = label.casefold()
+                      if key not in allowed_by_key:
+                          allowed_by_key[key] = label
+                      valid.append(label)
+                  if valid:
+                      groups.append((title, valid))
+
+              exclude = changelog.get("exclude") or {}
+              if isinstance(exclude, dict):
+                  exclude_labels = exclude.get("labels") or []
+                  if not isinstance(exclude_labels, list):
+                      raise ValueError(f"{release_yml_path}: 'changelog.exclude.labels' must be a list")
+                  valid_exclude = []
+                  for raw_label in exclude_labels:
+                      if not isinstance(raw_label, str):
+                          continue
+                      label = raw_label.strip()
+                      if not label or label == "*":
+                          continue
+                      key = label.casefold()
+                      if key not in allowed_by_key:
+                          allowed_by_key[key] = label
+                      valid_exclude.append(label)
+                  if valid_exclude:
+                      groups.append(("Exclude from Release Notes", valid_exclude))
+
+              if not allowed_by_key:
+                  raise ValueError(f"{release_yml_path}: no allowed release labels found")
+              return allowed_by_key, groups
+
+
+          def fetch_live_pull_request(repo: str, pr_number: int, token: str) -> dict:
+              if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+                  raise ValueError(f"Invalid GITHUB_REPOSITORY value: {repo!r}")
+              api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+              url = f"{api_url}/repos/{repo}/pulls/{pr_number}"
+              req = urllib.request.Request(
+                  url,
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": f"Bearer {token}",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                      "User-Agent": "pr-label-check",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      payload = json.loads(resp.read().decode("utf-8"))
+              except urllib.error.HTTPError as exc:
+                  raise RuntimeError(f"GitHub REST API returned HTTP {exc.code} for {url}") from None
+              except urllib.error.URLError as exc:
+                  raise RuntimeError(f"GitHub REST API request failed for {url}: {exc.reason}") from None
+              if not isinstance(payload, dict):
+                  raise RuntimeError("GitHub REST API returned a non-object pull request payload.")
+              return payload
+
+
+          def main() -> int:
+              release_yml_path = os.environ.get("RELEASE_YML_PATH", ".github/release.yml")
+              event_path = os.environ.get("GITHUB_EVENT_PATH")
+              if not event_path or not os.path.isfile(event_path):
+                  print("ERROR: GITHUB_EVENT_PATH is missing or does not point to a file.", file=sys.stderr)
+                  return 1
+
+              try:
+                  allowed_by_key, groups = load_allowed_labels(release_yml_path)
+              except Exception as exc:
+                  print(f"ERROR: Failed to parse {release_yml_path}: {exc}", file=sys.stderr)
+                  return 1
+
+              with open(event_path, encoding="utf-8") as fh:
+                  event = json.load(fh)
+
+              pr = event.get("pull_request")
+              if not isinstance(pr, dict):
+                  print("ERROR: Event payload does not contain a 'pull_request' object.", file=sys.stderr)
+                  return 1
+
+              repo = os.environ.get("GITHUB_REPOSITORY", "gaojian1123/RemoteFoundationModels")
+              pr_number = pr.get("number")
+              has_valid_pr_number = (
+                  isinstance(pr_number, int) and not isinstance(pr_number, bool) and pr_number > 0
+              )
+              token = os.environ.get("GH_TOKEN", "").strip()
+              if token:
+                  if not has_valid_pr_number:
+                      print(
+                          "ERROR: Event payload is missing a valid positive integer 'pull_request.number'.",
+                          file=sys.stderr,
+                      )
+                      return 1
+                  try:
+                      pr = fetch_live_pull_request(repo, pr_number, token)
+                  except Exception as exc:
+                      print(f"ERROR: Failed to fetch live PR state: {exc}", file=sys.stderr)
+                      return 1
+              elif os.environ.get("GITHUB_ACTIONS") == "true":
+                  print("ERROR: GH_TOKEN is required in GitHub Actions to fetch live PR state.", file=sys.stderr)
+                  return 1
+
+              if pr.get("draft") is True:
+                  print("PR label check SKIPPED (draft pull request; will be enforced when marked ready for review).")
+                  return 0
+
+              pr_labels = [
+                  item["name"].strip()
+                  for item in (pr.get("labels") or [])
+                  if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip()
+              ]
+
+              matched = [label for label in pr_labels if label.casefold() in allowed_by_key]
+              if matched:
+                  print(f"PR label check PASSED (matched: {', '.join(matched)}).")
+                  return 0
+
+              pr_number_display = str(pr_number) if has_valid_pr_number else "<PR_NUMBER>"
+              current_display = ", ".join(pr_labels) if pr_labels else "(none)"
+
+              print(
+                  "::error::Pull request must have at least one valid release label defined in .github/release.yml.",
+                  file=sys.stderr,
+              )
+              print(f"Current PR labels: {current_display}", file=sys.stderr)
+              print("Allowed labels (from .github/release.yml):", file=sys.stderr)
+              for title, labels in groups:
+                  print(f"  - {title}: {', '.join(labels)}", file=sys.stderr)
+              print("", file=sys.stderr)
+              print("Add a label via the GitHub UI or REST API:", file=sys.stderr)
+              print(
+                  f"  gh api repos/{repo}/issues/{pr_number_display}/labels -X POST -f 'labels[]=<label>'",
+                  file=sys.stderr,
+              )
+              print("", file=sys.stderr)
+              print(
+                  "External contributors without label permissions can ignore this check; a maintainer will apply a label before merge.",
+                  file=sys.stderr,
+              )
+              return 1
+
+
+          sys.exit(main())
+          PY
