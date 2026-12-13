@@ -112,6 +112,37 @@ struct GeminiInteractionsImageAttachmentTests {
     #expect(content2[2]["resolution"] == .string("high"))
   }
 
+  @Test("Trims attachment labels consistently and omits whitespace-only labels")
+  func trimsWhitespaceAttachmentLabelsConsistently() async throws {
+    let transport = StubHTTPTransport([
+      try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole)
+    ])
+    let cg = try makeTestImage(width: 64, height: 64)
+    let model = GeminiInteractionsModel(
+      modelID: "gemini-4-hydrogen",
+      authentication: .apiKey("gm-key"),
+      transport: transport,
+    )
+    let session = LanguageModelSession(model: model)
+    let prompt = Prompt {
+      "Compare these receipts."
+      Attachment(cg).label("   \n\t  ")
+      Attachment(cg).label("  Receipt back  \n")
+    }
+    _ = try await session.respond(to: prompt)
+
+    #expect(transport.recordedRequests.count == 1)
+    let body = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    let content = try #require(body["input"]?[0]?["content"]?.arrayValue)
+    #expect(content.count == 4)
+    #expect(content[0]["type"] == .string("text"))
+    #expect(content[0]["text"] == .string("Compare these receipts."))
+    #expect(content[1]["type"] == .string("image"))
+    #expect(content[2]["type"] == .string("text"))
+    #expect(content[2]["text"] == .string("Receipt back"))
+    #expect(content[3]["type"] == .string("image"))
+  }
+
   @Test("Rejects image attachments inside Transcript.Instructions with zero network calls")
   func rejectsImageInInstructions() async throws {
     let transport = StubHTTPTransport()

@@ -152,6 +152,36 @@ struct GeminiInteractionsStructuredOutputTests {
     #expect(transport.recordedRequests.count == 2)
   }
 
+  @Test("Fails immediately after 1 request without Tier 2 fallback when whole json_schema format is unsupported")
+  func failsImmediatelyWithoutTier2OnWholeFormatUnsupported() async throws {
+    let wholeFormatErrorJSON =
+      #"{"error":{"code":"invalid_request","message":"response_format json_schema is not supported"}}"#
+    let transport = StubHTTPTransport([
+      StubHTTPResponse.json(statusCode: 400, body: wholeFormatErrorJSON),
+      try StubHTTPResponse.sseFixture(named: "gemini-structured-output.sse", chunking: .whole),
+    ])
+    let model = GeminiInteractionsModel(
+      modelID: "gemini-4-hydrogen",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(
+        allowsPortableSchemaFallback: true,
+        retryPolicy: .disabled,
+      ),
+      transport: transport,
+    )
+    let session = LanguageModelSession(model: model)
+
+    do {
+      _ = try await session.respond(to: Prompt("Extract"), generating: StructuredReceipt.self)
+      Issue.record("Expected RemoteModelError.httpError(statusCode: 400)")
+    } catch let error as RemoteModelError {
+      #expect(error.statusCode == 400)
+    } catch {
+      Issue.record("Expected RemoteModelError, got \(error)")
+    }
+    #expect(transport.recordedRequests.count == 1)
+  }
+
   @Test("Enforces client-side GuideViolations.check on structured responses")
   func enforcesClientSideGuideViolations() async throws {
     let outOfRangeSSE = """

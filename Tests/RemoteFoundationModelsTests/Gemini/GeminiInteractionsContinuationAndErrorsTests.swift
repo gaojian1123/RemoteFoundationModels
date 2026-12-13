@@ -270,30 +270,16 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     #expect(postOutputTransport.recordedRequests.count == 1)
   }
 
-  @Test("Propagates CancellationError strictly without retrying")
+  @Test("Propagates CancellationError strictly without retrying and cancels underlying transport stream")
   func propagatesCancellationStrictly() async throws {
-    let (requestStarted, requestStartedContinuation) = AsyncStream<Void>.makeStream()
-    let transport = StubHTTPTransport()
-    transport.enqueue { _ in
-      requestStartedContinuation.yield()
-      requestStartedContinuation.finish()
-      return .stream(
+    let controller = StubHTTPStreamController()
+    let transport = StubHTTPTransport([
+      .controlledStream(
         statusCode: 200,
         headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
-        chunks: [
-          Data(
-            "event: interaction.created\ndata: {\"event_type\":\"interaction.created\",\"interaction\":{\"id\":\"c\",\"status\":\"in_progress\"}}\n\n"
-              .utf8),
-          Data(
-            "event: step.start\ndata: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}\n\n"
-              .utf8),
-          Data(
-            "event: step.delta\ndata: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"Slow...\"}}\n\n"
-              .utf8),
-        ],
-        delayPerChunk: .seconds(10),
+        controller: controller,
       )
-    }
+    ])
     let model = GeminiInteractionsModel(
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
@@ -305,13 +291,14 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     let session = LanguageModelSession(model: model)
 
     let task = Task {
-      defer { requestStartedContinuation.finish() }
-      return try await session.respond(to: Prompt("Wait"))
+      try await session.respond(to: Prompt("Wait"))
     }
-    for await _ in requestStarted {
-      break
-    }
+    try await controller.waitUntilAttached()
+    controller.yield(
+      "event: interaction.created\ndata: {\"event_type\":\"interaction.created\",\"interaction\":{\"id\":\"c\",\"status\":\"in_progress\"}}\n\n"
+    )
     task.cancel()
+    try await controller.waitUntilCancelled()
 
     do {
       _ = try await task.value
@@ -322,6 +309,103 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       Issue.record("Expected CancellationError, got \(error)")
     }
     #expect(transport.recordedRequests.count == 1)
+    #expect(transport.streamCancelCount == 1)
+  }
+
+  @Test("Decodes statusless mid-stream errors without fabricating HTTP 500 or retrying and cancels stream")
+  func decodesStatuslessMidStreamErrorWithoutFabricatingHTTP500() async throws {
+    // 1. Mid-stream SSE `error` event with unknown code and no HTTP status on an open controlled stream
+    let sseController = StubHTTPStreamController()
+    let sseTransport = StubHTTPTransport([
+      .controlledStream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
+        controller: sseController,
+      ),
+      try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
+    ])
+    let retryPolicy = RetryPolicy(
+      maxRetries: 2,
+      initialDelay: .milliseconds(1),
+      maxDelay: .milliseconds(5),
+      jitterFactor: 0,
+    )
+    let sseModel = GeminiInteractionsModel(
+      modelID: "gemini-4-hydrogen",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(retryPolicy: retryPolicy),
+      transport: sseTransport,
+    )
+    let sseSession = LanguageModelSession(model: sseModel)
+
+    let sseTask = Task {
+      try await sseSession.respond(to: Prompt("Trigger statusless SSE error"))
+    }
+    try await sseController.waitUntilAttached()
+    sseController.yield(
+      "event: interaction.created\n"
+        + "data: {\"event_type\":\"interaction.created\",\"interaction\":{\"id\":\"int_err\",\"status\":\"in_progress\"}}\n\n"
+        + "event: error\n"
+        + "data: {\"event_type\":\"error\",\"error\":{\"code\":\"unknown_stream_fault\",\"message\":\"Stream aborted without HTTP status\"}}\n\n"
+    )
+    try await sseController.waitUntilCancelled()
+
+    do {
+      _ = try await sseTask.value
+      Issue.record("Expected RemoteModelError.streamInterrupted")
+    } catch let error as RemoteModelError {
+      if case .streamInterrupted(let message) = error {
+        #expect(error.statusCode == nil)
+        #expect(message.contains("Stream aborted without HTTP status"))
+      } else {
+        Issue.record("Expected streamInterrupted, got \(error)")
+      }
+    } catch {
+      Issue.record("Expected RemoteModelError.streamInterrupted, got \(error)")
+    }
+    #expect(sseTransport.recordedRequests.count == 1)
+    #expect(sseTransport.streamCancelCount == 1)
+
+    // 2. `interaction.completed` with `status == "failed"` and statusless error code
+    let failedSSE = """
+      event: interaction.created
+      data: {"event_type":"interaction.created","interaction":{"id":"int_fail","status":"in_progress"}}
+
+      event: interaction.completed
+      data: {"event_type":"interaction.completed","interaction":{"id":"int_fail","status":"failed","errors":[{"code":"custom_failure","message":"Interaction failed without HTTP status"}]}}
+
+      """
+    let failedTransport = StubHTTPTransport([
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
+        chunks: [Data(failedSSE.utf8)],
+      ),
+      try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
+    ])
+    let failedModel = GeminiInteractionsModel(
+      modelID: "gemini-4-hydrogen",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(retryPolicy: retryPolicy),
+      transport: failedTransport,
+    )
+    let failedSession = LanguageModelSession(model: failedModel)
+
+    do {
+      _ = try await failedSession.respond(to: Prompt("Trigger failed interaction"))
+      Issue.record("Expected RemoteModelError.streamInterrupted")
+    } catch let error as RemoteModelError {
+      if case .streamInterrupted(let message) = error {
+        #expect(error.statusCode == nil)
+        #expect(message.contains("Interaction failed without HTTP status"))
+      } else {
+        Issue.record("Expected streamInterrupted, got \(error)")
+      }
+    } catch {
+      Issue.record("Expected RemoteModelError.streamInterrupted, got \(error)")
+    }
+    #expect(failedTransport.recordedRequests.count == 1)
+    #expect(failedTransport.streamCancelCount == 1)
   }
 
   @Test("Falls back usage attachment to .reasoning when a turn emits only reasoning steps")

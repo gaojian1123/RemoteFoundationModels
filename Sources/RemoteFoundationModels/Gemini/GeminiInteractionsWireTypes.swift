@@ -64,7 +64,7 @@ enum GeminiInteractionsWireEvent: Sendable, Equatable {
   case stepDelta(index: Int, delta: JSONObject)
   case stepStop(index: Int)
   case interactionCompleted(interaction: JSONObject)
-  case error(payload: JSONObject, rawData: Data)
+  case error(payload: JSONObject)
   case done
   case unknown
 
@@ -84,10 +84,7 @@ enum GeminiInteractionsWireEvent: Sendable, Equatable {
     } catch {
       // If server tagged `event: error` with non-JSON body, preserve as error payload.
       if sseEvent.event?.lowercased() == "error" {
-        return .error(
-          payload: JSONObject([("message", .string(trimmedData))]),
-          rawData: rawData,
-        )
+        return .error(payload: JSONObject([("message", .string(trimmedData))]))
       }
       throw error
     }
@@ -135,7 +132,7 @@ enum GeminiInteractionsWireEvent: Sendable, Equatable {
       return .interactionCompleted(interaction: interaction)
 
     case "error":
-      return .error(payload: root, rawData: rawData)
+      return .error(payload: root)
 
     case "done":
       return .done
@@ -143,48 +140,6 @@ enum GeminiInteractionsWireEvent: Sendable, Equatable {
     default:
       // Forward-compatible: unknown event types MUST be silently ignored.
       return .unknown
-    }
-  }
-}
-
-/// Maps Gemini Interactions semantic error codes (such as mid-stream SSE `error` or
-/// `interaction.completed` `status == "failed"`) to an appropriate HTTP status code for
-/// `WireErrorDecoder.decode`.
-enum GeminiInteractionsErrorHelpers {
-  static func inferredHTTPStatus(from payload: JSONObject) -> Int {
-    let errorObj = payload["error"]?.objectValue ?? payload
-    if let numeric = errorObj["code"]?.intValue, (400...599).contains(numeric) {
-      return numeric
-    }
-    let code =
-      (errorObj["code"]?.stringValue
-      ?? errorObj["status"]?.stringValue
-      ?? errorObj["type"]?.stringValue
-      ?? "").lowercased()
-
-    switch code {
-    case "authentication", "unauthenticated", "api_key_invalid", "api_key_expired":
-      return 401
-    case "payment_required":
-      return 402
-    case "permission_denied", "forbidden":
-      return 403
-    case "not_found", "model_not_found":
-      return 404
-    case "rate_limit_exceeded", "too_many_requests", "quota_exceeded", "resource_exhausted":
-      return 429
-    case "cancelled", "canceled":
-      return 499
-    case "service_unavailable":
-      return 503
-    case "deadline_exceeded", "timeout":
-      return 504
-    case "invalid_request", "invalid_argument", "parameter_unknown", "failed_precondition":
-      return 400
-    case "api_error", "internal", "internal_error":
-      return 500
-    default:
-      return 500
     }
   }
 }

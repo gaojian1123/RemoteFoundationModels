@@ -71,9 +71,9 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
 
   /// Resolved `POST .../{version}/interactions` endpoint URL for this model.
   public var endpointURL: URL {
-    GeminiInteractionsURLResolver.resolve(
+    EndpointURLResolver.resolve(
       baseURL: executorConfiguration.baseURL,
-      apiVersion: executorConfiguration.options.apiVersion.pathSegment,
+      target: .geminiInteractions(apiVersion: executorConfiguration.options.apiVersion.pathSegment),
     )
   }
 
@@ -81,7 +81,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
     /// Reports whether this model accepts data attachments conforming to `type`.
     @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
     public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
-      capabilities.contains(.vision) && type.conforms(to: .image)
+      BridgedGenerationRequest.supportsDataAttachmentType(type, capabilities: capabilities)
     }
   #endif
 }
@@ -114,6 +114,7 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
 
   /// Creates an executor from a validated pure-value configuration.
   public init(configuration: Configuration) throws {
+    try EndpointURLResolver.validateBaseURL(configuration.baseURL)
     self.configuration = configuration
   }
 
@@ -126,24 +127,35 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
     try Task.checkCancellation()
 
     let options = configuration.options
-    let endpointURL = GeminiInteractionsURLResolver.resolve(
+    let resolvedEndpoint = try EndpointURLResolver.resolveInference(
       baseURL: configuration.baseURL,
-      apiVersion: options.apiVersion.pathSegment,
-    )
-    let expectedOrigin = CanonicalOrigin.make(
-      endpointBaseURL: endpointURL,
-      protocolID: "gemini-interactions",
+      target: .geminiInteractions(apiVersion: options.apiVersion.pathSegment),
       modelID: model.modelID,
     )
-    let authHeaders = try await model.authentication.resolvedHeaders(style: .googleAPIKey)
-    let translator = GeminiStreamTranslator(
-      canonicalOrigin: expectedOrigin,
-      isStructuredOutput: request.schema != nil,
-      channel: channel,
+    let bridged = try BridgedGenerationRequest(
+      request,
+      imageEncoding: options.imageEncoding,
+      replaysPriorTurnReasoning: options.replaysPriorTurnReasoning,
+      defaultReasoningEffort: options.thinkingLevel?.wireValue,
     )
-    let retryExecutor = RetryExecutor(policy: options.retryPolicy)
+    let preparedSchemas = try PreparedTurnSchemas(
+      schema: bridged.schema,
+      tools: bridged.options.effectiveTools,
+    )
+    let authHeaders = try await model.authentication.resolvedHeaders(style: .googleAPIKey)
+    let httpClient = RemoteHTTPClient(
+      transport: model.transport,
+      retryPolicy: options.retryPolicy,
+      outboundRequestObserver: model.outboundRequestObserver,
+    )
+    let sink = GenerationChannelSink(channel: channel)
+    let translator = GeminiStreamTranslator(
+      canonicalOrigin: resolvedEndpoint.canonicalOrigin,
+      isStructuredOutput: preparedSchemas.output != nil,
+      sink: sink,
+    )
 
-    var usePortableSchema = false
+    var tier: PreparedGenerationSchema.Tier = .strict
     var continuationToken: String? = nil
     var continuationsUsed = 0
     var finalStatus = "completed"
@@ -151,12 +163,13 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
     while true {
       try Task.checkCancellation()
 
-      let encoded = try GeminiTranscriptEncoder.encode(
-        request: request,
+      let body = GeminiTranscriptEncoder.encode(
+        bridged: bridged,
+        schemas: preparedSchemas,
         modelID: model.modelID,
         options: options,
-        expectedOrigin: expectedOrigin,
-        usePortableSchema: usePortableSchema,
+        expectedOrigin: resolvedEndpoint.canonicalOrigin,
+        schemaTier: tier,
         continuationToken: continuationToken,
       )
 
@@ -169,9 +182,9 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
 
       let httpRequest = HTTPRequest(
         method: "POST",
-        url: endpointURL,
+        url: resolvedEndpoint.url,
         headers: headers,
-        body: encoded.body.encodedData(),
+        body: body.encodedData(),
         timeout: options.requestTimeout,
         sseIdleTimeout: options.sseIdleTimeout,
         sensitiveHeaderNames: authHeaders.sensitiveHeaderNames,
@@ -179,74 +192,31 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
 
       let hopOutcome: GeminiStreamTranslator.HopOutcome
       do {
-        let canFallbackToPortable =
-          options.allowsPortableSchemaFallback
-          && request.schema != nil
-          && !usePortableSchema
-        let hasImageAttachments = encoded.hasImageAttachments
-
-        hopOutcome = try await retryExecutor.execute(
-          hasCommittedOutput: { translator.hasCommittedOutput },
-          operation: {
-            if let observer = model.outboundRequestObserver {
-              observer(
-                OutboundRequestSnapshot.sanitized(
-                  from: httpRequest,
-                  hasImageAttachments: hasImageAttachments,
-                )
-              )
-            }
-
-            let streamResponse = try await model.transport.stream(for: httpRequest)
-            guard (200...299).contains(streamResponse.statusCode) else {
-              let errorBody = try await streamResponse.collectBoundedBody(maxBytes: 65_536)
-              let classification = WireErrorDecoder.decode(
-                statusCode: streamResponse.statusCode,
-                headers: streamResponse.headers,
-                body: errorBody,
-              )
-              if canFallbackToPortable,
-                !translator.hasCommittedOutput,
-                Self.isPortableSchemaRejection(
-                  statusCode: streamResponse.statusCode,
-                  classification: classification,
-                  rawBody: errorBody,
-                )
-              {
-                throw PortableSchemaFallbackSignal()
-              }
-              let shouldRetry = WireErrorDecoder.parseShouldRetryHeader(streamResponse.headers)
-              throw WireRetryableError(
-                classification: classification,
-                shouldRetryHeader: shouldRetry,
-              )
-            }
-
-            let contentType = streamResponse.headers["content-type"]?.lowercased() ?? ""
-            if contentType.contains("application/json")
-              && !contentType.contains("text/event-stream")
-            {
-              let body = try await streamResponse.collectBoundedBody(maxBytes: 16 * 1024 * 1024)
-              return try await translator.processUnaryJSON(body)
-            }
-            return try await translator.processSSEStream(chunks: streamResponse.chunks)
-          },
-        )
-      } catch is PortableSchemaFallbackSignal {
-        usePortableSchema = true
-        continue
-      } catch is CancellationError {
-        throw CancellationError()
-      } catch let retryable as WireRetryableError {
-        throw retryable.classification.toFoundationModelsError()
-      } catch let error as LanguageModelError {
-        throw error
-      } catch let error as GeneratedContent.ParsingError {
-        throw error
-      } catch let error as RemoteModelError {
-        throw error
-      } catch {
-        throw WireErrorDecoder.classify(transportError: error).toFoundationModelsError()
+        hopOutcome = try await httpClient.stream(
+          httpRequest,
+          mode: .sseWithJSONFallback,
+          hasImageAttachments: bridged.hasImageAttachments,
+          initiallyCommitted: translator.hasCommittedOutput,
+        ) { delivery, attempt in
+          try await translator.process(delivery, attempt: attempt)
+        }
+      } catch let failure as RemoteHTTPFailure {
+        if (preparedSchemas.output != nil || preparedSchemas.hasTools),
+          tier == .strict,
+          options.allowsPortableSchemaFallback,
+          !translator.hasCommittedOutput,
+          !failure.hadCommittedOutput,
+          let statusCode = failure.statusCode,
+          PreparedGenerationSchema.classifyRejection(
+            statusCode: statusCode,
+            message: failure.message,
+            providerCode: failure.providerCode,
+          ) == .constraintUnsupported
+        {
+          tier = .portable
+          continue
+        }
+        throw failure.toFoundationModelsError()
       }
 
       switch hopOutcome {
@@ -263,10 +233,8 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
           continue
         }
 
-        if request.schema != nil {
-          if let observedUsage = translator.observedTokenUsage {
-            model.tokenUsageObserver?(observedUsage)
-          }
+        if preparedSchemas.output != nil {
+          translator.notifyUsageObserver(model.tokenUsageObserver)
           throw GeneratedContent.ParsingError(
             rawContent: translator.finalStructuredText ?? "",
             debugDescription:
@@ -284,46 +252,19 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
     }
 
     await translator.emitAccumulatedUsage(finalStatus: finalStatus)
-    if let observedUsage = translator.observedTokenUsage {
-      model.tokenUsageObserver?(observedUsage)
-    }
+    translator.notifyUsageObserver(model.tokenUsageObserver)
 
-    if let schema = request.schema,
+    if let outputSchema = preparedSchemas.output,
       finalStatus != "requires_action",
       !translator.didEmitToolCalls
     {
       let finalText = translator.finalStructuredText ?? ""
-      try GenerationSchemaBridge.validate(jsonString: finalText, against: schema)
+      _ = try outputSchema.validateOutput(finalText, for: tier)
     }
   }
-
-  private struct PortableSchemaFallbackSignal: Error, Sendable {}
 
   private static let logger = Logger(
     subsystem: "RemoteFoundationModels",
     category: "GeminiInteractions",
   )
-
-  private static func isPortableSchemaRejection(
-    statusCode: Int,
-    classification: WireErrorClassification,
-    rawBody: Data,
-  ) -> Bool {
-    guard statusCode == 400 else { return false }
-    let message: String
-    let providerCode: String?
-    switch classification {
-    case .remote(let remoteError):
-      message = remoteError.errorDescription ?? String(decoding: rawBody, as: UTF8.self)
-      providerCode = remoteError.providerCode
-    default:
-      message = String(decoding: rawBody, as: UTF8.self)
-      providerCode = nil
-    }
-    return SchemaNormalizer.isSchemaConstraintRejectionError(
-      statusCode: statusCode,
-      message: message,
-      providerCode: providerCode,
-    )
-  }
 }
