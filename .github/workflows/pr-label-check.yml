@@ -2,7 +2,7 @@ name: PR Label Check
 
 on:
   pull_request:
-    types: [opened, reopened, labeled, unlabeled, synchronize]
+    types: [opened, reopened, ready_for_review, converted_to_draft, labeled, unlabeled, synchronize]
 
 permissions: {}
 
@@ -303,6 +303,10 @@ jobs:
                   print("ERROR: Event payload does not contain a 'pull_request' object.", file=sys.stderr)
                   return 1
 
+              if pr.get("draft") is True:
+                  print("PR label check SKIPPED (draft pull request; will be enforced when marked ready for review).")
+                  return 0
+
               pr_labels = [
                   item["name"].strip()
                   for item in (pr.get("labels") or [])
@@ -335,6 +339,11 @@ jobs:
               print("Add a label via the GitHub UI or REST API:", file=sys.stderr)
               print(
                   f"  gh api repos/{repo}/issues/{pr_number_display}/labels -X POST -f 'labels[]=<label>'",
+                  file=sys.stderr,
+              )
+              print("", file=sys.stderr)
+              print(
+                  "External contributors without label permissions can ignore this check; a maintainer will apply a label before merge.",
                   file=sys.stderr,
               )
               return 1
