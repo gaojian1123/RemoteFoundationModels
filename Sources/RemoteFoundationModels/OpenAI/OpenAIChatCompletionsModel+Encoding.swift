@@ -4,29 +4,42 @@ import FoundationModels
 extension OpenAIChatCompletionsModel {
   // MARK: - Request Builder
 
-  func buildRequest(
-    endpointURL: URL,
-    origin: String,
-    authHeaders: ResolvedAuthenticationHeaders,
-    caps: OpenAICompatibilityCapabilities,
-    structuredTier: OpenAIStructuredOutputTier?,
-    request: LanguageModelExecutorGenerationRequest,
-  ) throws -> OpenAIBuiltRequest {
+  func buildRequest(context: OpenAIRequestBuildContext) throws -> OpenAIBuiltRequest {
     let options = configuration.options
-    let hasTools = !request.enabledToolDefinitions.isEmpty
-    let isDisallowedTools = request.generationOptions.toolCallingMode == .disallowed
-    let sendTools = hasTools && !isDisallowedTools
+    let caps = context.capabilities
+    let bridged = context.bridged
+    let sendTools = bridged.options.hasActiveTools
     let useStreaming = !(sendTools && caps.toolStreaming == .nonStreamingTools)
-
-    let (messages, hasImages) = try encodeMessages(
-      from: request.transcript,
-      origin: origin,
-      structuredTier: structuredTier,
-      schema: request.schema,
-    )
 
     var body = JSONObject()
     body["model"] = .string(configuration.modelID)
+
+    // Structured output wire format (reusing pre-encoded `PreparedGenerationSchema`).
+    var tier3Instruction: String?
+    if let preparedOutput = context.preparedSchemas.output, let tier = context.structuredTier {
+      switch preparedOutput.wireFormat(for: tier) {
+      case .jsonSchema(let name, let schema):
+        body["response_format"] = .object([
+          "type": .string("json_schema"),
+          "json_schema": .object([
+            "name": .string(name),
+            "strict": .bool(true),
+            "schema": .object(schema),
+          ]),
+        ])
+      case .jsonObject(_, let promptInstruction):
+        body["response_format"] = .object([
+          "type": .string("json_object")
+        ])
+        tier3Instruction = promptInstruction
+      }
+    }
+
+    let messages = encodeMessages(
+      from: bridged,
+      origin: context.origin,
+      tier3Instruction: tier3Instruction,
+    )
     body["messages"] = .array(messages)
     body["stream"] = .bool(useStreaming)
 
@@ -38,7 +51,7 @@ extension OpenAIChatCompletionsModel {
 
     // Token limit
     var sentMaxCompletionTokens = false
-    if let maxTokens = request.generationOptions.maximumResponseTokens {
+    if let maxTokens = bridged.options.maximumResponseTokens {
       if caps.usesLegacyMaxTokens {
         body["max_tokens"] = .integer(Int64(maxTokens))
       } else {
@@ -49,68 +62,37 @@ extension OpenAIChatCompletionsModel {
 
     // Temperature & sampling
     var sentTemperature = false
-    if !caps.omitsTemperature {
-      if let temperature = request.generationOptions.temperature {
-        body["temperature"] = .double(temperature)
-        sentTemperature = true
-      } else if case .greedy = request.generationOptions.samplingMode?.kind {
-        body["temperature"] = .double(0)
-        sentTemperature = true
-      }
+    if !caps.omitsTemperature, let temperature = bridged.options.sampling.temperature {
+      body["temperature"] = .double(temperature)
+      sentTemperature = true
     }
-    if let sampling = request.generationOptions.samplingMode {
-      switch sampling.kind {
-      case .greedy:
-        break
-      case .randomProbabilityThreshold(let topP, let seed):
-        body["top_p"] = .double(topP)
-        if let seed {
-          body["seed"] = .integer(Int64(min(seed, UInt64(Int64.max))))
-        }
-      case .randomTopK(_, let seed):
-        if let seed {
-          body["seed"] = .integer(Int64(min(seed, UInt64(Int64.max))))
-        }
-      @unknown default:
-        break
-      }
+    if let topP = bridged.options.sampling.topP {
+      body["top_p"] = .double(topP)
+    }
+    if let seed = bridged.options.sampling.seed {
+      body["seed"] = .integer(seed)
     }
 
-    // Reasoning effort
-    if let level = request.contextOptions.reasoningLevel {
-      let effort: String?
-      switch level {
-      case .light:
-        effort = "low"
-      case .moderate:
-        effort = "medium"
-      case .deep:
-        effort = "high"
-      case .custom(let raw):
-        effort = raw
-      @unknown default:
-        effort = nil
-      }
-      if let effort, !effort.isEmpty {
-        body["reasoning_effort"] = .string(effort)
-      }
+    // Reasoning effort (whitespace-trimmed by `BridgedGenerationRequest`)
+    if let effort = bridged.options.reasoningEffort {
+      body["reasoning_effort"] = .string(effort)
     }
 
-    // Tools
+    // Tools (reusing pre-encoded `PreparedTurnSchemas.tools`)
     var sentStrictTools = false
     var sentParallelToolCalls = false
     var sentNonAutoToolChoice = false
     var sentToolStream = false
 
-    if sendTools {
+    if let activeTools = bridged.options.activeTools {
       let useStrict = caps.toolCalling == .nativeStrict
       var wireTools: [JSONValue] = []
-      for tool in request.enabledToolDefinitions {
-        let paramsObj = try GenerationSchemaBridge.normalizedJSONObject(tool.parameters)
+      wireTools.reserveCapacity(context.preparedSchemas.tools.count)
+      for tool in context.preparedSchemas.tools {
         var fnObj = JSONObject()
         fnObj["name"] = .string(tool.name)
         fnObj["description"] = .string(tool.description)
-        fnObj["parameters"] = .object(paramsObj)
+        fnObj["parameters"] = .object(tool.parameters.strictSchema)
         if useStrict {
           fnObj["strict"] = .bool(true)
           sentStrictTools = true
@@ -123,7 +105,7 @@ extension OpenAIChatCompletionsModel {
       }
       body["tools"] = .array(wireTools)
 
-      switch request.generationOptions.toolCallingMode?.kind {
+      switch activeTools.choice {
       case .required:
         if caps.avoidsNonAutoToolChoice {
           body["tool_choice"] = .string("auto")
@@ -131,9 +113,7 @@ extension OpenAIChatCompletionsModel {
           body["tool_choice"] = .string("required")
           sentNonAutoToolChoice = true
         }
-      case .allowed, .none, .disallowed:
-        body["tool_choice"] = .string("auto")
-      @unknown default:
+      case .allowed:
         body["tool_choice"] = .string("auto")
       }
 
@@ -148,36 +128,6 @@ extension OpenAIChatCompletionsModel {
       }
     }
 
-    // Structured output
-    if let schema = request.schema, let tier = structuredTier {
-      switch tier {
-      case .strictSchema:
-        let normalized = try GenerationSchemaBridge.normalizedJSONObject(schema)
-        body["response_format"] = .object([
-          "type": .string("json_schema"),
-          "json_schema": .object([
-            "name": .string(OpenAIWireFormatting.sanitizeSchemaName(schema.name)),
-            "strict": .bool(true),
-            "schema": .object(normalized),
-          ]),
-        ])
-      case .portableSchema:
-        let portable = try GenerationSchemaBridge.portableJSONObject(schema)
-        body["response_format"] = .object([
-          "type": .string("json_schema"),
-          "json_schema": .object([
-            "name": .string(OpenAIWireFormatting.sanitizeSchemaName(schema.name)),
-            "strict": .bool(true),
-            "schema": .object(portable),
-          ]),
-        ])
-      case .jsonObject:
-        body["response_format"] = .object([
-          "type": .string("json_object")
-        ])
-      }
-    }
-
     var headers: [String: String] = [
       "Content-Type": "application/json",
       "Accept": useStreaming ? "text/event-stream" : "application/json",
@@ -185,18 +135,18 @@ extension OpenAIChatCompletionsModel {
     for (k, v) in options.extraHeaders {
       headers[k] = v
     }
-    for (k, v) in authHeaders.headers {
+    for (k, v) in context.authHeaders.headers {
       headers[k] = v
     }
 
     let httpRequest = HTTPRequest(
       method: "POST",
-      url: endpointURL,
+      url: context.endpointURL,
       headers: headers,
       body: body.encodedData(),
       timeout: options.requestTimeout,
       sseIdleTimeout: useStreaming ? options.sseIdleTimeout : nil,
-      sensitiveHeaderNames: authHeaders.sensitiveHeaderNames,
+      sensitiveHeaderNames: context.authHeaders.sensitiveHeaderNames,
     )
 
     let features = OpenAISentRequestFeatures(
@@ -212,223 +162,103 @@ extension OpenAIChatCompletionsModel {
       temperature: sentTemperature,
       maxCompletionTokens: sentMaxCompletionTokens,
       replayItemIDs: false,
-      structuredTier: structuredTier,
+      structuredTier: context.structuredTier,
+      allowsPortableSchemaFallback: options.allowsPortableSchemaFallback,
       allowsJSONObjectFallback: options.allowsJSONObjectFallback,
     )
 
     return OpenAIBuiltRequest(
       httpRequest: httpRequest,
       features: features,
-      hasImageAttachments: hasImages,
     )
   }
 
   // MARK: - Transcript Encoding
 
-  private struct PendingAssistantTurn {
-    var textParts: [String] = []
-    var toolCalls: [Transcript.ToolCall] = []
-    var reasoningEntries: [Transcript.Reasoning] = []
-
-    var isEmpty: Bool {
-      textParts.isEmpty && toolCalls.isEmpty && reasoningEntries.isEmpty
-    }
-  }
-
   private func encodeMessages(
-    from transcript: Transcript,
+    from bridged: BridgedGenerationRequest,
     origin: String,
-    structuredTier: OpenAIStructuredOutputTier?,
-    schema: GenerationSchema?,
-  ) throws -> (messages: [JSONValue], hasImages: Bool) {
-    let options = configuration.options
-    let pairing = ToolPairing(transcript: transcript)
-    let lastPromptIdx = OpenAITranscriptHelpers.lastPromptIndex(in: transcript)
-
+    tier3Instruction: String?,
+  ) -> [JSONValue] {
     var messages: [JSONValue] = []
-    var hasImages = false
-    var pendingAssistant = PendingAssistantTurn()
+    messages.reserveCapacity(bridged.turns.count + (tier3Instruction == nil ? 0 : 1))
 
-    func flushPendingAssistant() {
-      guard !pendingAssistant.isEmpty else { return }
-      if let msg = encodeAssistantTurn(pendingAssistant, origin: origin) {
-        messages.append(.object(msg))
-      }
-      pendingAssistant = PendingAssistantTurn()
-    }
+    for turn in bridged.turns {
+      switch turn {
+      case .instructions(let text):
+        messages.append(
+          .object([
+            "role": .string("system"),
+            "content": .string(text),
+          ]))
 
-    for (index, entry) in transcript.enumerated() {
-      switch entry {
-      case .instructions(let instructions):
-        flushPendingAssistant()
-        try TranscriptImageBridge.validateNoAttachments(in: instructions.segments, sourceEntry: entry)
-        let text = OpenAITranscriptHelpers.plainText(from: instructions.segments)
-        if !text.isEmpty {
-          messages.append(
-            .object([
-              "role": .string("system"),
-              "content": .string(text),
-            ]))
-        }
-
-      case .prompt(let prompt):
-        flushPendingAssistant()
-        let (contentValue, promptHasImages) = try encodeContentParts(
-          segments: prompt.segments,
-          sourceEntry: entry,
-        )
-        if promptHasImages {
-          hasImages = true
-        }
+      case .prompt(let content):
         messages.append(
           .object([
             "role": .string("user"),
-            "content": contentValue,
+            "content": encodeContent(content),
           ]))
 
-      case .reasoning(let reasoning):
-        if OpenAITranscriptHelpers.shouldIncludeReasoning(
-          at: index,
-          lastPromptIndex: lastPromptIdx,
-          replaysPriorTurnReasoning: options.replaysPriorTurnReasoning,
-        ) {
-          pendingAssistant.reasoningEntries.append(reasoning)
+      case .assistant(let assistantTurn):
+        if let msg = encodeAssistantTurn(assistantTurn, origin: origin) {
+          messages.append(.object(msg))
         }
 
-      case .response(let response):
-        let text = OpenAITranscriptHelpers.plainText(from: response.segments)
-        if !text.isEmpty {
-          pendingAssistant.textParts.append(text)
-        }
-
-      case .toolCalls(let calls):
-        let paired = calls.filter { pairing.isPaired(callID: $0.id) }
-        pendingAssistant.toolCalls.append(contentsOf: paired)
-
-      case .toolOutput(let output):
-        flushPendingAssistant()
-        guard pairing.isPaired(callID: output.id) else { continue }
-        let (contentValue, outputHasImages) = try encodeContentParts(
-          segments: output.segments,
-          sourceEntry: entry,
-        )
-        if outputHasImages {
-          hasImages = true
-        }
+      case .toolOutput(let id, _, let content):
         messages.append(
           .object([
             "role": .string("tool"),
-            "tool_call_id": .string(output.id),
-            "content": contentValue,
+            "tool_call_id": .string(id),
+            "content": encodeContent(content),
           ]))
-
-      #if canImport(FoundationModels, _version: 2.1.14)
-        case .data:
-          // Skip generated data entries on replay.
-          break
-      #endif
-
-      @unknown default:
-        break
       }
     }
 
-    flushPendingAssistant()
-
     // Ensure OpenAI's `json_object` requirement ("messages must contain the word 'json'") is satisfied in Tier 3.
-    if structuredTier == .jsonObject, let schema {
-      let portable = try GenerationSchemaBridge.portableJSONObject(schema)
-      let schemaInstruction =
-        "Respond with a single valid JSON object matching this schema:\n\(portable.encodedString())"
+    if let tier3Instruction {
       messages.insert(
         .object([
           "role": .string("system"),
-          "content": .string(schemaInstruction),
+          "content": .string(tier3Instruction),
         ]),
         at: 0,
       )
     }
 
-    return (messages, hasImages)
+    return messages
   }
 
-  private func encodeContentParts(
-    segments: [Transcript.Segment],
-    sourceEntry: Transcript.Entry,
-  ) throws -> (JSONValue, Bool) {
-    let encoding = configuration.options.imageEncoding
-    var hasAttachments = false
-    for segment in segments {
-      if case .attachment = segment {
-        hasAttachments = true
-        break
-      }
-    }
-
-    if !hasAttachments {
-      return (.string(OpenAITranscriptHelpers.plainText(from: segments)), false)
-    }
-
-    var parts: [JSONValue] = []
-    var encodedAnyImage = false
-
-    for segment in segments {
-      switch segment {
-      case .text(let textSeg):
-        if !textSeg.content.isEmpty {
-          parts.append(
-            .object([
-              "type": .string("text"),
-              "text": .string(textSeg.content),
-            ]))
-        }
-      case .structure(let structSeg):
-        let json = structSeg.content.jsonString
-        if !json.isEmpty {
-          parts.append(
-            .object([
-              "type": .string("text"),
-              "text": .string(json),
-            ]))
-        }
-      case .attachment(let attachmentSeg):
-        let bridged = try TranscriptImageBridge.encode(
-          attachmentSegment: attachmentSeg,
-          encoding: encoding,
-          sourceEntry: sourceEntry,
-        )
-        encodedAnyImage = true
-        if let label = bridged.label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
-          parts.append(
-            .object([
-              "type": .string("text"),
-              "text": .string(label),
-            ]))
-        }
-        parts.append(
-          .object([
-            "type": .string("image_url"),
-            "image_url": .object([
-              "url": .string(bridged.image.dataURI)
-            ]),
-          ]))
-      @unknown default:
-        break
-      }
-    }
-
-    return (.array(parts), encodedAnyImage)
+  private func encodeContent(_ content: BridgedGenerationRequest.Content) -> JSONValue {
+    content.fold(
+      plainText: { .string($0) },
+      multimodal: { .array($0) },
+      textPart: { text in
+        .object([
+          "type": .string("text"),
+          "text": .string(text),
+        ])
+      },
+      imagePart: { image in
+        .object([
+          "type": .string("image_url"),
+          "image_url": .object([
+            "url": .string(image.dataURI)
+          ]),
+        ])
+      },
+    )
   }
 
   private func encodeAssistantTurn(
-    _ turn: PendingAssistantTurn,
+    _ turn: BridgedGenerationRequest.AssistantTurn,
     origin: String,
   ) -> JSONObject? {
     let dialect = configuration.options.reasoningDialect
-    let joinedText = turn.textParts.joined(separator: "\n")
+    let joinedText = turn.joinedResponseText
+    let toolCalls = turn.toolCalls
 
     // Filter reasoning entries strictly by `canonicalOrigin`.
-    let matchingOriginReasoning = turn.reasoningEntries.filter { entry in
+    let matchingOriginReasoning = turn.reasonings.filter { entry in
       OpenAIReplayMetadata.matchesOrigin(entry.metadata, expectedOrigin: origin)
     }
 
@@ -497,7 +327,7 @@ extension OpenAIChatCompletionsModel {
       finalContent = joinedText
     }
 
-    if finalContent.isEmpty && !turn.toolCalls.isEmpty {
+    if finalContent.isEmpty && !toolCalls.isEmpty {
       msg["content"] = .null
     } else if !finalContent.isEmpty {
       msg["content"] = .string(finalContent)
@@ -532,7 +362,7 @@ extension OpenAIChatCompletionsModel {
         msg["reasoning_details"] = .array(reasoningDetailsValues)
       }
     case .googleThoughtSignature:
-      if turn.toolCalls.isEmpty, let sig = messageThoughtSignature, !sig.isEmpty {
+      if toolCalls.isEmpty, let sig = messageThoughtSignature, !sig.isEmpty {
         msg["extra_content"] = .object([
           "google": .object([
             "thought_signature": .string(sig)
@@ -542,11 +372,12 @@ extension OpenAIChatCompletionsModel {
     }
 
     // Encode tool calls (with Gemini OpenAI-compat `extra_content.google.thought_signature` handling).
-    if !turn.toolCalls.isEmpty {
+    if !toolCalls.isEmpty {
       var encodedCalls: [JSONValue] = []
-      for (idx, call) in turn.toolCalls.enumerated() {
+      for (idx, call) in toolCalls.enumerated() {
+        let callOriginMatches = OpenAIReplayMetadata.matchesOrigin(call.metadata, expectedOrigin: origin)
         let rawArgs: String
-        if OpenAIReplayMetadata.matchesOrigin(call.metadata, expectedOrigin: origin),
+        if callOriginMatches,
           let saved = OpenAIReplayMetadata.string(for: OpenAIReplayMetadata.rawArguments, in: call.metadata)
         {
           rawArgs = saved
@@ -562,7 +393,6 @@ extension OpenAIChatCompletionsModel {
           "arguments": .string(rawArgs),
         ])
 
-        let callOriginMatches = OpenAIReplayMetadata.matchesOrigin(call.metadata, expectedOrigin: origin)
         let callSig =
           callOriginMatches
           ? OpenAIReplayMetadata.string(for: OpenAIReplayMetadata.googleThoughtSignature, in: call.metadata)

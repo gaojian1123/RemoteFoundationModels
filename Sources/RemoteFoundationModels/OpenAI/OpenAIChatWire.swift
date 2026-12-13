@@ -341,7 +341,7 @@ struct OpenAIChatToolCallAssembler: Sendable {
     }
     // 2. Existing already has a complete JSON object for arguments:
     //    either a new name arrives OR a new JSON object/array opening arrives.
-    let hasWholeArguments = OpenAIWireFormatting.isValidJSONObjectString(existing.arguments)
+    let hasWholeArguments = JSONObject.isValidJSONObjectString(existing.arguments)
     if hasWholeArguments {
       if !incomingName.isEmpty && !existing.name.isEmpty {
         return true
@@ -463,9 +463,9 @@ struct OpenAIChatSSEAccumulator: Sendable {
   private(set) var refusalText: String = ""
   private(set) var finishReason: String?
   private(set) var seenDoneSentinel: Bool = false
-  private(set) var usage: OpenAITokenUsage?
+  private(set) var usage: RemoteTokenUsage?
   private(set) var toolCallAssembler = OpenAIChatToolCallAssembler()
-  private(set) var streamError: WireErrorClassification?
+  private(set) var wireError: RemoteHTTPFailure?
 
   init(extractsTaggedReasoning: Bool = true) {
     self.extractsTaggedReasoning = extractsTaggedReasoning
@@ -480,11 +480,13 @@ struct OpenAIChatSSEAccumulator: Sendable {
     }
 
     if event.event?.lowercased() == "error" {
-      streamError = WireErrorDecoder.decode(
-        statusCode: 500,
-        headers: HTTPHeaders(["Content-Type": "application/json"]),
-        body: Data(trimmed.utf8),
-      )
+      if let errObj = try? JSONObject.parse(trimmed) {
+        wireError = RemoteHTTPClient.decodeEmbeddedError(from: errObj)
+      } else {
+        wireError = RemoteHTTPClient.decodeEmbeddedError(
+          from: JSONObject([("message", .string(trimmed))])
+        )
+      }
       return []
     }
 
@@ -493,17 +495,12 @@ struct OpenAIChatSSEAccumulator: Sendable {
     }
 
     if obj["error"] != nil {
-      let status = obj["error"]?["status"]?.intValue ?? 500
-      streamError = WireErrorDecoder.decode(
-        statusCode: status,
-        headers: HTTPHeaders(["Content-Type": "application/json"]),
-        body: Data(trimmed.utf8),
-      )
+      wireError = RemoteHTTPClient.decodeEmbeddedError(from: obj)
       return []
     }
 
     if let usageObj = obj["usage"]?.objectValue {
-      usage = OpenAITokenUsage.parse(from: usageObj)
+      usage = OpenAITokenUsageParser.parse(from: usageObj)
     }
 
     guard let choices = obj["choices"]?.arrayValue,
@@ -526,15 +523,11 @@ struct OpenAIChatSSEAccumulator: Sendable {
 
   mutating func ingestNonStreamingJSON(_ root: JSONObject) -> [Emission] {
     if root["error"] != nil {
-      streamError = WireErrorDecoder.decode(
-        statusCode: 500,
-        headers: HTTPHeaders(["Content-Type": "application/json"]),
-        body: root.encodedData(),
-      )
+      wireError = RemoteHTTPClient.decodeEmbeddedError(from: root)
       return []
     }
     if let usageObj = root["usage"]?.objectValue {
-      usage = OpenAITokenUsage.parse(from: usageObj)
+      usage = OpenAITokenUsageParser.parse(from: usageObj)
     }
     guard let choices = root["choices"]?.arrayValue,
       let firstChoice = choices.first?.objectValue

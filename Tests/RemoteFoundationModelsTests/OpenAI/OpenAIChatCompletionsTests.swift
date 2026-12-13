@@ -210,4 +210,94 @@ struct OpenAIChatCompletionsTests {
     #expect(
       transport.recordedRequests[0].url.absoluteString == "https://proxy.example.com/compatible-mode/chat/completions")
   }
+
+  @Test("Exposes resolved public endpointURL (including v1.0 and classic Azure with query) and validates Executor init")
+  func exposesPublicEndpointURLAndValidatesConfiguration() throws {
+    let bare = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.openai.com")),
+      modelID: "gpt-5.2",
+      authentication: .none,
+    )
+    #expect(bare.endpointURL.absoluteString == "https://api.openai.com/v1/chat/completions")
+
+    let v10 = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.example.com/v1.0")),
+      modelID: "gpt-5.2",
+      authentication: .none,
+    )
+    #expect(v10.endpointURL.absoluteString == "https://api.example.com/v1.0/chat/completions")
+
+    let azureClassic = OpenAIChatCompletionsModel(
+      baseURL: try #require(
+        URL(
+          string:
+            "https://my-resource.openai.azure.com/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21#section"
+        )
+      ),
+      modelID: "gpt-4o",
+      authentication: .none,
+    )
+    #expect(
+      azureClassic.endpointURL.absoluteString
+        == "https://my-resource.openai.azure.com/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21")
+
+    // Invalid URL scheme rejected
+    do {
+      _ = try OpenAIChatCompletionsModel.Executor(
+        configuration: .init(baseURL: try #require(URL(string: "file:///tmp/openai")), modelID: "gpt-5.2")
+      )
+      Issue.record("Expected incompatibleEndpoint for non-http(s) scheme")
+    } catch let error as RemoteModelError {
+      if case .incompatibleEndpoint = error {
+        // expected
+      } else {
+        Issue.record("Expected incompatibleEndpoint, got \(error)")
+      }
+    }
+
+    // Blank modelID rejected
+    do {
+      _ = try OpenAIChatCompletionsModel.Executor(
+        configuration: .init(baseURL: try #require(URL(string: "https://api.openai.com/v1")), modelID: "  ")
+      )
+      Issue.record("Expected incompatibleEndpoint for blank modelID")
+    } catch let error as RemoteModelError {
+      if case .incompatibleEndpoint = error {
+        // expected
+      } else {
+        Issue.record("Expected incompatibleEndpoint, got \(error)")
+      }
+    }
+  }
+
+  @Test("Trims whitespace-only custom reasoningLevel and omits reasoning_effort from request body")
+  func trimsCustomReasoningLevelWhitespace() async throws {
+    let okSSE = """
+      data: {"choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(okSSE.utf8)]),
+      .stream(chunks: [Data(okSSE.utf8)]),
+    ])
+    let model = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      transport: transport,
+    )
+    let session = LanguageModelSession(model: model)
+    _ = try await session.respond(to: "Blank effort", contextOptions: ContextOptions(reasoningLevel: .custom("  ")))
+    _ = try await session.respond(
+      to: "Trimmed effort",
+      contextOptions: ContextOptions(reasoningLevel: .custom("  high  ")),
+    )
+
+    let req1 = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    let req2 = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+    #expect(req1["reasoning_effort"] == nil)
+    #expect(req2["reasoning_effort"] == .string("high"))
+  }
 }
