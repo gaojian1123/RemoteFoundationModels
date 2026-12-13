@@ -141,63 +141,17 @@ struct URLSessionHTTPTransportLoopbackTests {
     #expect(serverBHits.withLock { $0 } == 0)
   }
 
-  @Test("SSE idle watchdog times out when server sends only : keep-alive comments, and stays alive on real SSE frames")
-  func sseFrameIdleWatchdogIgnoresKeepAliveComments() async throws {
-    // Part 1: Keep-alive comments only -> MUST trigger timeout
-    let keepAliveServer = try await LoopbackHTTPServer.start { _, connection in
+  @Test("Streams chunked SSE bytes incrementally without transport-level parsing or premature timeout")
+  func streamsChunkedSSEBytesIncrementally() async throws {
+    let server = try await LoopbackHTTPServer.start { _, connection in
       do {
         try await connection.startChunkedResponse(
           statusCode: 200,
           headers: [("Content-Type", "text/event-stream")],
         )
-        for _ in 0..<80 {
-          if connection.isClientDisconnected || Task.isCancelled { break }
-          try await connection.sendChunk(Data(": keep-alive\n\n".utf8))
-          try await Task.sleep(for: .milliseconds(40))
-        }
-        try? await connection.finishChunkedResponse()
-      } catch {
-        connection.close()
-      }
-    }
-    defer { keepAliveServer.stop() }
-
-    let transport = URLSessionHTTPTransport()
-    defer { transport.invalidateAndCancel() }
-
-    let startInstant = ContinuousClock.now
-    let staleStream = try await transport.stream(
-      for: HTTPRequest(
-        method: "POST",
-        url: keepAliveServer.baseURL.appendingPathComponent("sse-keepalive"),
-        headers: ["Accept": "text/event-stream"],
-        timeout: .seconds(10),
-        sseIdleTimeout: .milliseconds(250),
-      ))
-
-    var timedOut = false
-    do {
-      for try await _ in staleStream.chunks {
-        // Keep reading comments; watchdog must trip.
-      }
-    } catch let error as URLError where error.code == .timedOut {
-      timedOut = true
-    } catch {
-      Issue.record("Expected URLError.timedOut, got \(error)")
-    }
-    let elapsed = ContinuousClock.now - startInstant
-    #expect(timedOut == true)
-    #expect(elapsed < .seconds(2))
-
-    // Part 2: Real SSE frames spaced 100ms apart (total 400ms > 250ms idle timeout) -> MUST succeed
-    let liveServer = try await LoopbackHTTPServer.start { _, connection in
-      do {
-        try await connection.startChunkedResponse(
-          statusCode: 200,
-          headers: [("Content-Type", "text/event-stream")],
-        )
+        try await connection.sendChunk(Data(": keep-alive\n\n".utf8))
         for i in 1...4 {
-          try await Task.sleep(for: .milliseconds(100))
+          try await Task.sleep(for: .milliseconds(40))
           try await connection.sendChunk(Data("data: {\"n\":\(i)}\n\n".utf8))
         }
         try await connection.finishChunkedResponse()
@@ -205,27 +159,32 @@ struct URLSessionHTTPTransportLoopbackTests {
         connection.close()
       }
     }
-    defer { liveServer.stop() }
+    defer { server.stop() }
+
+    let transport = URLSessionHTTPTransport()
+    defer { transport.invalidateAndCancel() }
 
     let liveStream = try await transport.stream(
       for: HTTPRequest(
         method: "POST",
-        url: liveServer.baseURL.appendingPathComponent("sse-live"),
+        url: server.baseURL.appendingPathComponent("sse-live"),
         headers: ["Accept": "text/event-stream"],
         timeout: .seconds(10),
-        sseIdleTimeout: .milliseconds(300),
       ))
 
-    var parser = SSEParser()
-    var events: [SSEEvent] = []
+    var rawChunks: [Data] = []
+    var combined = Data()
     for try await chunk in liveStream.chunks {
-      events.append(contentsOf: parser.feed(chunk))
+      rawChunks.append(chunk)
+      combined.append(chunk)
     }
-    if let tail = parser.finish() {
-      events.append(tail)
+
+    let text = String(decoding: combined, as: UTF8.self)
+    #expect(rawChunks.count >= 2)
+    #expect(text.contains(": keep-alive\n\n"))
+    for i in 1...4 {
+      #expect(text.contains("data: {\"n\":\(i)}\n\n"))
     }
-    #expect(events.count == 4)
-    #expect(events.map(\.data) == [#"{"n":1}"#, #"{"n":2}"#, #"{"n":3}"#, #"{"n":4}"#])
   }
 
   @Test("Bounded error-body read caps bytes and immediately cancels bytes.task to abort server transfer")

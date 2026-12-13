@@ -1,0 +1,1717 @@
+import Foundation
+import FoundationModels
+import Synchronization
+import Testing
+@testable import RemoteFoundationModels
+import RemoteFoundationModelsTestSupport
+
+private struct SampleDomainError: Error, Equatable, Sendable {
+  var code: String
+}
+
+/// Deterministic virtual clock for `RemoteHTTPClient` retry, `Date`, and SSE watchdog tests.
+private final class VirtualHTTPClock: Sendable {
+  private struct State: Sendable {
+    var baseInstant: ContinuousClock.Instant
+    var elapsed: Duration = .zero
+    var fixedDate: Date
+    var randomValue: Double
+    var maxWatchdogPollInterval: Duration
+    var retrySleeps: [Duration] = []
+    var watchdogSleeps: [Duration] = []
+    var pendingWatchdogWaiters: [UUID: (deadline: Duration, continuation: CheckedContinuation<Void, any Error>)] = [:]
+    var sleepCountWaiters: [UUID: (targetCount: Int, continuation: CheckedContinuation<Void, Never>)] = [:]
+  }
+
+  private let state: Mutex<State>
+
+  init(
+    fixedDate: Date = Date(timeIntervalSince1970: 1_770_000_000),
+    randomValue: Double = 0.5,
+    maxWatchdogPollInterval: Duration = .milliseconds(50),
+  ) {
+    self.state = Mutex(
+      State(
+        baseInstant: ContinuousClock.now,
+        fixedDate: fixedDate,
+        randomValue: randomValue,
+        maxWatchdogPollInterval: maxWatchdogPollInterval,
+      ))
+  }
+
+  var clock: RemoteHTTPClientClock {
+    RemoteHTTPClientClock(
+      sleep: { [self] duration in
+        try Task.checkCancellation()
+        state.withLock { $0.retrySleeps.append(duration) }
+      },
+      now: { [self] in
+        state.withLock { $0.fixedDate }
+      },
+      randomUnit: { [self] in
+        state.withLock { $0.randomValue }
+      },
+      monotonicNow: { [self] in
+        state.withLock { $0.baseInstant.advanced(by: $0.elapsed) }
+      },
+      watchdogSleep: { [self] duration in
+        try await sleepWatchdog(for: duration)
+      },
+      maxWatchdogPollInterval: state.withLock { $0.maxWatchdogPollInterval },
+    )
+  }
+
+  var retrySleeps: [Duration] {
+    state.withLock { $0.retrySleeps }
+  }
+
+  var watchdogSleeps: [Duration] {
+    state.withLock { $0.watchdogSleeps }
+  }
+
+  func setRandomValue(_ value: Double) {
+    state.withLock { $0.randomValue = value }
+  }
+
+  func resetRetrySleeps() {
+    state.withLock { $0.retrySleeps.removeAll() }
+  }
+
+  func waitForWatchdogSleep(count: Int = 1) async {
+    let waiterID = UUID()
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      let alreadyReached = state.withLock { state -> Bool in
+        if state.watchdogSleeps.count >= count {
+          return true
+        }
+        state.sleepCountWaiters[waiterID] = (count, continuation)
+        return false
+      }
+      if alreadyReached {
+        continuation.resume()
+      }
+    }
+  }
+
+  func advance(by delta: Duration) {
+    let toResume: [CheckedContinuation<Void, any Error>] = state.withLock { state in
+      state.elapsed += delta
+      var ready: [CheckedContinuation<Void, any Error>] = []
+      for (id, entry) in state.pendingWatchdogWaiters where entry.deadline <= state.elapsed {
+        ready.append(entry.continuation)
+        state.pendingWatchdogWaiters.removeValue(forKey: id)
+      }
+      return ready
+    }
+    for continuation in toResume {
+      continuation.resume()
+    }
+  }
+
+  private func sleepWatchdog(for duration: Duration) async throws {
+    try Task.checkCancellation()
+    let waiterID = UUID()
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+        let registration: (cancelled: Bool, countWaiters: [CheckedContinuation<Void, Never>]) = state.withLock {
+          state in
+          if Task.isCancelled {
+            return (true, [])
+          }
+          state.watchdogSleeps.append(duration)
+          let currentCount = state.watchdogSleeps.count
+          var satisfied: [CheckedContinuation<Void, Never>] = []
+          for (id, entry) in state.sleepCountWaiters where currentCount >= entry.targetCount {
+            satisfied.append(entry.continuation)
+            state.sleepCountWaiters.removeValue(forKey: id)
+          }
+          state.pendingWatchdogWaiters[waiterID] = (state.elapsed + duration, continuation)
+          return (false, satisfied)
+        }
+        if registration.cancelled {
+          continuation.resume(throwing: CancellationError())
+          return
+        }
+        for waiter in registration.countWaiters {
+          waiter.resume()
+        }
+      }
+    } onCancel: { [self] in
+      let pending = state.withLock { $0.pendingWatchdogWaiters.removeValue(forKey: waiterID) }
+      pending?.continuation.resume(throwing: CancellationError())
+    }
+  }
+}
+
+private func makeRequest(
+  url: String = "https://api.example.com/v1/responses",
+  method: String = "POST",
+  headers: [String: String] = ["Content-Type": "application/json"],
+  body: Data? = Data("{}".utf8),
+  timeout: Duration = .seconds(30),
+  sensitiveHeaderNames: Set<String> = [],
+) -> HTTPRequest {
+  HTTPRequest(
+    method: method,
+    url: URL(string: url)!,
+    headers: headers,
+    body: body,
+    timeout: timeout,
+    sensitiveHeaderNames: sensitiveHeaderNames,
+  )
+}
+
+@Suite("RemoteHTTPClient Deep Module")
+struct RemoteHTTPClientTests {
+  // MARK: - RetryPolicy Public Defaults
+
+  @Test("RetryPolicy exposes documented public defaults and clamps invalid inputs")
+  func retryPolicyPublicDefaultsAndClamping() {
+    let policy = RetryPolicy.default
+    #expect(policy.maxRetries == 2)
+    #expect(policy.initialDelay == .milliseconds(500))
+    #expect(policy.maxDelay == .seconds(8))
+    #expect(policy.longestServerWait == .seconds(30))
+    #expect(policy.jitterFactor == 0.25)
+
+    #expect(RetryPolicy.disabled.maxRetries == 0)
+
+    let clampedLow = RetryPolicy(maxRetries: -5, jitterFactor: -0.5)
+    #expect(clampedLow.maxRetries == 0)
+    #expect(clampedLow.jitterFactor == 0.0)
+
+    let clampedHigh = RetryPolicy(maxRetries: 3, jitterFactor: 2.5)
+    #expect(clampedHigh.maxRetries == 3)
+    #expect(clampedHigh.jitterFactor == 1.0)
+  }
+
+  // MARK: - Pre-First-Byte Retry & Sanitized Observation
+
+  @Test("Retries transient 503 up to maxRetries with exponential backoff, jitter, and sanitized observation")
+  func retriesTransientFailuresWithBackoffAndSanitizedObservation() async throws {
+    let virtualClock = VirtualHTTPClock(randomValue: 0.5)
+    let observed = Mutex<[OutboundRequestSnapshot]>([])
+    let transport = StubHTTPTransport([
+      .json(statusCode: 503, body: #"{"error":{"code":"service_unavailable","message":"Outage 1"}}"#),
+      .json(statusCode: 503, body: #"{"error":{"code":"service_unavailable","message":"Outage 2"}}"#),
+      .json(statusCode: 200, body: #"{"ok":true}"#),
+    ])
+
+    let client = RemoteHTTPClient(
+      transport: transport,
+      retryPolicy: RetryPolicy(
+        maxRetries: 2,
+        initialDelay: .milliseconds(500),
+        maxDelay: .seconds(4),
+        longestServerWait: .seconds(30),
+        jitterFactor: 0.0,
+      ),
+      outboundRequestObserver: { snapshot in
+        observed.withLock { $0.append(snapshot) }
+      },
+      clock: virtualClock.clock,
+    )
+
+    let request = makeRequest(
+      headers: [
+        "Authorization": "Bearer sk-secret",
+        "x-goog-api-key": "AIza-secret",
+        "X-Tenant-Token": "tenant-secret",
+        "X-Trace-ID": "trace-1",
+      ],
+      sensitiveHeaderNames: ["x-tenant-token"],
+    )
+
+    let response = try await client.data(for: request, hasImageAttachments: true)
+    #expect(response.statusCode == 200)
+    #expect(transport.recordedRequests.count == 3)
+    #expect(virtualClock.retrySleeps == [.milliseconds(500), .seconds(1)])
+
+    let snapshots = observed.withLock { $0 }
+    #expect(snapshots.count == 3)
+    for snap in snapshots {
+      #expect(snap.headers["Authorization"] == nil)
+      #expect(snap.headers["x-goog-api-key"] == nil)
+      #expect(snap.headers["X-Tenant-Token"] == nil)
+      #expect(snap.headers["X-Trace-ID"] == "trace-1")
+      #expect(snap.hasImageAttachments == true)
+    }
+
+    // Verify symmetric jitter bounds (0.75x at unit=0.0, 1.25x at unit=1.0) and maxDelay cap
+    let jitterClock = VirtualHTTPClock(randomValue: 0.0)
+    let jitterTransport = StubHTTPTransport([
+      .json(statusCode: 503, body: #"{"error":{"message":"Busy"}}"#),
+      .json(statusCode: 503, body: #"{"error":{"message":"Still busy"}}"#),
+      .json(statusCode: 200, body: #"{"ok":true}"#),
+    ])
+    let jitterClient = RemoteHTTPClient(
+      transport: jitterTransport,
+      retryPolicy: RetryPolicy(
+        maxRetries: 2,
+        initialDelay: .seconds(1),
+        maxDelay: .milliseconds(1500),
+        jitterFactor: 0.25,
+      ),
+      clock: jitterClock.clock,
+    )
+    _ = try await jitterClient.data(for: makeRequest())
+    // Attempt 0: min(1.0, 1.5) * 0.75 = 750ms; Attempt 1: min(2.0, 1.5) * 0.75 = 1125ms
+    #expect(jitterClock.retrySleeps == [.milliseconds(750), .milliseconds(1125)])
+  }
+
+  @Test(
+    "Honors x-should-retry header, and NEVER retries quotaExceeded or CancellationError even with x-should-retry: true")
+  func honorsShouldRetryAndProtectsNonRetryableInvariants() async {
+    let virtualClock = VirtualHTTPClock()
+
+    // 1. x-should-retry: false overrides 503
+    let t1 = StubHTTPTransport([
+      .json(statusCode: 503, headers: ["x-should-retry": "false"], body: #"{"error":{"message":"Do not retry"}}"#)
+    ])
+    let c1 = RemoteHTTPClient(transport: t1, retryPolicy: .default, clock: virtualClock.clock)
+    do {
+      _ = try await c1.data(for: makeRequest())
+      Issue.record("Expected throw")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.shouldRetryHeader == false)
+      #expect(failure.statusCode == 503)
+    } catch {
+      Issue.record("Expected RemoteHTTPFailure, got \(error)")
+    }
+    #expect(t1.recordedRequests.count == 1)
+
+    // 2. x-should-retry: true overrides non-retryable 400
+    let t2 = StubHTTPTransport([
+      .json(statusCode: 400, headers: ["x-should-retry": "true"], body: #"{"error":{"message":"Retry once"}}"#),
+      .json(statusCode: 200, body: #"{"ok":true}"#),
+    ])
+    let c2 = RemoteHTTPClient(transport: t2, retryPolicy: .default, clock: virtualClock.clock)
+    do {
+      let ok = try await c2.data(for: makeRequest())
+      #expect(ok.statusCode == 200)
+    } catch {
+      Issue.record("Unexpected error: \(error)")
+    }
+    #expect(t2.recordedRequests.count == 2)
+
+    // 3. quotaExceeded (HTTP 402 and 429) is NEVER retried even with x-should-retry: true
+    virtualClock.resetRetrySleeps()
+    for status in [402, 429] {
+      let tQuota = StubHTTPTransport([
+        .json(
+          statusCode: status,
+          headers: ["x-should-retry": "true"],
+          body: #"{"error":{"code":"insufficient_quota","message":"No credits"}}"#,
+        )
+      ])
+      let cQuota = RemoteHTTPClient(transport: tQuota, retryPolicy: .default, clock: virtualClock.clock)
+      do {
+        _ = try await cQuota.data(for: makeRequest())
+        Issue.record("Expected quotaExceeded failure for HTTP \(status)")
+      } catch let failure as RemoteHTTPFailure {
+        if case .remote(.quotaExceeded(let code, _, _)) = failure.classification {
+          #expect(code == status)
+        } else {
+          Issue.record("Expected quotaExceeded, got \(failure.classification)")
+        }
+      } catch {
+        Issue.record("Expected RemoteHTTPFailure, got \(error)")
+      }
+      #expect(tQuota.recordedRequests.count == 1)
+    }
+
+    // 4. CancellationError and HTTP 499 cancelled (even with x-should-retry: true) are NEVER retried
+    let tCancel = StubHTTPTransport([.error(CancellationError())])
+    let cCancel = RemoteHTTPClient(transport: tCancel, retryPolicy: .default, clock: virtualClock.clock)
+    do {
+      _ = try await cCancel.data(for: makeRequest())
+      Issue.record("Expected CancellationError")
+    } catch is CancellationError {
+      // expected
+    } catch {
+      Issue.record("Expected CancellationError, got \(error)")
+    }
+    #expect(tCancel.recordedRequests.count == 1)
+
+    let t499 = StubHTTPTransport([
+      .json(
+        statusCode: 499,
+        headers: ["x-should-retry": "true"],
+        body: #"{"error":{"code":"cancelled","message":"Client closed"}}"#,
+      )
+    ])
+    let c499 = RemoteHTTPClient(transport: t499, retryPolicy: .default, clock: virtualClock.clock)
+    do {
+      _ = try await c499.data(for: makeRequest())
+      Issue.record("Expected HTTP 499 failure")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.classification == .cancelled)
+      #expect(failure.toFoundationModelsError() is CancellationError)
+      #expect(failure.toRemoteError() is CancellationError)
+    } catch {
+      Issue.record("Expected RemoteHTTPFailure, got \(error)")
+    }
+    #expect(t499.recordedRequests.count == 1)
+    #expect(virtualClock.retrySleeps.isEmpty)
+  }
+
+  @Test("Prioritizes retry-after-ms > Retry-After > google.rpc.RetryInfo and fails fast above longestServerWait")
+  func serverWaitPriorityCapAndOversizedSafety() async throws {
+    let fixedNow = Date(timeIntervalSince1970: 1_770_000_000)
+    let virtualClock = VirtualHTTPClock(fixedDate: fixedNow)
+
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+    let futureHTTPDate = formatter.string(from: fixedNow.addingTimeInterval(6))
+
+    // 1. retry-after-ms overrides Retry-After and google.rpc.RetryInfo
+    let tPriority = StubHTTPTransport([
+      .json(
+        statusCode: 429,
+        headers: ["retry-after-ms": "1250", "Retry-After": "9"],
+        body:
+          #"{"error":{"code":"rate_limit_exceeded","message":"Slow down","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"8s"}]}}"#,
+      ),
+      .json(
+        statusCode: 429,
+        headers: ["Retry-After": futureHTTPDate],
+        body:
+          #"{"error":{"code":"rate_limit_exceeded","message":"HTTP-date","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"9s"}]}}"#,
+      ),
+      .json(
+        statusCode: 429,
+        body:
+          #"{"error":{"code":429,"status":"TOO_MANY_REQUESTS","message":"RPC delay","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"2.5s"}]}}"#,
+      ),
+      .json(statusCode: 200, body: #"{"ok":true}"#),
+    ])
+    let cPriority = RemoteHTTPClient(
+      transport: tPriority,
+      retryPolicy: RetryPolicy(maxRetries: 3, longestServerWait: .seconds(10)),
+      clock: virtualClock.clock,
+    )
+    let res = try await cPriority.data(for: makeRequest())
+    #expect(res.statusCode == 200)
+    #expect(virtualClock.retrySleeps == [.milliseconds(1250), .seconds(6), .milliseconds(2500)])
+
+    // 2. Exceeding longestServerWait fails fast with zero sleep
+    virtualClock.resetRetrySleeps()
+    let tOverCap = StubHTTPTransport([
+      .json(
+        statusCode: 429,
+        headers: ["Retry-After": "120"],
+        body: #"{"error":{"code":"rate_limit_exceeded","message":"Retry in 120s"}}"#,
+      )
+    ])
+    let cOverCap = RemoteHTTPClient(
+      transport: tOverCap,
+      retryPolicy: RetryPolicy(maxRetries: 2, longestServerWait: .seconds(10)),
+      clock: virtualClock.clock,
+    )
+    do {
+      _ = try await cOverCap.data(for: makeRequest())
+      Issue.record("Expected fast failure")
+    } catch let failure as RemoteHTTPFailure {
+      if case .rateLimited(let resetDate, let retryAfter, _, _) = failure.classification {
+        #expect(retryAfter == .seconds(120))
+        #expect(resetDate == fixedNow.addingTimeInterval(120))
+      } else {
+        Issue.record("Expected rateLimited, got \(failure.classification)")
+      }
+    }
+    #expect(tOverCap.recordedRequests.count == 1)
+    #expect(virtualClock.retrySleeps.isEmpty)
+
+    // 3. Oversized finite Retry-After bounds safely without Int64 trap and fails fast
+    let tOversized = StubHTTPTransport([
+      .json(
+        statusCode: 429,
+        headers: ["Retry-After": "999999999999999999999999"],
+        body: #"{"error":{"message":"Slow down"}}"#,
+      )
+    ])
+    let cOversized = RemoteHTTPClient(
+      transport: tOversized,
+      retryPolicy: RetryPolicy(maxRetries: 2, longestServerWait: .seconds(60)),
+      clock: virtualClock.clock,
+    )
+    do {
+      _ = try await cOversized.data(for: makeRequest())
+      Issue.record("Expected fast failure for oversized Retry-After")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.classification.retryAfter != nil)
+      #expect((failure.classification.retryAfter ?? .zero) > .seconds(60))
+    }
+    #expect(tOversized.recordedRequests.count == 1)
+    #expect(virtualClock.retrySleeps.isEmpty)
+  }
+
+  // MARK: - Error Decoding (HTTP & Embedded Mid-Stream)
+
+  @Test("Classifies quota exhaustion before HTTP 429 across OpenAI, Google Interactions, and Google RPC")
+  func quotaExhaustedPrecedesRateLimit() async {
+    let cases: [(Int, String, String?)] = [
+      (402, #"{"error":{"code":"resource_exhausted","message":"Billing account inactive"}}"#, "resource_exhausted"),
+      (
+        429,
+        #"{"error":{"message":"You exceeded your current quota","type":"insufficient_quota","code":"insufficient_quota"}}"#,
+        "insufficient_quota",
+      ),
+      (
+        429,
+        #"[{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded for generate_content"}}]"#,
+        "RESOURCE_EXHAUSTED",
+      ),
+      (
+        429,
+        #"{"error":{"code":"monthly_spend_limit_exceeded","message":"Spend limit reached"}}"#,
+        "monthly_spend_limit_exceeded",
+      ),
+    ]
+
+    for (status, body, expectedCode) in cases {
+      let transport = StubHTTPTransport([.json(statusCode: status, body: body)])
+      let client = RemoteHTTPClient(transport: transport, retryPolicy: .disabled)
+      do {
+        _ = try await client.data(for: makeRequest())
+        Issue.record("Expected failure for HTTP \(status)")
+      } catch let failure as RemoteHTTPFailure {
+        if case .remote(let err) = failure.classification {
+          #expect(err.isQuotaExhausted == true)
+          #expect(err.isRetryable == false)
+          #expect(err.statusCode == status)
+          #expect(err.providerCode == expectedCode)
+        } else {
+          Issue.record("Expected quotaExceeded, got \(failure.classification)")
+        }
+      } catch {
+        Issue.record("Expected RemoteHTTPFailure, got \(error)")
+      }
+    }
+
+    // Google RESOURCE_EXHAUSTED explicitly tagged with ErrorInfo reason RATE_LIMIT_EXCEEDED on 429 -> rateLimited
+    let rateLimitedRPC =
+      #"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Too many requests","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED"}]}}"#
+    let tRate = StubHTTPTransport([.json(statusCode: 429, body: rateLimitedRPC)])
+    let cRate = RemoteHTTPClient(transport: tRate, retryPolicy: .disabled)
+    do {
+      _ = try await cRate.data(for: makeRequest())
+      Issue.record("Expected rateLimited")
+    } catch let failure as RemoteHTTPFailure {
+      if case .rateLimited(_, _, let code, _) = failure.classification {
+        #expect(code == "RATE_LIMIT_EXCEEDED")
+        #expect(failure.classification.isRetryable == true)
+      } else {
+        Issue.record("Expected rateLimited, got \(failure.classification)")
+      }
+    } catch {
+      Issue.record("Expected RemoteHTTPFailure, got \(error)")
+    }
+  }
+
+  @Test("Decodes Google RPC ErrorInfo API_KEY_INVALID overriding HTTP 400, SSE-framed errors, and semantic categories")
+  func decodesStandardAndSSEFramedHTTPErrors() async throws {
+    // 1. Google RPC API_KEY_INVALID overrides HTTP 400 -> unauthorized
+    let apiKeyBody =
+      #"[{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"API key not valid. Please pass a valid API key.","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID","domain":"googleapis.com"}]}}]"#
+    let tAuth = StubHTTPTransport([.json(statusCode: 400, body: apiKeyBody)])
+    do {
+      _ = try await RemoteHTTPClient(transport: tAuth, retryPolicy: .disabled).data(for: makeRequest())
+      Issue.record("Expected unauthorized")
+    } catch let failure as RemoteHTTPFailure {
+      if case .remote(.unauthorized(let status, let code, let message)) = failure.classification {
+        #expect(status == 400)
+        #expect(code == "API_KEY_INVALID")
+        #expect(message.contains("API key not valid"))
+      } else {
+        Issue.record("Expected unauthorized, got \(failure.classification)")
+      }
+    }
+
+    // 2. SSE-framed error fixture
+    let sseFixture = try Fixtures.loadData(named: "sse-midstream-error.sse")
+    let tSSE = StubHTTPTransport([
+      .response(
+        HTTPResponse(
+          statusCode: 429,
+          headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
+          body: sseFixture,
+        ))
+    ])
+    do {
+      _ = try await RemoteHTTPClient(transport: tSSE, retryPolicy: .disabled).data(for: makeRequest())
+      Issue.record("Expected rateLimited from SSE fixture")
+    } catch let failure as RemoteHTTPFailure {
+      if case .rateLimited(_, _, let code, let message) = failure.classification {
+        #expect(code == "rate_limit_exceeded")
+        #expect(message.contains("mid-stream"))
+      } else {
+        Issue.record("Expected rateLimited, got \(failure.classification)")
+      }
+    }
+
+    // 3. Context size, guardrail, incompatible endpoint, 503 serverError, 403 forbidden, 504 timeout
+    let semanticTransport = StubHTTPTransport([
+      .json(
+        statusCode: 400,
+        body:
+          #"{"error":{"code":"context_length_exceeded","message":"This model's maximum context length is 128000 tokens. However, your messages resulted in 140500 tokens."}}"#,
+      ),
+      .json(statusCode: 400, body: #"{"error":{"code":"prohibited_content","message":"Blocked by safety filter"}}"#),
+      .json(statusCode: 404, body: #"{"error":{"code":"model_not_found","message":"No such model"}}"#),
+      .json(statusCode: 503, body: #"{"error":{"code":"service_unavailable","message":"Backend busy"}}"#),
+      .json(statusCode: 403, body: #"{"error":{"code":"permission_denied","message":"Access denied"}}"#),
+      .json(statusCode: 504, body: #"{"error":{"code":"deadline_exceeded","message":"Gateway timeout"}}"#),
+    ])
+    let client = RemoteHTTPClient(transport: semanticTransport, retryPolicy: .disabled)
+
+    do {
+      _ = try await client.data(for: makeRequest())
+      Issue.record("Expected contextSizeExceeded")
+    } catch let f as RemoteHTTPFailure {
+      if case .contextSizeExceeded(let limit, let used, _) = f.classification {
+        #expect(limit == 128_000)
+        #expect(used == 140_500)
+        #expect(f.classification.isRetryable == false)
+      } else {
+        Issue.record("Expected contextSizeExceeded, got \(f.classification)")
+      }
+    }
+
+    do {
+      _ = try await client.data(for: makeRequest())
+      Issue.record("Expected guardrailViolation")
+    } catch let f as RemoteHTTPFailure {
+      if case .guardrailViolation(let code, _) = f.classification {
+        #expect(code == "prohibited_content")
+        #expect(f.classification.isRetryable == false)
+      } else {
+        Issue.record("Expected guardrailViolation, got \(f.classification)")
+      }
+    }
+
+    do {
+      _ = try await client.data(for: makeRequest())
+      Issue.record("Expected incompatibleEndpoint")
+    } catch let f as RemoteHTTPFailure {
+      if case .remote(.incompatibleEndpoint(let status, let code, _)) = f.classification {
+        #expect(status == 404)
+        #expect(code == "model_not_found")
+      } else {
+        Issue.record("Expected incompatibleEndpoint, got \(f.classification)")
+      }
+    }
+
+    do {
+      _ = try await client.data(for: makeRequest())
+      Issue.record("Expected serverError")
+    } catch let f as RemoteHTTPFailure {
+      if case .remote(.serverError(let status, _, _, _)) = f.classification {
+        #expect(status == 503)
+        #expect(f.classification.isRetryable == true)
+      } else {
+        Issue.record("Expected serverError, got \(f.classification)")
+      }
+    }
+
+    do {
+      _ = try await client.data(for: makeRequest())
+      Issue.record("Expected forbidden")
+    } catch let f as RemoteHTTPFailure {
+      if case .remote(.forbidden(let status, let code, _)) = f.classification {
+        #expect(status == 403)
+        #expect(code == "permission_denied")
+      } else {
+        Issue.record("Expected forbidden, got \(f.classification)")
+      }
+    }
+
+    do {
+      _ = try await client.data(for: makeRequest())
+      Issue.record("Expected timeout")
+    } catch let f as RemoteHTTPFailure {
+      if case .timeout = f.classification {
+        #expect(f.classification.isRetryable == true)
+      } else {
+        Issue.record("Expected timeout, got \(f.classification)")
+      }
+    }
+  }
+
+  @Test(
+    "Embedded mid-stream errors classify explicit transient codes, numeric 4xx/5xx, and never fabricate 500 for statusless unknown errors"
+  )
+  func embeddedMidStreamErrorDecodingInvariants() async throws {
+    let fixedNow = Date(timeIntervalSince1970: 1_770_000_000)
+
+    // 1. Explicit 503 transient codes
+    for code in ["service_unavailable", "unavailable", "overloaded"] {
+      let payload = try JSONObject.parse(#"{"error":{"code":"\#(code)","message":"Try later"}}"#)
+      let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload, now: fixedNow)
+      if case .remote(.serverError(let status, let providerCode, _, let msg)) = failure.classification {
+        #expect(status == 503)
+        #expect(providerCode == code)
+        #expect(msg == "Try later")
+        #expect(failure.classification.isRetryable == true)
+        #expect(failure.statusCode == nil)
+      } else {
+        Issue.record("Expected serverError(503) for \(code), got \(failure.classification)")
+      }
+    }
+
+    // 2. Explicit 500 transient codes
+    for code in ["internal", "internal_error", "api_error", "server_error"] {
+      let payload = try JSONObject.parse(#"{"error":{"code":"\#(code)","message":"Transient failure"}}"#)
+      let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload, now: fixedNow)
+      if case .remote(.serverError(let status, let providerCode, _, _)) = failure.classification {
+        #expect(status == 500)
+        #expect(providerCode == code)
+        #expect(failure.classification.isRetryable == true)
+      } else {
+        Issue.record("Expected serverError(500) for \(code), got \(failure.classification)")
+      }
+    }
+
+    // 3. Explicit rate-limit and timeout codes
+    for code in ["rate_limit_exceeded", "too_many_requests"] {
+      let payload = try JSONObject.parse(
+        #"{"error":{"code":"\#(code)","message":"Slow","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"3s"}]}}"#
+      )
+      let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload, now: fixedNow)
+      if case .rateLimited(let resetDate, let retryAfter, _, _) = failure.classification {
+        #expect(retryAfter == .seconds(3))
+        #expect(resetDate == fixedNow.addingTimeInterval(3))
+        #expect(failure.classification.isRetryable == true)
+      } else {
+        Issue.record("Expected rateLimited for \(code), got \(failure.classification)")
+      }
+    }
+
+    for code in ["deadline_exceeded", "timeout"] {
+      let payload = try JSONObject.parse(#"{"error":{"code":"\#(code)","message":"Timed out"}}"#)
+      let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload, now: fixedNow)
+      if case .timeout = failure.classification {
+        #expect(failure.classification.isRetryable == true)
+      } else {
+        Issue.record("Expected timeout for \(code), got \(failure.classification)")
+      }
+    }
+
+    // 4. Numeric 500...599 inside payload -> serverError(status), keeping HTTP statusCode & rawBody nil
+    let numeric502 = try JSONObject.parse(#"{"error":{"code":502,"message":"Bad gateway"}}"#)
+    let f502 = RemoteHTTPClient.decodeEmbeddedError(from: numeric502, now: fixedNow)
+    if case .remote(.serverError(let status, _, _, _)) = f502.classification {
+      #expect(status == 502)
+      #expect(f502.statusCode == nil)
+      #expect(f502.rawBody == nil)
+      #expect(f502.classification.isRetryable == true)
+    } else {
+      Issue.record("Expected serverError(502), got \(f502.classification)")
+    }
+
+    // 5. Numeric 4xx inside payload -> semantic match or .httpError(statusCode:), keeping HTTP statusCode & rawBody nil
+    let numeric422 = try JSONObject.parse(#"{"error":{"code":422,"message":"Unprocessable schema"}}"#)
+    let f422 = RemoteHTTPClient.decodeEmbeddedError(from: numeric422, now: fixedNow)
+    if case .remote(.httpError(let status, _, _, let msg)) = f422.classification {
+      #expect(status == 422)
+      #expect(f422.statusCode == nil)
+      #expect(f422.rawBody == nil)
+      #expect(msg == "Unprocessable schema")
+      #expect(f422.classification.isRetryable == false)
+    } else {
+      Issue.record("Expected httpError(422), got \(f422.classification)")
+    }
+
+    // 6. Statusless unknown/client errors MUST map to .streamInterrupted (NEVER fabricate 500!) and preserve providerCode
+    let statuslessCases: [(raw: String, expectedCode: String?)] = [
+      (#"{"error":{"code":"invalid_request","message":"Unsupported parameter"}}"#, "invalid_request"),
+      (#"{"error":{"code":"mystery_failure","message":"Unknown mid-stream failure"}}"#, "mystery_failure"),
+      (#"{"message":"Bare mid-stream failure"}"#, nil),
+    ]
+    for (raw, expectedCode) in statuslessCases {
+      let payload = try JSONObject.parse(raw)
+      let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload, now: fixedNow)
+      if case .remote(.streamInterrupted(let message)) = failure.classification {
+        #expect(!message.isEmpty)
+        if let expectedCode {
+          #expect(message.contains("[\(expectedCode)]"))
+        }
+        #expect(failure.statusCode == nil)
+        #expect(failure.rawBody == nil)
+        #expect(failure.classification.isRetryable == false)
+      } else {
+        Issue.record("Expected streamInterrupted (never HTTP 500) for \(raw), got \(failure.classification)")
+      }
+    }
+
+    // 6b. String-valued `"error"` payloads preserve real message and semantic classification
+    let stringCtx = try JSONObject.parse(#"{"error":"maximum context length is 8192 tokens, requested 9000"}"#)
+    let fStringCtx = RemoteHTTPClient.decodeEmbeddedError(from: stringCtx, now: fixedNow)
+    if case .contextSizeExceeded(let limit, let count, let msg) = fStringCtx.classification {
+      #expect(limit == 8192)
+      #expect(count == 9000)
+      #expect(msg.contains("8192"))
+      #expect(fStringCtx.statusCode == nil)
+      #expect(fStringCtx.rawBody == nil)
+    } else {
+      Issue.record("Expected contextSizeExceeded for string error, got \(fStringCtx.classification)")
+    }
+
+    let stringAuth = try JSONObject.parse(#"{"error":"API key not valid"}"#)
+    let fStringAuth = RemoteHTTPClient.decodeEmbeddedError(from: stringAuth, now: fixedNow)
+    if case .remote(.unauthorized(_, _, let msg)) = fStringAuth.classification {
+      #expect(msg == "API key not valid")
+      #expect(fStringAuth.statusCode == nil)
+    } else {
+      Issue.record("Expected unauthorized for string error, got \(fStringAuth.classification)")
+    }
+
+    let stringGeneric = try JSONObject.parse(#"{"error":"Custom proxy fault"}"#)
+    let fStringGeneric = RemoteHTTPClient.decodeEmbeddedError(from: stringGeneric, now: fixedNow)
+    #expect(fStringGeneric.classification == .remote(.streamInterrupted(message: "Custom proxy fault")))
+
+    // 7. End-to-end inside stream(): statusless unknown error does NOT retry; explicit transient code DOES retry before commit
+    let virtualClock = VirtualHTTPClock()
+    let tNoRetry = StubHTTPTransport([
+      .stream(chunks: [Data("data: {\"error\":{\"code\":\"invalid_request\",\"message\":\"Bad arg\"}}\n\n".utf8)])
+    ])
+    let cNoRetry = RemoteHTTPClient(transport: tNoRetry, retryPolicy: .default, clock: virtualClock.clock)
+    do {
+      _ = try await cNoRetry.stream(makeRequest()) { delivery, attempt in
+        guard case .sse(let events) = delivery else { return "" }
+        for try await event in events {
+          let obj = try JSONObject.parse(event.data)
+          throw attempt.decodeEmbeddedError(from: obj)
+        }
+        return ""
+      }
+      Issue.record("Expected streamInterrupted failure")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.classification == .remote(.streamInterrupted(message: "[invalid_request] Bad arg")))
+      #expect(failure.statusCode == nil)
+      #expect(failure.rawBody == nil)
+      #expect(failure.hadCommittedOutput == false)
+    }
+    #expect(tNoRetry.recordedRequests.count == 1)
+    #expect(tNoRetry.streamCancelCount == 1)
+
+    let tTransientRetry = StubHTTPTransport([
+      .stream(chunks: [Data("data: {\"error\":{\"code\":\"overloaded\",\"message\":\"Busy\"}}\n\n".utf8)]),
+      .stream(chunks: [Data("data: {\"text\":\"ok\"}\n\n".utf8)]),
+    ])
+    let cTransientRetry = RemoteHTTPClient(
+      transport: tTransientRetry,
+      retryPolicy: .default,
+      clock: virtualClock.clock,
+    )
+    let seenIndices = Mutex<[Int]>([])
+    let recovered: String = try await cTransientRetry.stream(makeRequest()) { delivery, attempt in
+      seenIndices.withLock { $0.append(attempt.attemptIndex) }
+      guard case .sse(let events) = delivery else { return "" }
+      for try await event in events {
+        let obj = try JSONObject.parse(event.data)
+        if obj["error"] != nil {
+          throw attempt.decodeEmbeddedError(from: obj)
+        }
+        attempt.markCommitted()
+        return obj["text"]?.stringValue ?? ""
+      }
+      return ""
+    }
+    #expect(recovered == "ok")
+    #expect(seenIndices.withLock { $0 } == [0, 1])
+    #expect(tTransientRetry.streamCancelCount == 2)
+  }
+
+  // MARK: - Error Bridging (toFoundationModelsError & toRemoteError)
+
+  @Test("Maps every WireErrorClassification and RemoteHTTPFailure to FoundationModels and Remote errors")
+  func mapsFailuresToFoundationModelsAndRemoteErrors() {
+    let resetDate = Date(timeIntervalSince1970: 1_770_000_000)
+
+    // rateLimited
+    let rateFailure = RemoteHTTPFailure(
+      classification: .rateLimited(
+        resetDate: resetDate,
+        retryAfter: .seconds(5),
+        providerCode: "rate_limit_exceeded",
+        message: "Too fast",
+      ),
+      statusCode: 429,
+      providerCode: "rate_limit_exceeded",
+      message: "Too fast",
+    )
+    if case LanguageModelError.rateLimited(let details) = rateFailure.toFoundationModelsError() {
+      #expect(details.resetDate == resetDate)
+    } else {
+      Issue.record("Expected LanguageModelError.rateLimited")
+    }
+    if case RemoteModelError.httpError(let status, let code, let retryAfter, _) = rateFailure.toRemoteError() {
+      #expect(status == 429)
+      #expect(code == "rate_limit_exceeded")
+      #expect(retryAfter == .seconds(5))
+    } else {
+      Issue.record("Expected RemoteModelError.httpError(429)")
+    }
+
+    // timeout
+    let timeoutFailure = RemoteHTTPFailure(classification: .timeout(message: "Idle"), message: "Idle")
+    if case LanguageModelError.timeout = timeoutFailure.toFoundationModelsError() {
+      // expected
+    } else {
+      Issue.record("Expected LanguageModelError.timeout")
+    }
+    if let urlError = timeoutFailure.toRemoteError() as? URLError {
+      #expect(urlError.code == .timedOut)
+    } else {
+      Issue.record("Expected URLError.timedOut")
+    }
+
+    // remote (quotaExceeded)
+    let quotaFailure = RemoteHTTPFailure(
+      classification: .remote(.quotaExceeded(statusCode: 402, providerCode: "resource_exhausted", message: "Billing")),
+      statusCode: 402,
+      providerCode: "resource_exhausted",
+      message: "Billing",
+    )
+    if let remote = quotaFailure.toFoundationModelsError() as? RemoteModelError {
+      #expect(remote.isQuotaExhausted == true)
+    } else {
+      Issue.record("Expected RemoteModelError.quotaExceeded")
+    }
+    if let remote = quotaFailure.toRemoteError() as? RemoteModelError {
+      #expect(remote.isQuotaExhausted == true)
+    } else {
+      Issue.record("Expected RemoteModelError.quotaExceeded from toRemoteError")
+    }
+
+    // contextSizeExceeded
+    let ctxFailure = RemoteHTTPFailure(
+      classification: .contextSizeExceeded(contextSize: 8192, tokenCount: 9000, message: "Too long"),
+      statusCode: 400,
+      message: "Too long",
+    )
+    if case LanguageModelError.contextSizeExceeded(let details) = ctxFailure.toFoundationModelsError() {
+      #expect(details.contextSize == 8192)
+      #expect(details.tokenCount == 9000)
+    } else {
+      Issue.record("Expected LanguageModelError.contextSizeExceeded")
+    }
+    if case RemoteModelError.httpError(let status, _, _, _) = ctxFailure.toRemoteError() {
+      #expect(status == 400)
+    } else {
+      Issue.record("Expected httpError(400)")
+    }
+
+    // guardrailViolation
+    let guardrailFailure = RemoteHTTPFailure(
+      classification: .guardrailViolation(providerCode: "safety", message: "Blocked"),
+      statusCode: 400,
+      providerCode: "safety",
+      message: "Blocked",
+    )
+    if case LanguageModelError.guardrailViolation = guardrailFailure.toFoundationModelsError() {
+      // expected
+    } else {
+      Issue.record("Expected LanguageModelError.guardrailViolation")
+    }
+    if case RemoteModelError.httpError(_, let code, _, _) = guardrailFailure.toRemoteError() {
+      #expect(code == "safety")
+    } else {
+      Issue.record("Expected httpError with providerCode safety")
+    }
+
+    // cancelled
+    let cancelFailure = RemoteHTTPFailure(classification: .cancelled, message: "Cancelled")
+    #expect(cancelFailure.toFoundationModelsError() is CancellationError)
+    #expect(cancelFailure.toRemoteError() is CancellationError)
+  }
+
+  // MARK: - SSE Parsing & Delivery Modes
+
+  @Test(
+    "SSE parser handles BOM, CRLF/LF/CR, U+2028/U+2029, split Chinese UTF-8 across all chunking modes, comments, NUL IDs, and EOF flush"
+  )
+  func sseParsingEdgeCasesAndAllChunkingModes() async throws {
+    // 1. BOM, mixed CRLF/LF/CR, U+2028/U+2029 preserved in data, single-byte chunking
+    let bom = Data([0xEF, 0xBB, 0xBF])
+    let mixedText =
+      "data: first\r\n\r\ndata: second\n\ndata: third\r\rdata: fourth\u{2028}same\u{2029}line\n\ndata: trailing"
+    var full = bom
+    full.append(Data(mixedText.utf8))
+    let tMixed = StubHTTPTransport([.stream(chunks: Fixtures.chunk(full, mode: .singleByte))])
+    let mixedEvents: [SSEEvent] = try await RemoteHTTPClient(transport: tMixed, retryPolicy: .disabled)
+      .stream(makeRequest()) { delivery, _ in
+        guard case .sse(let stream) = delivery else { return [] }
+        var collected: [SSEEvent] = []
+        for try await event in stream {
+          collected.append(event)
+        }
+        return collected
+      }
+    #expect(mixedEvents.map(\.data) == ["first", "second", "third", "fourth\u{2028}same\u{2029}line", "trailing"])
+
+    // 2. All 6 chunking modes with split Chinese UTF-8, emoji, multi-line data, CRLF, and [DONE]
+    let raw = Data(
+      ": keep-alive\r\n\r\nevent: message\r\nid: 42\r\ndata: {\"text\":\"你好，世界 🚀\"}\r\ndata:  indented\r\n\r\ndata: [DONE]\r\n\r\n"
+        .utf8)
+    let modes: [FixtureChunkingMode] = [
+      .whole, .singleByte, .fixedBytes(2), .fixedBytes(3), .splitUTF8AndCRLF, .perFrame,
+    ]
+    for mode in modes {
+      let transport = StubHTTPTransport([.stream(chunks: Fixtures.chunk(raw, mode: mode))])
+      let events: [SSEEvent] = try await RemoteHTTPClient(transport: transport, retryPolicy: .disabled)
+        .stream(makeRequest()) { delivery, _ in
+          #expect(delivery.isSSE == true)
+          guard case .sse(let stream) = delivery else { return [] }
+          var collected: [SSEEvent] = []
+          for try await event in stream {
+            collected.append(event)
+          }
+          return collected
+        }
+      #expect(events.count == 2)
+      #expect(events[0].event == "message")
+      #expect(events[0].id == "42")
+      #expect(events[0].data == "{\"text\":\"你好，世界 🚀\"}\n indented")
+      #expect(events[0].isDoneSentinel == false)
+      #expect(events[1].event == nil)
+      #expect(events[1].data == "[DONE]")
+      #expect(events[1].isDoneSentinel == true)
+      #expect(transport.streamCancelCount == 1)
+    }
+
+    // 3. Bundled fixture via StubHTTPResponse.sseFixture
+    let tFixture = StubHTTPTransport([
+      try .sseFixture(named: "basic-utf8-chinese.sse", chunking: .splitUTF8AndCRLF)
+    ])
+    let fixtureEvents: [SSEEvent] = try await RemoteHTTPClient(transport: tFixture, retryPolicy: .disabled)
+      .stream(makeRequest()) { delivery, _ in
+        guard case .sse(let stream) = delivery else { return [] }
+        var collected: [SSEEvent] = []
+        for try await event in stream {
+          collected.append(event)
+        }
+        return collected
+      }
+    #expect(fixtureEvents.count == 2)
+    #expect(fixtureEvents[0].data == #"{"text":"你好，世界"}"#)
+    #expect(fixtureEvents[1].isDoneSentinel == true)
+
+    // 4. Comments never dispatch; NUL in id ignored; retry parsed; EOF flushes unterminated frame
+    let tComments = StubHTTPTransport([
+      .stream(chunks: [
+        Data(": keep-alive\n\n: another\r\n\r\n".utf8),
+        Data("event: custom\nretry: 1500\nid: has\0nul\ndata: final payload".utf8),
+      ])
+    ])
+    let commentEvents: [SSEEvent] = try await RemoteHTTPClient(transport: tComments, retryPolicy: .disabled)
+      .stream(makeRequest()) { delivery, _ in
+        guard case .sse(let stream) = delivery else { return [] }
+        var collected: [SSEEvent] = []
+        for try await event in stream {
+          collected.append(event)
+        }
+        return collected
+      }
+    #expect(commentEvents.count == 1)
+    #expect(commentEvents[0].event == "custom")
+    #expect(commentEvents[0].retry == 1500)
+    #expect(commentEvents[0].id == nil)
+    #expect(commentEvents[0].data == "final payload")
+  }
+
+  @Test("Handles JSON fallback, buffered mode, 64 KiB error cap, and 16 MiB JSON cap")
+  func deliveryModesAndBoundedReads() async throws {
+    // 1. sseWithJSONFallback receiving application/json -> .buffered
+    let tJSON = StubHTTPTransport([
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "application/json; charset=utf-8"]),
+        chunks: [Data(#"{"result":"ok"}"#.utf8)],
+      )
+    ])
+    let bodyString: String = try await RemoteHTTPClient(transport: tJSON, retryPolicy: .disabled)
+      .stream(makeRequest(), sseIdleTimeout: .seconds(15)) { delivery, _ in
+        #expect(delivery.isSSE == false)
+        guard case .buffered(let response) = delivery else {
+          Issue.record("Expected buffered JSON fallback")
+          return ""
+        }
+        return String(decoding: response.body, as: UTF8.self)
+      }
+    #expect(bodyString == #"{"result":"ok"}"#)
+    #expect(tJSON.streamCancelCount == 1)
+
+    // 2. DeliveryMode.buffered calls transport.data(for:)
+    let tBuffered = StubHTTPTransport([.json(body: #"{"buffered":true}"#)])
+    let bufferedResp: HTTPResponse = try await RemoteHTTPClient(transport: tBuffered, retryPolicy: .disabled)
+      .stream(makeRequest(), mode: .buffered, sseIdleTimeout: .seconds(15)) { delivery, _ in
+        #expect(delivery.isSSE == false)
+        guard case .buffered(let response) = delivery else {
+          Issue.record("Expected buffered response")
+          return HTTPResponse(statusCode: 0)
+        }
+        return response
+      }
+    #expect(bufferedResp.statusCode == 200)
+
+    // 3. Non-2xx streaming response caps error body at 64 KiB and cancels stream
+    let hugeErrorChunks = Array(repeating: Data(repeating: UInt8(ascii: "X"), count: 16_384), count: 8)
+    let tHugeErr = StubHTTPTransport([
+      .stream(statusCode: 500, headers: HTTPHeaders(["Content-Type": "text/plain"]), chunks: hugeErrorChunks)
+    ])
+    do {
+      _ = try await RemoteHTTPClient(transport: tHugeErr, retryPolicy: .disabled).stream(makeRequest()) { _, _ in "" }
+      Issue.record("Expected 500 failure")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.statusCode == 500)
+      #expect(failure.rawBody?.count == 65_536)
+    }
+    #expect(tHugeErr.streamCancelCount == 1)
+
+    // 4. JSON fallback caps body at 16 MiB
+    let oneMiB = Data(repeating: UInt8(ascii: "A"), count: 1024 * 1024)
+    let tHugeJSON = StubHTTPTransport([
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "application/json"]),
+        chunks: Array(repeating: oneMiB, count: 17),
+      )
+    ])
+    let capturedLength: Int = try await RemoteHTTPClient(transport: tHugeJSON, retryPolicy: .disabled)
+      .stream(makeRequest()) { delivery, _ in
+        guard case .buffered(let response) = delivery else { return 0 }
+        return response.body.count
+      }
+    #expect(capturedLength == 16 * 1024 * 1024)
+    #expect(tHugeJSON.streamCancelCount == 1)
+  }
+
+  // MARK: - Commitment Barrier & Consumer Error Propagation
+
+  @Test("Pre-first-byte commitment barrier prevents retry and authoritatively stamps hadCommittedOutput")
+  func commitmentBarrierAndConsumeErrorRules() async throws {
+    let virtualClock = VirtualHTTPClock()
+
+    // 1. markCommitted() stops retries even if consume throws retryable RemoteHTTPFailure(hadCommittedOutput: false)
+    let tCommitted = StubHTTPTransport([
+      .stream(chunks: [Data("data: first\n\n".utf8)])
+    ])
+    let cCommitted = RemoteHTTPClient(transport: tCommitted, retryPolicy: .default, clock: virtualClock.clock)
+    do {
+      _ = try await cCommitted.stream(makeRequest()) { delivery, attempt in
+        #expect(attempt.isCommitted == false)
+        guard case .sse(let events) = delivery else { return "" }
+        for try await _ in events {
+          attempt.markCommitted()
+          #expect(attempt.isCommitted == true)
+          throw RemoteHTTPFailure(
+            classification: .remote(.serverError(statusCode: 503, message: "Mid-stream drop")),
+            statusCode: 503,
+            message: "Mid-stream drop",
+            hadCommittedOutput: false,
+          )
+        }
+        return ""
+      }
+      Issue.record("Expected failure")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.hadCommittedOutput == true)
+      #expect(failure.statusCode == 503)
+    }
+    #expect(tCommitted.recordedRequests.count == 1)
+    #expect(tCommitted.streamCancelCount == 1)
+
+    // 2. initiallyCommitted: true prevents retry even on HTTP 503 before consume runs
+    let tInitial = StubHTTPTransport([
+      .stream(statusCode: 503, headers: HTTPHeaders(["Content-Type": "application/json"]), chunks: [Data("{}".utf8)])
+    ])
+    let cInitial = RemoteHTTPClient(transport: tInitial, retryPolicy: .default, clock: virtualClock.clock)
+    do {
+      _ = try await cInitial.stream(makeRequest(), initiallyCommitted: true) { _, _ in "" }
+      Issue.record("Expected 503 without retry")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.hadCommittedOutput == true)
+      #expect(failure.statusCode == 503)
+    }
+    #expect(tInitial.recordedRequests.count == 1)
+    #expect(tInitial.streamCancelCount == 1)
+
+    // 3. Domain errors and CancellationError thrown by consume pass through verbatim without retry
+    let tDomain = StubHTTPTransport([
+      .stream(chunks: [Data("data: hello\n\n".utf8)]),
+      .stream(chunks: [Data("data: never-reached\n\n".utf8)]),
+    ])
+    let cDomain = RemoteHTTPClient(transport: tDomain, retryPolicy: .default, clock: virtualClock.clock)
+    do {
+      _ = try await cDomain.stream(makeRequest()) { delivery, _ in
+        guard case .sse(let events) = delivery else { return "" }
+        for try await _ in events {
+          throw SampleDomainError(code: "schema_mismatch")
+        }
+        return ""
+      }
+      Issue.record("Expected SampleDomainError")
+    } catch let error as SampleDomainError {
+      #expect(error == SampleDomainError(code: "schema_mismatch"))
+    }
+    #expect(tDomain.recordedRequests.count == 1)
+    #expect(tDomain.streamCancelCount == 1)
+
+    let tConsumerCancel = StubHTTPTransport([.stream(chunks: [Data("data: hello\n\n".utf8)])])
+    let cConsumerCancel = RemoteHTTPClient(
+      transport: tConsumerCancel,
+      retryPolicy: .default,
+      clock: virtualClock.clock,
+    )
+    do {
+      _ = try await cConsumerCancel.stream(makeRequest()) { _, _ in
+        throw CancellationError()
+      }
+      Issue.record("Expected CancellationError")
+    } catch is CancellationError {
+      // expected
+    }
+    #expect(tConsumerCancel.recordedRequests.count == 1)
+    #expect(tConsumerCancel.streamCancelCount == 1)
+  }
+
+  // MARK: - Virtual-Clock Millisecond Frame-Level Watchdog & Cancellation
+
+  @Test("Virtual-clock watchdog ignores : keep-alive comments, resets on valid SSEEvent, and cancels underlying stream")
+  func virtualClockFrameWatchdogBehavior() async throws {
+    // Part 1: Keep-alive comments only -> times out at exact virtual idleTimeout
+    let clock1 = VirtualHTTPClock(maxWatchdogPollInterval: .milliseconds(50))
+    let control1 = StubHTTPStreamController()
+    let transport1 = StubHTTPTransport([.controlledStream(controller: control1)])
+    let client1 = RemoteHTTPClient(transport: transport1, retryPolicy: .disabled, clock: clock1.clock)
+
+    let task1 = Task {
+      try await client1.stream(makeRequest(), sseIdleTimeout: .milliseconds(200)) { delivery, _ in
+        guard case .sse(let events) = delivery else { return 0 }
+        var count = 0
+        for try await _ in events {
+          count += 1
+        }
+        return count
+      }
+    }
+
+    try await control1.waitUntilAttached()
+    await clock1.waitForWatchdogSleep(count: 1)
+    control1.yield(": keep-alive\n\n")
+    clock1.advance(by: .milliseconds(50))
+
+    await clock1.waitForWatchdogSleep(count: 2)
+    control1.yield(": still-just-a-comment\r\n\r\n")
+    clock1.advance(by: .milliseconds(50))
+
+    await clock1.waitForWatchdogSleep(count: 3)
+    control1.yield("data: partial-without-blank-line\n")
+    clock1.advance(by: .milliseconds(50))
+
+    await clock1.waitForWatchdogSleep(count: 4)
+    clock1.advance(by: .milliseconds(50))
+
+    do {
+      _ = try await task1.value
+      Issue.record("Expected idle timeout")
+    } catch let failure as RemoteHTTPFailure {
+      if case .timeout = failure.classification {
+        #expect(failure.hadCommittedOutput == false)
+      } else {
+        Issue.record("Expected .timeout, got \(failure.classification)")
+      }
+    }
+    #expect(control1.isCancelled == true)
+    #expect(transport1.streamCancelCount == 1)
+
+    // Part 2: Valid SSEEvent resets activity timer, allowing total stream duration > idleTimeout
+    let clock2 = VirtualHTTPClock(maxWatchdogPollInterval: .milliseconds(50))
+    let control2 = StubHTTPStreamController()
+    let transport2 = StubHTTPTransport([.controlledStream(controller: control2)])
+    let client2 = RemoteHTTPClient(transport: transport2, retryPolicy: .disabled, clock: clock2.clock)
+
+    let (receivedSignal, receivedCont) = AsyncStream<String>.makeStream()
+    let task2 = Task {
+      try await client2.stream(makeRequest(), sseIdleTimeout: .milliseconds(200)) { delivery, _ in
+        guard case .sse(let events) = delivery else { return [String]() }
+        var payloads: [String] = []
+        for try await event in events {
+          payloads.append(event.data)
+          receivedCont.yield(event.data)
+        }
+        receivedCont.finish()
+        return payloads
+      }
+    }
+
+    var signalIter = receivedSignal.makeAsyncIterator()
+    try await control2.waitUntilAttached()
+    await clock2.waitForWatchdogSleep(count: 1)
+    clock2.advance(by: .milliseconds(120))  // t = 120ms (< 200ms)
+    await clock2.waitForWatchdogSleep(count: 2)
+
+    control2.yield("data: frame-1\n\n")
+    #expect(await signalIter.next() == "frame-1")  // Guarantees recordFrameActivity() ran at t = 120ms
+
+    clock2.advance(by: .milliseconds(120))  // t = 240ms (> 200ms total, 120ms since frame-1)
+    await clock2.waitForWatchdogSleep(count: 3)
+
+    control2.yield("data: frame-2\n\n")
+    #expect(await signalIter.next() == "frame-2")  // Guarantees recordFrameActivity() ran at t = 240ms
+
+    control2.finish()
+    let payloads = try await task2.value
+    #expect(payloads == ["frame-1", "frame-2"])
+    #expect(transport2.streamCancelCount == 1)
+  }
+
+  @Test("Watchdog timeout retries before commit, stops after commit, and yields to Task.isCancelled on race")
+  func virtualClockWatchdogRetryAndCancellationRace() async throws {
+    // 1. Pre-commit timeout retries and succeeds on attempt 1
+    let clockRetry = VirtualHTTPClock(maxWatchdogPollInterval: .milliseconds(50))
+    let controlFail = StubHTTPStreamController()
+    let transportRetry = StubHTTPTransport([
+      .controlledStream(controller: controlFail),
+      .stream(chunks: [Data("data: recovered\n\n".utf8)]),
+    ])
+    let clientRetry = RemoteHTTPClient(
+      transport: transportRetry,
+      retryPolicy: RetryPolicy(maxRetries: 1, initialDelay: .milliseconds(100), jitterFactor: 0.0),
+      clock: clockRetry.clock,
+    )
+
+    let retryTask = Task {
+      try await clientRetry.stream(makeRequest(), sseIdleTimeout: .milliseconds(100)) { delivery, _ in
+        guard case .sse(let events) = delivery else { return "" }
+        var out = ""
+        for try await event in events {
+          out += event.data
+        }
+        return out
+      }
+    }
+
+    try await controlFail.waitUntilAttached()
+    await clockRetry.waitForWatchdogSleep(count: 1)
+    clockRetry.advance(by: .milliseconds(100))
+
+    let recovered = try await retryTask.value
+    #expect(recovered == "recovered")
+    #expect(controlFail.isCancelled == true)
+    #expect(transportRetry.streamCancelCount == 2)
+    #expect(clockRetry.retrySleeps == [.milliseconds(100)])
+
+    // 2. Post-commit timeout NEVER retries and stamps hadCommittedOutput == true
+    let clockPostCommit = VirtualHTTPClock(maxWatchdogPollInterval: .milliseconds(50))
+    let controlPostCommit = StubHTTPStreamController()
+    let transportPostCommit = StubHTTPTransport([
+      .controlledStream(controller: controlPostCommit),
+      .stream(chunks: [Data("data: must-not-retry\n\n".utf8)]),
+    ])
+    let clientPostCommit = RemoteHTTPClient(
+      transport: transportPostCommit,
+      retryPolicy: .default,
+      clock: clockPostCommit.clock,
+    )
+
+    let (committedSignal, committedCont) = AsyncStream<Void>.makeStream()
+    let postCommitTask = Task {
+      try await clientPostCommit.stream(makeRequest(), sseIdleTimeout: .milliseconds(100)) { delivery, attempt in
+        guard case .sse(let events) = delivery else { return "" }
+        for try await _ in events {
+          attempt.markCommitted()
+          committedCont.yield()
+          committedCont.finish()
+        }
+        return ""
+      }
+    }
+
+    try await controlPostCommit.waitUntilAttached()
+    await clockPostCommit.waitForWatchdogSleep(count: 1)
+    controlPostCommit.yield("data: first-token\n\n")
+    var committedIter = committedSignal.makeAsyncIterator()
+    _ = await committedIter.next()
+    clockPostCommit.advance(by: .milliseconds(100))
+
+    do {
+      _ = try await postCommitTask.value
+      Issue.record("Expected post-commit timeout failure")
+    } catch let failure as RemoteHTTPFailure {
+      if case .timeout = failure.classification {
+        #expect(failure.hadCommittedOutput == true)
+      } else {
+        Issue.record("Expected .timeout, got \(failure.classification)")
+      }
+    }
+    #expect(controlPostCommit.isCancelled == true)
+    #expect(transportPostCommit.recordedRequests.count == 1)
+    #expect(transportPostCommit.streamCancelCount == 1)
+    #expect(clockPostCommit.retrySleeps.isEmpty)
+
+    // 3. Race precedence: Task.isCancelled MUST beat didTimeOut and never retry
+    let clockRace = VirtualHTTPClock(maxWatchdogPollInterval: .milliseconds(50))
+    let controlRace = StubHTTPStreamController()
+    let transportRace = StubHTTPTransport([
+      .controlledStream(controller: controlRace),
+      .stream(chunks: [Data("data: must-not-retry\n\n".utf8)]),
+    ])
+    let clientRace = RemoteHTTPClient(transport: transportRace, retryPolicy: .default, clock: clockRace.clock)
+
+    let (sawTimeoutStream, sawTimeoutCont) = AsyncStream<Void>.makeStream()
+    let (allowRethrowStream, allowRethrowCont) = AsyncStream<Void>.makeStream()
+
+    let raceTask = Task {
+      try await clientRace.stream(makeRequest(), sseIdleTimeout: .milliseconds(100)) { delivery, _ in
+        guard case .sse(let events) = delivery else { return "" }
+        do {
+          for try await _ in events {}
+          return ""
+        } catch {
+          // Watchdog has already set didTimeOut = true; wait until outer task is cancelled, then rethrow timeout error.
+          sawTimeoutCont.yield()
+          sawTimeoutCont.finish()
+          for await _ in allowRethrowStream { break }
+          throw error
+        }
+      }
+    }
+
+    try await controlRace.waitUntilAttached()
+    await clockRace.waitForWatchdogSleep(count: 1)
+    clockRace.advance(by: .milliseconds(100))
+
+    var sawIter = sawTimeoutStream.makeAsyncIterator()
+    _ = await sawIter.next()
+    raceTask.cancel()
+    allowRethrowCont.yield()
+    allowRethrowCont.finish()
+
+    do {
+      _ = try await raceTask.value
+      Issue.record("Expected CancellationError to beat didTimeOut")
+    } catch is CancellationError {
+      // expected
+    } catch {
+      Issue.record("Expected CancellationError, got \(error)")
+    }
+    #expect(transportRace.recordedRequests.count == 1)
+    #expect(transportRace.streamCancelCount == 1)
+    #expect(clockRace.retrySleeps.isEmpty)
+  }
+
+  @Test("StubHTTPTransport.stream cancel immediately aborts sleeping producer and unblocks suspended consumer")
+  func stubTransportCancelAbortsProducerImmediately() async throws {
+    let transport = StubHTTPTransport([
+      .stream(
+        chunks: [Data("data: slow\n\n".utf8), Data("data: slower\n\n".utf8)],
+        delayPerChunk: .seconds(10),
+      )
+    ])
+    let streamResponse = try await transport.stream(for: makeRequest())
+
+    let start = ContinuousClock.now
+    let consumer = Task<Void, any Error> {
+      for try await _ in streamResponse.chunks {}
+    }
+
+    // Cancel while producer is inside its 10s sleep
+    try await Task.sleep(for: .milliseconds(20))
+    streamResponse.cancel()
+
+    do {
+      try await consumer.value
+      Issue.record("Expected CancellationError")
+    } catch is CancellationError {
+      #expect(ContinuousClock.now - start < .seconds(2))
+    }
+    #expect(transport.streamCancelCount == 1)
+  }
+
+  @Test("Early consumer break deterministically cancels underlying stream and watchdog")
+  func earlyConsumerExitCancelsUnderlyingStream() async throws {
+    let control = StubHTTPStreamController()
+    let transport = StubHTTPTransport([.controlledStream(controller: control)])
+    let clock = VirtualHTTPClock(maxWatchdogPollInterval: .milliseconds(50))
+    let client = RemoteHTTPClient(transport: transport, retryPolicy: .disabled, clock: clock.clock)
+
+    control.yield("data: [DONE]\n\n")
+    let sawDone: Bool = try await client.stream(makeRequest(), sseIdleTimeout: .seconds(5)) { delivery, _ in
+      guard case .sse(let events) = delivery else { return false }
+      for try await event in events where event.isDoneSentinel {
+        return true
+      }
+      return false
+    }
+
+    #expect(sawDone == true)
+    #expect(control.isCancelled == true)
+    #expect(transport.streamCancelCount == 1)
+  }
+
+  @Test("Classifies transport failures: retries network drops, never retries redirectRefused or URLError.cancelled")
+  func transportFailureClassificationAndRetries() async throws {
+    let clock = VirtualHTTPClock()
+
+    // 1. URLError(.networkConnectionLost) retries and recovers
+    let tNet = StubHTTPTransport([
+      .error(URLError(.networkConnectionLost)),
+      .json(statusCode: 200, body: #"{"recovered":true}"#),
+    ])
+    let cNet = RemoteHTTPClient(
+      transport: tNet,
+      retryPolicy: RetryPolicy(maxRetries: 1, initialDelay: .milliseconds(250), jitterFactor: 0.0),
+      clock: clock.clock,
+    )
+    let ok = try await cNet.data(for: makeRequest())
+    #expect(ok.statusCode == 200)
+    #expect(tNet.recordedRequests.count == 2)
+    #expect(clock.retrySleeps == [.milliseconds(250)])
+
+    // 2. RemoteModelError.redirectRefused never retries
+    clock.resetRetrySleeps()
+    let redirectErr = RemoteModelError.redirectRefused(
+      originalURL: URL(string: "https://a.example.com/v1")!,
+      redirectedURL: URL(string: "https://b.example.com/v1")!,
+      statusCode: 307,
+    )
+    let tRedirect = StubHTTPTransport([.error(redirectErr)])
+    let cRedirect = RemoteHTTPClient(transport: tRedirect, retryPolicy: .default, clock: clock.clock)
+    do {
+      _ = try await cRedirect.data(for: makeRequest())
+      Issue.record("Expected redirectRefused")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.classification == .remote(redirectErr))
+      #expect(failure.statusCode == 307)
+      #expect(failure.toRemoteError() as? RemoteModelError == redirectErr)
+    }
+    #expect(tRedirect.recordedRequests.count == 1)
+    #expect(clock.retrySleeps.isEmpty)
+
+    // 3. URLError(.cancelled) propagates as CancellationError with zero retries
+    let tCancelled = StubHTTPTransport([.error(URLError(.cancelled))])
+    let cCancelled = RemoteHTTPClient(transport: tCancelled, retryPolicy: .default, clock: clock.clock)
+    do {
+      _ = try await cCancelled.data(for: makeRequest())
+      Issue.record("Expected CancellationError")
+    } catch is CancellationError {
+      // expected
+    }
+    #expect(tCancelled.recordedRequests.count == 1)
+    #expect(clock.retrySleeps.isEmpty)
+  }
+
+  @Test("Detached watchdog triggers cleanly when stream is initiated from @MainActor")
+  @MainActor
+  func mainActorCallerWatchdogDetachedExecution() async throws {
+    let clock = VirtualHTTPClock(maxWatchdogPollInterval: .milliseconds(50))
+    let control = StubHTTPStreamController()
+    let transport = StubHTTPTransport([.controlledStream(controller: control)])
+    let client = RemoteHTTPClient(transport: transport, retryPolicy: .disabled, clock: clock.clock)
+
+    let driver = Task.detached {
+      try await control.waitUntilAttached()
+      await clock.waitForWatchdogSleep(count: 1)
+      clock.advance(by: .milliseconds(100))
+    }
+
+    do {
+      _ = try await client.stream(makeRequest(), sseIdleTimeout: .milliseconds(100)) { delivery, _ in
+        guard case .sse(let events) = delivery else { return }
+        for try await _ in events {}
+      }
+      Issue.record("Expected timeout on MainActor-initiated stream")
+    } catch let failure as RemoteHTTPFailure {
+      if case .timeout = failure.classification {
+        // expected
+      } else {
+        Issue.record("Expected .timeout, got \(failure.classification)")
+      }
+    }
+    try await driver.value
+    #expect(control.isCancelled == true)
+    #expect(transport.streamCancelCount == 1)
+  }
+
+  // MARK: - Real Loopback Keep-Alive Watchdog Integration
+
+  @Test("Loopback SSE idle watchdog times out on : keep-alive comments and stays alive on real SSE frames")
+  func loopbackSSEKeepAliveWatchdog() async throws {
+    // Part 1: Keep-alive comments only -> MUST trigger .timeout via RemoteHTTPClient
+    let sawDisconnect = Mutex<Bool>(false)
+    let keepAliveServer = try await LoopbackHTTPServer.start { _, connection in
+      do {
+        try await connection.startChunkedResponse(
+          statusCode: 200,
+          headers: [("Content-Type", "text/event-stream")],
+        )
+        for _ in 0..<80 {
+          if connection.isClientDisconnected || Task.isCancelled {
+            sawDisconnect.withLock { $0 = true }
+            break
+          }
+          try await connection.sendChunk(Data(": keep-alive\n\n".utf8))
+          try await Task.sleep(for: .milliseconds(40))
+        }
+        try? await connection.finishChunkedResponse()
+      } catch {
+        sawDisconnect.withLock { $0 = true }
+        connection.close()
+      }
+    }
+    defer { keepAliveServer.stop() }
+
+    let transport = URLSessionHTTPTransport()
+    defer { transport.invalidateAndCancel() }
+    let client = RemoteHTTPClient(transport: transport, retryPolicy: .disabled)
+
+    let startInstant = ContinuousClock.now
+    var timedOut = false
+    do {
+      _ = try await client.stream(
+        HTTPRequest(
+          method: "POST",
+          url: keepAliveServer.baseURL.appendingPathComponent("sse-keepalive"),
+          headers: ["Accept": "text/event-stream"],
+          timeout: .seconds(10),
+        ),
+        sseIdleTimeout: .milliseconds(250),
+      ) { delivery, _ in
+        guard case .sse(let events) = delivery else { return }
+        for try await _ in events {}
+      }
+    } catch let failure as RemoteHTTPFailure {
+      if case .timeout = failure.classification {
+        timedOut = true
+      } else {
+        Issue.record("Expected .timeout failure, got \(failure.classification)")
+      }
+    } catch {
+      Issue.record("Expected RemoteHTTPFailure(.timeout), got \(error)")
+    }
+
+    let elapsed = ContinuousClock.now - startInstant
+    #expect(timedOut == true)
+    #expect(elapsed < .seconds(2))
+
+    // Part 2: Real SSE frames spaced 100ms apart (total 400ms > 300ms idle timeout) -> MUST succeed
+    let liveServer = try await LoopbackHTTPServer.start { _, connection in
+      do {
+        try await connection.startChunkedResponse(
+          statusCode: 200,
+          headers: [("Content-Type", "text/event-stream")],
+        )
+        for i in 1...4 {
+          try await Task.sleep(for: .milliseconds(100))
+          try await connection.sendChunk(Data("data: {\"n\":\(i)}\n\n".utf8))
+        }
+        try await connection.finishChunkedResponse()
+      } catch {
+        connection.close()
+      }
+    }
+    defer { liveServer.stop() }
+
+    let events: [SSEEvent] = try await client.stream(
+      HTTPRequest(
+        method: "POST",
+        url: liveServer.baseURL.appendingPathComponent("sse-live"),
+        headers: ["Accept": "text/event-stream"],
+        timeout: .seconds(10),
+      ),
+      sseIdleTimeout: .milliseconds(300),
+    ) { delivery, _ in
+      guard case .sse(let stream) = delivery else { return [] }
+      var received: [SSEEvent] = []
+      for try await event in stream {
+        received.append(event)
+      }
+      return received
+    }
+
+    #expect(events.count == 4)
+    #expect(events.map(\.data) == [#"{"n":1}"#, #"{"n":2}"#, #"{"n":3}"#, #"{"n":4}"#])
+  }
+
+  @Test("StubHTTPStreamController handles pre-cancelled waiters, FIFO pre-buffered chunks, and data(for:) cancellation")
+  func stubControllerCancellationAndOrdering() async throws {
+    // 1. Pre-cancelled task must not hang in waitUntilAttached() or waitUntilCancelled()
+    let idleController = StubHTTPStreamController()
+    let preCancelledAttach = Task {
+      try await idleController.waitUntilAttached()
+    }
+    preCancelledAttach.cancel()
+    do {
+      try await preCancelledAttach.value
+      Issue.record("Expected CancellationError from waitUntilAttached")
+    } catch is CancellationError {
+      // expected
+    }
+
+    let preCancelledCancel = Task {
+      try await idleController.waitUntilCancelled()
+    }
+    preCancelledCancel.cancel()
+    do {
+      try await preCancelledCancel.value
+      Issue.record("Expected CancellationError from waitUntilCancelled")
+    } catch is CancellationError {
+      // expected
+    }
+
+    // 2. Pre-buffered chunks must arrive before post-attach yield/finish in strict FIFO order
+    let fifoController = StubHTTPStreamController()
+    fifoController.yield("A")
+    let fifoTransport = StubHTTPTransport([.controlledStream(controller: fifoController)])
+    let readTask = Task {
+      try await fifoTransport.data(
+        for: HTTPRequest(method: "GET", url: try #require(URL(string: "https://example.com/fifo")))
+      )
+    }
+    try await fifoController.waitUntilAttached()
+    fifoController.yield("B")
+    fifoController.finish()
+    let response = try await readTask.value
+    #expect(String(data: response.body, encoding: .utf8) == "AB")
+    #expect(fifoController.isCancelled == false)
+
+    // 2b. Normal stream(for:) finish() must NOT mark controller.isCancelled = true
+    let eofController = StubHTTPStreamController()
+    let eofTransport = StubHTTPTransport([.controlledStream(controller: eofController)])
+    let eofStream = try await eofTransport.stream(
+      for: HTTPRequest(method: "GET", url: try #require(URL(string: "https://example.com/eof")))
+    )
+    eofController.yield("ok")
+    eofController.finish()
+    var eofData = Data()
+    for try await chunk in eofStream.chunks {
+      eofData.append(chunk)
+    }
+    #expect(String(data: eofData, encoding: .utf8) == "ok")
+    #expect(eofController.isCancelled == false)
+
+    // 3. Cancelling a task suspended inside data(for:) .controlledStream notifies controller and throws CancellationError
+    let cancelController = StubHTTPStreamController()
+    let cancelTransport = StubHTTPTransport([.controlledStream(controller: cancelController)])
+    let dataTask = Task {
+      try await cancelTransport.data(
+        for: HTTPRequest(method: "GET", url: try #require(URL(string: "https://example.com/cancel")))
+      )
+    }
+    try await cancelController.waitUntilAttached()
+    cancelController.yield("partial")
+    dataTask.cancel()
+    try await cancelController.waitUntilCancelled()
+    do {
+      _ = try await dataTask.value
+      Issue.record("Expected CancellationError from cancelled data(for:) controlledStream")
+    } catch is CancellationError {
+      // expected
+    }
+  }
+}

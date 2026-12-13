@@ -1,41 +1,87 @@
 import Foundation
+import FoundationModels
 
-/// Single constraint violation discovered during client-side `@Guide` / JSON Schema validation.
-package struct GuideViolation: Sendable, Equatable, CustomStringConvertible {
-  package var path: String
-  package var reason: String
+extension PreparedGenerationSchema {
+  private struct GuideViolation: Sendable, Equatable, CustomStringConvertible {
+    var path: String
+    var reason: String
 
-  package init(path: String, reason: String) {
-    self.path = path
-    self.reason = reason
+    var description: String {
+      "\(path): \(reason)"
+    }
   }
 
-  package var description: String {
-    "\(path): \(reason)"
-  }
-}
+  private static let maxRefDepth = 64
 
-/// Client-side JSON Schema / `@Guide` validator enforcing constraints even when a remote provider
-/// falls back to `portableSchema` or ignores schema bounds.
-package enum GuideViolations {
-  package static let maxRefDepth = 64
+  static func validateOutput(
+    _ rawText: String,
+    for tier: Tier,
+    against rawSchema: JSONObject,
+  ) throws(GeneratedContent.ParsingError) -> String {
+    let finalJSON: String
+    if tier == .jsonObject {
+      finalJSON = stripMarkdownCodeFence(rawText)
+    } else {
+      finalJSON = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
-  package static func check(jsonString: String, against schema: JSONObject) throws -> [GuideViolation] {
-    let value = try JSONValue.parse(jsonString)
-    return check(value: value, against: schema)
-  }
+    guard !finalJSON.isEmpty else {
+      throw GeneratedContent.ParsingError(
+        rawContent: rawText,
+        debugDescription: "Structured output response was empty.",
+      )
+    }
 
-  package static func check(value: JSONValue, against schema: JSONObject) -> [GuideViolation] {
+    let parsedValue: JSONValue
+    do {
+      parsedValue = try JSONValue.parse(finalJSON)
+    } catch {
+      throw GeneratedContent.ParsingError(
+        rawContent: finalJSON,
+        underlyingError: error,
+        debugDescription: "Failed to parse structured JSON output: \(error.localizedDescription)",
+      )
+    }
+
     var violations: [GuideViolation] = []
     validate(
-      value: value,
-      schema: schema,
-      root: schema,
+      value: parsedValue,
+      schema: rawSchema,
+      root: rawSchema,
       path: "$",
       refDepth: 0,
       into: &violations,
     )
-    return violations
+
+    if !violations.isEmpty {
+      let summary = violations.map(\.description).joined(separator: "; ")
+      throw GeneratedContent.ParsingError(
+        rawContent: finalJSON,
+        debugDescription: "Generated output violated schema constraints: \(summary)",
+      )
+    }
+
+    return finalJSON
+  }
+
+  /// Strips a single outer Markdown code fence (such as ```json ... ```) for Tier 3 `json_object` mode.
+  private static func stripMarkdownCodeFence(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.hasPrefix("```") else {
+      return trimmed
+    }
+    let afterOpen = trimmed.dropFirst(3)
+    guard let firstNewline = afterOpen.firstIndex(where: \.isNewline) else {
+      return trimmed
+    }
+    var inner = afterOpen[afterOpen.index(after: firstNewline)...]
+    if let closeRange = inner.range(of: "```", options: .backwards) {
+      let trailing = inner[closeRange.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+      if trailing.isEmpty {
+        inner = inner[..<closeRange.lowerBound]
+      }
+    }
+    return inner.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   private static func validate(
@@ -117,36 +163,32 @@ package enum GuideViolations {
       }
     }
 
-    if let expectedConst = schema["const"] {
-      if !value.isJSONSchemaEqual(to: expectedConst) {
-        violations.append(
-          GuideViolation(
-            path: path,
-            reason: "Expected constant value \(expectedConst.encodedString()), got \(value.encodedString()).",
-          ))
-      }
+    if let expectedConst = schema["const"], !value.isJSONSchemaEqual(to: expectedConst) {
+      violations.append(
+        GuideViolation(
+          path: path,
+          reason: "Expected constant value \(expectedConst.encodedString()), got \(value.encodedString()).",
+        ))
     }
 
-    if let enumValues = schema["enum"]?.arrayValue {
-      if !enumValues.contains(where: { value.isJSONSchemaEqual(to: $0) }) {
-        let allowed = enumValues.map { $0.encodedString() }.joined(separator: ", ")
-        violations.append(
-          GuideViolation(
-            path: path,
-            reason: "Value \(value.encodedString()) is not in allowed enum [\(allowed)].",
-          ))
-      }
+    if let enumValues = schema["enum"]?.arrayValue,
+      !enumValues.contains(where: { value.isJSONSchemaEqual(to: $0) })
+    {
+      let allowed = enumValues.map { $0.encodedString() }.joined(separator: ", ")
+      violations.append(
+        GuideViolation(
+          path: path,
+          reason: "Value \(value.encodedString()) is not in allowed enum [\(allowed)].",
+        ))
     }
 
-    if let typeNode = schema["type"] {
-      if !matchesType(value, typeNode: typeNode) {
-        violations.append(
-          GuideViolation(
-            path: path,
-            reason: "Value \(value.encodedString()) does not match expected type \(typeNode.encodedString()).",
-          ))
-        return
-      }
+    if let typeNode = schema["type"], !matchesType(value, typeNode: typeNode) {
+      violations.append(
+        GuideViolation(
+          path: path,
+          reason: "Value \(value.encodedString()) does not match expected type \(typeNode.encodedString()).",
+        ))
+      return
     }
 
     switch value {
@@ -177,22 +219,14 @@ package enum GuideViolations {
     }
     return allowedTypes.contains { typeName in
       switch typeName {
-      case "null":
-        return value.isNull
-      case "boolean":
-        return value.boolValue != nil
-      case "integer":
-        return value.int64Value != nil
-      case "number":
-        return value.doubleValue != nil
-      case "string":
-        return value.stringValue != nil
-      case "array":
-        return value.arrayValue != nil
-      case "object":
-        return value.objectValue != nil
-      default:
-        return true
+      case "null": value.isNull
+      case "boolean": value.boolValue != nil
+      case "integer": value.int64Value != nil
+      case "number": value.doubleValue != nil
+      case "string": value.stringValue != nil
+      case "array": value.arrayValue != nil
+      case "object": value.objectValue != nil
+      default: true
       }
     }
   }
@@ -266,7 +300,8 @@ package enum GuideViolations {
         GuideViolation(path: path, reason: "Array count \(items.count) is less than minItems \(minItems)."))
     }
     if let maxItems = schema["maxItems"]?.intValue, items.count > maxItems {
-      violations.append(GuideViolation(path: path, reason: "Array count \(items.count) exceeds maxItems \(maxItems)."))
+      violations.append(
+        GuideViolation(path: path, reason: "Array count \(items.count) exceeds maxItems \(maxItems)."))
     }
     if schema["uniqueItems"]?.boolValue == true {
       for i in 0..<items.count {
@@ -298,8 +333,9 @@ package enum GuideViolations {
     refDepth: Int,
     into violations: inout [GuideViolation],
   ) {
-    let requiredKeys = Set(schema["required"]?.arrayValue?.compactMap(\.stringValue) ?? [])
-    for req in schema["required"]?.arrayValue?.compactMap(\.stringValue) ?? [] where object[req] == nil {
+    let requiredList = schema["required"]?.arrayValue?.compactMap(\.stringValue) ?? []
+    let requiredKeys = Set(requiredList)
+    for req in requiredList where object[req] == nil {
       violations.append(GuideViolation(path: "\(path).\(req)", reason: "Missing required property '\(req)'."))
     }
 
@@ -326,6 +362,17 @@ package enum GuideViolations {
       for (key, _) in object where properties[key] == nil {
         violations.append(
           GuideViolation(path: "\(path).\(key)", reason: "Additional property '\(key)' is not allowed."))
+      }
+    } else if let addPropsSchema = schema["additionalProperties"]?.objectValue {
+      for (key, propVal) in object where properties[key] == nil {
+        validate(
+          value: propVal,
+          schema: addPropsSchema,
+          root: root,
+          path: "\(path).\(key)",
+          refDepth: refDepth,
+          into: &violations,
+        )
       }
     }
   }

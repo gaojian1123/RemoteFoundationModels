@@ -2,73 +2,154 @@ import Foundation
 import FoundationModels
 import Testing
 import RemoteFoundationModels
+import RemoteFoundationModelsTestSupport
 
 @Suite("GeminiInteractions Configuration & URL Normalization")
 struct GeminiInteractionsConfigurationTests {
   @Test("Resolves interactions endpoint URLs without duplicating version segments or /interactions")
   func resolvesInteractionsURLs() throws {
-    let cases: [(base: String, version: String, expected: String)] = [
+    let cases: [(base: String, version: GeminiInteractionsAPIVersion, expected: String)] = [
       (
         "https://generativelanguage.googleapis.com",
-        "v1beta",
+        .v1beta,
         "https://generativelanguage.googleapis.com/v1beta/interactions",
       ),
       (
         "https://generativelanguage.googleapis.com/",
-        "v1beta",
+        .v1beta,
         "https://generativelanguage.googleapis.com/v1beta/interactions",
       ),
       (
         "https://generativelanguage.googleapis.com/v1beta",
-        "v1beta",
+        .v1beta,
         "https://generativelanguage.googleapis.com/v1beta/interactions",
       ),
       (
         "https://generativelanguage.googleapis.com/v1beta/",
-        "v1beta",
+        .v1beta,
         "https://generativelanguage.googleapis.com/v1beta/interactions",
       ),
       (
         "https://generativelanguage.googleapis.com/v1",
-        "v1beta",
+        .v1beta,
         "https://generativelanguage.googleapis.com/v1/interactions",
       ),
       (
         "https://generativelanguage.googleapis.com",
-        "v1",
+        .v1,
         "https://generativelanguage.googleapis.com/v1/interactions",
       ),
       (
         "https://generativelanguage.googleapis.com/v1alpha/interactions/",
-        "v1beta",
+        .v1beta,
         "https://generativelanguage.googleapis.com/v1alpha/interactions",
       ),
       (
         "https://generativelanguage.googleapis.com/v1beta/interactions",
-        "v1beta",
+        .v1beta,
         "https://generativelanguage.googleapis.com/v1beta/interactions",
       ),
       (
         "https://generativelanguage.googleapis.com/v1beta/openai/",
-        "v1beta",
+        .v1beta,
         "https://generativelanguage.googleapis.com/v1beta/interactions",
       ),
       (
         "https://proxy.example.com:8443/gemini?foo=bar#frag",
-        "v2beta",
+        .custom("v2beta"),
         "https://proxy.example.com:8443/gemini/v2beta/interactions",
       ),
       (
         "https://proxy.example.com/custom-stage",
-        "custom-stage",
+        .custom("custom-stage"),
         "https://proxy.example.com/custom-stage/interactions",
       ),
     ]
 
     for testCase in cases {
       let baseURL = try #require(URL(string: testCase.base))
-      let resolved = GeminiInteractionsURLResolver.resolve(baseURL: baseURL, apiVersion: testCase.version)
-      #expect(resolved.absoluteString == testCase.expected)
+      let model = GeminiInteractionsModel(
+        modelID: "gemini-3-flash",
+        baseURL: baseURL,
+        authentication: .apiKey("gm-key"),
+        options: GeminiInteractionsOptions(apiVersion: testCase.version),
+      )
+      #expect(model.endpointURL.absoluteString == testCase.expected)
+    }
+  }
+
+  @Test("Executor init fails fast on invalid baseURL schemes or missing hosts")
+  func executorInitValidatesBaseURL() throws {
+    let invalidURLs = [
+      "ftp://generativelanguage.googleapis.com",
+      "https:///v1beta",
+      "v1beta/interactions",
+    ]
+
+    for raw in invalidURLs {
+      let url = try #require(URL(string: raw))
+      let config = GeminiInteractionsExecutor.Configuration(baseURL: url)
+      do {
+        _ = try GeminiInteractionsExecutor(configuration: config)
+        Issue.record("Expected RemoteModelError.incompatibleEndpoint for '\(raw)'")
+      } catch let error as RemoteModelError {
+        if case .incompatibleEndpoint(let statusCode, _, _) = error {
+          #expect(statusCode == nil)
+        } else {
+          Issue.record("Expected incompatibleEndpoint for '\(raw)', got \(error)")
+        }
+      } catch {
+        Issue.record("Expected RemoteModelError for '\(raw)', got \(error)")
+      }
+    }
+  }
+
+  @Test("Respond rejects invalid baseURL and blank modelID before issuing any network request")
+  func respondValidatesBaseURLAndModelID() async throws {
+    let invalidURL = try #require(URL(string: "ftp://generativelanguage.googleapis.com"))
+    let invalidURLTransport = StubHTTPTransport()
+    let invalidURLModel = GeminiInteractionsModel(
+      modelID: "gemini-3-flash",
+      baseURL: invalidURL,
+      authentication: .apiKey("gm-key"),
+      transport: invalidURLTransport,
+    )
+    let invalidURLSession = LanguageModelSession(model: invalidURLModel)
+    do {
+      _ = try await invalidURLSession.respond(to: Prompt("Hello"))
+      Issue.record("Expected RemoteModelError.incompatibleEndpoint for invalid baseURL")
+    } catch let error as RemoteModelError {
+      if case .incompatibleEndpoint(let statusCode, _, _) = error {
+        #expect(statusCode == nil)
+      } else {
+        Issue.record("Expected incompatibleEndpoint, got \(error)")
+      }
+    } catch {
+      Issue.record("Expected RemoteModelError, got \(error)")
+    }
+    #expect(invalidURLTransport.recordedRequests.isEmpty)
+
+    for blankModelID in ["", "   \n\t  "] {
+      let transport = StubHTTPTransport()
+      let model = GeminiInteractionsModel(
+        modelID: blankModelID,
+        authentication: .apiKey("gm-key"),
+        transport: transport,
+      )
+      let session = LanguageModelSession(model: model)
+      do {
+        _ = try await session.respond(to: Prompt("Hello"))
+        Issue.record("Expected RemoteModelError.incompatibleEndpoint for blank modelID")
+      } catch let error as RemoteModelError {
+        if case .incompatibleEndpoint(let statusCode, _, _) = error {
+          #expect(statusCode == nil)
+        } else {
+          Issue.record("Expected incompatibleEndpoint, got \(error)")
+        }
+      } catch {
+        Issue.record("Expected RemoteModelError, got \(error)")
+      }
+      #expect(transport.recordedRequests.isEmpty)
     }
   }
 

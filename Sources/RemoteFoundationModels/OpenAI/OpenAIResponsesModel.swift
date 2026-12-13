@@ -35,7 +35,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
     /// Creates and validates an executor from a pure-value configuration.
     public init(configuration: Configuration) throws {
-      try OpenAIEndpointURL.validate(baseURL: configuration.baseURL, modelID: configuration.modelID)
+      try EndpointURLResolver.validate(baseURL: configuration.baseURL, modelID: configuration.modelID)
       self.configuration = configuration
     }
 
@@ -45,8 +45,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       model: OpenAIResponsesModel,
       streamingInto channel: LanguageModelExecutorGenerationChannel,
     ) async throws {
-      try Task.checkCancellation()
-      try await model.executeRespond(to: request, streamingInto: channel)
+      try await model.turnDriver.execute(request: request, streamingInto: channel)
     }
   }
 
@@ -69,6 +68,11 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
   /// Pure-value executor configuration required by `LanguageModel`.
   public var executorConfiguration: Executor.Configuration { configuration }
+
+  /// Resolved `POST .../responses` endpoint URL for this model.
+  public var endpointURL: URL {
+    EndpointURLResolver.resolve(baseURL: configuration.baseURL, target: .openAIResponses)
+  }
 
   /// Creates a remote OpenAI Responses `LanguageModel`.
   public init(
@@ -102,328 +106,104 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     /// Reports whether this model accepts data attachments conforming to `type`.
     @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
     public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
-      capabilities.contains(.vision) && type.conforms(to: .image)
+      BridgedGenerationRequest.supportsDataAttachmentType(type, capabilities: capabilities)
     }
   #endif
 
-  // MARK: - OpenAIExecutableModel Conformance
+  // MARK: - Protocol Dialect & Turn Driver
 
-  var baseURL: URL { configuration.baseURL }
-  var modelID: String { configuration.modelID }
-  var protocolEndpoint: OpenAIEndpointURL.ProtocolEndpoint { .responses }
-  var roundPrefixTag: String { "r" }
-  var retryPolicy: RetryPolicy { configuration.options.retryPolicy }
-  var compatibilityPolicy: CompatibilityPolicy { configuration.options.compatibilityPolicy }
-  var allowsJSONObjectFallback: Bool { configuration.options.allowsJSONObjectFallback }
-  var allowsPortableSchemaFallback: Bool { configuration.options.allowsPortableSchemaFallback }
-
-  // MARK: - SSE & Non-Streaming Consumption
-
-  nonisolated(nonsending) func consumeSSEStream(
-    streamResponse: HTTPStreamResponse,
-    roundPrefix: String,
-    origin: String,
-    request: LanguageModelExecutorGenerationRequest,
-    structuredTier: OpenAIStructuredOutputTier?,
-    committedOutput: OpenAICommittedOutputFlag,
-    channel: LanguageModelExecutorGenerationChannel,
-  ) async throws -> OpenAIAttemptOutcome {
-    defer { streamResponse.cancel() }
-
-    var parser = SSEParser()
-    var acc = OpenAIResponsesSSEAccumulator(
-      suppressesCommentaryForStructuredOutput: request.schema != nil
+  var turnDriver: OpenAITurnDriver<Dialect> {
+    let options = configuration.options
+    return OpenAITurnDriver(
+      configuration: OpenAITurnDriverConfiguration(
+        baseURL: configuration.baseURL,
+        modelID: configuration.modelID,
+        imageEncoding: options.imageEncoding,
+        replaysPriorTurnReasoning: options.replaysPriorTurnReasoning,
+        retryPolicy: options.retryPolicy,
+        compatibilityPolicy: options.compatibilityPolicy,
+        allowsPortableSchemaFallback: options.allowsPortableSchemaFallback,
+        allowsJSONObjectFallback: options.allowsJSONObjectFallback,
+        authentication: authentication,
+        transport: transport,
+        outboundRequestObserver: outboundRequestObserver,
+        compatibilityEventObserver: compatibilityEventObserver,
+        tokenUsageObserver: tokenUsageObserver,
+        adaptiveState: adaptiveState,
+      ),
+      dialect: Dialect(model: self),
     )
-    let suppressDirectTextStream = (structuredTier == .jsonObject)
-    let adaptiveBuffersToolRound =
-      (configuration.options.compatibilityPolicy == .adaptive && !request.enabledToolDefinitions.isEmpty)
-    var emittedResponseEntryID: String?
-    var streamedReasoningIndices: Set<Int> = []
+  }
 
-    do {
-      for try await chunk in streamResponse.chunks {
-        try Task.checkCancellation()
-        for event in parser.feed(chunk) {
-          let emissions = acc.process(event: event)
-          try await dispatchEmissions(
-            emissions,
-            roundPrefix: roundPrefix,
-            suppressDirectTextStream: suppressDirectTextStream,
-            deferReasoningUntilFinalize: adaptiveBuffersToolRound,
-            streamedReasoningIndices: &streamedReasoningIndices,
-            emittedResponseEntryID: &emittedResponseEntryID,
-            committedOutput: committedOutput,
-            channel: channel,
-          )
-        }
-      }
-    } catch is CancellationError {
-      throw CancellationError()
-    } catch {
-      let classification = WireErrorDecoder.classify(transportError: error)
-      if case .cancelled = classification { throw CancellationError() }
-      if !committedOutput.isCommitted {
-        throw WireRetryableError(classification: classification)
-      }
-      return .terminalError(classification.toFoundationModelsError())
+  struct Dialect: OpenAIProtocolDialect {
+    let model: OpenAIResponsesModel
+
+    var endpointTarget: InferenceEndpointTarget { .openAIResponses }
+    var roundPrefixTag: String { "r" }
+
+    func buildRequest(context: OpenAIRequestBuildContext) throws -> OpenAIBuiltRequest {
+      try model.buildRequest(context: context)
     }
 
-    // Mandatory post-loop cancellation check.
-    try Task.checkCancellation()
+    func makeTurnDecoder(request: LanguageModelExecutorGenerationRequest) -> TurnDecoder {
+      TurnDecoder(suppressesCommentaryForStructuredOutput: request.schema != nil)
+    }
+  }
 
-    if let trailing = parser.finish() {
-      let emissions = acc.process(event: trailing)
-      try await dispatchEmissions(
-        emissions,
-        roundPrefix: roundPrefix,
-        suppressDirectTextStream: suppressDirectTextStream,
-        deferReasoningUntilFinalize: adaptiveBuffersToolRound,
-        streamedReasoningIndices: &streamedReasoningIndices,
-        emittedResponseEntryID: &emittedResponseEntryID,
-        committedOutput: committedOutput,
-        channel: channel,
+  struct TurnDecoder: OpenAITurnDecoder {
+    private var accumulator: OpenAIResponsesSSEAccumulator
+
+    init(suppressesCommentaryForStructuredOutput: Bool) {
+      self.accumulator = OpenAIResponsesSSEAccumulator(
+        suppressesCommentaryForStructuredOutput: suppressesCommentaryForStructuredOutput
       )
     }
 
-    return try await finalizeAccumulator(
-      acc,
-      isStreaming: true,
-      roundPrefix: roundPrefix,
-      origin: origin,
-      request: request,
-      structuredTier: structuredTier,
-      streamedReasoningIndices: streamedReasoningIndices,
-      emittedResponseEntryID: emittedResponseEntryID,
-      committedOutput: committedOutput,
-      channel: channel,
-    )
-  }
-
-  nonisolated(nonsending) func processNonStreamingJSON(
-    body: Data,
-    roundPrefix: String,
-    origin: String,
-    request: LanguageModelExecutorGenerationRequest,
-    structuredTier: OpenAIStructuredOutputTier?,
-    committedOutput: OpenAICommittedOutputFlag,
-    channel: LanguageModelExecutorGenerationChannel,
-  ) async throws -> OpenAIAttemptOutcome {
-    let root: JSONObject
-    do {
-      root = try JSONObject.parse(body)
-    } catch {
-      return .terminalError(
-        RemoteModelError.incompatibleEndpoint(
-          statusCode: 200,
-          message: "Expected JSON object in Responses API response: \(error.localizedDescription)",
-        ))
+    mutating func ingestSSEEvent(_ event: SSEEvent) -> [OpenAITurnDelta] {
+      Self.mapEmissions(accumulator.process(event: event))
     }
 
-    var acc = OpenAIResponsesSSEAccumulator(
-      suppressesCommentaryForStructuredOutput: request.schema != nil
-    )
-    let emissions = acc.ingestNonStreamingJSON(root)
-    let suppressDirectTextStream = (structuredTier == .jsonObject)
-    var streamedReasoningIndices: Set<Int> = []
-    var emittedResponseEntryID: String?
+    mutating func finishSSE() -> [OpenAITurnDelta] {
+      []
+    }
 
-    try await dispatchEmissions(
-      emissions,
-      roundPrefix: roundPrefix,
-      suppressDirectTextStream: suppressDirectTextStream,
-      deferReasoningUntilFinalize: false,
-      streamedReasoningIndices: &streamedReasoningIndices,
-      emittedResponseEntryID: &emittedResponseEntryID,
-      committedOutput: committedOutput,
-      channel: channel,
-    )
+    mutating func ingestUnaryJSON(_ root: JSONObject) -> [OpenAITurnDelta] {
+      Self.mapEmissions(accumulator.ingestNonStreamingJSON(root))
+    }
 
-    return try await finalizeAccumulator(
-      acc,
-      isStreaming: false,
-      roundPrefix: roundPrefix,
-      origin: origin,
-      request: request,
-      structuredTier: structuredTier,
-      streamedReasoningIndices: streamedReasoningIndices,
-      emittedResponseEntryID: emittedResponseEntryID,
-      committedOutput: committedOutput,
-      channel: channel,
-    )
-  }
+    func finalize(isStreaming: Bool, origin: String) -> OpenAINormalizedTurn {
+      let prematureEOFMessage: String?
+      if isStreaming && !accumulator.seenCompleted && accumulator.incompleteReason == nil {
+        prematureEOFMessage =
+          accumulator.seenDoneSentinel
+          ? "Responses stream ended after [DONE] without response.completed or response.incomplete."
+          : "Responses stream ended unexpectedly before response.completed."
+      } else {
+        prematureEOFMessage = nil
+      }
 
-  private nonisolated(nonsending) func dispatchEmissions(
-    _ emissions: [OpenAIResponsesSSEAccumulator.Emission],
-    roundPrefix: String,
-    suppressDirectTextStream: Bool,
-    deferReasoningUntilFinalize: Bool,
-    streamedReasoningIndices: inout Set<Int>,
-    emittedResponseEntryID: inout String?,
-    committedOutput: OpenAICommittedOutputFlag,
-    channel: LanguageModelExecutorGenerationChannel,
-  ) async throws {
-    for emission in emissions {
-      try Task.checkCancellation()
-      switch emission {
-      case .reasoningDelta(let outputIndex, let delta):
-        if deferReasoningUntilFinalize {
-          continue
+      let reasoningItems = accumulator.extractReasoningItems().map { item in
+        var meta: [String: any ConvertibleToGeneratedContent & Sendable] = [
+          OpenAIReplayMetadata.origin: origin,
+          OpenAIReplayMetadata.wireKind: "responses_reasoning",
+          OpenAIReplayMetadata.outputOrder: item.outputIndex,
+        ]
+        if let enc = item.encryptedContent, !enc.isEmpty {
+          meta[OpenAIReplayMetadata.encryptedContent] = enc
         }
-        let reasoningEntryID = "\(roundPrefix)_reasoning_\(outputIndex)"
-        streamedReasoningIndices.insert(outputIndex)
-        committedOutput.markCommitted()
-        await channel.send(
-          .reasoning(
-            entryID: reasoningEntryID,
-            action: .appendText(delta, tokenCount: 1),
-          )
-        )
-      case .textDelta(let entryID, let delta):
-        if !suppressDirectTextStream {
-          let scopedID = "\(roundPrefix)_\(entryID)"
-          emittedResponseEntryID = scopedID
-          committedOutput.markCommitted()
-          await channel.send(
-            .response(
-              entryID: scopedID,
-              action: .appendText(delta, tokenCount: 1),
-            )
-          )
+        if let verbatim = item.verbatimJSON, !verbatim.isEmpty {
+          meta[OpenAIReplayMetadata.itemJSON] = verbatim
         }
-      }
-    }
-  }
-
-  private nonisolated(nonsending) func finalizeAccumulator(
-    _ acc: OpenAIResponsesSSEAccumulator,
-    isStreaming: Bool,
-    roundPrefix: String,
-    origin: String,
-    request: LanguageModelExecutorGenerationRequest,
-    structuredTier: OpenAIStructuredOutputTier?,
-    streamedReasoningIndices: Set<Int>,
-    emittedResponseEntryID: String?,
-    committedOutput: OpenAICommittedOutputFlag,
-    channel: LanguageModelExecutorGenerationChannel,
-  ) async throws -> OpenAIAttemptOutcome {
-    try Task.checkCancellation()
-
-    if let failedError = acc.failedError {
-      if !committedOutput.isCommitted && failedError.isRetryable {
-        throw WireRetryableError(classification: failedError)
-      }
-      return .terminalError(failedError.toFoundationModelsError())
-    }
-
-    // Premature EOF check: Responses SSE MUST terminate with `response.completed` or `response.incomplete`.
-    if isStreaming && !acc.seenCompleted && acc.incompleteReason == nil {
-      let detail =
-        acc.seenDoneSentinel
-        ? "Responses stream ended after [DONE] without response.completed or response.incomplete."
-        : "Responses stream ended unexpectedly before response.completed."
-      return .terminalError(RemoteModelError.streamInterrupted(message: detail))
-    }
-
-    let observedUsage = RemoteTokenUsage(
-      inputTokens: acc.usage.inputTokens,
-      outputTokens: acc.usage.outputTokens,
-      cachedInputTokens: acc.usage.cachedInputTokens,
-      reasoningTokens: acc.usage.reasoningTokens,
-    )
-    if !observedUsage.isZero {
-      tokenUsageObserver?(observedUsage)
-    }
-    let usageInput = LanguageModelExecutorGenerationChannel.Usage.Input(
-      totalTokenCount: acc.usage.inputTokens,
-      cachedTokenCount: acc.usage.cachedInputTokens,
-    )
-    let usageOutput = LanguageModelExecutorGenerationChannel.Usage.Output(
-      totalTokenCount: acc.usage.outputTokens,
-      reasoningTokenCount: acc.usage.reasoningTokens,
-    )
-
-    let functionCalls = acc.extractFunctionCalls()
-
-    // Validate ALL tool calls BEFORE committing reasoning or tool events so L2 retry works cleanly!
-    if !functionCalls.isEmpty {
-      for call in functionCalls {
-        guard !call.callID.isEmpty,
-          !call.name.isEmpty,
-          !call.hasConflictingDoneArguments,
-          OpenAIWireFormatting.isValidJSONObjectString(call.arguments),
-          (try? GeneratedContent(json: call.arguments)) != nil
-        else {
-          let conflictNote = call.hasConflictingDoneArguments ? " (conflicting done arguments)" : ""
-          let reason =
-            "Responses tool call '\(call.name)' (call_id='\(call.callID)') has invalid JSON arguments\(conflictNote)."
-          guard isStreaming else {
-            return .terminalError(RemoteModelError.incompatibleEndpoint(statusCode: 200, message: reason))
-          }
-          return .corruptedStreamingToolCall(OpenAICorruptedStreamingToolCallError(reason: reason))
-        }
-      }
-    }
-
-    // Emit reasoning items (including pure-encrypted reasoning items with empty summary text!).
-    let reasoningItems = acc.extractReasoningItems()
-    var lastReasoningEntryID: String?
-    for item in reasoningItems {
-      let reasoningEntryID = "\(roundPrefix)_reasoning_\(item.outputIndex)"
-      lastReasoningEntryID = reasoningEntryID
-      if !streamedReasoningIndices.contains(item.outputIndex) && !item.visibleText.isEmpty {
-        committedOutput.markCommitted()
-        await channel.send(
-          .reasoning(
-            entryID: reasoningEntryID,
-            action: .appendText(item.visibleText, tokenCount: 1),
-          )
+        return OpenAINormalizedReasoningItem(
+          entryKey: "reasoning_\(item.outputIndex)",
+          visibleText: item.visibleText,
+          signature: item.encryptedContent.flatMap { $0.isEmpty ? nil : Data($0.utf8) },
+          metadata: meta,
         )
       }
-      if let enc = item.encryptedContent, !enc.isEmpty {
-        committedOutput.markCommitted()
-        await channel.send(
-          .reasoning(
-            entryID: reasoningEntryID,
-            action: .updateSignature(Data(enc.utf8), tokenCount: 0),
-          )
-        )
-      }
-      var meta: [String: any ConvertibleToGeneratedContent] = [
-        OpenAIReplayMetadata.origin: origin,
-        OpenAIReplayMetadata.wireKind: "responses_reasoning",
-        OpenAIReplayMetadata.outputOrder: item.outputIndex,
-      ]
-      if let enc = item.encryptedContent, !enc.isEmpty {
-        meta[OpenAIReplayMetadata.encryptedContent] = enc
-      }
-      if let verbatim = item.verbatimJSON, !verbatim.isEmpty {
-        meta[OpenAIReplayMetadata.itemJSON] = verbatim
-      }
-      committedOutput.markCommitted()
-      await channel.send(
-        .reasoning(
-          entryID: reasoningEntryID,
-          action: .updateMetadata(meta),
-        )
-      )
-    }
 
-    // Tool-call round
-    if !functionCalls.isEmpty {
-      let toolCallsEntryID = "\(roundPrefix)_tool_calls"
-      for call in functionCalls {
-        committedOutput.markCommitted()
-        await channel.send(
-          .toolCalls(
-            entryID: toolCallsEntryID,
-            action: .toolCall(
-              id: call.callID,
-              name: call.name,
-              action: .appendArguments(call.arguments, tokenCount: 1),
-            ),
-          )
-        )
-        var meta: [String: any ConvertibleToGeneratedContent] = [
+      let toolCalls = accumulator.extractFunctionCalls().map { call in
+        var meta: [String: any ConvertibleToGeneratedContent & Sendable] = [
           OpenAIReplayMetadata.origin: origin,
           OpenAIReplayMetadata.wireKind: "responses_function_call",
           OpenAIReplayMetadata.rawArguments: call.arguments,
@@ -432,117 +212,47 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         if let verbatim = call.verbatimJSON, !verbatim.isEmpty {
           meta[OpenAIReplayMetadata.itemJSON] = verbatim
         }
-        await channel.send(
-          .toolCalls(
-            entryID: toolCallsEntryID,
-            action: .toolCall(
-              id: call.callID,
-              name: call.name,
-              action: .updateMetadata(meta),
-            ),
-          )
+        return OpenAINormalizedToolCall(
+          callID: call.callID,
+          name: call.name,
+          arguments: call.arguments,
+          metadata: meta,
+          corruptionDetail: call.hasConflictingDoneArguments ? "conflicting done arguments" : nil,
         )
       }
-      await channel.send(
-        .toolCalls(
-          entryID: toolCallsEntryID,
-          action: .updateUsage(input: usageInput, output: usageOutput),
-        )
-      )
-      return .completed
-    }
 
-    // Refusal & incomplete checks
-    let refusals = acc.extractRefusals()
-    let rawText = acc.extractPreferredMessageText()
-    let trimmedText = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-
-    if !refusals.isEmpty && trimmedText.isEmpty {
-      let joined = refusals.joined(separator: " ")
-      return .terminalError(
-        LanguageModelError.refusal(
-          .init(explanation: joined, debugDescription: "Responses model refused: \(joined)")
-        ))
-    }
-
-    if let reason = acc.incompleteReason {
-      if reason == "content_filter" && trimmedText.isEmpty {
-        return .terminalError(
-          LanguageModelError.guardrailViolation(
-            .init(debugDescription: "Responses output blocked by content_filter.")
-          ))
-      }
-      if request.schema != nil {
-        return .terminalError(
-          GeneratedContent.ParsingError(
-            rawContent: rawText,
-            debugDescription: "Structured Responses output was incomplete (reason: \(reason)).",
-          ))
-      }
-      if trimmedText.isEmpty && emittedResponseEntryID == nil {
-        return .terminalError(
-          RemoteModelError.streamInterrupted(
-            message: "Responses output incomplete without text (reason: \(reason))."
-          ))
-      }
-    }
-
-    var responseEntryID = emittedResponseEntryID
-
-    // Structured output validation (`GuideViolations.check` + Tier 3 fence stripping)
-    if let schema = request.schema {
-      let finalJSON: String
-      if structuredTier == .jsonObject {
-        finalJSON = OpenAIWireFormatting.stripMarkdownCodeFence(rawText)
-      } else {
-        finalJSON = trimmedText
-      }
-      guard !finalJSON.isEmpty else {
-        return .terminalError(
-          GeneratedContent.ParsingError(
-            rawContent: rawText,
-            debugDescription: "Structured Responses output was empty.",
-          ))
-      }
-      do {
-        try GenerationSchemaBridge.validate(jsonString: finalJSON, against: schema)
-      } catch {
-        return .terminalError(error)
-      }
-
-      if responseEntryID == nil {
-        let fallbackID = "\(roundPrefix)_resp_msg_0"
-        responseEntryID = fallbackID
-        committedOutput.markCommitted()
-        await channel.send(
-          .response(
-            entryID: fallbackID,
-            action: .appendText(finalJSON, tokenCount: max(1, acc.usage.outputTokens)),
-          )
-        )
-      } else if finalJSON != rawText {
-        await channel.send(
-          .response(
-            entryID: responseEntryID,
-            action: .replaceTextSegment(finalJSON, tokenCount: max(1, acc.usage.outputTokens)),
-          )
-        )
-      }
-    } else if responseEntryID == nil && !rawText.isEmpty {
-      let fallbackID = "\(roundPrefix)_resp_msg_0"
-      responseEntryID = fallbackID
-      committedOutput.markCommitted()
-      await channel.send(
-        .response(
-          entryID: fallbackID,
-          action: .appendText(rawText, tokenCount: max(1, acc.usage.outputTokens)),
-        )
+      let refusals = accumulator.extractRefusals()
+      return OpenAINormalizedTurn(
+        wireError: accumulator.wireError,
+        prematureEOFMessage: prematureEOFMessage,
+        usage: accumulator.usage,
+        reasoningItems: reasoningItems,
+        toolCalls: toolCalls,
+        responseText: accumulator.extractPreferredMessageText(),
+        defaultResponseEntryKey: "resp_msg_0",
+        responseMetadata: Self.buildResponseMetadata(from: accumulator, origin: origin),
+        refusalText: refusals.isEmpty ? nil : refusals.joined(separator: " "),
+        isContentFiltered: accumulator.incompleteReason == "content_filter",
+        incompleteReason: accumulator.incompleteReason,
       )
     }
 
-    // Persist message replay metadata (including held commentary items captured during structured generation).
-    if let finalResponseID = responseEntryID {
-      var meta: [String: any ConvertibleToGeneratedContent] = [
+    private static func mapEmissions(_ emissions: [OpenAIResponsesSSEAccumulator.Emission]) -> [OpenAITurnDelta] {
+      emissions.map { emission in
+        switch emission {
+        case .reasoningDelta(let outputIndex, let text):
+          .reasoning(entryKey: "reasoning_\(outputIndex)", text: text)
+        case .textDelta(let entryID, let text):
+          .text(entryKey: entryID, text: text)
+        }
+      }
+    }
+
+    private static func buildResponseMetadata(
+      from acc: OpenAIResponsesSSEAccumulator,
+      origin: String,
+    ) -> [String: any ConvertibleToGeneratedContent & Sendable] {
+      var meta: [String: any ConvertibleToGeneratedContent & Sendable] = [
         OpenAIReplayMetadata.origin: origin,
         OpenAIReplayMetadata.wireKind: "responses_message",
       ]
@@ -577,16 +287,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
           meta[OpenAIReplayMetadata.heldCommentaryJSON] = JSONValue.array(commentaryJSONArray).encodedString()
         }
       }
-      await channel.send(.response(entryID: finalResponseID, action: .updateMetadata(meta)))
-      await channel.send(
-        .response(entryID: finalResponseID, action: .updateUsage(input: usageInput, output: usageOutput)))
-    } else if let lastReasoningEntryID {
-      await channel.send(
-        .reasoning(entryID: lastReasoningEntryID, action: .updateUsage(input: usageInput, output: usageOutput)))
+      return meta
     }
-
-    return .completed
   }
 }
-
-extension OpenAIResponsesModel: OpenAIExecutableModel {}

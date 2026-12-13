@@ -94,6 +94,10 @@ struct PublicAPISurfaceTests {
       authentication: .apiKey(apiKey),
     )
 
+    #expect(gemini.endpointURL.absoluteString == "https://generativelanguage.googleapis.com/v1beta/interactions")
+    #expect(chat.endpointURL.absoluteString == "https://api.openai.com/v1/chat/completions")
+    #expect(responses.endpointURL.absoluteString == "https://api.openai.com/v1/responses")
+
     let authVariants: [RemoteAuthentication] = [
       .apiKey("..."),
       .apiKeyProvider { apiKey },

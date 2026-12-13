@@ -1,84 +1,216 @@
 import Foundation
+import Synchronization
 import Testing
 import RemoteFoundationModels
+import RemoteFoundationModelsTestSupport
 
 @Suite("RemoteAuthentication, Policies, and OutboundRequestObserver")
 struct AuthenticationAndObserverTests {
-  @Test("Resolves all five RemoteAuthentication modes for bearer and Google API key styles")
+  @Test("Resolves all five RemoteAuthentication modes across OpenAI-compatible and Gemini native discovery")
   func resolvesAllAuthModes() async throws {
-    let bearer = try await RemoteAuthentication.apiKey("sk-test-123").resolvedHeaders(style: .bearer)
-    #expect(bearer.headers == ["Authorization": "Bearer sk-test-123"])
-    #expect(bearer.sensitiveHeaderNames.contains("authorization"))
+    let transport = StubHTTPTransport([
+      .json(body: #"{"data":[{"id":"gpt-5"}]}"#),
+      .json(body: #"{"models":[{"name":"models/gemini-3-pro"}]}"#),
+      .json(body: #"{"data":[{"id":"azure-gpt"}]}"#),
+      .json(body: #"{"data":[{"id":"proxy-model"}]}"#),
+      .json(body: #"{"data":[{"id":"local-llama"}]}"#),
+    ])
+    let client = ModelDiscoveryClient(transport: transport, retryPolicy: .disabled)
+    let openAIBaseURL = try #require(URL(string: "https://api.example.com/v1"))
+    let geminiBaseURL = try #require(URL(string: "https://generativelanguage.googleapis.com"))
 
-    let google = try await RemoteAuthentication.apiKeyProvider { "AIza-secret" }.resolvedHeaders(style: .googleAPIKey)
-    #expect(google.headers == ["x-goog-api-key": "AIza-secret"])
-    #expect(google.sensitiveHeaderNames.contains("x-goog-api-key"))
+    let openAIModels = try await client.listModels(
+      baseURL: openAIBaseURL,
+      protocol: .openAICompatible,
+      authentication: .apiKey("sk-test-123"),
+    )
+    #expect(openAIModels.map(\.id) == ["gpt-5"])
 
-    let custom = try await RemoteAuthentication.header(name: "api-key") { "azure-key" }.resolvedHeaders(style: .bearer)
-    #expect(custom.headers == ["api-key": "azure-key"])
-    #expect(custom.sensitiveHeaderNames.contains("api-key"))
+    let geminiModels = try await client.listModels(
+      baseURL: geminiBaseURL,
+      protocol: .geminiNative(),
+      authentication: .apiKeyProvider { "AIza-secret" },
+    )
+    #expect(geminiModels.map(\.id) == ["gemini-3-pro"])
 
-    let multi = try await RemoteAuthentication.headersProvider {
-      ["X-Tenant": "acme", "X-Proxy-Token": "tok-99"]
-    }.resolvedHeaders(style: .bearer)
-    #expect(multi.headers["X-Tenant"] == "acme")
-    #expect(multi.headers["X-Proxy-Token"] == "tok-99")
-    #expect(multi.sensitiveHeaderNames.contains("x-tenant"))
-    #expect(multi.sensitiveHeaderNames.contains("x-proxy-token"))
+    let customHeaderModels = try await client.listModels(
+      baseURL: openAIBaseURL,
+      protocol: .openAICompatible,
+      authentication: .header(name: "api-key") { "azure-key" },
+    )
+    #expect(customHeaderModels.map(\.id) == ["azure-gpt"])
 
-    let none = try await RemoteAuthentication.none.resolvedHeaders(style: .bearer)
-    #expect(none.headers.isEmpty)
-    #expect(none.sensitiveHeaderNames.isEmpty)
+    let multiHeaderModels = try await client.listModels(
+      baseURL: openAIBaseURL,
+      protocol: .openAICompatible,
+      authentication: .headersProvider {
+        ["X-Tenant": "acme", "X-Proxy-Token": "tok-99"]
+      },
+    )
+    #expect(multiHeaderModels.map(\.id) == ["proxy-model"])
+
+    let noAuthModels = try await client.listModels(
+      baseURL: openAIBaseURL,
+      protocol: .openAICompatible,
+      authentication: .none,
+    )
+    #expect(noAuthModels.map(\.id) == ["local-llama"])
+
+    let requests = transport.recordedRequests
+    #expect(requests.count == 5)
+
+    // 1. .apiKey with .openAICompatible -> Authorization: Bearer
+    #expect(requests[0].headers["Authorization"] == "Bearer sk-test-123")
+    #expect(requests[0].headers["x-goog-api-key"] == nil)
+    #expect(requests[0].sensitiveHeaderNames.contains("authorization"))
+
+    // 2. .apiKeyProvider with .geminiNative -> x-goog-api-key
+    #expect(requests[1].headers["x-goog-api-key"] == "AIza-secret")
+    #expect(requests[1].headers["Authorization"] == nil)
+    #expect(requests[1].sensitiveHeaderNames.contains("x-goog-api-key"))
+
+    // 3. .header -> custom single auth header
+    #expect(requests[2].headers["api-key"] == "azure-key")
+    #expect(requests[2].headers["Authorization"] == nil)
+    #expect(requests[2].sensitiveHeaderNames.contains("api-key"))
+
+    // 4. .headersProvider -> custom multi-header auth
+    #expect(requests[3].headers["X-Tenant"] == "acme")
+    #expect(requests[3].headers["X-Proxy-Token"] == "tok-99")
+    #expect(requests[3].headers["Authorization"] == nil)
+    #expect(requests[3].sensitiveHeaderNames.contains("x-tenant"))
+    #expect(requests[3].sensitiveHeaderNames.contains("x-proxy-token"))
+
+    // 5. .none -> no auth headers
+    #expect(requests[4].headers["Authorization"] == nil)
+    #expect(requests[4].headers["x-goog-api-key"] == nil)
+    #expect(requests[4].sensitiveHeaderNames.isEmpty)
   }
 
   @Test("Rejects empty or whitespace-only credentials with RemoteModelError.missingCredentials")
-  func rejectsEmptyCredentials() async {
-    do {
-      _ = try await RemoteAuthentication.apiKey("   \n\t ").resolvedHeaders(style: .bearer)
-      Issue.record("Expected missingCredentials error")
-    } catch let error as RemoteModelError {
-      if case .missingCredentials = error {
-        #expect(error.isRetryable == false)
-      } else {
-        Issue.record("Expected missingCredentials, got \(error)")
+  func rejectsEmptyCredentials() async throws {
+    let observed = Mutex<[OutboundRequestSnapshot]>([])
+    let transport = StubHTTPTransport()
+    let client = ModelDiscoveryClient(
+      transport: transport,
+      retryPolicy: .disabled,
+      outboundRequestObserver: { snapshot in
+        observed.withLock { $0.append(snapshot) }
+      },
+    )
+    let baseURL = try #require(URL(string: "https://api.example.com/v1"))
+
+    let invalidCases: [(ModelDiscoveryProtocol, RemoteAuthentication)] = [
+      (.openAICompatible, .apiKey("   \n\t ")),
+      (.geminiNative(), .apiKeyProvider { "   " }),
+      (.openAICompatible, .header(name: "  ") { "azure-key" }),
+      (.openAICompatible, .header(name: "api-key") { "\t\n " }),
+    ]
+
+    for (discoveryProtocol, authentication) in invalidCases {
+      do {
+        _ = try await client.listModels(
+          baseURL: baseURL,
+          protocol: discoveryProtocol,
+          authentication: authentication,
+        )
+        Issue.record("Expected missingCredentials error")
+      } catch let error as RemoteModelError {
+        if case .missingCredentials = error {
+          #expect(error.isRetryable == false)
+        } else {
+          Issue.record("Expected missingCredentials, got \(error)")
+        }
+      } catch {
+        Issue.record("Unexpected error: \(error)")
       }
-    } catch {
-      Issue.record("Unexpected error: \(error)")
     }
+
+    #expect(transport.recordedRequests.isEmpty)
+    #expect(observed.withLock { $0.isEmpty })
   }
 
-  @Test("OutboundRequestSnapshot strips standard and custom authentication headers")
-  func outboundObserverStripsAuthHeaders() throws {
-    let url = try #require(URL(string: "https://api.example.com/v1/responses"))
-    let body = Data(#"{"store":false}"#.utf8)
-    let request = HTTPRequest(
-      method: "POST",
-      url: url,
-      headers: [
-        "Authorization": "Bearer sk-secret",
-        "x-goog-api-key": "AIza-secret",
-        "X-Custom-Auth": "custom-secret",
-        "Content-Type": "application/json",
-        "Accept": "text/event-stream",
-      ],
-      body: body,
-      sensitiveHeaderNames: ["x-custom-auth"],
+  @Test(
+    "OutboundRequestObserver strips standard and custom authentication headers while preserving non-sensitive metadata")
+  func outboundObserverStripsAuthHeaders() async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"data":[]}"#),
+      .json(body: #"{"models":[]}"#),
+      .json(body: #"{"data":[]}"#),
+      .json(body: #"{"data":[]}"#),
+    ])
+    let observed = Mutex<[OutboundRequestSnapshot]>([])
+    let client = ModelDiscoveryClient(
+      transport: transport,
+      retryPolicy: .disabled,
+      outboundRequestObserver: { snapshot in
+        observed.withLock { $0.append(snapshot) }
+      },
+    )
+    let openAIBaseURL = try #require(URL(string: "https://api.example.com/v1"))
+    let geminiBaseURL = try #require(URL(string: "https://generativelanguage.googleapis.com"))
+
+    _ = try await client.listModels(
+      baseURL: openAIBaseURL,
+      protocol: .openAICompatible,
+      authentication: .apiKey("sk-secret"),
+      extraHeaders: ["X-Trace-ID": "trace-openai", "Cookie": "session=secret"],
+    )
+    _ = try await client.listModels(
+      baseURL: geminiBaseURL,
+      protocol: .geminiNative(),
+      authentication: .apiKeyProvider { "AIza-secret" },
+      extraHeaders: ["X-Trace-ID": "trace-gemini"],
+    )
+    _ = try await client.listModels(
+      baseURL: openAIBaseURL,
+      protocol: .openAICompatible,
+      authentication: .header(name: "X-Custom-Auth") { "custom-secret" },
+      extraHeaders: ["X-Trace-ID": "trace-custom"],
+    )
+    _ = try await client.listModels(
+      baseURL: openAIBaseURL,
+      protocol: .openAICompatible,
+      authentication: .headersProvider {
+        ["X-Tenant": "acme", "X-Proxy-Token": "tok-99"]
+      },
+      extraHeaders: ["X-Trace-ID": "trace-multi"],
     )
 
-    let snapshot = OutboundRequestSnapshot.sanitized(
-      from: request,
-      hasImageAttachments: true,
-    )
+    let requests = transport.recordedRequests
+    let snapshots = observed.withLock { $0 }
+    #expect(requests.count == 4)
+    #expect(snapshots.count == 4)
 
-    #expect(snapshot.url == url)
-    #expect(snapshot.method == "POST")
-    #expect(snapshot.hasImageAttachments == true)
-    #expect(snapshot.bodyData == body)
-    #expect(snapshot.headers["Content-Type"] == "application/json")
-    #expect(snapshot.headers["Accept"] == "text/event-stream")
-    #expect(snapshot.headers["Authorization"] == nil)
-    #expect(snapshot.headers["x-goog-api-key"] == nil)
-    #expect(snapshot.headers["X-Custom-Auth"] == nil)
+    // Wire requests still carry actual credentials while observed snapshots strip all auth headers.
+    #expect(requests[0].headers["Authorization"] == "Bearer sk-secret")
+    #expect(requests[0].headers["Cookie"] == "session=secret")
+    #expect(snapshots[0].url == ModelDiscoveryClient.resolveOpenAIModelsURL(from: openAIBaseURL))
+    #expect(snapshots[0].method == "GET")
+    #expect(snapshots[0].hasImageAttachments == false)
+    #expect(snapshots[0].bodyData == nil)
+    #expect(snapshots[0].headers["Accept"] == "application/json")
+    #expect(snapshots[0].headers["X-Trace-ID"] == "trace-openai")
+    #expect(snapshots[0].headers["Authorization"] == nil)
+    #expect(snapshots[0].headers["Cookie"] == nil)
+
+    #expect(requests[1].headers["x-goog-api-key"] == "AIza-secret")
+    #expect(snapshots[1].url == ModelDiscoveryClient.resolveGeminiModelsURL(from: geminiBaseURL))
+    #expect(snapshots[1].headers["Accept"] == "application/json")
+    #expect(snapshots[1].headers["X-Trace-ID"] == "trace-gemini")
+    #expect(snapshots[1].headers["x-goog-api-key"] == nil)
+
+    #expect(requests[2].headers["X-Custom-Auth"] == "custom-secret")
+    #expect(snapshots[2].headers["Accept"] == "application/json")
+    #expect(snapshots[2].headers["X-Trace-ID"] == "trace-custom")
+    #expect(snapshots[2].headers["X-Custom-Auth"] == nil)
+
+    #expect(requests[3].headers["X-Tenant"] == "acme")
+    #expect(requests[3].headers["X-Proxy-Token"] == "tok-99")
+    #expect(snapshots[3].headers["Accept"] == "application/json")
+    #expect(snapshots[3].headers["X-Trace-ID"] == "trace-multi")
+    #expect(snapshots[3].headers["X-Tenant"] == nil)
+    #expect(snapshots[3].headers["X-Proxy-Token"] == nil)
   }
 
   @Test("Policy defaults enforce privacy-first notStored and providerDefault cache control")

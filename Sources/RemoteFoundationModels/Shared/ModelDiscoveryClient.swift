@@ -79,40 +79,9 @@ public struct ModelDiscoveryClient: Sendable {
   // MARK: - Smart URL Normalization
 
   /// Resolves an OpenAI-compatible `/models` endpoint without duplicating version segments
-  /// (`v1`, `v2`, `v3`, `v4`, `v1beta`, `openai`, `beta`, `compatible-mode`).
+  /// (`v1`, `v1.0`, `v2`, `v3`, `v4`, `v1beta`, `openai`, `beta`, `compatible-mode`).
   public static func resolveOpenAIModelsURL(from baseURL: URL) -> URL {
-    guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: true) else {
-      return baseURL.appendingPathComponent("v1/models")
-    }
-    components.query = nil
-    components.fragment = nil
-
-    var segments = components.path
-      .split(separator: "/")
-      .map(String.init)
-      .filter { !$0.isEmpty }
-
-    // Strip known inference / models suffixes
-    if segments.count >= 2,
-      segments[segments.count - 2].lowercased() == "chat",
-      segments[segments.count - 1].lowercased() == "completions"
-    {
-      segments.removeLast(2)
-    } else if let last = segments.last?.lowercased(),
-      last == "responses" || last == "models"
-    {
-      segments.removeLast()
-    }
-
-    if let last = segments.last?.lowercased(), isOpenAIVersionOrStageSegment(last) {
-      segments.append("models")
-    } else {
-      segments.append("v1")
-      segments.append("models")
-    }
-
-    components.path = "/" + segments.joined(separator: "/")
-    return components.url ?? baseURL
+    EndpointURLResolver.resolve(baseURL: baseURL, target: .openAIModels)
   }
 
   /// Resolves Google Gemini native `/{apiVersion}/models?pageSize=1000`, stripping any
@@ -122,53 +91,10 @@ public struct ModelDiscoveryClient: Sendable {
     apiVersion: String = "v1beta",
     pageToken: String? = nil,
   ) -> URL {
-    guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: true) else {
-      return baseURL
-    }
-    components.fragment = nil
-
-    var segments = components.path
-      .split(separator: "/")
-      .map(String.init)
-      .filter { !$0.isEmpty }
-
-    while let last = segments.last?.lowercased(),
-      last == "interactions" || last == "models" || last == "openai"
-    {
-      segments.removeLast()
-    }
-
-    if let last = segments.last?.lowercased(), isVersionSegment(last) {
-      // Preserve caller's explicit version segment (e.g. v1, v1beta, v1alpha)
-    } else {
-      let cleanVersion = apiVersion.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-      segments.append(cleanVersion.isEmpty ? "v1beta" : cleanVersion)
-    }
-    segments.append("models")
-    components.path = "/" + segments.joined(separator: "/")
-
-    var queryItems: [URLQueryItem] = [
-      URLQueryItem(name: "pageSize", value: "1000")
-    ]
-    if let pageToken, !pageToken.isEmpty {
-      queryItems.append(URLQueryItem(name: "pageToken", value: pageToken))
-    }
-    components.queryItems = queryItems
-    return components.url ?? baseURL
-  }
-
-  private static func isVersionSegment(_ segment: String) -> Bool {
-    guard segment.hasPrefix("v"), segment.count >= 2 else { return false }
-    let rest = segment.dropFirst()
-    let digitsEnd = rest.firstIndex(where: { !$0.isASCII || !$0.isNumber }) ?? rest.endIndex
-    guard digitsEnd > rest.startIndex else { return false }
-    let suffix = rest[digitsEnd...]
-    return suffix.isEmpty || suffix == "alpha" || suffix == "beta"
-  }
-
-  private static func isOpenAIVersionOrStageSegment(_ segment: String) -> Bool {
-    if isVersionSegment(segment) { return true }
-    return segment == "openai" || segment == "beta" || segment == "compatible-mode"
+    EndpointURLResolver.resolve(
+      baseURL: baseURL,
+      target: .geminiModels(apiVersion: apiVersion, pageToken: pageToken),
+    )
   }
 
   // MARK: - Pagination Loop
@@ -182,7 +108,11 @@ public struct ModelDiscoveryClient: Sendable {
     customParser: (@Sendable (Data) throws -> ModelDiscoveryPage)?,
   ) async throws -> [DiscoveredModel] {
     let authHeaders = try await authentication.resolvedHeaders(style: authStyle)
-    let retryExecutor = RetryExecutor(policy: retryPolicy)
+    let httpClient = RemoteHTTPClient(
+      transport: transport,
+      retryPolicy: retryPolicy,
+      outboundRequestObserver: outboundRequestObserver,
+    )
 
     var collected: [DiscoveredModel] = []
     var seenModelIDs: Set<String> = []
@@ -216,24 +146,9 @@ public struct ModelDiscoveryClient: Sendable {
 
       let response: HTTPResponse
       do {
-        response = try await retryExecutor.execute(hasCommittedOutput: { false }) {
-          if let observer = outboundRequestObserver {
-            observer(OutboundRequestSnapshot.sanitized(from: request, hasImageAttachments: false))
-          }
-          let httpResponse = try await transport.data(for: request)
-          guard (200...299).contains(httpResponse.statusCode) else {
-            let classification = WireErrorDecoder.decode(
-              statusCode: httpResponse.statusCode,
-              headers: httpResponse.headers,
-              body: httpResponse.body,
-            )
-            let shouldRetry = WireErrorDecoder.parseShouldRetryHeader(httpResponse.headers)
-            throw WireRetryableError(classification: classification, shouldRetryHeader: shouldRetry)
-          }
-          return httpResponse
-        }
-      } catch let carrier as WireRetryableError {
-        throw Self.unwrapDiscoveryError(carrier.classification)
+        response = try await httpClient.data(for: request)
+      } catch let failure as RemoteHTTPFailure {
+        throw failure.toRemoteError()
       }
 
       let page: ModelDiscoveryPage
@@ -255,31 +170,6 @@ public struct ModelDiscoveryClient: Sendable {
     }
 
     return collected
-  }
-
-  private static func unwrapDiscoveryError(_ classification: WireErrorClassification) -> any Error {
-    switch classification {
-    case .remote(let error):
-      return error
-    case .cancelled:
-      return CancellationError()
-    case .rateLimited(_, let retryAfter, let code, let message):
-      return RemoteModelError.httpError(
-        statusCode: 429,
-        providerCode: code,
-        retryAfter: retryAfter,
-        message: message,
-      )
-    case .timeout:
-      return URLError(.timedOut)
-    case .contextSizeExceeded(_, _, let message),
-      .guardrailViolation(_, let message),
-      .refusal(_, let message),
-      .unsupportedCapability(_, let message),
-      .unsupportedGenerationGuide(_, let message),
-      .parsingFailed(_, let message):
-      return RemoteModelError.httpError(statusCode: 400, message: message)
-    }
   }
 
   private func nextPageURL(

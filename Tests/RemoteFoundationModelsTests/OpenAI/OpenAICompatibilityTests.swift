@@ -599,4 +599,510 @@ struct OpenAICompatibilityTests {
     let toolMsgs = (req2["messages"]?.arrayValue ?? []).filter { $0["role"] == .string("tool") }
     #expect(toolMsgs.count == 2)
   }
+
+  @Test("Responses .adaptive with toolCallingMode .disallowed streams reasoning immediately without deferring")
+  func responsesAdaptiveDisallowedToolsStreamsReasoningImmediately() async throws {
+    // Part 1: Reasoning delta arrives before a trailing transport error. Because `.disallowed`
+    // disables active tools, reasoning MUST stream & commit immediately, preventing any retry.
+    let interruptedReasoningSSE =
+      "event: response.output_item.added\n"
+      + #"data: {"type":"response.output_item.added","output_index":0,"item":{"id":"rs_imm","type":"reasoning","summary":[]}}"#
+      + "\n\n"
+      + "event: response.reasoning_summary_text.delta\n"
+      + #"data: {"type":"response.reasoning_summary_text.delta","output_index":0,"item_id":"rs_imm","delta":"Immediate thought"}"#
+      + "\n\n"
+    let recoverySSE = """
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":0,"item":{"id":"msg_rec","type":"message","role":"assistant","content":[{"type":"output_text","text":"Should not retry"}]}}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_rec","status":"completed"}}
+
+      data: [DONE]
+
+      """
+    let interruptedTransport = StubHTTPTransport([
+      .stream(chunks: [Data(interruptedReasoningSSE.utf8)], trailingError: URLError(.networkConnectionLost)),
+      .stream(chunks: [Data(recoverySSE.utf8)]),
+    ])
+    let interruptedModel = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://api.example.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(
+        retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0),
+        compatibilityPolicy: .adaptive,
+      ),
+      transport: interruptedTransport,
+    )
+    let interruptedSession = LanguageModelSession(model: interruptedModel, tools: [AdaptiveProbeTool()])
+    do {
+      _ = try await interruptedSession.respond(
+        to: "Think directly",
+        options: GenerationOptions(toolCallingMode: .disallowed),
+      )
+      Issue.record("Expected transport failure without retry after immediate reasoning commit")
+    } catch is RemoteModelError {
+      #expect(interruptedTransport.recordedRequests.count == 1)
+    }
+
+    // Part 2: Happy path verifies tools are omitted and reasoning + text both arrive cleanly.
+    let okSSE = """
+      event: response.output_item.added
+      data: {"type":"response.output_item.added","output_index":0,"item":{"id":"rs_ok","type":"reasoning","summary":[]}}
+
+      event: response.reasoning_summary_text.delta
+      data: {"type":"response.reasoning_summary_text.delta","output_index":0,"item_id":"rs_ok","delta":"Immediate thought"}
+
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs_ok","type":"reasoning","encrypted_content":"enc_imm","summary":[{"type":"summary_text","text":"Immediate thought"}]}}
+
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":1,"item_id":"msg_ok","delta":"Direct reply."}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_ok","status":"completed"}}
+
+      data: [DONE]
+
+      """
+    let okTransport = StubHTTPTransport([.stream(chunks: [Data(okSSE.utf8)])])
+    let okModel = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://api.example.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(compatibilityPolicy: .adaptive),
+      transport: okTransport,
+    )
+    let okSession = LanguageModelSession(model: okModel, tools: [AdaptiveProbeTool()])
+    let reply = try await okSession.respond(
+      to: "No tools",
+      options: GenerationOptions(toolCallingMode: .disallowed),
+    )
+    #expect(reply.content == "Direct reply.")
+    let sentBody = try JSONObject.parse(try #require(okTransport.recordedRequests[0].body))
+    #expect(sentBody["tools"] == nil)
+    #expect(sentBody["tool_choice"] == nil)
+
+    let reasoningTexts = okSession.transcript.compactMap { entry -> String? in
+      guard case .reasoning(let reasoning) = entry else { return nil }
+      return reasoning.segments.compactMap { seg -> String? in
+        if case .text(let textSeg) = seg { return textSeg.content }
+        return nil
+      }.joined()
+    }
+    #expect(reasoningTexts == ["Immediate thought"])
+  }
+
+  @Test(
+    "Responses .adaptive with active tools flushes deferred reasoning before first visible text without duplication")
+  func responsesAdaptiveTextTurnFlushesDeferredReasoningBeforeTextWithoutDuplication() async throws {
+    let textTurnSSE = """
+      event: response.output_item.added
+      data: {"type":"response.output_item.added","output_index":0,"item":{"id":"rs_0","type":"reasoning","summary":[]}}
+
+      event: response.reasoning_summary_text.delta
+      data: {"type":"response.reasoning_summary_text.delta","output_index":0,"item_id":"rs_0","delta":"First thought. "}
+
+      event: response.reasoning_summary_text.delta
+      data: {"type":"response.reasoning_summary_text.delta","output_index":0,"item_id":"rs_0","delta":"Second thought."}
+
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs_0","type":"reasoning","encrypted_content":"enc_text_turn","summary":[{"type":"summary_text","text":"First thought. Second thought."}]}}
+
+      event: response.output_item.added
+      data: {"type":"response.output_item.added","output_index":1,"item":{"id":"msg_1","type":"message","role":"assistant","content":[]}}
+
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":1,"item_id":"msg_1","delta":"Hello "}
+
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":1,"item_id":"msg_1","delta":"world."}
+
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":1,"item":{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello world."}]}}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_text","status":"completed","usage":{"input_tokens":15,"output_tokens":10,"total_tokens":25}}}
+
+      data: [DONE]
+
+      """
+    let transport = StubHTTPTransport([.stream(chunks: [Data(textTurnSSE.utf8)])])
+    let model = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://api.example.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(compatibilityPolicy: .adaptive),
+      transport: transport,
+    )
+    let session = LanguageModelSession(model: model, tools: [AdaptiveProbeTool()])
+
+    var sawReasoningBeforeFirstText = false
+    var partials: [String] = []
+    for try await partial in session.streamResponse(to: "Explain without calling tools") {
+      if partials.isEmpty {
+        let hasReasoning = session.transcript.contains { entry in
+          if case .reasoning = entry { return true }
+          return false
+        }
+        sawReasoningBeforeFirstText = hasReasoning
+      }
+      partials.append(partial.content)
+    }
+    #expect(partials.last == "Hello world.")
+    #expect(sawReasoningBeforeFirstText == true)
+
+    let assistantKinds: [String] = session.transcript.compactMap { entry in
+      switch entry {
+      case .reasoning: return "reasoning"
+      case .response: return "response"
+      default: return nil
+      }
+    }
+    #expect(assistantKinds == ["reasoning", "response"])
+
+    let reasoningTexts = session.transcript.compactMap { entry -> String? in
+      guard case .reasoning(let reasoning) = entry else { return nil }
+      return reasoning.segments.compactMap { seg -> String? in
+        if case .text(let textSeg) = seg { return textSeg.content }
+        return nil
+      }.joined()
+    }
+    #expect(reasoningTexts == ["First thought. Second thought."])
+  }
+
+  @Test(
+    "Responses .adaptive with reasoning prefix and corrupted streamed tool args avoids early commit and falls back to L2 non-streaming"
+  )
+  func responsesAdaptiveReasoningPrefixCorruptedToolTriggersL2Fallback() async throws {
+    let corruptedSSE = """
+      event: response.output_item.added
+      data: {"type":"response.output_item.added","output_index":0,"item":{"id":"rs_bad","type":"reasoning","summary":[]}}
+
+      event: response.reasoning_summary_text.delta
+      data: {"type":"response.reasoning_summary_text.delta","output_index":0,"item_id":"rs_bad","delta":"Aborted streamed thought"}
+
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs_bad","type":"reasoning","encrypted_content":"enc_bad","summary":[{"type":"summary_text","text":"Aborted streamed thought"}]}}
+
+      event: response.output_item.added
+      data: {"type":"response.output_item.added","output_index":1,"item":{"id":"fc_bad","type":"function_call","call_id":"call_bad","name":"ping_tool","arguments":""}}
+
+      event: response.function_call_arguments.delta
+      data: {"type":"response.function_call_arguments.delta","output_index":1,"item_id":"fc_bad","delta":"{\\"target\\":\\"unterminated"}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_corrupt","status":"completed"}}
+
+      data: [DONE]
+
+      """
+    let nonStreamingToolResp = """
+      {
+        "id": "resp_l2_ok",
+        "status": "completed",
+        "output": [
+          {
+            "id": "rs_good",
+            "type": "reasoning",
+            "encrypted_content": "enc_good",
+            "summary": [{ "type": "summary_text", "text": "Clean non-streaming thought" }]
+          },
+          {
+            "id": "fc_good",
+            "type": "function_call",
+            "call_id": "call_good",
+            "name": "ping_tool",
+            "arguments": "{\\"target\\":\\"jupiter\\"}"
+          }
+        ],
+        "usage": { "input_tokens": 12, "output_tokens": 9, "total_tokens": 21 }
+      }
+      """
+    let finalResp = """
+      {
+        "id": "resp_l2_done",
+        "status": "completed",
+        "output": [
+          {
+            "id": "msg_done",
+            "type": "message",
+            "role": "assistant",
+            "content": [{ "type": "output_text", "text": "Pong from jupiter." }]
+          }
+        ],
+        "usage": { "input_tokens": 24, "output_tokens": 6, "total_tokens": 30 }
+      }
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(corruptedSSE.utf8)]),
+      .json(statusCode: 200, body: nonStreamingToolResp),
+      .json(statusCode: 200, body: finalResp),
+    ])
+    let events = Mutex<[CompatibilityEvent]>([])
+    let model = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-l2"),
+      options: .init(compatibilityPolicy: .adaptive),
+      transport: transport,
+      compatibilityEventObserver: { event in events.withLock { $0.append(event) } },
+    )
+    let session = LanguageModelSession(model: model, tools: [AdaptiveProbeTool()])
+    let reply = try await session.respond(to: "Ping jupiter")
+    #expect(reply.content == "Pong from jupiter.")
+    #expect(transport.recordedRequests.count == 3)
+
+    let req1 = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    let req2 = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+    #expect(req1["stream"] == .bool(true))
+    #expect(req2["stream"] == .bool(false))
+    #expect(
+      events.withLock {
+        $0.contains {
+          if case .switchedToNonStreamingTools = $0 { return true }
+          return false
+        }
+      })
+
+    // Ensure aborted streamed reasoning was never committed into the transcript.
+    let reasoningTexts = session.transcript.compactMap { entry -> String? in
+      guard case .reasoning(let reasoning) = entry else { return nil }
+      return reasoning.segments.compactMap { seg -> String? in
+        if case .text(let textSeg) = seg { return textSeg.content }
+        return nil
+      }.joined()
+    }
+    #expect(reasoningTexts == ["Clean non-streaming thought"])
+  }
+
+  @Test("Structured output cascades cleanly through Tier 1 strict -> Tier 2 portable -> Tier 3 json_object")
+  func structuredOutputCascadesTier1ToTier2ToTier3() async throws {
+    let fencedSSE = """
+      data: {"choices":[{"index":0,"delta":{"content":"```json\\n{\\"label\\":\\"cascaded\\",\\"count\\":4}\\n```"},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let transport = StubHTTPTransport([
+      .json(
+        statusCode: 400,
+        body: #"{"error":{"message":"Unsupported json_schema keyword: minimum is not supported"}}"#,
+      ),
+      .json(statusCode: 400, body: #"{"error":{"message":"Invalid schema: additionalProperties is not allowed"}}"#),
+      .stream(chunks: [Data(fencedSSE.utf8)]),
+    ])
+    let events = Mutex<[CompatibilityEvent]>([])
+    let model = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.example.com/v1")),
+      modelID: "cascading-model",
+      authentication: .apiKey("sk-tier"),
+      options: .init(allowsJSONObjectFallback: true, allowsPortableSchemaFallback: true, compatibilityPolicy: .strict),
+      transport: transport,
+      compatibilityEventObserver: { event in events.withLock { $0.append(event) } },
+    )
+    let session = LanguageModelSession(model: model)
+    let result = try await session.respond(to: "Produce item", generating: AdaptiveGuidedOutput.self)
+    #expect(result.content.label == "cascaded")
+    #expect(result.content.count == 4)
+    #expect(transport.recordedRequests.count == 3)
+
+    let req1 = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    let req2 = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+    let req3 = try JSONObject.parse(try #require(transport.recordedRequests[2].body))
+    #expect(req1["response_format"]?["type"] == .string("json_schema"))
+    #expect(req1["response_format"]?["json_schema"]?["schema"]?["properties"]?["count"]?["minimum"] != nil)
+    #expect(req2["response_format"]?["type"] == .string("json_schema"))
+    #expect(req2["response_format"]?["json_schema"]?["schema"]?["properties"]?["count"]?["minimum"] == nil)
+    #expect(req3["response_format"]?["type"] == .string("json_object"))
+
+    let recordedEvents = events.withLock { $0 }
+    #expect(recordedEvents.count == 2)
+    if case .downgradedStructuredOutputToPortableSchema = recordedEvents[0] {
+      // expected
+    } else {
+      Issue.record("Expected Tier 2 downgrade first, got \(recordedEvents[0])")
+    }
+    if case .downgradedStructuredOutputToJSONObject = recordedEvents[1] {
+      // expected
+    } else {
+      Issue.record("Expected Tier 3 downgrade second, got \(recordedEvents[1])")
+    }
+  }
+
+  @Test(
+    "Tier 2 portable + strictTools + allowsJSONObjectFallback yields to L1.6 on format-less additionalProperties error instead of entering Tier 3"
+  )
+  func tier2WithStrictToolsYieldsToL16OnFormatlessAdditionalPropertiesError() async throws {
+    let chatOKSSE = """
+      data: {"choices":[{"index":0,"delta":{"content":"{\\"label\\":\\"l16-chat\\",\\"count\\":3}"},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let chatTransport = StubHTTPTransport([
+      .json(
+        statusCode: 400,
+        body: #"{"error":{"message":"Unsupported json_schema keyword: minimum is not supported"}}"#,
+      ),
+      .json(statusCode: 400, body: #"{"error":{"message":"additionalProperties is not allowed"}}"#),
+      .stream(chunks: [Data(chatOKSSE.utf8)]),
+    ])
+    let chatEvents = Mutex<[CompatibilityEvent]>([])
+    let chatModel = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
+      modelID: "strict-tool-conflict",
+      authentication: .apiKey("sk-l16"),
+      options: .init(allowsJSONObjectFallback: true, compatibilityPolicy: .adaptive),
+      transport: chatTransport,
+      compatibilityEventObserver: { event in chatEvents.withLock { $0.append(event) } },
+    )
+    let chatSession = LanguageModelSession(model: chatModel, tools: [AdaptiveProbeTool()])
+    let chatReply = try await chatSession.respond(to: "Generate", generating: AdaptiveGuidedOutput.self)
+    #expect(chatReply.content.label == "l16-chat")
+    #expect(chatReply.content.count == 3)
+    #expect(chatTransport.recordedRequests.count == 3)
+
+    let chatReq3 = try JSONObject.parse(try #require(chatTransport.recordedRequests[2].body))
+    #expect(chatReq3["response_format"]?["type"] == .string("json_schema"))
+    #expect(chatReq3["tools"]?.arrayValue?.first?["function"]?["strict"] == nil)
+
+    let recordedChatEvents = chatEvents.withLock { $0 }
+    #expect(recordedChatEvents.count == 2)
+    if case .downgradedStructuredOutputToPortableSchema = recordedChatEvents[0] {
+      // expected
+    } else {
+      Issue.record("Expected Tier 2 downgrade first, got \(recordedChatEvents[0])")
+    }
+    if case .downgradedToolSchemaToNonStrict = recordedChatEvents[1] {
+      // expected
+    } else {
+      Issue.record("Expected L1.6 tool strict downgrade second, got \(recordedChatEvents[1])")
+    }
+
+    // Verify the exact same conflict guard on Responses API (`tools[0].strict == false`, stays in `json_schema`).
+    let respOKSSE = """
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"msg_g","delta":"{\\"label\\":\\"l16-resp\\",\\"count\\":2}"}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_g","status":"completed"}}
+
+      data: [DONE]
+
+      """
+    let respTransport = StubHTTPTransport([
+      .json(
+        statusCode: 400,
+        body: #"{"error":{"message":"Unsupported json_schema keyword: minimum is not supported"}}"#,
+      ),
+      .json(statusCode: 400, body: #"{"error":{"message":"additionalProperties is not allowed"}}"#),
+      .stream(chunks: [Data(respOKSSE.utf8)]),
+    ])
+    let respEvents = Mutex<[CompatibilityEvent]>([])
+    let respModel = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
+      modelID: "strict-tool-conflict-resp",
+      authentication: .apiKey("sk-l16"),
+      options: .init(allowsJSONObjectFallback: true, compatibilityPolicy: .adaptive),
+      transport: respTransport,
+      compatibilityEventObserver: { event in respEvents.withLock { $0.append(event) } },
+    )
+    let respSession = LanguageModelSession(model: respModel, tools: [AdaptiveProbeTool()])
+    let respReply = try await respSession.respond(to: "Generate", generating: AdaptiveGuidedOutput.self)
+    #expect(respReply.content.label == "l16-resp")
+    #expect(respReply.content.count == 2)
+    #expect(respTransport.recordedRequests.count == 3)
+
+    let respReq3 = try JSONObject.parse(try #require(respTransport.recordedRequests[2].body))
+    #expect(respReq3["text"]?["format"]?["type"] == .string("json_schema"))
+    #expect(respReq3["tools"]?.arrayValue?.first?["strict"] == .bool(false))
+    #expect(
+      !respEvents.withLock {
+        $0.contains {
+          if case .downgradedStructuredOutputToJSONObject = $0 { return true }
+          return false
+        }
+      })
+  }
+
+  @Test("Concurrent sessions sharing one adaptive model both retry cleanly when one latches first")
+  func concurrentSessionsRetryAfterSiblingLatchesCapability() async throws {
+    let okSSE = """
+      data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let controllerA = StubHTTPStreamController()
+    let controllerB = StubHTTPStreamController()
+    let transport = StubHTTPTransport([
+      .controlledStream(
+        statusCode: 400,
+        headers: HTTPHeaders(["Content-Type": "application/json"]),
+        controller: controllerA,
+      ),
+      .controlledStream(
+        statusCode: 400,
+        headers: HTTPHeaders(["Content-Type": "application/json"]),
+        controller: controllerB,
+      ),
+      .stream(chunks: [Data(okSSE.utf8)]),
+      .stream(chunks: [Data(okSSE.utf8)]),
+    ])
+    let events = Mutex<[CompatibilityEvent]>([])
+    let model = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
+      modelID: "concurrent-latch-model",
+      authentication: .apiKey("sk-conc"),
+      options: .init(compatibilityPolicy: .adaptive),
+      transport: transport,
+      compatibilityEventObserver: { event in events.withLock { $0.append(event) } },
+    )
+
+    let sessionA = LanguageModelSession(model: model)
+    let sessionB = LanguageModelSession(model: model)
+
+    let taskA = Task {
+      try await sessionA.respond(to: "First", options: GenerationOptions(temperature: 0.7)).content
+    }
+    try await controllerA.waitUntilAttached()
+
+    let taskB = Task {
+      try await sessionB.respond(to: "Second", options: GenerationOptions(temperature: 0.7)).content
+    }
+    try await controllerB.waitUntilAttached()
+
+    // Both requests are now in flight with `temperature: 0.7` before either latches.
+    let err400 = #"{"error":{"message":"Unsupported value: temperature is not supported"}}"#
+    controllerA.yield(err400)
+    controllerA.finish()
+    controllerB.yield(err400)
+    controllerB.finish()
+
+    let replyA = try await taskA.value
+    let replyB = try await taskB.value
+    #expect(replyA == "ok")
+    #expect(replyB == "ok")
+    #expect(transport.recordedRequests.count == 4)
+
+    let initialWithTemp = transport.recordedRequests.prefix(2).compactMap { req -> JSONValue? in
+      try? JSONObject.parse(req.body ?? Data())["temperature"]
+    }
+    #expect(initialWithTemp.count == 2)
+
+    let retriesWithTemp = transport.recordedRequests.dropFirst(2).compactMap { req -> JSONValue? in
+      try? JSONObject.parse(req.body ?? Data())["temperature"]
+    }
+    #expect(retriesWithTemp.isEmpty)
+
+    let omittedCount = events.withLock {
+      $0.filter {
+        if case .omittedTemperature = $0 { return true }
+        return false
+      }.count
+    }
+    #expect(omittedCount == 1)
+  }
 }

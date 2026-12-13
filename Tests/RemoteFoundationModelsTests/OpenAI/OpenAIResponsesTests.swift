@@ -429,7 +429,7 @@ struct OpenAIResponsesTests {
     // ToolPairing + trailing dangling reasoning (reasoning followed by orphaned tool call -> reasoning becomes trailing and must be dropped!)
     let orphanArgs = try GeneratedContent(json: #"{"sku":"ORPHAN"}"#)
     let pairedArgs = try GeneratedContent(json: #"{"sku":"PAIRED"}"#)
-    let origin = "https://api.openai.com/v1|responses|gpt-5.2"
+    let origin = "https://api.openai.com/v1/responses|responses|gpt-5.2"
     let danglingReasoning = Transcript.Reasoning(
       id: "r_dangling",
       metadata: [
@@ -514,5 +514,184 @@ struct OpenAIResponsesTests {
     let recorded = observedUsage.withLock { $0 }
     #expect(
       recorded == [RemoteTokenUsage(inputTokens: 210, outputTokens: 55, cachedInputTokens: 80, reasoningTokens: 19)])
+  }
+
+  @Test("Replays same-origin encrypted reasoning across equivalent baseURL forms (without vs with /v1)")
+  func replaysSameOriginAcrossEquivalentBaseURLs() async throws {
+    let round2Answer = """
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":0,"item":{"id":"msg_done","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"12 units."}]}}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_2","status":"completed"}}
+
+      data: [DONE]
+
+      """
+    let turn2Answer = """
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":0,"item":{"id":"msg_t2","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Continued."}]}}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_3","status":"completed"}}
+
+      data: [DONE]
+
+      """
+    // Model 1 uses baseURL WITHOUT `/v1` (`https://api.openai.com`).
+    let transport1 = StubHTTPTransport([
+      try .sseFixture(named: "openai-responses-reasoning-and-tools.sse", chunking: .whole),
+      .stream(chunks: [Data(round2Answer.utf8)]),
+    ])
+    let model1 = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://api.openai.com")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp"),
+      options: .init(storagePolicy: .notStored, replaysPriorTurnReasoning: true),
+      transport: transport1,
+    )
+    let session1 = LanguageModelSession(model: model1, tools: [StockLookupTool()])
+    _ = try await session1.respond(to: "Stock for A-42?")
+
+    // Model 2 uses equivalent baseURL WITH `/v1` (`https://api.openai.com/v1`), resolving to the same endpoint.
+    let transport2 = StubHTTPTransport([.stream(chunks: [Data(turn2Answer.utf8)])])
+    let model2 = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp"),
+      options: .init(storagePolicy: .notStored, replaysPriorTurnReasoning: true),
+      transport: transport2,
+    )
+    let session2 = LanguageModelSession(model: model2, tools: [StockLookupTool()], transcript: session1.transcript)
+    let reply = try await session2.respond(to: "Check again")
+    #expect(reply.content == "Continued.")
+
+    let req2Body = try JSONObject.parse(try #require(transport2.recordedRequests[0].body))
+    let req2Input = try #require(req2Body["input"]?.arrayValue)
+    let replayedReasoning = req2Input.first { $0["type"] == .string("reasoning") }
+    #expect(replayedReasoning?["encrypted_content"] == .string("enc_blob_xyz"))
+  }
+
+  @Test("Exposes resolved public endpointURL and validates baseURL and modelID on Executor init")
+  func exposesPublicEndpointURLAndValidatesConfiguration() throws {
+    let bare = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://api.openai.com")),
+      modelID: "gpt-5.2",
+      authentication: .none,
+    )
+    #expect(bare.endpointURL.absoluteString == "https://api.openai.com/v1/responses")
+
+    let v10 = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://api.example.com/v1.0")),
+      modelID: "gpt-5.2",
+      authentication: .none,
+    )
+    #expect(v10.endpointURL.absoluteString == "https://api.example.com/v1.0/responses")
+
+    let v123 = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://api.example.com/v1.2.3")),
+      modelID: "gpt-5.2",
+      authentication: .none,
+    )
+    #expect(v123.endpointURL.absoluteString == "https://api.example.com/v1.2.3/responses")
+
+    let malformedDot = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://api.example.com/v1..2")),
+      modelID: "gpt-5.2",
+      authentication: .none,
+    )
+    #expect(malformedDot.endpointURL.absoluteString == "https://api.example.com/v1..2/v1/responses")
+
+    let azureExplicit = OpenAIResponsesModel(
+      baseURL: try #require(
+        URL(string: "https://my-resource.openai.azure.com/openai/responses?api-version=2025-04-01-preview#frag")
+      ),
+      modelID: "gpt-5.2",
+      authentication: .none,
+    )
+    #expect(
+      azureExplicit.endpointURL.absoluteString
+        == "https://my-resource.openai.azure.com/openai/responses?api-version=2025-04-01-preview")
+
+    // Invalid scheme rejected without leaking URL userinfo or query secrets into error diagnostics
+    do {
+      _ = try OpenAIResponsesModel.Executor(
+        configuration: .init(
+          baseURL: try #require(URL(string: "ftp://alice:top-secret@api.openai.com/v1?api_key=leak-me")),
+          modelID: "gpt-5.2",
+        )
+      )
+      Issue.record("Expected incompatibleEndpoint for non-http(s) scheme")
+    } catch let error as RemoteModelError {
+      if case .incompatibleEndpoint(_, _, let message) = error {
+        #expect(!message.contains("alice"))
+        #expect(!message.contains("top-secret"))
+        #expect(!message.contains("leak-me"))
+        #expect(message.contains("ftp://api.openai.com/v1"))
+      } else {
+        Issue.record("Expected incompatibleEndpoint, got \(error)")
+      }
+    }
+
+    // Blank modelID rejected
+    do {
+      _ = try OpenAIResponsesModel.Executor(
+        configuration: .init(baseURL: try #require(URL(string: "https://api.openai.com/v1")), modelID: "   \n ")
+      )
+      Issue.record("Expected incompatibleEndpoint for blank modelID")
+    } catch let error as RemoteModelError {
+      if case .incompatibleEndpoint = error {
+        // expected
+      } else {
+        Issue.record("Expected incompatibleEndpoint, got \(error)")
+      }
+    }
+  }
+
+  @Test("Trims whitespace-only custom reasoningLevel and omits reasoning field from request body")
+  func trimsCustomReasoningLevelWhitespace() async throws {
+    let fixture = try Fixtures.loadData(named: "openai-responses-basic-stream.sse")
+    let transport = StubHTTPTransport([
+      .stream(chunks: [fixture]),
+      .stream(chunks: [fixture]),
+    ])
+    let model = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp"),
+      transport: transport,
+    )
+    let session = LanguageModelSession(model: model)
+    _ = try await session.respond(to: "Blank effort", contextOptions: ContextOptions(reasoningLevel: .custom("  \t ")))
+    _ = try await session.respond(
+      to: "Trimmed effort",
+      contextOptions: ContextOptions(reasoningLevel: .custom("  xhigh  ")),
+    )
+
+    let req1 = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    let req2 = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+    #expect(req1["reasoning"] == nil)
+    #expect(req2["reasoning"]?["effort"] == .string("xhigh"))
+  }
+
+  @Test("Strips URL userinfo credentials before persisting rfm.origin into transcript metadata")
+  func stripsUserinfoFromCanonicalOriginMetadata() async throws {
+    let fixture = try Fixtures.loadData(named: "openai-responses-basic-stream.sse")
+    let transport = StubHTTPTransport([.stream(chunks: [fixture])])
+    let model = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://alice:super-secret@proxy.example.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .none,
+      transport: transport,
+    )
+    let session = LanguageModelSession(model: model)
+    _ = try await session.respond(to: "Hello")
+
+    let originValues = session.transcript.compactMap { entry -> String? in
+      guard case .response(let resp) = entry else { return nil }
+      return try? resp.metadata["rfm.origin"]?.value(String.self)
+    }
+    #expect(originValues == ["https://proxy.example.com/v1/responses|responses|gpt-5.2"])
+    #expect(originValues.allSatisfy { !$0.contains("alice") && !$0.contains("super-secret") })
   }
 }

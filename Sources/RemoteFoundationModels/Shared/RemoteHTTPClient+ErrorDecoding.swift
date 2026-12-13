@@ -1,14 +1,9 @@
-package import Foundation
+import Foundation
 
-/// Decodes OpenAI, Google Interactions, Google RPC (object or 1-element array),
-/// and SSE-framed error payloads into `WireErrorClassification`.
-///
-/// Classification invariant: quota exhaustion (`402`, `insufficient_quota`, `RESOURCE_EXHAUSTED`,
-/// spend limits) is ALWAYS classified BEFORE HTTP `429` rate limiting so depleted accounts are
-/// never retried as transient throttling.
-package enum WireErrorDecoder {
-  private struct ExtractedPayload {
+extension RemoteHTTPClient {
+  private struct ExtractedErrorPayload {
     var code: String?
+    var numericStatus: Int?
     var type: String?
     var status: String?
     var reason: String?
@@ -16,7 +11,95 @@ package enum WireErrorDecoder {
     var retryDelay: Duration?
   }
 
-  package static func parseShouldRetryHeader(_ headers: HTTPHeaders) -> Bool? {
+  /// Decodes an embedded mid-stream JSON error payload without fabricating HTTP 500 for unknown
+  /// or client-side errors that carry neither an HTTP status nor a `400...599` numeric code.
+  static func decodeEmbeddedError(
+    from payload: JSONObject,
+    statusCode: Int? = nil,
+    now: Date = Date(),
+  ) -> RemoteHTTPFailure {
+    let extracted = extractFromJSON(.object(payload))
+    let classificationStatus = statusCode ?? extracted.numericStatus
+    return buildFailure(
+      extracted: extracted,
+      httpStatusCode: nil,
+      classificationStatus: classificationStatus,
+      headers: HTTPHeaders(),
+      rawBody: nil,
+      hadCommittedOutput: false,
+      now: now,
+    )
+  }
+
+  static func decodeHTTPFailure(
+    statusCode: Int,
+    headers: HTTPHeaders,
+    body: Data,
+    hadCommittedOutput: Bool,
+    now: Date = Date(),
+  ) -> RemoteHTTPFailure {
+    let extracted = extractPayload(from: body, contentType: headers["content-type"])
+    return buildFailure(
+      extracted: extracted,
+      httpStatusCode: statusCode,
+      classificationStatus: statusCode,
+      headers: headers,
+      rawBody: body,
+      hadCommittedOutput: hadCommittedOutput,
+      now: now,
+    )
+  }
+
+  static func classifyTransportFailure(
+    _ error: any Error,
+    hadCommittedOutput: Bool,
+  ) -> RemoteHTTPFailure {
+    if var existing = error as? RemoteHTTPFailure {
+      existing.hadCommittedOutput = hadCommittedOutput
+      return existing
+    }
+    if let remote = error as? RemoteModelError {
+      return RemoteHTTPFailure(
+        classification: .remote(remote),
+        statusCode: remote.statusCode,
+        providerCode: remote.providerCode,
+        message: remote.errorDescription ?? String(describing: remote),
+        hadCommittedOutput: hadCommittedOutput,
+      )
+    }
+    if let urlError = error as? URLError {
+      switch urlError.code {
+      case .cancelled:
+        return RemoteHTTPFailure(
+          classification: .cancelled,
+          message: urlError.localizedDescription,
+          hadCommittedOutput: hadCommittedOutput,
+        )
+      case .timedOut:
+        return RemoteHTTPFailure(
+          classification: .timeout(message: urlError.localizedDescription),
+          message: urlError.localizedDescription,
+          hadCommittedOutput: hadCommittedOutput,
+          underlyingTransportError: urlError,
+        )
+      default:
+        return RemoteHTTPFailure(
+          classification: .remote(.networkUnavailable(message: urlError.localizedDescription)),
+          message: urlError.localizedDescription,
+          hadCommittedOutput: hadCommittedOutput,
+          underlyingTransportError: urlError,
+        )
+      }
+    }
+    return RemoteHTTPFailure(
+      classification: .remote(.networkUnavailable(message: error.localizedDescription)),
+      message: error.localizedDescription,
+      hadCommittedOutput: hadCommittedOutput,
+      underlyingTransportError: error,
+    )
+  }
+
+  static func parseShouldRetryHeader(_ headers: HTTPHeaders) -> Bool? {
     guard let raw = headers["x-should-retry"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
       return nil
     }
@@ -30,65 +113,105 @@ package enum WireErrorDecoder {
     }
   }
 
-  package static func decode(
-    statusCode: Int,
+  // MARK: - Classification Core
+
+  private static func buildFailure(
+    extracted: ExtractedErrorPayload,
+    httpStatusCode: Int?,
+    classificationStatus: Int?,
     headers: HTTPHeaders,
-    body: Data,
-    now: Date = Date(),
-  ) -> WireErrorClassification {
-    let extracted = extractPayload(from: body, contentType: headers["content-type"])
+    rawBody: Data?,
+    hadCommittedOutput: Bool,
+    now: Date,
+  ) -> RemoteHTTPFailure {
     let retryAfter = extractRetryAfter(headers: headers, rpcRetryDelay: extracted.retryDelay, now: now)
+    let shouldRetryHeader = parseShouldRetryHeader(headers)
+    let effectiveCode = extracted.reason ?? extracted.code ?? extracted.status ?? extracted.type
 
     let rawMessage = extracted.message?.trimmingCharacters(in: .whitespacesAndNewlines)
     let message: String
     if let rawMessage, !rawMessage.isEmpty {
       message = rawMessage
+    } else if let status = classificationStatus {
+      message = rawBody.flatMap(fallbackSnippet) ?? "HTTP \(status) error"
+    } else if let effectiveCode, !effectiveCode.isEmpty {
+      message = "Stream error [\(effectiveCode)]"
     } else {
-      message = fallbackSnippet(from: body) ?? "HTTP \(statusCode) error"
+      message = rawBody.flatMap(fallbackSnippet) ?? "Stream error"
     }
 
-    let effectiveCode = extracted.reason ?? extracted.code ?? extracted.status ?? extracted.type
     let loweredCodes = Set(
       [extracted.code, extracted.type, extracted.status, extracted.reason]
         .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
     )
     let loweredMessage = message.lowercased()
 
+    let classification = classify(
+      resolvedStatus: classificationStatus,
+      effectiveCode: effectiveCode,
+      loweredCodes: loweredCodes,
+      loweredMessage: loweredMessage,
+      message: message,
+      retryAfter: retryAfter,
+      now: now,
+    )
+
+    return RemoteHTTPFailure(
+      classification: classification,
+      statusCode: httpStatusCode,
+      providerCode: effectiveCode,
+      message: message,
+      rawBody: rawBody,
+      hadCommittedOutput: hadCommittedOutput,
+      shouldRetryHeader: shouldRetryHeader,
+    )
+  }
+
+  private static func classify(
+    resolvedStatus: Int?,
+    effectiveCode: String?,
+    loweredCodes: Set<String>,
+    loweredMessage: String,
+    message: String,
+    retryAfter: Duration?,
+    now: Date,
+  ) -> WireErrorClassification {
     // 1. Cancellation (HTTP 499 / cancelled)
-    if statusCode == 499 || loweredCodes.contains("cancelled") || loweredCodes.contains("canceled") {
+    if resolvedStatus == 499 || loweredCodes.contains("cancelled") || loweredCodes.contains("canceled") {
       return .cancelled
     }
 
     // 2. Quota exhaustion MUST precede HTTP 429 rate-limit classification.
-    if isQuotaExhausted(statusCode: statusCode, loweredCodes: loweredCodes, loweredMessage: loweredMessage) {
+    if isQuotaExhausted(statusCode: resolvedStatus, loweredCodes: loweredCodes, loweredMessage: loweredMessage) {
+      let quotaStatus = resolvedStatus ?? (loweredCodes.contains("payment_required") ? 402 : 429)
       return .remote(
         .quotaExceeded(
-          statusCode: statusCode,
+          statusCode: quotaStatus,
           providerCode: effectiveCode,
           message: message,
         ))
     }
 
     // 3. Authentication & authorization (Google RPC ErrorInfo API_KEY_INVALID overrides HTTP 400).
-    if isUnauthorized(statusCode: statusCode, loweredCodes: loweredCodes, loweredMessage: loweredMessage) {
+    if isUnauthorized(statusCode: resolvedStatus, loweredCodes: loweredCodes, loweredMessage: loweredMessage) {
       return .remote(
         .unauthorized(
-          statusCode: statusCode,
+          statusCode: resolvedStatus ?? 401,
           providerCode: effectiveCode,
           message: message,
         ))
     }
-    if statusCode == 403 || loweredCodes.contains("permission_denied") || loweredCodes.contains("forbidden") {
+    if resolvedStatus == 403 || loweredCodes.contains("permission_denied") || loweredCodes.contains("forbidden") {
       return .remote(
         .forbidden(
-          statusCode: statusCode,
+          statusCode: resolvedStatus ?? 403,
           providerCode: effectiveCode,
           message: message,
         ))
     }
 
-    // 4. Rate limit (HTTP 429 or explicit rate_limit_exceeded)
-    if statusCode == 429
+    // 4. Rate limit (HTTP 429 or explicit rate_limit_exceeded / too_many_requests)
+    if resolvedStatus == 429
       || loweredCodes.contains("rate_limit_exceeded")
       || loweredCodes.contains("too_many_requests")
     {
@@ -116,9 +239,9 @@ package enum WireErrorDecoder {
       return .guardrailViolation(providerCode: effectiveCode, message: message)
     }
 
-    // 7. Timeouts (HTTP 408 / 504 / deadline_exceeded)
-    if statusCode == 408
-      || statusCode == 504
+    // 7. Timeouts (HTTP 408 / 504 / deadline_exceeded / timeout)
+    if resolvedStatus == 408
+      || resolvedStatus == 504
       || loweredCodes.contains("deadline_exceeded")
       || loweredCodes.contains("timeout")
     {
@@ -126,85 +249,84 @@ package enum WireErrorDecoder {
     }
 
     // 8. Incompatible endpoint / missing model / unsupported method
-    if statusCode == 404
-      || statusCode == 405
-      || statusCode == 501
+    if resolvedStatus == 404
+      || resolvedStatus == 405
+      || resolvedStatus == 501
       || loweredCodes.contains("not_found")
       || loweredCodes.contains("model_not_found")
       || loweredCodes.contains("unsupported_endpoint")
     {
       return .remote(
         .incompatibleEndpoint(
-          statusCode: statusCode,
+          statusCode: resolvedStatus,
           providerCode: effectiveCode,
           message: message,
         ))
     }
 
-    // 9. Remote 5xx server failures
-    if (500...599).contains(statusCode) {
+    // 9. Remote 5xx server failures and explicit transient embedded server error codes
+    if let status = resolvedStatus, (500...599).contains(status) {
       return .remote(
         .serverError(
-          statusCode: statusCode,
+          statusCode: status,
+          providerCode: effectiveCode,
+          retryAfter: retryAfter,
+          message: message,
+        ))
+    }
+    if resolvedStatus == nil {
+      if !loweredCodes.isDisjoint(with: ["service_unavailable", "unavailable", "overloaded"]) {
+        return .remote(
+          .serverError(
+            statusCode: 503,
+            providerCode: effectiveCode,
+            retryAfter: retryAfter,
+            message: message,
+          ))
+      }
+      if !loweredCodes.isDisjoint(with: ["internal", "internal_error", "api_error", "server_error"]) {
+        return .remote(
+          .serverError(
+            statusCode: 500,
+            providerCode: effectiveCode,
+            retryAfter: retryAfter,
+            message: message,
+          ))
+      }
+    }
+
+    // 10. Remaining HTTP status errors (real HTTP status or 4xx numeric status inside payload)
+    if let status = resolvedStatus {
+      return .remote(
+        .httpError(
+          statusCode: status,
           providerCode: effectiveCode,
           retryAfter: retryAfter,
           message: message,
         ))
     }
 
-    // 10. Remaining HTTP errors
-    return .remote(
-      .httpError(
-        statusCode: statusCode,
-        providerCode: effectiveCode,
-        retryAfter: retryAfter,
-        message: message,
-      ))
-  }
-
-  package static func classify(transportError error: any Error) -> WireErrorClassification {
-    if error is CancellationError {
-      return .cancelled
+    // 11. Statusless unknown/client mid-stream errors never fabricate HTTP 500; preserve providerCode in message.
+    if let code = effectiveCode, !code.isEmpty, !message.contains("[\(code)]") {
+      return .remote(.streamInterrupted(message: "[\(code)] \(message)"))
     }
-    if let remote = error as? RemoteModelError {
-      return .remote(remote)
-    }
-    if let retryable = error as? WireRetryableError {
-      return retryable.classification
-    }
-    if let urlError = error as? URLError {
-      switch urlError.code {
-      case .cancelled:
-        return .cancelled
-      case .timedOut:
-        return .timeout(message: urlError.localizedDescription)
-      default:
-        return .remote(.networkUnavailable(message: urlError.localizedDescription))
-      }
-    }
-    return .remote(.networkUnavailable(message: error.localizedDescription))
+    return .remote(.streamInterrupted(message: message))
   }
 
   // MARK: - Payload Extraction (OpenAI, Google Interactions, Google RPC, SSE)
 
-  private static func extractPayload(from body: Data, contentType: String?) -> ExtractedPayload {
-    guard !body.isEmpty else { return ExtractedPayload() }
+  private static func extractPayload(from body: Data, contentType: String?) -> ExtractedErrorPayload {
+    guard !body.isEmpty else { return ExtractedErrorPayload() }
 
-    // Direct JSON object or 1-element Google RPC array
     if let json = try? JSONValue.parse(body) {
       return extractFromJSON(json)
     }
 
-    // SSE-framed error body (e.g., `event: error\ndata: {...}\n\n`)
     let looksLikeSSE =
       (contentType?.lowercased().contains("text/event-stream") ?? false)
       || bodyStartsLikeSSE(body)
     if looksLikeSSE {
-      var parser = SSEParser()
-      var events = parser.feed(body)
-      if let tail = parser.finish() {
-        events.append(tail)
-      }
+      let events = parseSSEEvents(from: body)
       for event in events.reversed() where !event.isDoneSentinel {
         if let json = try? JSONValue.parse(event.data) {
           let payload = extractFromJSON(json)
@@ -215,7 +337,7 @@ package enum WireErrorDecoder {
       }
     }
 
-    return ExtractedPayload()
+    return ExtractedErrorPayload()
   }
 
   private static func bodyStartsLikeSSE(_ body: Data) -> Bool {
@@ -228,41 +350,53 @@ package enum WireErrorDecoder {
     return prefix.hasPrefix("event:") || prefix.hasPrefix("data:") || prefix.hasPrefix(":")
   }
 
-  private static func extractFromJSON(_ json: JSONValue) -> ExtractedPayload {
-    // Unwrap 1-element Google RPC array: [{"error": {...}}]
+  private static func extractFromJSON(_ json: JSONValue) -> ExtractedErrorPayload {
     if case .array(let items) = json, let first = items.first {
       return extractFromJSON(first)
     }
 
     guard case .object(let root) = json else {
-      return ExtractedPayload()
+      return ExtractedErrorPayload()
     }
 
     let errorObj: JSONObject
     if let nested = root["error"]?.objectValue {
       errorObj = nested
+    } else if let responseError = root["response"]?["error"]?.objectValue {
+      errorObj = responseError
     } else {
       errorObj = root
     }
 
-    var payload = ExtractedPayload()
+    var payload = ExtractedErrorPayload()
     payload.message =
       errorObj["message"]?.stringValue
+      ?? errorObj["detail"]?.stringValue
       ?? root["message"]?.stringValue
       ?? root["detail"]?.stringValue
+      ?? root["error"]?.stringValue
+      ?? root["response"]?["error"]?.stringValue
     payload.type = errorObj["type"]?.stringValue
     payload.status = errorObj["status"]?.stringValue
 
-    if let codeString = errorObj["code"]?.stringValue {
-      payload.code = codeString
-    } else if let codeInt = errorObj["code"]?.intValue {
-      // Numeric RPC code — prefer string `status` when present, keep stringified only if needed.
-      if payload.status == nil {
-        payload.code = String(codeInt)
-      }
+    if let codeInt = errorObj["code"]?.intValue, (400...599).contains(codeInt) {
+      payload.numericStatus = codeInt
+    } else if let statusInt = errorObj["status"]?.intValue, (400...599).contains(statusInt) {
+      payload.numericStatus = statusInt
+    } else if let statusCodeInt = errorObj["status_code"]?.intValue, (400...599).contains(statusCodeInt) {
+      payload.numericStatus = statusCodeInt
+    } else if let rootStatus = root["status"]?.intValue, (400...599).contains(rootStatus) {
+      payload.numericStatus = rootStatus
+    } else if let rootStatusCode = root["status_code"]?.intValue, (400...599).contains(rootStatusCode) {
+      payload.numericStatus = rootStatusCode
     }
 
-    // Inspect Google RPC `details[]` for ErrorInfo and RetryInfo
+    if let codeString = errorObj["code"]?.stringValue {
+      payload.code = codeString
+    } else if let codeInt = errorObj["code"]?.intValue, payload.status == nil {
+      payload.code = String(codeInt)
+    }
+
     if let details = errorObj["details"]?.arrayValue {
       for detail in details {
         guard let obj = detail.objectValue else { continue }
@@ -287,7 +421,7 @@ package enum WireErrorDecoder {
   // MARK: - Classification Rules
 
   private static func isQuotaExhausted(
-    statusCode: Int,
+    statusCode: Int?,
     loweredCodes: Set<String>,
     loweredMessage: String,
   ) -> Bool {
@@ -304,7 +438,6 @@ package enum WireErrorDecoder {
       "billing_not_active",
     ]
     if !loweredCodes.isDisjoint(with: quotaExactCodes) {
-      // If Google explicitly tags ErrorInfo reason as RATE_LIMIT_EXCEEDED, treat as rate-limit instead.
       if loweredCodes.contains("rate_limit_exceeded") && statusCode != 402 {
         return false
       }
@@ -328,7 +461,7 @@ package enum WireErrorDecoder {
   }
 
   private static func isUnauthorized(
-    statusCode: Int,
+    statusCode: Int?,
     loweredCodes: Set<String>,
     loweredMessage: String,
   ) -> Bool {
@@ -347,7 +480,7 @@ package enum WireErrorDecoder {
     if statusCode == 401 {
       return true
     }
-    if statusCode == 400 && loweredMessage.contains("api key not valid") {
+    if (statusCode == 400 || statusCode == nil) && loweredMessage.contains("api key not valid") {
       return true
     }
     return false
@@ -445,7 +578,7 @@ package enum WireErrorDecoder {
     return rpcRetryDelay
   }
 
-  package static func parseProtobufDuration(_ raw: String) -> Duration? {
+  static func parseProtobufDuration(_ raw: String) -> Duration? {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     if trimmed.hasSuffix("ms"),
       let ms = Double(trimmed.dropLast(2)), ms.isFinite, ms >= 0

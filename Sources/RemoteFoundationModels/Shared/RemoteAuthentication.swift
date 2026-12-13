@@ -1,7 +1,7 @@
 import Foundation
 
 /// Protocol-native authentication header convention used when resolving `.apiKey` / `.apiKeyProvider`.
-package enum ProtocolAuthHeaderStyle: Sendable, Equatable {
+enum ProtocolAuthHeaderStyle: Sendable, Equatable {
   /// `Authorization: Bearer <key>` (OpenAI Chat Completions & Responses).
   case bearer
   /// `x-goog-api-key: <key>` (Google Gemini Interactions & Native Models).
@@ -9,11 +9,11 @@ package enum ProtocolAuthHeaderStyle: Sendable, Equatable {
 }
 
 /// Resolved outbound authentication headers paired with the set of lowercased sensitive header names.
-package struct ResolvedAuthenticationHeaders: Sendable, Equatable {
-  package var headers: [String: String]
-  package var sensitiveHeaderNames: Set<String>
+struct ResolvedAuthenticationHeaders: Sendable, Equatable {
+  var headers: [String: String]
+  var sensitiveHeaderNames: Set<String>
 
-  package init(headers: [String: String], sensitiveHeaderNames: Set<String>) {
+  init(headers: [String: String], sensitiveHeaderNames: Set<String>) {
     self.headers = headers
     self.sensitiveHeaderNames = sensitiveHeaderNames
   }
@@ -33,7 +33,7 @@ public enum RemoteAuthentication: Sendable {
   /// No authentication headers (such as local Ollama, vLLM, or LM Studio).
   case none
 
-  package func resolvedHeaders(style: ProtocolAuthHeaderStyle) async throws -> ResolvedAuthenticationHeaders {
+  func resolvedHeaders(style: ProtocolAuthHeaderStyle) async throws -> ResolvedAuthenticationHeaders {
     switch self {
     case .apiKey(let rawKey):
       return try Self.makeAPIKeyHeaders(rawKey, style: style)

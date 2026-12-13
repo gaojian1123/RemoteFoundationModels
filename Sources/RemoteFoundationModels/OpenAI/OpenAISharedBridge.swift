@@ -2,21 +2,6 @@ import Foundation
 import FoundationModels
 import Synchronization
 
-/// Thread-safe one-way flag tracking whether any visible channel output has been committed.
-final class OpenAICommittedOutputFlag: Sendable {
-  private let mutex = Mutex<Bool>(false)
-
-  init() {}
-
-  var isCommitted: Bool {
-    mutex.withLock { $0 }
-  }
-
-  func markCommitted() {
-    mutex.withLock { $0 = true }
-  }
-}
-
 /// Per-model Mutex box holding learned adaptive capabilities so concurrent tests and sessions
 /// remain completely isolated while multi-round tool loops share latches cleanly.
 final class OpenAIAdaptiveStateBox: Sendable {
@@ -37,6 +22,45 @@ final class OpenAIAdaptiveStateBox: Sendable {
     mutex.withLock { state in
       mutation(&state)
     }
+  }
+}
+
+/// Parses OpenAI Chat Completions and Responses usage objects into `RemoteTokenUsage`.
+enum OpenAITokenUsageParser {
+  static func parse(from usage: JSONObject) -> RemoteTokenUsage {
+    let inputTokens = max(0, usage["input_tokens"]?.intValue ?? usage["prompt_tokens"]?.intValue ?? 0)
+    var outputTokens = max(0, usage["output_tokens"]?.intValue ?? usage["completion_tokens"]?.intValue ?? 0)
+    let totalTokens = max(0, usage["total_tokens"]?.intValue ?? 0)
+
+    let inputDetails =
+      usage["input_tokens_details"]?.objectValue
+      ?? usage["prompt_tokens_details"]?.objectValue
+    let outputDetails =
+      usage["output_tokens_details"]?.objectValue
+      ?? usage["completion_tokens_details"]?.objectValue
+
+    let cachedTokens = max(
+      0,
+      inputDetails?["cached_tokens"]?.intValue
+        ?? usage["prompt_cache_hit_tokens"]?.intValue
+        ?? 0,
+    )
+    var reasoningTokens = max(0, outputDetails?["reasoning_tokens"]?.intValue ?? 0)
+
+    // Unlisted reasoning token accounting (e.g. Gemini OpenAI-compat where
+    // total_tokens > prompt_tokens + completion_tokens and reasoning_tokens is omitted).
+    if reasoningTokens == 0, totalTokens > inputTokens + outputTokens {
+      let unlisted = totalTokens - inputTokens - outputTokens
+      reasoningTokens = unlisted
+      outputTokens += unlisted
+    }
+
+    return RemoteTokenUsage(
+      inputTokens: inputTokens,
+      outputTokens: outputTokens,
+      cachedInputTokens: cachedTokens,
+      reasoningTokens: reasoningTokens,
+    )
   }
 }
 
@@ -90,105 +114,6 @@ enum OpenAIReplayMetadata {
   }
 }
 
-/// Shared transcript helpers for OpenAI Chat Completions and Responses bridges.
-enum OpenAITranscriptHelpers {
-  static func lastPromptIndex(in transcript: Transcript) -> Int? {
-    var lastIdx: Int?
-    for (idx, entry) in transcript.enumerated() {
-      if case .prompt = entry {
-        lastIdx = idx
-      }
-    }
-    return lastIdx
-  }
-
-  static func shouldIncludeReasoning(
-    at index: Int,
-    lastPromptIndex: Int?,
-    replaysPriorTurnReasoning: Bool,
-  ) -> Bool {
-    if replaysPriorTurnReasoning {
-      return true
-    }
-    guard let lastPromptIndex else {
-      return true
-    }
-    return index > lastPromptIndex
-  }
-
-  static func plainText(from segments: [Transcript.Segment]) -> String {
-    var parts: [String] = []
-    for segment in segments {
-      switch segment {
-      case .text(let textSeg):
-        if !textSeg.content.isEmpty {
-          parts.append(textSeg.content)
-        }
-      case .structure(let structuredSeg):
-        let json = structuredSeg.content.jsonString
-        if !json.isEmpty {
-          parts.append(json)
-        }
-      case .attachment:
-        break
-      @unknown default:
-        break
-      }
-    }
-    return parts.joined(separator: "\n")
-  }
-
-  static func isDataEntry(_ entry: Transcript.Entry) -> Bool {
-    #if canImport(FoundationModels, _version: 2.1.14)
-      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
-        if case .data = entry {
-          return true
-        }
-      }
-    #endif
-    return false
-  }
-}
-
-/// Outcome returned from a single HTTP attempt inside `RetryExecutor` so only genuine
-/// pre-first-byte retryable errors throw `WireRetryableError` into `RetryExecutor`.
-enum OpenAIAttemptOutcome: Sendable {
-  case completed
-  case httpFailure(OpenAIWireHTTPFailure)
-  case corruptedStreamingToolCall(OpenAICorruptedStreamingToolCallError)
-  case terminalError(any Error)
-}
-
-/// Non-retryable HTTP failure captured for adaptive L1/L2/L3 and Tier 1/2/3 evaluation.
-struct OpenAIWireHTTPFailure: Sendable {
-  var statusCode: Int
-  var providerCode: String?
-  var message: String
-  var classification: WireErrorClassification
-
-  init(
-    statusCode: Int,
-    providerCode: String?,
-    message: String,
-    classification: WireErrorClassification,
-  ) {
-    self.statusCode = statusCode
-    self.providerCode = providerCode
-    self.message = message
-    self.classification = classification
-  }
-}
-
-/// Corrupted streaming tool call signal used internally to trigger L2 non-streaming tool retry
-/// under `CompatibilityPolicy.adaptive` before any channel events are emitted.
-struct OpenAICorruptedStreamingToolCallError: Error, Sendable {
-  var reason: String
-
-  init(reason: String) {
-    self.reason = reason
-  }
-}
-
 /// Tracks which features were active on an outbound OpenAI request so adaptive L1/L2/L3
 /// degradation rules only strip parameters that were actually sent.
 struct OpenAISentRequestFeatures: Sendable {
@@ -204,22 +129,19 @@ struct OpenAISentRequestFeatures: Sendable {
   var temperature: Bool
   var maxCompletionTokens: Bool
   var replayItemIDs: Bool
-  var structuredTier: OpenAIStructuredOutputTier?
+  var structuredTier: PreparedGenerationSchema.Tier?
+  var allowsPortableSchemaFallback: Bool
   var allowsJSONObjectFallback: Bool
-}
-
-enum OpenAIStructuredOutputTier: Sendable, Equatable {
-  case strictSchema
-  case portableSchema
-  case jsonObject
 }
 
 /// Shared adaptive L1 / L2 / L3 + Tier 1/2/3 downgrade classifier for both OpenAI protocols.
 enum OpenAICompatibilityClassifier {
   enum Action: Sendable {
     case retryWithPortableSchema(reason: String)
-    case retryWithAdaptiveMutation(CompatibilityEvent)
-    case latchToolCallingUnsupported(reason: String)
+    /// Retries with updated shared capabilities; `CompatibilityEvent` is `nil` when a concurrent
+    /// session already flipped the latch while this attempt was in flight.
+    case retryWithAdaptiveMutation(CompatibilityEvent?)
+    case latchToolCallingUnsupported(reason: String, shouldNotify: Bool)
     case none
   }
 
@@ -233,33 +155,43 @@ enum OpenAICompatibilityClassifier {
   ) -> Action {
     let detail = message.lowercased()
 
-    // Tier 1 -> Tier 2 `portableSchema` automatic single retry (active in BOTH .strict and .adaptive)
-    // when the provider rejects specific JSON Schema validation keywords (e.g. minimum/pattern/minItems).
-    if sent.structuredTier == .strictSchema,
-      SchemaNormalizer.isSchemaConstraintRejectionError(
+    // Structured output Tier 1 -> Tier 2 -> Tier 3 classification via `PreparedGenerationSchema`.
+    if let tier = sent.structuredTier {
+      let rejection = PreparedGenerationSchema.classifyRejection(
         statusCode: statusCode,
         message: message,
         providerCode: providerCode,
-      ),
-      !isWholeJSONSchemaFormatUnsupported(detail: detail)
-    {
-      return .retryWithPortableSchema(reason: message)
-    }
+      )
+      switch (tier, rejection) {
+      case (.strict, .constraintUnsupported):
+        if sent.allowsPortableSchemaFallback {
+          return .retryWithPortableSchema(reason: message)
+        }
+        let shouldYieldToL16 =
+          policy == .adaptive && sent.strictTools && !mentionsStructuredFormatContext(detail: detail)
+        if !shouldYieldToL16, sent.allowsJSONObjectFallback {
+          let changed = latchJSONObjectStructuredOutput(stateBox: stateBox)
+          return .retryWithAdaptiveMutation(changed ? .downgradedStructuredOutputToJSONObject(reason: message) : nil)
+        }
 
-    // Opt-in Tier 3 `json_object` fallback (only when explicitly enabled by caller).
-    if sent.allowsJSONObjectFallback,
-      let tier = sent.structuredTier,
-      tier != .jsonObject,
-      statusCode == 400,
-      isJSONSchemaFormatRejected(detail: detail)
-    {
-      let changed = stateBox.update { caps in
-        guard !caps.usesJSONObjectStructuredOutput else { return false }
-        caps.usesJSONObjectStructuredOutput = true
-        return true
-      }
-      if changed {
-        return .retryWithAdaptiveMutation(.downgradedStructuredOutputToJSONObject(reason: message))
+      case (.strict, .wholeFormatUnsupported), (.portable, .wholeFormatUnsupported):
+        if sent.allowsJSONObjectFallback {
+          let changed = latchJSONObjectStructuredOutput(stateBox: stateBox)
+          return .retryWithAdaptiveMutation(changed ? .downgradedStructuredOutputToJSONObject(reason: message) : nil)
+        }
+
+      case (.portable, .constraintUnsupported):
+        // L1.6 conflict guard: when `tools[].strict` was sent and the error mentions no structured
+        // format context, yield to L1.6 instead of prematurely entering Tier 3 `json_object`.
+        let shouldYieldToL16 =
+          policy == .adaptive && sent.strictTools && !mentionsStructuredFormatContext(detail: detail)
+        if !shouldYieldToL16, sent.allowsJSONObjectFallback {
+          let changed = latchJSONObjectStructuredOutput(stateBox: stateBox)
+          return .retryWithAdaptiveMutation(changed ? .downgradedStructuredOutputToJSONObject(reason: message) : nil)
+        }
+
+      case (.jsonObject, _), (_, .unrelated):
+        break
       }
     }
 
@@ -279,9 +211,7 @@ enum OpenAICompatibilityClassifier {
         caps.stripsReplayItemIDs = true
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.strippedReplayItemIDs(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .strippedReplayItemIDs(reason: message) : nil)
     }
 
     guard statusCode == 400 || statusCode == 422 else {
@@ -295,9 +225,7 @@ enum OpenAICompatibilityClassifier {
         caps.omitsTemperature = true
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.omittedTemperature(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .omittedTemperature(reason: message) : nil)
     }
 
     // L1.2: max_completion_tokens -> max_tokens on Chat Completions
@@ -310,9 +238,7 @@ enum OpenAICompatibilityClassifier {
         caps.usesLegacyMaxTokens = true
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.switchedToLegacyMaxTokens(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .switchedToLegacyMaxTokens(reason: message) : nil)
     }
 
     // L1.3: include: ["reasoning.encrypted_content"] rejected on Responses
@@ -324,9 +250,7 @@ enum OpenAICompatibilityClassifier {
         caps.omitsEncryptedReasoningInclude = true
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.omittedEncryptedReasoningInclude(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .omittedEncryptedReasoningInclude(reason: message) : nil)
     }
 
     // L1.4: tool_stream rejected
@@ -336,9 +260,7 @@ enum OpenAICompatibilityClassifier {
         caps.omitsToolStreamParameter = true
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.omittedToolStreamParameter(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .omittedToolStreamParameter(reason: message) : nil)
     }
 
     // L1.5: stream_options / include_usage rejected
@@ -350,9 +272,7 @@ enum OpenAICompatibilityClassifier {
         caps.streamUsage = .omitStreamOptions
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.omittedStreamOptions(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .omittedStreamOptions(reason: message) : nil)
     }
 
     // L1.6: tools[].strict rejected
@@ -368,9 +288,7 @@ enum OpenAICompatibilityClassifier {
         caps.toolCalling = .nativeNonStrict
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.downgradedToolSchemaToNonStrict(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .downgradedToolSchemaToNonStrict(reason: message) : nil)
     }
 
     // L1.7: parallel_tool_calls rejected
@@ -380,9 +298,7 @@ enum OpenAICompatibilityClassifier {
         caps.supportsParallelToolCalls = false
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.omittedParallelToolCalls(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .omittedParallelToolCalls(reason: message) : nil)
     }
 
     // L1.8: non-auto tool_choice rejected
@@ -396,9 +312,7 @@ enum OpenAICompatibilityClassifier {
         caps.avoidsNonAutoToolChoice = true
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.downgradedToolChoiceToAuto(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .downgradedToolChoiceToAuto(reason: message) : nil)
     }
 
     // L2: streaming + tools rejected
@@ -408,22 +322,35 @@ enum OpenAICompatibilityClassifier {
         caps.toolStreaming = .nonStreamingTools
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.switchedToNonStreamingTools(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .switchedToNonStreamingTools(reason: message) : nil)
     }
 
     // L3: native tool calling unsupported
     if sent.tools, isNativeToolCallingUnsupported(detail: detail) {
-      _ = stateBox.update { caps in
+      let changed = stateBox.update { caps in
         guard caps.toolCalling != .unsupported else { return false }
         caps.toolCalling = .unsupported
         return true
       }
-      return .latchToolCallingUnsupported(reason: message)
+      return .latchToolCallingUnsupported(reason: message, shouldNotify: changed)
     }
 
     return .none
+  }
+
+  private static func latchJSONObjectStructuredOutput(stateBox: OpenAIAdaptiveStateBox) -> Bool {
+    stateBox.update { caps in
+      guard !caps.usesJSONObjectStructuredOutput else { return false }
+      caps.usesJSONObjectStructuredOutput = true
+      return true
+    }
+  }
+
+  private static func mentionsStructuredFormatContext(detail: String) -> Bool {
+    detail.contains("response_format")
+      || detail.contains("text.format")
+      || detail.contains("json_schema")
+      || detail.contains("structured output")
   }
 
   private static func isUnsupportedTemperature(detail: String) -> Bool {
@@ -450,39 +377,6 @@ enum OpenAICompatibilityClassifier {
       "not support", "unsupported", "does not support", "doesn't support",
       "not enabled", "not available", "unknown parameter", "unrecognized",
       "extra_forbidden", "not allowed", "not implemented",
-    ]
-    return indicators.contains(where: { detail.contains($0) })
-  }
-
-  private static func isWholeJSONSchemaFormatUnsupported(detail: String) -> Bool {
-    let specificConstraintKeywords = [
-      "minimum", "maximum", "exclusiveminimum", "exclusivemaximum",
-      "minitems", "maxitems", "minlength", "maxlength",
-      "multipleof", "uniqueitems", "pattern", "format",
-      "additionalproperties", "x-order", "oneof", "keyword",
-    ]
-    // Note: `response_format` and `text.format` contain the substring "format",
-    // so check standalone constraint keywords after stripping those parameter names.
-    let stripped =
-      detail
-      .replacingOccurrences(of: "response_format", with: "")
-      .replacingOccurrences(of: "text.format", with: "")
-    if specificConstraintKeywords.contains(where: { stripped.contains($0) }) {
-      return false
-    }
-    return detail.contains("json_schema") || detail.contains("response_format") || detail.contains("text.format")
-  }
-
-  private static func isJSONSchemaFormatRejected(detail: String) -> Bool {
-    let mentionsFormat =
-      detail.contains("json_schema")
-      || detail.contains("response_format")
-      || detail.contains("text.format")
-      || detail.contains("structured output")
-    guard mentionsFormat else { return false }
-    let indicators = [
-      "not support", "unsupported", "does not support", "invalid",
-      "not allowed", "unavailable", "json_object",
     ]
     return indicators.contains(where: { detail.contains($0) })
   }

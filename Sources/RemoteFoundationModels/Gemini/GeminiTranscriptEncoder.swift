@@ -5,15 +5,10 @@ enum GeminiStepMetadata {
   static let key = "gemini.steps"
 }
 
-/// Translates `LanguageModelExecutorGenerationRequest` and its `Transcript` into a deterministic
-/// insertion-ordered Gemini Interactions API wire JSON body.
+/// Translates a pre-normalized `BridgedGenerationRequest` and `PreparedTurnSchemas` into a
+/// deterministic insertion-ordered Gemini Interactions API wire JSON body.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 enum GeminiTranscriptEncoder {
-  struct EncodedRequest: Sendable {
-    var body: JSONObject
-    var hasImageAttachments: Bool
-  }
-
   private struct SequencedStep {
     var turnGroup: Int
     var at: Int
@@ -22,107 +17,56 @@ enum GeminiTranscriptEncoder {
   }
 
   static func encode(
-    request: LanguageModelExecutorGenerationRequest,
+    bridged: BridgedGenerationRequest,
+    schemas: PreparedTurnSchemas,
     modelID: String,
     options: GeminiInteractionsOptions,
     expectedOrigin: String,
-    usePortableSchema: Bool = false,
+    schemaTier: PreparedGenerationSchema.Tier = .strict,
     continuationToken: String? = nil,
-  ) throws -> EncodedRequest {
-    let pairing = ToolPairing(transcript: request.transcript)
+  ) -> JSONObject {
+    var steps: [JSONObject] = []
 
-    var instructionChunks: [String] = []
-    var rawSteps: [JSONObject] = []
-    var hasImageAttachments = false
+    for turn in bridged.turns {
+      switch turn {
+      case .instructions:
+        continue
 
-    var pendingAssistantEntries: [Transcript.Entry] = []
-
-    func flushAssistantRun() throws {
-      guard !pendingAssistantEntries.isEmpty else { return }
-      let steps = try encodeAssistantRun(
-        pendingAssistantEntries,
-        pairing: pairing,
-        expectedOrigin: expectedOrigin,
-      )
-      rawSteps.append(contentsOf: steps)
-      pendingAssistantEntries.removeAll(keepingCapacity: true)
-    }
-
-    for entry in request.transcript {
-      switch entry {
-      case .instructions(let instructions):
-        try TranscriptImageBridge.validateNoAttachments(
-          in: instructions.segments,
-          sourceEntry: entry,
+      case .prompt(let content):
+        let blocks = contentBlocks(
+          from: content,
+          imageResolution: options.imageResolution,
+          emptyTextFallback: false,
         )
-        let text = plainText(from: instructions.segments)
-        if !text.isEmpty {
-          instructionChunks.append(text)
-        }
-
-      case .prompt(let prompt):
-        try flushAssistantRun()
-        let encoded = try encodeContentBlocks(
-          from: prompt.segments,
-          options: options,
-          sourceEntry: entry,
-        )
-        if encoded.hasImages {
-          hasImageAttachments = true
-        }
-        if !encoded.blocks.isEmpty {
-          rawSteps.append(
+        if !blocks.isEmpty {
+          steps.append(
             JSONObject([
               ("type", .string("user_input")),
-              ("content", .array(encoded.blocks)),
+              ("content", .array(blocks)),
             ]))
         }
 
-      case .reasoning, .response, .toolCalls:
-        pendingAssistantEntries.append(entry)
+      case .assistant(let assistantTurn):
+        steps.append(
+          contentsOf: encodeAssistantTurn(
+            assistantTurn,
+            expectedOrigin: expectedOrigin,
+          ))
 
-      case .toolOutput(let output):
-        try flushAssistantRun()
-        guard pairing.isPaired(callID: output.id) else {
-          continue
-        }
-        let encoded = try encodeContentBlocks(
-          from: output.segments,
-          options: options,
-          sourceEntry: entry,
+      case .toolOutput(let id, let toolName, let content):
+        let resultBlocks = contentBlocks(
+          from: content,
+          imageResolution: options.imageResolution,
+          emptyTextFallback: true,
         )
-        if encoded.hasImages {
-          hasImageAttachments = true
-        }
-        let resultBlocks: [JSONValue] =
-          encoded.blocks.isEmpty
-          ? [.object(["type": .string("text"), "text": .string("")])]
-          : encoded.blocks
-        rawSteps.append(
+        steps.append(
           JSONObject([
             ("type", .string("function_result")),
-            ("call_id", .string(output.id)),
-            ("name", .string(output.toolName)),
+            ("call_id", .string(id)),
+            ("name", .string(toolName)),
             ("result", .array(resultBlocks)),
           ]))
-
-      #if canImport(FoundationModels, _version: 2.1.14)
-        case .data:
-          // Never replay generated DataEntry output blobs back as model input.
-          continue
-      #endif
-
-      @unknown default:
-        continue
       }
-    }
-    try flushAssistantRun()
-
-    let finalSteps: [JSONObject]
-    if options.replaysPriorTurnReasoning {
-      finalSteps = rawSteps
-    } else {
-      finalSteps = prunePriorTurnThoughts(from: rawSteps)
     }
 
     var body = JSONObject()
@@ -150,23 +94,15 @@ enum GeminiTranscriptEncoder {
       body["continuation_token"] = .string(continuationToken)
     }
 
-    if !instructionChunks.isEmpty {
-      body["system_instruction"] = .string(instructionChunks.joined(separator: "\n\n"))
+    if let systemInstruction = bridged.instructions {
+      body["system_instruction"] = .string(systemInstruction)
     }
 
-    body["input"] = .array(finalSteps.map { .object($0) })
+    body["input"] = .array(steps.map { .object($0) })
 
-    let toolMode = request.generationOptions.toolCallingMode
-    let toolsEnabled = toolMode != .disallowed && !request.enabledToolDefinitions.isEmpty
-
-    if toolsEnabled {
-      let encodedTools = try request.enabledToolDefinitions.map { tool -> JSONValue in
-        let paramsSchema: JSONObject
-        if usePortableSchema {
-          paramsSchema = try GenerationSchemaBridge.portableJSONObject(tool.parameters)
-        } else {
-          paramsSchema = try GenerationSchemaBridge.normalizedJSONObject(tool.parameters)
-        }
+    if schemas.hasTools {
+      let encodedTools = schemas.tools.map { tool -> JSONValue in
+        let paramsSchema = tool.parameters.wireFormat(for: schemaTier).schema
         // Never emit `strict` or `parallel_tool_calls` for Gemini Interactions.
         return .object(
           JSONObject([
@@ -180,21 +116,15 @@ enum GeminiTranscriptEncoder {
     }
 
     let generationConfig = buildGenerationConfig(
-      request: request,
+      requestOptions: bridged.options,
       options: options,
-      toolsEnabled: toolsEnabled,
     )
     if !generationConfig.isEmpty {
       body["generation_config"] = .object(generationConfig)
     }
 
-    if let schema = request.schema {
-      let schemaObject: JSONObject
-      if usePortableSchema {
-        schemaObject = try GenerationSchemaBridge.portableJSONObject(schema)
-      } else {
-        schemaObject = try GenerationSchemaBridge.normalizedJSONObject(schema)
-      }
+    if let outputSchema = schemas.output {
+      let schemaObject = outputSchema.wireFormat(for: schemaTier).schema
       body["response_format"] = .object(
         JSONObject([
           ("type", .string("text")),
@@ -203,16 +133,15 @@ enum GeminiTranscriptEncoder {
         ]))
     }
 
-    return EncodedRequest(body: body, hasImageAttachments: hasImageAttachments)
+    return body
   }
 
-  // MARK: - Assistant Run Reconstruction & Ordering
+  // MARK: - Assistant Turn Reconstruction & Ordering
 
-  private static func encodeAssistantRun(
-    _ entries: [Transcript.Entry],
-    pairing: ToolPairing,
+  private static func encodeAssistantTurn(
+    _ assistantTurn: BridgedGenerationRequest.AssistantTurn,
     expectedOrigin: String,
-  ) throws -> [JSONObject] {
+  ) -> [JSONObject] {
     var sequenced: [SequencedStep] = []
     var turnGroupByKey: [String: Int] = [:]
     var nextTurnGroup = 0
@@ -233,9 +162,9 @@ enum GeminiTranscriptEncoder {
       return g
     }
 
-    for entry in entries {
-      switch entry {
-      case .reasoning(let reasoning):
+    for item in assistantTurn.items {
+      switch item {
+      case .reasoning(let reasoning, _, _):
         guard
           let record = extractStepRecord(
             from: reasoning.metadata[GeminiStepMetadata.key],
@@ -246,19 +175,18 @@ enum GeminiTranscriptEncoder {
           continue
         }
         let group = groupIndex(for: record.turn)
-        for item in record.steps {
+        for stepItem in record.steps {
           sequenced.append(
             SequencedStep(
               turnGroup: group,
-              at: item.at,
+              at: stepItem.at,
               fallbackOrder: fallbackCounter,
-              step: item.step,
+              step: stepItem.step,
             ))
           fallbackCounter += 1
         }
 
-      case .response(let response):
-        let entryText = plainText(from: response.segments)
+      case .response(let response, let entryText, _):
         if let record = extractStepRecord(
           from: response.metadata[GeminiStepMetadata.key],
           expectedOrigin: expectedOrigin,
@@ -266,18 +194,18 @@ enum GeminiTranscriptEncoder {
           let group = groupIndex(for: record.turn)
           var recordedText = ""
           var maxAt = 0
-          for item in record.steps {
+          for stepItem in record.steps {
             sequenced.append(
               SequencedStep(
                 turnGroup: group,
-                at: item.at,
+                at: stepItem.at,
                 fallbackOrder: fallbackCounter,
-                step: item.step,
+                step: stepItem.step,
               ))
             fallbackCounter += 1
-            maxAt = max(maxAt, item.at)
-            if item.step["type"]?.stringValue == "model_output" {
-              recordedText.append(extractStepText(from: item.step))
+            maxAt = max(maxAt, stepItem.at)
+            if stepItem.step["type"]?.stringValue == "model_output" {
+              recordedText.append(extractStepText(from: stepItem.step))
             }
           }
           // Recover unfinished prose if stream ended before recording final model_output step.
@@ -306,45 +234,40 @@ enum GeminiTranscriptEncoder {
           fallbackCounter += 1
         }
 
-      case .toolCalls(let toolCalls):
-        for call in toolCalls where pairing.isPaired(callID: call.id) {
-          if let record = extractStepRecord(
-            from: call.metadata[GeminiStepMetadata.key],
-            expectedOrigin: expectedOrigin,
-          ), !record.steps.isEmpty {
-            let group = groupIndex(for: record.turn)
-            for item in record.steps {
-              sequenced.append(
-                SequencedStep(
-                  turnGroup: group,
-                  at: item.at,
-                  fallbackOrder: fallbackCounter,
-                  step: item.step,
-                ))
-              fallbackCounter += 1
-            }
-          } else {
-            let argsObject = (try? JSONObject.parse(call.arguments.jsonString)) ?? JSONObject()
-            let step = JSONObject([
-              ("type", .string("function_call")),
-              ("id", .string(call.id)),
-              ("name", .string(call.toolName)),
-              ("arguments", .object(argsObject)),
-            ])
-            let group = groupIndex(for: nil)
+      case .toolCall(let call, _):
+        if let record = extractStepRecord(
+          from: call.metadata[GeminiStepMetadata.key],
+          expectedOrigin: expectedOrigin,
+        ), !record.steps.isEmpty {
+          let group = groupIndex(for: record.turn)
+          for stepItem in record.steps {
             sequenced.append(
               SequencedStep(
                 turnGroup: group,
-                at: 0,
+                at: stepItem.at,
                 fallbackOrder: fallbackCounter,
-                step: step,
+                step: stepItem.step,
               ))
             fallbackCounter += 1
           }
+        } else {
+          let argsObject = (try? JSONObject.parse(call.arguments.jsonString)) ?? JSONObject()
+          let step = JSONObject([
+            ("type", .string("function_call")),
+            ("id", .string(call.id)),
+            ("name", .string(call.toolName)),
+            ("arguments", .object(argsObject)),
+          ])
+          let group = groupIndex(for: nil)
+          sequenced.append(
+            SequencedStep(
+              turnGroup: group,
+              at: 0,
+              fallbackOrder: fallbackCounter,
+              step: step,
+            ))
+          fallbackCounter += 1
         }
-
-      default:
-        break
       }
     }
 
@@ -393,120 +316,57 @@ enum GeminiTranscriptEncoder {
     return DecodedStepRecord(turn: root["turn"]?.stringValue, steps: items)
   }
 
-  /// Drops every `thought` step appearing before the last `user_input` step,
-  /// while preserving all `thought` steps after the last `user_input` (active tool loop).
-  private static func prunePriorTurnThoughts(from steps: [JSONObject]) -> [JSONObject] {
-    guard let lastUserInputIndex = steps.lastIndex(where: { $0["type"]?.stringValue == "user_input" }) else {
-      return steps
-    }
-    return steps.enumerated().filter { index, step in
-      if index < lastUserInputIndex && step["type"]?.stringValue == "thought" {
-        return false
-      }
-      return true
-    }.map(\.element)
-  }
-
   // MARK: - Content Block & Generation Config Builders
 
-  private static func encodeContentBlocks(
-    from segments: [Transcript.Segment],
-    options: GeminiInteractionsOptions,
-    sourceEntry: Transcript.Entry,
-  ) throws -> (blocks: [JSONValue], hasImages: Bool) {
-    var blocks: [JSONValue] = []
-    var hasImages = false
-
-    for segment in segments {
-      switch segment {
-      case .text(let textSegment):
-        if !textSegment.content.isEmpty {
-          blocks.append(
-            .object(
-              JSONObject([
-                ("type", .string("text")),
-                ("text", .string(textSegment.content)),
-              ])))
-        }
-
-      case .structure(let structuredSegment):
-        let jsonText = structuredSegment.content.jsonString
-        if !jsonText.isEmpty {
-          blocks.append(
-            .object(
-              JSONObject([
-                ("type", .string("text")),
-                ("text", .string(jsonText)),
-              ])))
-        }
-
-      case .attachment(let attachmentSegment):
-        let bridged = try TranscriptImageBridge.encode(
-          attachmentSegment: attachmentSegment,
-          encoding: options.imageEncoding,
-          sourceEntry: sourceEntry,
-        )
-        hasImages = true
-        if let label = bridged.label, !label.isEmpty {
-          blocks.append(
-            .object(
-              JSONObject([
-                ("type", .string("text")),
-                ("text", .string(label)),
-              ])))
-        }
+  private static func contentBlocks(
+    from content: BridgedGenerationRequest.Content,
+    imageResolution: GeminiImageResolution,
+    emptyTextFallback: Bool,
+  ) -> [JSONValue] {
+    content.mapParts(
+      emptyTextFallback: emptyTextFallback,
+      text: { text in
+        .object(
+          JSONObject([
+            ("type", .string("text")),
+            ("text", .string(text)),
+          ]))
+      },
+      image: { encodedImage in
         var imageBlock = JSONObject([
           ("type", .string("image")),
-          ("data", .string(bridged.image.base64String)),
-          ("mime_type", .string(bridged.image.mimeType)),
+          ("data", .string(encodedImage.base64String)),
+          ("mime_type", .string(encodedImage.mimeType)),
         ])
-        if let resolution = options.imageResolution.wireValue {
+        if let resolution = imageResolution.wireValue {
           imageBlock["resolution"] = .string(resolution)
         }
-        blocks.append(.object(imageBlock))
-
-      @unknown default:
-        throw LanguageModelError.unsupportedTranscriptContent(
-          .init(
-            unsupportedContent: [sourceEntry],
-            debugDescription: "Unsupported transcript segment kind.",
-          )
-        )
-      }
-    }
-
-    return (blocks, hasImages)
+        return .object(imageBlock)
+      },
+    )
   }
 
   private static func buildGenerationConfig(
-    request: LanguageModelExecutorGenerationRequest,
+    requestOptions: BridgedGenerationRequest.Options,
     options: GeminiInteractionsOptions,
-    toolsEnabled: Bool,
   ) -> JSONObject {
     var config = JSONObject()
 
-    if let thinkingLevel = resolveThinkingLevel(
-      requestLevel: request.contextOptions.reasoningLevel,
-      defaultLevel: options.thinkingLevel,
-    ) {
+    if let thinkingLevel = requestOptions.reasoningEffort {
       config["thinking_level"] = .string(thinkingLevel)
     }
 
     config["thinking_summaries"] = .string(options.thinkingSummaries.rawValue)
 
-    if let maxTokens = request.generationOptions.maximumResponseTokens {
+    if let maxTokens = requestOptions.maximumResponseTokens {
       config["max_output_tokens"] = .integer(Int64(maxTokens))
     }
 
-    if toolsEnabled {
-      switch request.generationOptions.toolCallingMode {
+    if let activeTools = requestOptions.activeTools {
+      switch activeTools.choice {
       case .required:
         config["tool_choice"] = .string("any")
-      case .allowed, nil:
-        config["tool_choice"] = .string("auto")
-      case .disallowed:
-        break
-      default:
+      case .allowed:
         config["tool_choice"] = .string("auto")
       }
     }
@@ -516,74 +376,18 @@ enum GeminiTranscriptEncoder {
     }
 
     if options.sendsDeprecatedSamplingParameters {
-      if let temperature = request.generationOptions.temperature {
+      if let temperature = requestOptions.sampling.temperature {
         config["temperature"] = .double(temperature)
       }
-      if let sampling = request.generationOptions.samplingMode {
-        switch sampling.kind {
-        case .greedy:
-          if config["temperature"] == nil {
-            config["temperature"] = .double(0.0)
-          }
-        case .randomTopK(let topK, _):
-          config["top_k"] = .integer(Int64(topK))
-        case .randomProbabilityThreshold(let topP, _):
-          config["top_p"] = .double(topP)
-        @unknown default:
-          break
-        }
+      if let topK = requestOptions.sampling.topK {
+        config["top_k"] = .integer(Int64(topK))
+      }
+      if let topP = requestOptions.sampling.topP {
+        config["top_p"] = .double(topP)
       }
     }
 
     return config
-  }
-
-  private static func resolveThinkingLevel(
-    requestLevel: ContextOptions.ReasoningLevel?,
-    defaultLevel: GeminiThinkingLevel?,
-  ) -> String? {
-    if let requestLevel {
-      switch requestLevel {
-      case .light:
-        return "low"
-      case .moderate:
-        return "medium"
-      case .deep:
-        return "high"
-      case .custom(let raw):
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-      @unknown default:
-        return nil
-      }
-    }
-    if let defaultLevel {
-      let value = defaultLevel.wireValue
-      return value.isEmpty ? nil : value
-    }
-    return nil
-  }
-
-  private static func plainText(from segments: [Transcript.Segment]) -> String {
-    var parts: [String] = []
-    for segment in segments {
-      switch segment {
-      case .text(let t):
-        if !t.content.isEmpty {
-          parts.append(t.content)
-        }
-      case .structure(let s):
-        let json = s.content.jsonString
-        if !json.isEmpty {
-          parts.append(json)
-        }
-      case .attachment:
-        break
-      @unknown default:
-        break
-      }
-    }
-    return parts.joined(separator: "\n")
   }
 
   private static func extractStepText(from step: JSONObject) -> String {

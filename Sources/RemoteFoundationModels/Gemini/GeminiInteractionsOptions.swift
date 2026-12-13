@@ -140,7 +140,7 @@ public struct GeminiInteractionsOptions: Sendable, Hashable, Codable {
   public var retryPolicy: RetryPolicy
   /// HTTP request timeout passed to `HTTPTransport`.
   public var requestTimeout: Duration
-  /// Frame-level SSE idle watchdog timeout passed to `HTTPTransport`.
+  /// Maximum idle duration between SSE events before aborting the stream.
   public var sseIdleTimeout: Duration
 
   /// Creates pure-value protocol options for `GeminiInteractionsModel`.

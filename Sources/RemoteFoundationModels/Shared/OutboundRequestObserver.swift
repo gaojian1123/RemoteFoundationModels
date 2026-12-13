@@ -41,7 +41,7 @@ public struct OutboundRequestSnapshot: Sendable, Equatable {
     "cookie",
   ]
 
-  package static func sanitized(
+  static func sanitized(
     from request: HTTPRequest,
     hasImageAttachments: Bool = false,
   ) -> OutboundRequestSnapshot {

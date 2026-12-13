@@ -1,4 +1,5 @@
 public import Foundation
+internal import FoundationModels
 
 /// Structured English developer diagnostics for remote HTTP/provider failures
 /// that do not map directly to Apple `LanguageModelError`.
@@ -134,27 +135,17 @@ public enum RemoteModelError: Error, LocalizedError, Sendable, Equatable {
   }
 }
 
-package enum WireCapability: Sendable, Equatable {
-  case vision
-  case guidedGeneration
-  case reasoning
-  case toolCalling
-}
-
-/// Wire-layer dual error classification decoupled from `FoundationModels`.
-package enum WireErrorClassification: Sendable, Equatable {
+/// Internal dual error classification shared by `ModelDiscoveryClient` (`RemoteModelError`/
+/// `URLError`) and `LanguageModelExecutor` adapters (`LanguageModelError`).
+enum WireErrorClassification: Sendable, Equatable {
   case remote(RemoteModelError)
   case rateLimited(resetDate: Date?, retryAfter: Duration?, providerCode: String?, message: String)
   case timeout(message: String)
   case contextSizeExceeded(contextSize: Int, tokenCount: Int, message: String)
   case guardrailViolation(providerCode: String?, message: String)
-  case refusal(explanation: String, message: String)
-  case unsupportedCapability(WireCapability, message: String)
-  case unsupportedGenerationGuide(schemaName: String?, message: String)
-  case parsingFailed(rawContent: String, message: String)
   case cancelled
 
-  package var isRetryable: Bool {
+  var isRetryable: Bool {
     switch self {
     case .rateLimited, .timeout:
       return true
@@ -162,16 +153,12 @@ package enum WireErrorClassification: Sendable, Equatable {
       return error.isRetryable
     case .contextSizeExceeded,
       .guardrailViolation,
-      .refusal,
-      .unsupportedCapability,
-      .unsupportedGenerationGuide,
-      .parsingFailed,
       .cancelled:
       return false
     }
   }
 
-  package var retryAfter: Duration? {
+  var retryAfter: Duration? {
     switch self {
     case .rateLimited(_, let delay, _, _):
       return delay
@@ -183,14 +170,39 @@ package enum WireErrorClassification: Sendable, Equatable {
   }
 }
 
-/// Internal carrier thrown by wire operations so `RetryExecutor` can inspect classification
-/// and `x-should-retry` hints before converting to final caller-facing errors.
-package struct WireRetryableError: Error, Sendable, Equatable {
-  package var classification: WireErrorClassification
-  package var shouldRetryHeader: Bool?
+extension WireErrorClassification {
+  /// Converts a wire-layer classification into Apple `LanguageModelError`,
+  /// `CancellationError`, or `RemoteModelError`.
+  func toFoundationModelsError() -> any Error {
+    switch self {
+    case .remote(let error):
+      return error
+    case .rateLimited(let resetDate, _, _, let message):
+      return LanguageModelError.rateLimited(
+        .init(resetDate: resetDate, debugDescription: message)
+      )
+    case .timeout(let message):
+      return LanguageModelError.timeout(
+        .init(debugDescription: message)
+      )
+    case .contextSizeExceeded(let contextSize, let tokenCount, let message):
+      return LanguageModelError.contextSizeExceeded(
+        .init(contextSize: contextSize, tokenCount: tokenCount, debugDescription: message)
+      )
+    case .guardrailViolation(_, let message):
+      return LanguageModelError.guardrailViolation(
+        .init(debugDescription: message)
+      )
+    case .cancelled:
+      return CancellationError()
+    }
+  }
+}
 
-  package init(classification: WireErrorClassification, shouldRetryHeader: Bool? = nil) {
-    self.classification = classification
-    self.shouldRetryHeader = shouldRetryHeader
+extension RemoteHTTPFailure {
+  /// Converts this HTTP failure's classification into Apple `LanguageModelError`,
+  /// `CancellationError`, or `RemoteModelError`.
+  func toFoundationModelsError() -> any Error {
+    classification.toFoundationModelsError()
   }
 }

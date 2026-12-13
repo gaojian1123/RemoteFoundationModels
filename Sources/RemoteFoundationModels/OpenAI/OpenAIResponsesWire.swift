@@ -54,12 +54,12 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   private var itemsByIndex: [Int: ItemSlot] = [:]
   private var indexByItemID: [String: Int] = [:]
 
-  private(set) var usage: OpenAITokenUsage = .zero
+  private(set) var usage: RemoteTokenUsage = .zero
   private(set) var fallbackOutputText: String = ""
   private(set) var seenCompleted: Bool = false
   private(set) var seenDoneSentinel: Bool = false
   private(set) var incompleteReason: String?
-  private(set) var failedError: WireErrorClassification?
+  private(set) var wireError: RemoteHTTPFailure?
 
   init(suppressesCommentaryForStructuredOutput: Bool = false) {
     self.suppressesCommentaryForStructuredOutput = suppressesCommentaryForStructuredOutput
@@ -82,7 +82,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     switch eventType {
     case "response.created", "response.in_progress":
       if let usageObj = obj["response"]?["usage"]?.objectValue {
-        usage = OpenAITokenUsage.parse(from: usageObj)
+        usage = OpenAITokenUsageParser.parse(from: usageObj)
       }
       return []
 
@@ -218,7 +218,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       seenCompleted = true
       if let resp = obj["response"]?.objectValue {
         if let usageObj = resp["usage"]?.objectValue {
-          usage = OpenAITokenUsage.parse(from: usageObj)
+          usage = OpenAITokenUsageParser.parse(from: usageObj)
         }
         if let outputText = resp["output_text"]?.stringValue, !outputText.isEmpty {
           fallbackOutputText = outputText
@@ -230,7 +230,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     case "response.incomplete":
       if let resp = obj["response"]?.objectValue {
         if let usageObj = resp["usage"]?.objectValue {
-          usage = OpenAITokenUsage.parse(from: usageObj)
+          usage = OpenAITokenUsageParser.parse(from: usageObj)
         }
         incompleteReason = resp["incomplete_details"]?["reason"]?.stringValue ?? "unknown"
         return backfillOutput(from: resp)
@@ -241,19 +241,9 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
     case "response.failed", "error":
       if let usageObj = obj["response"]?["usage"]?.objectValue {
-        usage = OpenAITokenUsage.parse(from: usageObj)
+        usage = OpenAITokenUsageParser.parse(from: usageObj)
       }
-      let errorPayload: Data
-      if let errObj = obj["response"]?["error"]?.objectValue ?? obj["error"]?.objectValue {
-        errorPayload = JSONObject([("error", .object(errObj))]).encodedData()
-      } else {
-        errorPayload = obj.encodedData()
-      }
-      failedError = WireErrorDecoder.decode(
-        statusCode: 500,
-        headers: HTTPHeaders(["Content-Type": "application/json"]),
-        body: errorPayload,
-      )
+      wireError = RemoteHTTPClient.decodeEmbeddedError(from: obj)
       return []
 
     default:
@@ -263,21 +253,11 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
   mutating func ingestNonStreamingJSON(_ root: JSONObject) -> [Emission] {
     if let usageObj = root["usage"]?.objectValue {
-      usage = OpenAITokenUsage.parse(from: usageObj)
+      usage = OpenAITokenUsageParser.parse(from: usageObj)
     }
     let status = root["status"]?.stringValue?.lowercased()
     if status == "failed" {
-      let errorPayload: Data
-      if let errObj = root["error"]?.objectValue {
-        errorPayload = JSONObject([("error", .object(errObj))]).encodedData()
-      } else {
-        errorPayload = root.encodedData()
-      }
-      failedError = WireErrorDecoder.decode(
-        statusCode: 500,
-        headers: HTTPHeaders(["Content-Type": "application/json"]),
-        body: errorPayload,
-      )
+      wireError = RemoteHTTPClient.decodeEmbeddedError(from: root)
       return []
     }
     if status == "incomplete" {
