@@ -65,14 +65,5 @@ jobs:
           xcodebuild -version
           swift --version
           swift format --version
-      - name: Run full verification suite (lint, swift-format, offline tests, release build)
+      - name: Run full verification suite (lint, swift-format, offline tests, release build, DocC)
         run: ./scripts/check.sh
-      - name: Verify DocC documentation (zero warnings)
-        run: |
-          set -euo pipefail
-          xcodebuild docbuild \
-            -scheme RemoteFoundationModels \
-            -destination 'platform=macOS' \
-            -derivedDataPath "${RUNNER_TEMP:-/tmp}/docc" \
-            -quiet \
-            OTHER_DOCC_FLAGS="--warnings-as-errors"

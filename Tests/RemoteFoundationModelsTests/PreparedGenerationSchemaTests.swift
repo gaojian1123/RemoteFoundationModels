@@ -120,7 +120,16 @@ struct PreparedGenerationSchemaTests {
     let scoreDesc = try #require(portable["properties"]?["score"]?["description"]?.stringValue)
     #expect(scoreDesc.contains("1"))
     #expect(scoreDesc.contains("10"))
-    verifyOnlyPortableKeywords(portable)
+    try assertSchemaInvariants(
+      prepared,
+      validExamples: [
+        #"{"merchant":"Cafe","score":8,"note":null}"#,
+        #"{"merchant":"Cafe","score":1,"note":"fresh"}"#,
+      ],
+      invalidExamples: [
+        #"{"merchant":"Cafe","score":99,"note":null}"#
+      ],
+    )
 
     // WireFormat for all 3 tiers
     let strictWire = prepared.wireFormat()
@@ -226,6 +235,19 @@ struct PreparedGenerationSchemaTests {
     #expect(allowedTurn.tools[0].description == "Look up a receipt by identifier.")
     #expect(allowedTurn.tools[0].parameters.strictSchema["additionalProperties"] == .bool(false))
     #expect(allowedTurn.tools[0].parameters.strictSchema["properties"]?.objectValue?.keys == ["id", "locale"])
+    try assertSchemaInvariants(
+      allowedOutput,
+      validExamples: [#"{"merchant":"Blue Bottle","score":9,"note":null}"#],
+      invalidExamples: [#"{"merchant":"Blue Bottle","score":0,"note":null}"#],
+    )
+    try assertSchemaInvariants(
+      allowedTurn.tools[0].parameters,
+      validExamples: [
+        #"{"id":"r-1","locale":null}"#,
+        #"{"id":"r-1","locale":"en-US"}"#,
+      ],
+      invalidExamples: [#"{"locale":"en-US"}"#],
+    )
 
     // Turn 2: toolCallingMode == .disallowed -> tools cleared while output preserved
     let disallowedTurn = structuredSnapshots[1].prepared
@@ -360,6 +382,18 @@ struct PreparedGenerationSchemaTests {
     let choiceAnyOf = try #require(detail["properties"]?["choice"]?["anyOf"]?.arrayValue)
     #expect(choiceAnyOf.contains(.object(["type": .string("null")])))
     #expect(detail["properties"]?["choice"]?["oneOf"] == nil)
+
+    try assertSchemaInvariants(
+      prepared,
+      validExamples: [
+        #"{"amount":10,"note":"lunch","category":"food","nested":{"label":"coffee","choice":"hot"},"alreadyNullable":null,"emptyObj":{}}"#,
+        #"{"amount":1,"note":null,"category":null,"nested":null,"alreadyNullable":"ok","emptyObj":{}}"#,
+      ],
+      invalidExamples: [
+        #"{"amount":0,"note":null,"category":"food","nested":null,"alreadyNullable":null,"emptyObj":{}}"#,
+        #"{"amount":1,"note":"","category":"invalid","nested":null,"alreadyNullable":null,"emptyObj":{}}"#,
+      ],
+    )
   }
 
   @Test("portableSchema keeps exact 13 universal keywords and folds all constraint hints into description")
@@ -412,7 +446,16 @@ struct PreparedGenerationSchemaTests {
 
     let prepared = PreparedGenerationSchema(rawJSONObject: raw)
     let portable = prepared.portableSchema
-    verifyOnlyPortableKeywords(portable)
+    try assertSchemaInvariants(
+      prepared,
+      validExamples: [
+        #"{"score":3,"email":"user@example.com","tags":["swift","ios"],"duplicatesAllowed":["a","a"]}"#
+      ],
+      invalidExamples: [
+        #"{"score":0,"email":"user@example.com","tags":["swift"],"duplicatesAllowed":[]}"#,
+        #"{"score":3,"email":"bad","tags":["a","a"],"duplicatesAllowed":[]}"#,
+      ],
+    )
 
     let scoreDesc = try #require(portable["properties"]?["score"]?["description"]?.stringValue)
     #expect(scoreDesc.hasPrefix("User rating."))
@@ -516,6 +559,7 @@ struct PreparedGenerationSchemaTests {
     // Invalid JSON hitting multiple constraint paths including nested $ref item path
     let invalidJSON =
       #"{"kind":"invoice","currency":"EUR","amount":0.35,"code":"a","choice":7,"items":[{"name":""},{"name":""}],"extra":true}"#
+    try assertSchemaInvariants(prepared, validExamples: [validJSON], invalidExamples: [invalidJSON])
     do {
       _ = try prepared.validateOutput(invalidJSON)
       Issue.record("Expected GeneratedContent.ParsingError")
@@ -551,8 +595,17 @@ struct PreparedGenerationSchemaTests {
         ]),
         "required": .array([.string("bounded"), .string("either")]),
       ])
-    _ = try compositeSchema.validateOutput(#"{"bounded":15,"either":"ok"}"#)
-    _ = try compositeSchema.validateOutput(#"{"bounded":15,"either":2}"#)
+    try assertSchemaInvariants(
+      compositeSchema,
+      validExamples: [
+        #"{"bounded":15,"either":"ok"}"#,
+        #"{"bounded":15,"either":2}"#,
+      ],
+      invalidExamples: [
+        #"{"bounded":25,"either":"x"}"#,
+        #"{"bounded":null,"either":"ok"}"#,
+      ],
+    )
     do {
       _ = try compositeSchema.validateOutput(#"{"bounded":25,"either":"x"}"#)
       Issue.record("Expected GeneratedContent.ParsingError for allOf/anyOf violations")
@@ -577,10 +630,11 @@ struct PreparedGenerationSchemaTests {
         ]),
         "required": .array([.string("emoji"), .string("combining")]),
       ])
-    _ = try scalarSchema.validateOutput("{\"emoji\":\"👍\",\"combining\":\"a\u{0301}\"}")
-    #expect(throws: GeneratedContent.ParsingError.self) {
-      _ = try scalarSchema.validateOutput("{\"emoji\":\"a\u{0301}\",\"combining\":\"👍\"}")
-    }
+    try assertSchemaInvariants(
+      scalarSchema,
+      validExamples: ["{\"emoji\":\"👍\",\"combining\":\"a\u{0301}\"}"],
+      invalidExamples: ["{\"emoji\":\"a\u{0301}\",\"combining\":\"👍\"}"],
+    )
 
     // Invalid regex pattern produces ParsingError rather than crashing
     let badRegexSchema = PreparedGenerationSchema(
@@ -591,6 +645,7 @@ struct PreparedGenerationSchemaTests {
         ]),
         "required": .array([.string("text")]),
       ])
+    try assertSchemaInvariants(badRegexSchema, invalidExamples: [#"{"text":"abc"}"#])
     do {
       _ = try badRegexSchema.validateOutput(#"{"text":"abc"}"#)
       Issue.record("Expected GeneratedContent.ParsingError for invalid regex")
@@ -624,7 +679,11 @@ struct PreparedGenerationSchemaTests {
     for _ in 0..<70 {
       deepJSON = #"{"next":\#(deepJSON)}"#
     }
-    _ = try recursive.validateOutput(deepJSON)
+    try assertSchemaInvariants(
+      recursive,
+      validExamples: [deepJSON, #"{"next":null}"#],
+      invalidExamples: [#"{"next":123}"#],
+    )
   }
 
   @Test("Tier 3 fence stripping, strict/portable fence rejection, optional omission, empty and malformed outputs")
@@ -643,6 +702,16 @@ struct PreparedGenerationSchemaTests {
       }
       """#)
     let prepared = PreparedGenerationSchema(rawJSONObject: raw)
+    try assertSchemaInvariants(
+      prepared,
+      validExamples: [
+        #"{"title":"Ok","code":null,"count":1}"#,
+        #"{"title":"Snippet","code":"x","count":2}"#,
+      ],
+      invalidExamples: [
+        #"{"title":"Bad","code":null,"count":0}"#
+      ],
+    )
 
     // Tier 3 strips outer fence (LF and CRLF) and preserves inner backticks inside JSON string
     let lfFenced = "```json\n{\"title\":\"Snippet\",\"code\":\"```swift\\nlet x = 1\\n```\",\"count\":2}\n```"
@@ -877,9 +946,11 @@ struct PreparedGenerationSchemaTests {
 
     let validated = try prepared.validateOutput(#"{"a":"ok","choice":"x","b":42}"#, for: .strict)
     #expect(validated == #"{"a":"ok","choice":"x","b":42}"#)
-    // Also validate directly against the emitted wire `strictSchema`!
-    let wireValidator = PreparedGenerationSchema(rawJSONObject: prepared.strictSchema, name: "WireCheck")
-    _ = try wireValidator.validateOutput(#"{"a":"ok","choice":"x","b":42}"#, for: .strict)
+    try assertSchemaInvariants(
+      prepared,
+      validExamples: [#"{"a":"ok","choice":"x","b":42}"#],
+      invalidExamples: [#"{"a":"ok","choice":"x"}"#],
+    )
 
     // Parent object combining `properties` + `allOf` + nested `oneOf` inside `allOf`
     let parentAndNestedRaw: JSONObject = [
@@ -909,9 +980,14 @@ struct PreparedGenerationSchemaTests {
     #expect(nestedAnyOf.count == 2)
     #expect(nestedAnyOf[0]["additionalProperties"] == nil)
     #expect(nestedAnyOf[1]["additionalProperties"] == nil)
-    let parentWireValidator = PreparedGenerationSchema(rawJSONObject: parentPrepared.strictSchema, name: "WireCheck2")
-    _ = try parentWireValidator.validateOutput(#"{"a":"ok","b":7}"#, for: .strict)
-    _ = try parentWireValidator.validateOutput(#"{"a":"ok","c":true}"#, for: .strict)
+    try assertSchemaInvariants(
+      parentPrepared,
+      validExamples: [
+        #"{"a":"ok","b":7}"#,
+        #"{"a":"ok","c":true}"#,
+      ],
+      invalidExamples: [#"{"a":"ok"}"#],
+    )
 
     // Overlapping nested properties (`x.a` & `x.b`) across `allOf` branches must stay open,
     // while an explicit `additionalProperties: false` on an `allOf` branch is preserved.
@@ -948,8 +1024,12 @@ struct PreparedGenerationSchemaTests {
     #expect(nestedStrict[0]["properties"]?["x"]?["additionalProperties"] == nil)
     #expect(nestedStrict[1]["additionalProperties"] == .bool(false))
     #expect(nestedStrict[1]["properties"]?["x"]?["additionalProperties"] == nil)
+    try assertSchemaInvariants(
+      nestedPrepared,
+      validExamples: [#"{"x":{"a":1,"b":2}}"#],
+      invalidExamples: [#"{"x":{"a":1,"b":2},"extra":true}"#],
+    )
     let nestedWireValidator = PreparedGenerationSchema(rawJSONObject: nestedPrepared.strictSchema, name: "WireCheck3")
-    _ = try nestedWireValidator.validateOutput(#"{"x":{"a":1,"b":2}}"#, for: .strict)
     #expect(throws: GeneratedContent.ParsingError.self) {
       _ = try nestedWireValidator.validateOutput(#"{"x":{"a":1,"b":2},"extra":true}"#, for: .strict)
     }
@@ -981,6 +1061,14 @@ struct PreparedGenerationSchemaTests {
       ])
     ]
     let typelessPrepared = PreparedGenerationSchema(rawJSONObject: typelessAndOptionalAllOfRaw, name: "TypelessAllOf")
+    try assertSchemaInvariants(
+      typelessPrepared,
+      validExamples: [#"{"a":"ok","extra":"yes"}"#],
+      invalidExamples: [
+        #"{"a":"ok"}"#,
+        #"{"a":"ok","extra":"yes","bogus":1}"#,
+      ],
+    )
     for tierSchema in [typelessPrepared.strictSchema, typelessPrepared.portableSchema] {
       let branches = try #require(tierSchema["allOf"]?.arrayValue)
       #expect(branches[0]["required"] == .array([.string("a")]))
@@ -989,8 +1077,6 @@ struct PreparedGenerationSchemaTests {
       #expect(branches[2]["additionalProperties"] == .bool(false))
 
       let wireValidator = PreparedGenerationSchema(rawJSONObject: tierSchema, name: "WireCheckTypeless")
-      // Valid: omits optional `opt`, supplies `a` and `extra`
-      _ = try wireValidator.validateOutput(#"{"a":"ok","extra":"yes"}"#, for: .strict)
       // Invalid: missing typeless `required: ["extra"]`
       #expect(throws: GeneratedContent.ParsingError.self) {
         _ = try wireValidator.validateOutput(#"{"a":"ok"}"#, for: .strict)
@@ -1019,11 +1105,11 @@ struct PreparedGenerationSchemaTests {
     #expect(rootRefPrepared.strictSchema["$defs"]?["Payload"]?["properties"]?["count"]?["minimum"] == .integer(1))
     #expect(rootRefPrepared.portableSchema["$ref"] == .string("#/$defs/Payload"))
     #expect(rootRefPrepared.portableSchema["$defs"]?["Payload"]?["properties"]?["count"]?["minimum"] == nil)
-    let rootRefWireValidator = PreparedGenerationSchema(
-      rawJSONObject: rootRefPrepared.strictSchema,
-      name: "WireRootRef",
+    try assertSchemaInvariants(
+      rootRefPrepared,
+      validExamples: [#"{"count":2}"#],
+      invalidExamples: [#"{"count":0}"#],
     )
-    _ = try rootRefWireValidator.validateOutput(#"{"count":2}"#, for: .strict)
 
     // Object-valued `additionalProperties` preserved in `allOf` must also downgrade recursively in `portableSchema`
     let addPropsSchemaRaw: JSONObject = [
@@ -1038,7 +1124,11 @@ struct PreparedGenerationSchemaTests {
     let portableAddProps = addPropsPrepared.portableSchema["allOf"]?[0]?["additionalProperties"]?.objectValue
     #expect(portableAddProps?["minimum"] == nil)
     #expect(portableAddProps?["description"]?.stringValue?.contains("Minimum value: 1.") == true)
-    verifyOnlyPortableKeywords(addPropsPrepared.portableSchema)
+    try assertSchemaInvariants(
+      addPropsPrepared,
+      validExamples: [#"{"extra":2}"#],
+      invalidExamples: [#"{"extra":0}"#],
+    )
     _ = try addPropsPrepared.validateOutput(#"{"extra":2}"#, for: .portable)
     #expect(throws: GeneratedContent.ParsingError.self) {
       _ = try addPropsPrepared.validateOutput(#"{"extra":0}"#, for: .portable)
@@ -1066,22 +1156,140 @@ struct PreparedGenerationSchemaTests {
     #expect(!JSONObject.isValidJSONObjectString("{a:1}"))
   }
 
-  private func verifyOnlyPortableKeywords(_ node: JSONObject) {
+  private func assertSchemaInvariants(
+    _ prepared: PreparedGenerationSchema,
+    validExamples: [String] = [],
+    invalidExamples: [String] = [],
+    sourceLocation: SourceLocation = #_sourceLocation,
+  ) throws {
+    let strict = prepared.strictSchema
+    let portable = prepared.portableSchema
+
+    verifyLocalRefsResolve(strict, tierLabel: "strictSchema", sourceLocation: sourceLocation)
+    verifyLocalRefsResolve(portable, tierLabel: "portableSchema", sourceLocation: sourceLocation)
+    verifyOnlyPortableKeywords(portable, sourceLocation: sourceLocation)
+
+    let strictWireValidator = PreparedGenerationSchema(
+      rawJSONObject: strict,
+      name: prepared.sanitizedName,
+    )
+    let portableWireValidator = PreparedGenerationSchema(
+      rawJSONObject: portable,
+      name: prepared.sanitizedName,
+    )
+
+    for validExample in validExamples {
+      _ = try prepared.validateOutput(validExample, for: .strict)
+      _ = try strictWireValidator.validateOutput(validExample, for: .strict)
+      _ = try portableWireValidator.validateOutput(validExample, for: .strict)
+    }
+
+    for invalidExample in invalidExamples {
+      #expect(throws: GeneratedContent.ParsingError.self, sourceLocation: sourceLocation) {
+        _ = try prepared.validateOutput(invalidExample, for: .strict)
+      }
+    }
+  }
+
+  private func verifyLocalRefsResolve(
+    _ root: JSONObject,
+    tierLabel: String,
+    sourceLocation: SourceLocation,
+  ) {
+    let defs = root["$defs"]?.objectValue ?? JSONObject()
+
+    func walk(_ node: JSONObject, path: String) {
+      #expect(
+        node["definitions"] == nil,
+        "\(tierLabel) at \(path) contains residual 'definitions'",
+        sourceLocation: sourceLocation,
+      )
+
+      if let ref = node["$ref"]?.stringValue {
+        #expect(
+          !ref.hasPrefix("#/definitions/"),
+          "\(tierLabel) at \(path) contains residual #/definitions/ pointer: \(ref)",
+          sourceLocation: sourceLocation,
+        )
+        if ref.hasPrefix("#/") {
+          #expect(
+            ref.hasPrefix("#/$defs/"),
+            "\(tierLabel) at \(path) local $ref must target #/$defs/: \(ref)",
+            sourceLocation: sourceLocation,
+          )
+          if ref.hasPrefix("#/$defs/") {
+            let suffix = ref.dropFirst("#/$defs/".count)
+            let segments =
+              suffix.isEmpty
+              ? []
+              : suffix.split(separator: "/", omittingEmptySubsequences: false).map { segment in
+                String(segment)
+                  .replacingOccurrences(of: "~1", with: "/")
+                  .replacingOccurrences(of: "~0", with: "~")
+              }
+            var current: JSONValue = .object(defs)
+            var resolved = !segments.isEmpty
+            for segment in segments {
+              guard let next = current[segment] else {
+                resolved = false
+                break
+              }
+              current = next
+            }
+            #expect(
+              resolved && current.objectValue != nil,
+              "\(tierLabel) at \(path) has dangling local $ref '\(ref)'",
+              sourceLocation: sourceLocation,
+            )
+          }
+        }
+      }
+
+      for (key, value) in node {
+        if key == "properties" || key == "$defs" || key == "definitions", let dict = value.objectValue {
+          for (childKey, child) in dict {
+            if let childObj = child.objectValue {
+              walk(childObj, path: "\(path).\(key).\(childKey)")
+            }
+          }
+        } else if let childObj = value.objectValue {
+          walk(childObj, path: "\(path).\(key)")
+        } else if let arr = value.arrayValue {
+          for (idx, item) in arr.enumerated() {
+            if let itemObj = item.objectValue {
+              walk(itemObj, path: "\(path).\(key)[\(idx)]")
+            }
+          }
+        }
+      }
+    }
+
+    walk(root, path: "$")
+  }
+
+  private func verifyOnlyPortableKeywords(
+    _ node: JSONObject,
+    sourceLocation: SourceLocation = #_sourceLocation,
+  ) {
     let allowed = PreparedGenerationSchema.portableKeywords
     for (key, value) in node {
-      #expect(allowed.contains(key), "Unexpected non-portable keyword: \(key)")
+      #expect(
+        allowed.contains(key),
+        "Unexpected non-portable keyword: \(key)",
+        sourceLocation: sourceLocation,
+      )
       if key == "properties" || key == "$defs", let dict = value.objectValue {
         for (_, child) in dict {
           if let childObj = child.objectValue {
-            verifyOnlyPortableKeywords(childObj)
+            verifyOnlyPortableKeywords(childObj, sourceLocation: sourceLocation)
           }
         }
       } else if let childObj = value.objectValue {
-        verifyOnlyPortableKeywords(childObj)
+        verifyOnlyPortableKeywords(childObj, sourceLocation: sourceLocation)
       } else if let arr = value.arrayValue {
         for item in arr {
           if let itemObj = item.objectValue {
-            verifyOnlyPortableKeywords(itemObj)
+            verifyOnlyPortableKeywords(itemObj, sourceLocation: sourceLocation)
           }
         }
       }
