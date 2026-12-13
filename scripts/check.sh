@@ -50,7 +50,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 run_static_lint() {
-  echo "==> [lint] Checking platform isolation, file-size ceilings, secret files, and script syntax..."
+  echo "==> [lint] Checking platform isolation, testable-seam allowlist, file-size ceilings, secret files, and script syntax..."
   python3 - "$REPO_ROOT" <<'PY'
 import glob
 import os
@@ -284,9 +284,52 @@ for path in all_swift:
         if forbidden_import_re.search(code):
             errors.append(f"[platform-isolation] {rel(path)}:{lineno}: forbidden UIKit/AppKit import")
 
-# 2. 800 effective-LOC ceiling (excluding comments and blank lines) for non-test production Swift files
-DEFAULT_LOC_CEILING = 800
+# 2. Testable-seam discipline: zero `package` declarations in production sources and
+#    `@testable import RemoteFoundationModels` restricted to the explicit deep-module allowlist.
+testable_allowlist = {
+    "Tests/RemoteFoundationModelsTests/BridgedGenerationRequestTests.swift",
+    "Tests/RemoteFoundationModelsTests/PreparedGenerationSchemaTests.swift",
+    "Tests/RemoteFoundationModelsTests/Shared/EncodedImageCacheTests.swift",
+    "Tests/RemoteFoundationModelsTests/Shared/RemoteHTTPClientTests.swift",
+}
+for allowed_rel in sorted(testable_allowlist):
+    if not os.path.isfile(os.path.join(repo_root, allowed_rel)):
+        errors.append(
+            f"[testable-seam-allowlist] Allowlisted test file does not exist (remove stale entry): {allowed_rel}"
+        )
+
+testable_import_re = re.compile(r'^\s*@testable\s+import\s+RemoteFoundationModels\b')
+for path in swift_files(["Tests"]):
+    rel_path = rel(path)
+    raw = open(path, encoding="utf-8").read()
+    has_testable = False
+    for lineno, code in strip_comments(raw):
+        if testable_import_re.search(code):
+            has_testable = True
+            if rel_path not in testable_allowlist:
+                errors.append(
+                    f"[testable-seam-allowlist] {rel_path}:{lineno}: @testable import RemoteFoundationModels is restricted to the deep-module allowlist"
+                )
+    if rel_path in testable_allowlist and not has_testable:
+        errors.append(
+            f"[testable-seam-allowlist] {rel_path}: listed in allowlist but does not use @testable import RemoteFoundationModels"
+        )
+
+package_decl_re = re.compile(
+    r'^\s*(?:(?:@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?\s+)*)package\s+'
+    r'(?:import|func|var|let|struct|class|final\s+class|enum|protocol|actor|extension|typealias|init|subscript|static|nonisolated|mutating)\b'
+)
 prod_swift = swift_files(["Sources/RemoteFoundationModels"])
+for path in prod_swift:
+    raw = open(path, encoding="utf-8").read()
+    for lineno, code in strip_comments(raw):
+        if package_decl_re.search(code):
+            errors.append(
+                f"[testable-seam-allowlist] {rel(path)}:{lineno}: use internal instead of package visibility in Sources/RemoteFoundationModels"
+            )
+
+# 3. 800 effective-LOC ceiling (excluding comments and blank lines) for non-test production Swift files
+DEFAULT_LOC_CEILING = 800
 for path in prod_swift:
     raw = open(path, encoding="utf-8").read()
     loc = sum(1 for _, code in strip_comments(raw) if code.strip())
@@ -295,7 +338,7 @@ for path in prod_swift:
             f"[file-size-ceiling] {rel(path)}: {loc} effective lines (excluding comments and blank lines) exceeds ceiling {DEFAULT_LOC_CEILING}; split into a focused sibling file"
         )
 
-# 3. Zero tracked secret env files
+# 4. Zero tracked secret env files
 git_dir = os.path.join(repo_root, ".git")
 if os.path.exists(git_dir):
     tracked = subprocess.check_output(
@@ -307,7 +350,7 @@ if os.path.exists(git_dir):
         if base in (".env", ".env.local", "byok.env", "byok-matrix.env") or base.endswith(".env.local"):
             errors.append(f"[tracked-secret-file] {p}: secret env file must never be committed to git")
 
-# 4. Shell script syntax check
+# 5. Shell script syntax check
 for sh_path in sorted(glob.glob(os.path.join(repo_root, "scripts", "**", "*.sh"), recursive=True)):
     res = subprocess.run(["bash", "-n", sh_path], capture_output=True, text=True)
     if res.returncode != 0:

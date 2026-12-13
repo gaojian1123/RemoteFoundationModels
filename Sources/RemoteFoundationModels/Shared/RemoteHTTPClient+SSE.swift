@@ -1,6 +1,25 @@
 import Foundation
 import Synchronization
 
+/// A single dispatched Server-Sent Event frame.
+struct SSEEvent: Sendable, Equatable {
+  var event: String?
+  var data: String
+  var id: String?
+  var retry: Int?
+
+  init(event: String? = nil, data: String, id: String? = nil, retry: Int? = nil) {
+    self.event = event
+    self.data = data
+    self.id = id
+    self.retry = retry
+  }
+
+  var isDoneSentinel: Bool {
+    data.trimmingCharacters(in: .whitespacesAndNewlines) == "[DONE]"
+  }
+}
+
 extension RemoteHTTPClient {
   /// Byte-level line splitter conforming to WHATWG SSE end-of-line rules (`\r\n`, `\n`, `\r`).
   ///

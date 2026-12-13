@@ -11,7 +11,7 @@
 Confirm all applicable package invariants from [CONTRIBUTING.md](https://github.com/gaojian1123/RemoteFoundationModels/blob/main/CONTRIBUTING.md) are preserved:
 
 - [ ] **Zero `UIKit` / `AppKit` imports**: Strictly cross-platform across iOS, macOS, visionOS, and watchOS.
-- [ ] **Wire-layer isolation**: `Sources/RemoteFoundationModels/Shared/`, `Sources/RemoteFoundationModels/OpenAI/Wire/`, and `Sources/RemoteFoundationModels/Gemini/Wire/` contain zero `FoundationModels` imports.
+- [ ] **Testable-seam discipline**: Zero `package` declarations in `Sources/RemoteFoundationModels/`, and `@testable import RemoteFoundationModels` stays within the explicit `./scripts/check.sh` allowlist.
 - [ ] **Keyless configurations**: Every `Executor.Configuration` remains a pure `Hashable & Sendable` value with no secrets or closures.
 - [ ] **Privacy & stateless defaults**: Ephemeral `URLSession` pools (no cookies/disk cache), stateless server-storage defaults, stripped auth headers in `OutboundRequestObserver`, and cross-origin redirect refusal.
 - [ ] **Zero warnings & focused files**: Debug and Release builds succeed with zero warnings, and non-test Swift files stay within the 800 effective-LOC ceiling.

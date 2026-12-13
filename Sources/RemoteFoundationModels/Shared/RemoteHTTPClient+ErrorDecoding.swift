@@ -66,13 +66,6 @@ extension RemoteHTTPClient {
         hadCommittedOutput: hadCommittedOutput,
       )
     }
-    if let retryable = error as? WireRetryableError {
-      return failureFromClassification(
-        retryable.classification,
-        hadCommittedOutput: hadCommittedOutput,
-        shouldRetryHeader: retryable.shouldRetryHeader,
-      )
-    }
     if let urlError = error as? URLError {
       switch urlError.code {
       case .cancelled:
@@ -310,52 +303,6 @@ extension RemoteHTTPClient {
 
     // 11. Statusless unknown/client mid-stream errors never fabricate HTTP 500.
     return .remote(.streamInterrupted(message: message))
-  }
-
-  private static func failureFromClassification(
-    _ classification: WireErrorClassification,
-    hadCommittedOutput: Bool,
-    shouldRetryHeader: Bool?,
-  ) -> RemoteHTTPFailure {
-    switch classification {
-    case .remote(let remoteError):
-      return RemoteHTTPFailure(
-        classification: classification,
-        statusCode: remoteError.statusCode,
-        providerCode: remoteError.providerCode,
-        message: remoteError.errorDescription ?? String(describing: remoteError),
-        hadCommittedOutput: hadCommittedOutput,
-        shouldRetryHeader: shouldRetryHeader,
-      )
-    case .rateLimited(_, _, let code, let message),
-      .guardrailViolation(let code, let message):
-      return RemoteHTTPFailure(
-        classification: classification,
-        providerCode: code,
-        message: message,
-        hadCommittedOutput: hadCommittedOutput,
-        shouldRetryHeader: shouldRetryHeader,
-      )
-    case .timeout(let message),
-      .contextSizeExceeded(_, _, let message),
-      .refusal(_, let message),
-      .unsupportedCapability(_, let message),
-      .unsupportedGenerationGuide(_, let message),
-      .parsingFailed(_, let message):
-      return RemoteHTTPFailure(
-        classification: classification,
-        message: message,
-        hadCommittedOutput: hadCommittedOutput,
-        shouldRetryHeader: shouldRetryHeader,
-      )
-    case .cancelled:
-      return RemoteHTTPFailure(
-        classification: .cancelled,
-        message: "Request cancelled.",
-        hadCommittedOutput: hadCommittedOutput,
-        shouldRetryHeader: shouldRetryHeader,
-      )
-    }
   }
 
   // MARK: - Payload Extraction (OpenAI, Google Interactions, Google RPC, SSE)

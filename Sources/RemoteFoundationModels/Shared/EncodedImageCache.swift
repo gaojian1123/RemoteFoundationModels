@@ -1,13 +1,13 @@
-package import CoreGraphics
+import CoreGraphics
 import CryptoKit
 import Dispatch
-package import Foundation
-package import ImageIO
+import Foundation
+import ImageIO
 import Synchronization
 
 /// Memory-pressure-aware LRU cache for encoded sRGB JPEGs keyed by content fingerprint
 /// and encoding parameters.
-package final class EncodedImageCache: Sendable {
+final class EncodedImageCache: Sendable {
   private struct CacheKey: Hashable, Sendable {
     let fingerprint: Data
     let maxLongEdge: Int
@@ -27,14 +27,14 @@ package final class EncodedImageCache: Sendable {
     var tick: UInt64 = 0
   }
 
-  package static let shared = EncodedImageCache()
+  static let shared = EncodedImageCache()
 
   private let maxBytes: Int
   private let maxEntries: Int
   private let state = Mutex<State>(State())
   private let pressureSource: (any DispatchSourceMemoryPressure)?
 
-  package init(maxBytes: Int = 64 * 1024 * 1024, maxEntries: Int = 64) {
+  init(maxBytes: Int = 64 * 1024 * 1024, maxEntries: Int = 64) {
     self.maxBytes = max(1, maxBytes)
     self.maxEntries = max(1, maxEntries)
 
@@ -53,22 +53,22 @@ package final class EncodedImageCache: Sendable {
     pressureSource?.cancel()
   }
 
-  package var entryCount: Int {
+  var entryCount: Int {
     state.withLock { $0.entries.count }
   }
 
-  package var totalBytes: Int {
+  var totalBytes: Int {
     state.withLock { $0.totalBytes }
   }
 
-  package func removeAll() {
+  func removeAll() {
     state.withLock { state in
       state.entries.removeAll(keepingCapacity: false)
       state.totalBytes = 0
     }
   }
 
-  package func encodedImage(
+  func encodedImage(
     forData data: Data,
     orientation: CGImagePropertyOrientation?,
     encoding: ImageEncoding,
@@ -87,7 +87,7 @@ package final class EncodedImageCache: Sendable {
     return encoded
   }
 
-  package func encodedImage(
+  func encodedImage(
     forFileURL url: URL,
     orientation: CGImagePropertyOrientation?,
     encoding: ImageEncoding,
@@ -106,7 +106,7 @@ package final class EncodedImageCache: Sendable {
     return encoded
   }
 
-  package func encodedImage(
+  func encodedImage(
     forCGImage cgImage: CGImage,
     orientation: CGImagePropertyOrientation,
     encoding: ImageEncoding,

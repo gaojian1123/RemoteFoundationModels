@@ -884,58 +884,6 @@ struct RemoteHTTPClientTests {
       Issue.record("Expected httpError with providerCode safety")
     }
 
-    // refusal
-    let refusalFailure = RemoteHTTPFailure(
-      classification: .refusal(explanation: "Cannot comply", message: "Refused"),
-      message: "Refused",
-    )
-    if case LanguageModelError.refusal = refusalFailure.toFoundationModelsError() {
-      // expected
-    } else {
-      Issue.record("Expected LanguageModelError.refusal")
-    }
-
-    // unsupportedCapability (all 4 capabilities)
-    let capabilityPairs: [(WireCapability, LanguageModelCapabilities.Capability)] = [
-      (.vision, .vision),
-      (.guidedGeneration, .guidedGeneration),
-      (.reasoning, .reasoning),
-      (.toolCalling, .toolCalling),
-    ]
-    for (wireCap, expectedCap) in capabilityPairs {
-      let capFailure = RemoteHTTPFailure(
-        classification: .unsupportedCapability(wireCap, message: "Unsupported"),
-        message: "Unsupported",
-      )
-      if case LanguageModelError.unsupportedCapability(let details) = capFailure.toFoundationModelsError() {
-        #expect(details.capability == expectedCap)
-      } else {
-        Issue.record("Expected LanguageModelError.unsupportedCapability for \(wireCap)")
-      }
-    }
-
-    // unsupportedGenerationGuide
-    let guideFailure = RemoteHTTPFailure(
-      classification: .unsupportedGenerationGuide(schemaName: "Receipt", message: "Guide unsupported"),
-      message: "Guide unsupported",
-    )
-    if case LanguageModelError.unsupportedGenerationGuide(let details) = guideFailure.toFoundationModelsError() {
-      #expect(details.schemaName == "Receipt")
-    } else {
-      Issue.record("Expected LanguageModelError.unsupportedGenerationGuide")
-    }
-
-    // parsingFailed
-    let parseFailure = RemoteHTTPFailure(
-      classification: .parsingFailed(rawContent: "{bad", message: "Invalid JSON"),
-      message: "Invalid JSON",
-    )
-    if let parsingError = parseFailure.toFoundationModelsError() as? GeneratedContent.ParsingError {
-      #expect(parsingError.rawContent == "{bad")
-    } else {
-      Issue.record("Expected GeneratedContent.ParsingError")
-    }
-
     // cancelled
     let cancelFailure = RemoteHTTPFailure(classification: .cancelled, message: "Cancelled")
     #expect(cancelFailure.toFoundationModelsError() is CancellationError)

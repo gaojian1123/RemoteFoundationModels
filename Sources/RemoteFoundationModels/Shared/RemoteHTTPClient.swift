@@ -138,11 +138,7 @@ struct RemoteHTTPFailure: Error, Sendable, Equatable {
         providerCode: code ?? providerCode,
         message: msg,
       )
-    case .contextSizeExceeded(_, _, let msg),
-      .refusal(_, let msg),
-      .unsupportedCapability(_, let msg),
-      .unsupportedGenerationGuide(_, let msg),
-      .parsingFailed(_, let msg):
+    case .contextSizeExceeded(_, _, let msg):
       return RemoteModelError.httpError(
         statusCode: statusCode ?? 400,
         providerCode: providerCode,
@@ -504,5 +500,29 @@ struct RemoteHTTPClient: Sendable {
       jitterMultiplier = 1.0
     }
     return Duration.fromSeconds(max(0.0, cappedSeconds * jitterMultiplier))
+  }
+}
+
+extension Duration {
+  var secondsDouble: Double {
+    let (seconds, attoseconds) = components
+    return Double(seconds) + (Double(attoseconds) / 1e18)
+  }
+
+  static func fromSeconds(_ seconds: Double) -> Duration {
+    guard seconds.isFinite, seconds > 0 else { return .zero }
+    // Bound well below Int64.max (~9.22e18, where Double(Int64.max) rounds up to 2^63 and traps)
+    // while staying far above any practical retry cap (~31.7 million years).
+    let maxSafeSeconds = 1e15
+    if seconds >= maxSafeSeconds {
+      return Duration(secondsComponent: Int64(maxSafeSeconds), attosecondsComponent: 0)
+    }
+    let wholeSeconds = Int64(seconds.rounded(.towardZero))
+    let fractional = max(0.0, seconds - Double(wholeSeconds))
+    let attoseconds = Int64((fractional * 1e18).rounded())
+    if attoseconds >= 1_000_000_000_000_000_000 {
+      return Duration(secondsComponent: wholeSeconds + 1, attosecondsComponent: 0)
+    }
+    return Duration(secondsComponent: wholeSeconds, attosecondsComponent: attoseconds)
   }
 }
