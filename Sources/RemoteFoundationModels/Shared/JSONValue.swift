@@ -135,6 +135,18 @@ public struct JSONObject: Sendable, Hashable, Sequence, ExpressibleByDictionaryL
     try parse(Data(string.utf8))
   }
 
+  /// Reports whether `raw` (after trimming surrounding whitespace) parses as a top-level JSON object.
+  static func isValidJSONObjectString(_ raw: String) -> Bool {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty,
+      let value = try? JSONValue.parse(trimmed),
+      case .object = value
+    else {
+      return false
+    }
+    return true
+  }
+
   /// Serializes this object to deterministic UTF-8 JSON bytes.
   public func encodedData(prettyPrinted: Bool = false) -> Data {
     JSONValue.object(self).encodedData(prettyPrinted: prettyPrinted)
