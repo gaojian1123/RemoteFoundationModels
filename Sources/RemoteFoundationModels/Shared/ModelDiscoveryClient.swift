@@ -108,7 +108,11 @@ public struct ModelDiscoveryClient: Sendable {
     customParser: (@Sendable (Data) throws -> ModelDiscoveryPage)?,
   ) async throws -> [DiscoveredModel] {
     let authHeaders = try await authentication.resolvedHeaders(style: authStyle)
-    let retryExecutor = RetryExecutor(policy: retryPolicy)
+    let httpClient = RemoteHTTPClient(
+      transport: transport,
+      retryPolicy: retryPolicy,
+      outboundRequestObserver: outboundRequestObserver,
+    )
 
     var collected: [DiscoveredModel] = []
     var seenModelIDs: Set<String> = []
@@ -142,24 +146,9 @@ public struct ModelDiscoveryClient: Sendable {
 
       let response: HTTPResponse
       do {
-        response = try await retryExecutor.execute(hasCommittedOutput: { false }) {
-          if let observer = outboundRequestObserver {
-            observer(OutboundRequestSnapshot.sanitized(from: request, hasImageAttachments: false))
-          }
-          let httpResponse = try await transport.data(for: request)
-          guard (200...299).contains(httpResponse.statusCode) else {
-            let classification = WireErrorDecoder.decode(
-              statusCode: httpResponse.statusCode,
-              headers: httpResponse.headers,
-              body: httpResponse.body,
-            )
-            let shouldRetry = WireErrorDecoder.parseShouldRetryHeader(httpResponse.headers)
-            throw WireRetryableError(classification: classification, shouldRetryHeader: shouldRetry)
-          }
-          return httpResponse
-        }
-      } catch let carrier as WireRetryableError {
-        throw Self.unwrapDiscoveryError(carrier.classification)
+        response = try await httpClient.data(for: request)
+      } catch let failure as RemoteHTTPFailure {
+        throw failure.toRemoteError()
       }
 
       let page: ModelDiscoveryPage
@@ -181,31 +170,6 @@ public struct ModelDiscoveryClient: Sendable {
     }
 
     return collected
-  }
-
-  private static func unwrapDiscoveryError(_ classification: WireErrorClassification) -> any Error {
-    switch classification {
-    case .remote(let error):
-      return error
-    case .cancelled:
-      return CancellationError()
-    case .rateLimited(_, let retryAfter, let code, let message):
-      return RemoteModelError.httpError(
-        statusCode: 429,
-        providerCode: code,
-        retryAfter: retryAfter,
-        message: message,
-      )
-    case .timeout:
-      return URLError(.timedOut)
-    case .contextSizeExceeded(_, _, let message),
-      .guardrailViolation(_, let message),
-      .refusal(_, let message),
-      .unsupportedCapability(_, let message),
-      .unsupportedGenerationGuide(_, let message),
-      .parsingFailed(_, let message):
-      return RemoteModelError.httpError(statusCode: 400, message: message)
-    }
   }
 
   private func nextPageURL(
