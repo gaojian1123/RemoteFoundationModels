@@ -1,0 +1,15 @@
+# Consolidate wire HTTP execution into `RemoteHTTPClient`
+
+Previously, outbound request sanitization, pre-first-byte retry arbitration, bounded error reads, `application/json` streaming fallback, WHATWG SSE parsing, frame-level idle watchdogs, and wire error classification were split across five shallow helpers (`ByteLines`, `SSEParser`, `WireErrorDecoder`, `RetryExecutor`, and `URLSessionHTTPTransport`) and re-assembled separately by OpenAI, Gemini, and model discovery callers. We consolidate these responsibilities into a single internal deep module (`RemoteHTTPClient`, split across `RemoteHTTPClient.swift`, `RemoteHTTPClient+SSE.swift`, and `RemoteHTTPClient+ErrorDecoding.swift`) while reducing `URLSessionHTTPTransport` to a pure byte-level `URLSession` adapter and folding `toFoundationModelsError()` into `Shared/RemoteModelError.swift`.
+
+## Considered Options
+
+- **Keep the frame-level SSE idle watchdog inside `URLSessionHTTPTransport`**: Rejected because it duplicated SSE parsing at both the transport and protocol layers, bypassed custom `HTTPTransport` implementations, and coupled timeout testing to real wall-clock loopback sleeps instead of an injectable `RemoteHTTPClientClock`.
+- **Expose a callback-based SSE event sink instead of `AsyncThrowingStream<SSEEvent, any Error>` + `RemoteHTTPAttempt`**: Rejected because structured `for try await event in events` inside a non-escaping `consume` closure lets protocol accumulators stay non-`Sendable` local state while `RemoteHTTPClient` retains sole ownership of retry loops, `withTaskCancellationHandler` + `defer` teardown, and authoritative `hadCommittedOutput` stamping via one-way `attempt.markCommitted()`.
+- **Default statusless mid-stream JSON errors to HTTP 500**: Rejected because synthesizing `serverError(500)` turns unknown or client-side embedded stream errors into retryable 5xx failures; instead, explicit transient provider codes (`service_unavailable`, `unavailable`, `overloaded`, `internal`, `internal_error`, `api_error`, `server_error`, `rate_limit_exceeded`, `too_many_requests`, `deadline_exceeded`, `timeout`) and embedded `500...599` numeric codes remain retryable before commit, embedded `4xx` numeric codes map to their semantic or `.httpError(statusCode:)` equivalents, and statusless unknown errors map to non-retryable `.remote(.streamInterrupted(message:))`.
+
+## Consequences
+
+- `RemoteHTTPClient.stream` strips `sseIdleTimeout` before forwarding requests to `HTTPTransport`, runs a detached frame-level watchdog that refreshes activity only on dispatched `SSEEvent` frames (ignoring `: keep-alive` comments), and guarantees `Task.isCancelled` always takes precedence over `didTimeOut`.
+- `URLSessionHTTPTransport` becomes a pure byte transport free of SSE awareness, and `StubHTTPTransport` gains deterministic stream cancellation and `StubHTTPStreamController` for sub-millisecond virtual-clock watchdog tests.
+- Public API surface remains unchanged; Wave 2 migrates OpenAI, Gemini, and `ModelDiscoveryClient` onto `RemoteHTTPClient` before Wave 3 retires the legacy shallow files.

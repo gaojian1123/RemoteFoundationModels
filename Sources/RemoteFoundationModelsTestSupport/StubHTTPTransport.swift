@@ -16,6 +16,189 @@ public enum StubHTTPTransportError: Error, LocalizedError, Sendable {
   }
 }
 
+/// Deterministic step-by-step controller for a stubbed streaming HTTP response.
+///
+/// Supports pre-attachment chunk buffering, explicit EOF/error termination, and race-free
+/// observation of stream attachment and cancellation.
+public final class StubHTTPStreamController: Sendable {
+  private enum PendingTermination: Sendable {
+    case normal
+    case failure(any Error)
+    case cancelled
+  }
+
+  private struct State: Sendable {
+    var continuation: AsyncThrowingStream<Data, any Error>.Continuation?
+    var bufferedChunks: [Data] = []
+    var termination: PendingTermination?
+    var isCancelled = false
+    var isAttached = false
+    var attachWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
+    var cancelWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
+  }
+
+  private let state = Mutex<State>(State())
+
+  /// Creates an idle controllable stream handle ready to be passed to `StubHTTPResponse.controlledStream`.
+  public init() {}
+
+  /// Whether this stream has been cancelled via `HTTPStreamResponse.cancel()` or stream termination.
+  public var isCancelled: Bool {
+    state.withLock { $0.isCancelled }
+  }
+
+  /// Whether `StubHTTPTransport.stream(for:)` has attached a consumer stream to this controller.
+  public var isAttached: Bool {
+    state.withLock { $0.isAttached }
+  }
+
+  /// Appends a raw byte chunk to the stream (buffered if called before attachment).
+  public func yield(_ chunk: Data) {
+    let continuation: AsyncThrowingStream<Data, any Error>.Continuation? = state.withLock { state in
+      guard state.termination == nil, !state.isCancelled else { return nil }
+      if let continuation = state.continuation {
+        return continuation
+      }
+      state.bufferedChunks.append(chunk)
+      return nil
+    }
+    continuation?.yield(chunk)
+  }
+
+  /// Appends a UTF-8 string chunk to the stream (buffered if called before attachment).
+  public func yield(_ string: String) {
+    yield(Data(string.utf8))
+  }
+
+  /// Finishes the stream normally after any previously yielded chunks.
+  public func finish() {
+    let continuation: AsyncThrowingStream<Data, any Error>.Continuation? = state.withLock { state in
+      guard state.termination == nil else { return nil }
+      state.termination = .normal
+      let active = state.continuation
+      state.continuation = nil
+      return active
+    }
+    continuation?.finish()
+  }
+
+  /// Terminates the stream with `error` after any previously yielded chunks.
+  public func finish(throwing error: any Error) {
+    let continuation: AsyncThrowingStream<Data, any Error>.Continuation? = state.withLock { state in
+      guard state.termination == nil else { return nil }
+      state.termination = .failure(error)
+      let active = state.continuation
+      state.continuation = nil
+      return active
+    }
+    continuation?.finish(throwing: error)
+  }
+
+  /// Suspends until `StubHTTPTransport` attaches a stream to this controller.
+  public func waitUntilAttached() async throws {
+    if isAttached { return }
+    let waiterID = UUID()
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+        let shouldResumeImmediately = state.withLock { state -> Bool in
+          if state.isAttached { return true }
+          state.attachWaiters[waiterID] = continuation
+          return false
+        }
+        if shouldResumeImmediately {
+          continuation.resume()
+        }
+      }
+    } onCancel: {
+      let pending = state.withLock { $0.attachWaiters.removeValue(forKey: waiterID) }
+      pending?.resume(throwing: CancellationError())
+    }
+  }
+
+  /// Suspends until this stream is cancelled.
+  public func waitUntilCancelled() async throws {
+    if isCancelled { return }
+    let waiterID = UUID()
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+        let shouldResumeImmediately = state.withLock { state -> Bool in
+          if state.isCancelled { return true }
+          state.cancelWaiters[waiterID] = continuation
+          return false
+        }
+        if shouldResumeImmediately {
+          continuation.resume()
+        }
+      }
+    } onCancel: {
+      let pending = state.withLock { $0.cancelWaiters.removeValue(forKey: waiterID) }
+      pending?.resume(throwing: CancellationError())
+    }
+  }
+
+  fileprivate func attach(continuation: AsyncThrowingStream<Data, any Error>.Continuation) {
+    let outcome = state.withLock {
+      state -> (
+        chunks: [Data],
+        termination: PendingTermination?,
+        attachWaiters: [CheckedContinuation<Void, any Error>],
+      ) in
+      state.isAttached = true
+      let chunks = state.bufferedChunks
+      state.bufferedChunks.removeAll()
+      let termination = state.termination
+      if termination == nil {
+        state.continuation = continuation
+      }
+      let waiters = Array(state.attachWaiters.values)
+      state.attachWaiters.removeAll()
+      return (chunks, termination, waiters)
+    }
+
+    for waiter in outcome.attachWaiters {
+      waiter.resume()
+    }
+    for chunk in outcome.chunks {
+      continuation.yield(chunk)
+    }
+    switch outcome.termination {
+    case .normal:
+      continuation.finish()
+    case .failure(let error):
+      continuation.finish(throwing: error)
+    case .cancelled:
+      continuation.finish(throwing: CancellationError())
+    case nil:
+      break
+    }
+  }
+
+  fileprivate func markCancelled() {
+    let outcome = state.withLock {
+      state -> (
+        continuation: AsyncThrowingStream<Data, any Error>.Continuation?,
+        cancelWaiters: [CheckedContinuation<Void, any Error>],
+      ) in
+      state.isCancelled = true
+      let active: AsyncThrowingStream<Data, any Error>.Continuation?
+      if state.termination == nil {
+        state.termination = .cancelled
+        active = state.continuation
+        state.continuation = nil
+      } else {
+        active = nil
+      }
+      let waiters = Array(state.cancelWaiters.values)
+      state.cancelWaiters.removeAll()
+      return (active, waiters)
+    }
+    outcome.continuation?.finish(throwing: CancellationError())
+    for waiter in outcome.cancelWaiters {
+      waiter.resume()
+    }
+  }
+}
+
 /// Scripted response emitted by `StubHTTPTransport` for a single HTTP request.
 public enum StubHTTPResponse: Sendable {
   /// Returns a buffered unary `HTTPResponse`.
@@ -27,6 +210,12 @@ public enum StubHTTPResponse: Sendable {
     chunks: [Data],
     delayPerChunk: Duration = .zero,
     trailingError: (any Error)? = nil,
+  )
+  /// Streams byte chunks driven deterministically by a `StubHTTPStreamController`.
+  case controlledStream(
+    statusCode: Int = 200,
+    headers: HTTPHeaders = HTTPHeaders(["Content-Type": "text/event-stream"]),
+    controller: StubHTTPStreamController,
   )
   /// Throws an error immediately when handling the request.
   case error(any Error)
@@ -80,6 +269,81 @@ public final class StubHTTPTransport: HTTPTransport, Sendable {
   private struct State: Sendable {
     var queue: [Handler] = []
     var recordedRequests: [HTTPRequest] = []
+    var streamCancelCount: Int = 0
+  }
+
+  private final class StreamProducerHandle: Sendable {
+    private struct ProducerState: Sendable {
+      var isFinished = false
+      var producer: Task<Void, Never>?
+    }
+
+    private let state = Mutex<ProducerState>(ProducerState())
+    private let continuation: AsyncThrowingStream<Data, any Error>.Continuation
+
+    init(continuation: AsyncThrowingStream<Data, any Error>.Continuation) {
+      self.continuation = continuation
+    }
+
+    var isFinished: Bool {
+      state.withLock { $0.isFinished }
+    }
+
+    func setProducer(_ producer: Task<Void, Never>) {
+      let alreadyFinished = state.withLock { state -> Bool in
+        if state.isFinished { return true }
+        state.producer = producer
+        return false
+      }
+      if alreadyFinished {
+        producer.cancel()
+      }
+    }
+
+    func yield(_ chunk: Data) {
+      if state.withLock({ !$0.isFinished }) {
+        continuation.yield(chunk)
+      }
+    }
+
+    func finish() {
+      let shouldFinish = state.withLock { state -> Bool in
+        guard !state.isFinished else { return false }
+        state.isFinished = true
+        state.producer = nil
+        return true
+      }
+      if shouldFinish {
+        continuation.finish()
+      }
+    }
+
+    func finish(throwing error: any Error) {
+      let producer = state.withLock { state -> Task<Void, Never>?? in
+        guard !state.isFinished else { return nil }
+        state.isFinished = true
+        let task = state.producer
+        state.producer = nil
+        return .some(task)
+      }
+      guard let producer else { return }
+      continuation.finish(throwing: error)
+      producer?.cancel()
+    }
+
+    func cancel() {
+      let outcome = state.withLock { state -> (shouldFinish: Bool, producer: Task<Void, Never>?) in
+        let shouldFinish = !state.isFinished
+        state.isFinished = true
+        let task = state.producer
+        state.producer = nil
+        return (shouldFinish, task)
+      }
+      if outcome.shouldFinish {
+        continuation.finish(throwing: CancellationError())
+      }
+      outcome.producer?.cancel()
+    }
   }
 
   private let state = Mutex<State>(State())
@@ -110,6 +374,11 @@ public final class StubHTTPTransport: HTTPTransport, Sendable {
     state.withLock { $0.recordedRequests }
   }
 
+  /// Number of streams served by this transport whose `HTTPStreamResponse.cancel()` was invoked.
+  public var streamCancelCount: Int {
+    state.withLock { $0.streamCancelCount }
+  }
+
   /// Returns the next stubbed unary response or collects a stubbed stream into an `HTTPResponse`.
   public func data(for request: HTTPRequest) async throws -> HTTPResponse {
     try Task.checkCancellation()
@@ -134,6 +403,15 @@ public final class StubHTTPTransport: HTTPTransport, Sendable {
         throw trailingError
       }
       return HTTPResponse(statusCode: statusCode, headers: headers, body: combined, finalURL: request.url)
+    case .controlledStream(let statusCode, let headers, let controller):
+      let (stream, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
+      controller.attach(continuation: continuation)
+      var combined = Data()
+      for try await chunk in stream {
+        try Task.checkCancellation()
+        combined.append(chunk)
+      }
+      return HTTPResponse(statusCode: statusCode, headers: headers, body: combined, finalURL: request.url)
     case .error(let error):
       throw error
     }
@@ -145,60 +423,104 @@ public final class StubHTTPTransport: HTTPTransport, Sendable {
     let response = try await nextStub(for: request)
     switch response {
     case .response(let httpResponse):
-      let stream = AsyncThrowingStream<Data, any Error> { continuation in
-        if !httpResponse.body.isEmpty {
-          continuation.yield(httpResponse.body)
-        }
-        continuation.finish()
+      let (stream, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
+      if !httpResponse.body.isEmpty {
+        continuation.yield(httpResponse.body)
       }
+      continuation.finish()
+      let cancelRecorded = Mutex<Bool>(false)
       return HTTPStreamResponse(
         statusCode: httpResponse.statusCode,
         headers: httpResponse.headers,
         finalURL: httpResponse.finalURL ?? request.url,
         chunks: stream,
+        onCancel: { [weak self] in
+          if cancelRecorded.withLock({ flag in
+            guard !flag else { return false }
+            flag = true
+            return true
+          }) {
+            self?.recordStreamCancellation()
+          }
+          continuation.finish(throwing: CancellationError())
+        },
       )
     case .stream(let statusCode, let headers, let chunks, let delayPerChunk, let trailingError):
-      let cancelled = Mutex<Bool>(false)
-      let stream = AsyncThrowingStream<Data, any Error> { continuation in
-        let producer = Task {
-          for chunk in chunks {
-            if Task.isCancelled || cancelled.withLock({ $0 }) {
-              continuation.finish(throwing: CancellationError())
+      let (stream, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
+      let handle = StreamProducerHandle(continuation: continuation)
+      continuation.onTermination = { _ in
+        handle.cancel()
+      }
+      let producer = Task {
+        for chunk in chunks {
+          if Task.isCancelled || handle.isFinished {
+            handle.cancel()
+            return
+          }
+          if delayPerChunk > .zero {
+            do {
+              try await Task.sleep(for: delayPerChunk)
+            } catch {
+              handle.cancel()
               return
             }
-            if delayPerChunk > .zero {
-              do {
-                try await Task.sleep(for: delayPerChunk)
-              } catch {
-                continuation.finish(throwing: CancellationError())
-                return
-              }
-            }
-            continuation.yield(chunk)
           }
-          if let trailingError {
-            continuation.finish(throwing: trailingError)
-          } else {
-            continuation.finish()
-          }
+          handle.yield(chunk)
         }
-        continuation.onTermination = { _ in
-          cancelled.withLock { $0 = true }
-          producer.cancel()
+        if let trailingError {
+          handle.finish(throwing: trailingError)
+        } else {
+          handle.finish()
         }
       }
+      handle.setProducer(producer)
+      let cancelRecorded = Mutex<Bool>(false)
       return HTTPStreamResponse(
         statusCode: statusCode,
         headers: headers,
         finalURL: request.url,
         chunks: stream,
-        onCancel: {
-          cancelled.withLock { $0 = true }
+        onCancel: { [weak self] in
+          if cancelRecorded.withLock({ flag in
+            guard !flag else { return false }
+            flag = true
+            return true
+          }) {
+            self?.recordStreamCancellation()
+          }
+          handle.cancel()
+        },
+      )
+    case .controlledStream(let statusCode, let headers, let controller):
+      let (stream, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
+      continuation.onTermination = { _ in
+        controller.markCancelled()
+      }
+      controller.attach(continuation: continuation)
+      let cancelRecorded = Mutex<Bool>(false)
+      return HTTPStreamResponse(
+        statusCode: statusCode,
+        headers: headers,
+        finalURL: request.url,
+        chunks: stream,
+        onCancel: { [weak self] in
+          if cancelRecorded.withLock({ flag in
+            guard !flag else { return false }
+            flag = true
+            return true
+          }) {
+            self?.recordStreamCancellation()
+          }
+          controller.markCancelled()
         },
       )
     case .error(let error):
       throw error
     }
+  }
+
+  private func recordStreamCancellation() {
+    state.withLock { $0.streamCancelCount += 1 }
   }
 
   private func nextStub(for request: HTTPRequest) async throws -> StubHTTPResponse {

@@ -4,10 +4,11 @@ import Synchronization
 /// Production `HTTPTransport` backed by timeout-bucketed `.ephemeral` `URLSession` pools.
 ///
 /// Guarantees:
+/// - Pure byte-level HTTP transport adapter; frame-level SSE parsing and `sseIdleTimeout`
+///   watchdogs are enforced above this layer by `RemoteHTTPClient`.
 /// - Zero disk caching, cookies, or shared credential storage (`URLSessionConfiguration.ephemeral`, `urlCache = nil`).
 /// - Same-origin 30x redirects restore stripped authentication and custom headers.
 /// - Cross-origin redirects are refused with `RemoteModelError.redirectRefused`.
-/// - Frame-level `ContinuousClock` SSE idle watchdog ignores `: keep-alive` comments.
 /// - Bounded error-body reads immediately cancel `bytes.task`.
 /// - Strict `CancellationError` propagation on task cancellation.
 public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
@@ -151,13 +152,11 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
 
   private final class StreamController: Sendable {
     private struct State: Sendable {
-      var lastFrameActivity: ContinuousClock.Instant
       var isFinished = false
       var readerTask: Task<Void, Never>?
-      var watchdogTask: Task<Void, Never>?
     }
 
-    private let state: Mutex<State>
+    private let state = Mutex<State>(State())
     private let continuation: AsyncThrowingStream<Data, any Error>.Continuation
     private let cancelURLTask: @Sendable () -> Void
 
@@ -165,30 +164,19 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
       continuation: AsyncThrowingStream<Data, any Error>.Continuation,
       cancelURLTask: @escaping @Sendable () -> Void,
     ) {
-      self.state = Mutex(State(lastFrameActivity: ContinuousClock.now))
       self.continuation = continuation
       self.cancelURLTask = cancelURLTask
     }
 
-    func setTasks(reader: Task<Void, Never>, watchdog: Task<Void, Never>?) {
+    func setReaderTask(_ reader: Task<Void, Never>) {
       let alreadyFinished = state.withLock { state -> Bool in
         if state.isFinished { return true }
         state.readerTask = reader
-        state.watchdogTask = watchdog
         return false
       }
       if alreadyFinished {
         reader.cancel()
-        watchdog?.cancel()
       }
-    }
-
-    func recordActivity() {
-      state.withLock { $0.lastFrameActivity = ContinuousClock.now }
-    }
-
-    func lastActivity() -> ContinuousClock.Instant {
-      state.withLock { $0.lastFrameActivity }
     }
 
     func yield(_ data: Data) {
@@ -199,50 +187,42 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
     }
 
     func finishNormally() {
-      let tasks = state.withLock { state -> (Task<Void, Never>?, Task<Void, Never>?)? in
-        guard !state.isFinished else { return nil }
+      let shouldFinish = state.withLock { state -> Bool in
+        guard !state.isFinished else { return false }
         state.isFinished = true
-        let pair = (state.readerTask, state.watchdogTask)
         state.readerTask = nil
-        state.watchdogTask = nil
-        return pair
+        return true
       }
-      guard let (_, watchdog) = tasks else { return }
-      watchdog?.cancel()
-      continuation.finish()
+      if shouldFinish {
+        continuation.finish()
+      }
     }
 
     func finishWithError(_ error: any Error) {
-      let tasks = state.withLock { state -> (Task<Void, Never>?, Task<Void, Never>?)? in
+      let reader = state.withLock { state -> Task<Void, Never>?? in
         guard !state.isFinished else { return nil }
         state.isFinished = true
-        let pair = (state.readerTask, state.watchdogTask)
+        let task = state.readerTask
         state.readerTask = nil
-        state.watchdogTask = nil
-        return pair
+        return .some(task)
       }
-      guard let (reader, watchdog) = tasks else { return }
+      guard let reader else { return }
       continuation.finish(throwing: error)
-      watchdog?.cancel()
       reader?.cancel()
       cancelURLTask()
     }
 
     func cancelAll() {
-      let outcome = state.withLock {
-        state -> (shouldFinish: Bool, reader: Task<Void, Never>?, watchdog: Task<Void, Never>?) in
+      let outcome = state.withLock { state -> (shouldFinish: Bool, reader: Task<Void, Never>?) in
         let shouldFinish = !state.isFinished
         state.isFinished = true
         let reader = state.readerTask
-        let watchdog = state.watchdogTask
         state.readerTask = nil
-        state.watchdogTask = nil
-        return (shouldFinish, reader, watchdog)
+        return (shouldFinish, reader)
       }
       if outcome.shouldFinish {
         continuation.finish(throwing: CancellationError())
       }
-      outcome.watchdog?.cancel()
       outcome.reader?.cancel()
       cancelURLTask()
     }
@@ -343,7 +323,10 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
     )
   }
 
-  /// Executes an HTTP request and returns an `HTTPStreamResponse` with optional SSE idle timeout.
+  /// Executes an HTTP request and returns a raw byte-chunk `HTTPStreamResponse`.
+  ///
+  /// Frame-level SSE parsing and `request.sseIdleTimeout` enforcement are handled by
+  /// `RemoteHTTPClient`, not by this byte transport.
   public func stream(for request: HTTPRequest) async throws -> HTTPStreamResponse {
     try Task.checkCancellation()
     let session = session(for: request.timeout)
@@ -380,106 +363,66 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
     }
 
     let headers = extractHeaders(from: httpResponse)
-    let isSuccess = (200...299).contains(httpResponse.statusCode)
-    let isEventStream = headers["content-type"]?.lowercased().contains("text/event-stream") ?? false
-    let idleTimeout = isSuccess ? request.sseIdleTimeout : nil
     let taskBox = asyncBytes.task
 
-    var capturedController: StreamController?
-    let stream = AsyncThrowingStream<Data, any Error> { continuation in
-      let controller = StreamController(
-        continuation: continuation,
-        cancelURLTask: { taskBox.cancel() },
-      )
-      capturedController = controller
+    let (stream, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
+    let controller = StreamController(
+      continuation: continuation,
+      cancelURLTask: { taskBox.cancel() },
+    )
+    continuation.onTermination = { _ in
+      controller.cancelAll()
+    }
 
-      let readerTask = Task {
-        var buffer: [UInt8] = []
-        buffer.reserveCapacity(4096)
-        var sseActivityParser = isEventStream ? SSEParser() : nil
+    let readerTask = Task {
+      var buffer: [UInt8] = []
+      buffer.reserveCapacity(4096)
 
-        func flushBuffer() {
-          guard !buffer.isEmpty else { return }
-          let chunk = Data(buffer)
-          buffer.removeAll(keepingCapacity: true)
-          if let events = sseActivityParser?.feed(chunk) {
-            if !events.isEmpty {
-              controller.recordActivity()
-            }
-          } else {
-            controller.recordActivity()
-          }
-          controller.yield(chunk)
-        }
+      func flushBuffer() {
+        guard !buffer.isEmpty else { return }
+        let chunk = Data(buffer)
+        buffer.removeAll(keepingCapacity: true)
+        controller.yield(chunk)
+      }
 
-        do {
-          for try await byte in asyncBytes {
-            if Task.isCancelled {
-              taskBox.cancel()
-              controller.finishWithError(CancellationError())
-              return
-            }
-            buffer.append(byte)
-            if byte == 0x0A || buffer.count >= 4096 {
-              flushBuffer()
-            }
-          }
-          flushBuffer()
+      do {
+        for try await byte in asyncBytes {
           if Task.isCancelled {
+            taskBox.cancel()
             controller.finishWithError(CancellationError())
-          } else {
-            controller.finishNormally()
+            return
           }
-        } catch {
-          if Task.isCancelled || error is CancellationError {
-            controller.finishWithError(CancellationError())
-          } else if let urlError = error as? URLError, urlError.code == .cancelled {
-            controller.finishWithError(CancellationError())
-          } else {
-            controller.finishWithError(error)
+          buffer.append(byte)
+          if byte == 0x0A || buffer.count >= 4096 {
+            flushBuffer()
           }
         }
-      }
-
-      let watchdogTask: Task<Void, Never>?
-      if let idleTimeout, idleTimeout > .zero {
-        watchdogTask = Task {
-          let clock = ContinuousClock()
-          let maxPoll = Duration.seconds(5)
-          while !Task.isCancelled {
-            let elapsed = clock.now - controller.lastActivity()
-            if elapsed >= idleTimeout {
-              controller.finishWithError(URLError(.timedOut))
-              return
-            }
-            let remaining = idleTimeout - elapsed
-            let waitStep = remaining < maxPoll ? remaining : maxPoll
-            do {
-              try await clock.sleep(for: waitStep)
-            } catch {
-              return
-            }
-          }
+        flushBuffer()
+        if Task.isCancelled {
+          controller.finishWithError(CancellationError())
+        } else {
+          controller.finishNormally()
         }
-      } else {
-        watchdogTask = nil
-      }
-
-      controller.setTasks(reader: readerTask, watchdog: watchdogTask)
-
-      continuation.onTermination = { _ in
-        controller.cancelAll()
+      } catch {
+        if Task.isCancelled || error is CancellationError {
+          controller.finishWithError(CancellationError())
+        } else if let urlError = error as? URLError, urlError.code == .cancelled {
+          controller.finishWithError(CancellationError())
+        } else {
+          controller.finishWithError(error)
+        }
       }
     }
 
-    let controllerRef = capturedController
+    controller.setReaderTask(readerTask)
+
     return HTTPStreamResponse(
       statusCode: httpResponse.statusCode,
       headers: headers,
       finalURL: httpResponse.url ?? request.url,
       chunks: stream,
       onCancel: {
-        controllerRef?.cancelAll()
+        controller.cancelAll()
         taskBox.cancel()
       },
     )
