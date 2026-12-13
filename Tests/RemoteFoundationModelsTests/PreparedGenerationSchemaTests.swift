@@ -1039,6 +1039,10 @@ struct PreparedGenerationSchemaTests {
     #expect(portableAddProps?["minimum"] == nil)
     #expect(portableAddProps?["description"]?.stringValue?.contains("Minimum value: 1.") == true)
     verifyOnlyPortableKeywords(addPropsPrepared.portableSchema)
+    _ = try addPropsPrepared.validateOutput(#"{"extra":2}"#, for: .portable)
+    #expect(throws: GeneratedContent.ParsingError.self) {
+      _ = try addPropsPrepared.validateOutput(#"{"extra":0}"#, for: .portable)
+    }
   }
 
   @Test("JSONObject.isValidJSONObjectString accepts only valid top-level JSON objects")

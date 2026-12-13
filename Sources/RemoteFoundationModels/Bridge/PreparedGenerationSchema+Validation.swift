@@ -363,6 +363,17 @@ extension PreparedGenerationSchema {
         violations.append(
           GuideViolation(path: "\(path).\(key)", reason: "Additional property '\(key)' is not allowed."))
       }
+    } else if let addPropsSchema = schema["additionalProperties"]?.objectValue {
+      for (key, propVal) in object where properties[key] == nil {
+        validate(
+          value: propVal,
+          schema: addPropsSchema,
+          root: root,
+          path: "\(path).\(key)",
+          refDepth: refDepth,
+          into: &violations,
+        )
+      }
     }
   }
 
