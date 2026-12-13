@@ -41,6 +41,7 @@ final class GeminiStreamTranslator {
   private let turnID: String
   private let canonicalOrigin: String
   private let isStructuredOutput: Bool
+  private let toolSchemasByName: [String: PreparedGenerationSchema]
   private let sink: GenerationChannelSink
 
   private let structuredResponseEntryID: String
@@ -62,11 +63,13 @@ final class GeminiStreamTranslator {
     turnID: String = UUID().uuidString,
     canonicalOrigin: String,
     isStructuredOutput: Bool,
+    toolSchemasByName: [String: PreparedGenerationSchema] = [:],
     sink: GenerationChannelSink,
   ) {
     self.turnID = turnID
     self.canonicalOrigin = canonicalOrigin
     self.isStructuredOutput = isStructuredOutput
+    self.toolSchemasByName = toolSchemasByName
     self.sink = sink
     self.structuredResponseEntryID = "\(turnID)_response_structured"
     self.structuredSegmentID = "\(turnID)_structured_seg"
@@ -522,6 +525,9 @@ final class GeminiStreamTranslator {
       }
 
       let argsString = argsObject.encodedString()
+      if let toolSchema = toolSchemasByName[name] {
+        try toolSchema.validateOutput(argsString, for: .strict)
+      }
       var verbatim = rawStep
       verbatim["type"] = .string("function_call")
       verbatim["id"] = .string(callID)

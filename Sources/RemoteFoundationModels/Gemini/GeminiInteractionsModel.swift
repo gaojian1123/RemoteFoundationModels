@@ -149,9 +149,14 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
       outboundRequestObserver: model.outboundRequestObserver,
     )
     let sink = GenerationChannelSink(channel: channel)
+    let toolSchemasByName = Dictionary(
+      preparedSchemas.tools.map { ($0.name, $0.parameters) },
+      uniquingKeysWith: { first, _ in first },
+    )
     let translator = GeminiStreamTranslator(
       canonicalOrigin: resolvedEndpoint.canonicalOrigin,
       isStructuredOutput: preparedSchemas.output != nil,
+      toolSchemasByName: toolSchemasByName,
       sink: sink,
     )
 

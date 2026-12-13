@@ -20,12 +20,30 @@ private struct ConstrainedForecastArguments {
   var days: Int
 }
 
+private final class ForecastCallCounter: Sendable {
+  private let storage = Mutex<Int>(0)
+
+  func increment() {
+    storage.withLock { $0 += 1 }
+  }
+
+  var count: Int {
+    storage.withLock { $0 }
+  }
+}
+
 private struct ForecastTool: Tool {
   let name = "get_forecast"
   let description = "Fetch multi-day forecast"
+  let counter: ForecastCallCounter
+
+  init(counter: ForecastCallCounter = ForecastCallCounter()) {
+    self.counter = counter
+  }
 
   func call(arguments: ConstrainedForecastArguments) async throws -> String {
-    "\(arguments.days)-day forecast: clear"
+    counter.increment()
+    return "\(arguments.days)-day forecast: clear"
   }
 }
 
@@ -409,5 +427,49 @@ struct GeminiInteractionsToolsAndReasoningTests {
     #expect(req1["tools"]?[0]?["parameters"]?["properties"]?["days"]?["minimum"] == .integer(1))
     #expect(req2["tools"]?[0]?["parameters"]?["properties"]?["days"]?["minimum"] == nil)
     #expect(req2["tools"]?[0]?["parameters"]?["properties"]?["days"]?["maximum"] == nil)
+
+    // Out-of-range tool arguments returned after portable fallback must be rejected before invoking the tool.
+    let outOfRangeToolSSE = """
+      event: interaction.created
+      data: {"event_type":"interaction.created","interaction":{"id":"int_tool_oob","status":"in_progress"}}
+
+      event: step.start
+      data: {"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_fc_bad","name":"get_forecast","arguments":{"days":100}}}
+
+      event: step.stop
+      data: {"event_type":"step.stop","index":0}
+
+      event: interaction.completed
+      data: {"event_type":"interaction.completed","interaction":{"id":"int_tool_oob","status":"requires_action","usage":{"total_input_tokens":20,"total_output_tokens":8,"total_thought_tokens":0}}}
+
+      data: [DONE]
+
+      """
+    let oobCounter = ForecastCallCounter()
+    let oobTransport = StubHTTPTransport([
+      .json(
+        statusCode: 400,
+        body: #"{"error":{"code":"invalid_request","message":"Unsupported schema keyword: minimum is not supported"}}"#,
+      ),
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
+        chunks: [Data(outOfRangeToolSSE.utf8)],
+      ),
+    ])
+    let oobModel = GeminiInteractionsModel(
+      modelID: "gemini-4-hydrogen",
+      authentication: .apiKey("gm-key"),
+      transport: oobTransport,
+    )
+    let oobSession = LanguageModelSession(model: oobModel, tools: [ForecastTool(counter: oobCounter)])
+    do {
+      _ = try await oobSession.respond(to: Prompt("100 day forecast"))
+      Issue.record("Expected GeneratedContent.ParsingError for out-of-range tool arguments")
+    } catch let error as GeneratedContent.ParsingError {
+      #expect(error.rawContent.contains("100"))
+      #expect(error.debugDescription.contains("days"))
+    }
+    #expect(oobCounter.count == 0)
   }
 }
