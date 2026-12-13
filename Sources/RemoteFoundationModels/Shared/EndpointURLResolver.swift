@@ -226,13 +226,13 @@ enum EndpointURLResolver {
     }
     guard index > majorStart else { return false }
 
-    if index < lower.endIndex, lower[index] == "." {
+    while index < lower.endIndex, lower[index] == "." {
       lower.formIndex(after: &index)
-      let minorStart = index
+      let partStart = index
       while index < lower.endIndex, isASCIIDigit(lower[index]) {
         lower.formIndex(after: &index)
       }
-      guard index > minorStart else { return false }
+      guard index > partStart else { return false }
     }
 
     let suffix = lower[index...]

@@ -808,11 +808,21 @@ struct PreparedGenerationSchemaTests {
         message: "Unsupported format: json_schema",
       ) == .wholeFormatUnsupported)
 
-    // Standalone "format" keyword rejection still maps to .constraintUnsupported
+    // Standalone "format" keyword rejection & explicit "unknown/unrecognized keyword" signals map to .constraintUnsupported
     #expect(
       PreparedGenerationSchema.classifyRejection(
         statusCode: 400,
         message: "Schema constraint 'format' is not supported for this model.",
+      ) == .constraintUnsupported)
+    #expect(
+      PreparedGenerationSchema.classifyRejection(
+        statusCode: 400,
+        message: "Unknown keyword 'minimum'",
+      ) == .constraintUnsupported)
+    #expect(
+      PreparedGenerationSchema.classifyRejection(
+        statusCode: 400,
+        message: "Unrecognized keyword: pattern",
       ) == .constraintUnsupported)
   }
 
@@ -902,6 +912,47 @@ struct PreparedGenerationSchemaTests {
     let parentWireValidator = PreparedGenerationSchema(rawJSONObject: parentPrepared.strictSchema, name: "WireCheck2")
     _ = try parentWireValidator.validateOutput(#"{"a":"ok","b":7}"#, for: .strict)
     _ = try parentWireValidator.validateOutput(#"{"a":"ok","c":true}"#, for: .strict)
+
+    // Overlapping nested properties (`x.a` & `x.b`) across `allOf` branches must stay open,
+    // while an explicit `additionalProperties: false` on an `allOf` branch is preserved.
+    let nestedAllOfRaw: JSONObject = [
+      "allOf": .array([
+        .object([
+          "type": .string("object"),
+          "properties": .object([
+            "x": .object([
+              "type": .string("object"),
+              "properties": .object(["a": .object(["type": .string("integer")])]),
+              "required": .array([.string("a")]),
+            ])
+          ]),
+          "required": .array([.string("x")]),
+        ]),
+        .object([
+          "type": .string("object"),
+          "additionalProperties": .bool(false),
+          "properties": .object([
+            "x": .object([
+              "type": .string("object"),
+              "properties": .object(["b": .object(["type": .string("integer")])]),
+              "required": .array([.string("b")]),
+            ])
+          ]),
+          "required": .array([.string("x")]),
+        ]),
+      ])
+    ]
+    let nestedPrepared = PreparedGenerationSchema(rawJSONObject: nestedAllOfRaw, name: "NestedAllOf")
+    let nestedStrict = try #require(nestedPrepared.strictSchema["allOf"]?.arrayValue)
+    #expect(nestedStrict[0]["additionalProperties"] == nil)
+    #expect(nestedStrict[0]["properties"]?["x"]?["additionalProperties"] == nil)
+    #expect(nestedStrict[1]["additionalProperties"] == .bool(false))
+    #expect(nestedStrict[1]["properties"]?["x"]?["additionalProperties"] == nil)
+    let nestedWireValidator = PreparedGenerationSchema(rawJSONObject: nestedPrepared.strictSchema, name: "WireCheck3")
+    _ = try nestedWireValidator.validateOutput(#"{"x":{"a":1,"b":2}}"#, for: .strict)
+    #expect(throws: GeneratedContent.ParsingError.self) {
+      _ = try nestedWireValidator.validateOutput(#"{"x":{"a":1,"b":2},"extra":true}"#, for: .strict)
+    }
   }
 
   @Test("JSONObject.isValidJSONObjectString accepts only valid top-level JSON objects")

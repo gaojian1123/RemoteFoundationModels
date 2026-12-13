@@ -304,7 +304,17 @@ for allowed_rel in sorted(testable_allowlist):
             f"[testable-seam-allowlist] Allowlisted test file does not exist (remove stale entry): {allowed_rel}"
         )
 
-testable_import_re = re.compile(r'@testable\s+import\s+RemoteFoundationModels\b')
+import_attr_or_access = r'(?:public|package|internal|fileprivate|private|@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)'
+import_kind = r'(?:typealias|struct|class|enum|protocol|let|var|func|actor)'
+testable_import_re = re.compile(
+    r'(?:^|[;{])[ \t]*'
+    r'(?:' + import_attr_or_access + r'\s+)*'
+    r'(@testable)\s+'
+    r'(?:' + import_attr_or_access + r'\s+)*'
+    r'import\s+(?:' + import_kind + r'\s+)?'
+    r'RemoteFoundationModels\b',
+    re.MULTILINE,
+)
 for path in swift_files(["Tests"]):
     rel_path = rel(path)
     raw = open(path, encoding="utf-8").read()
@@ -313,7 +323,7 @@ for path in swift_files(["Tests"]):
     for match in testable_import_re.finditer(joined):
         has_testable = True
         if rel_path not in testable_allowlist:
-            lineno = joined[:match.start()].count("\n") + 1
+            lineno = joined[:match.start(1)].count("\n") + 1
             errors.append(
                 f"[testable-seam-allowlist] {rel_path}:{lineno}: @testable import RemoteFoundationModels is restricted to the deep-module allowlist"
             )

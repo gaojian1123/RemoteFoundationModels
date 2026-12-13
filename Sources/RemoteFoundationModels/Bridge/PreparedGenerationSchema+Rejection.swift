@@ -75,7 +75,9 @@ extension PreparedGenerationSchema {
 
     let mentionsWholeFormat = wholeFormatMarkers.contains { lowered.contains($0) }
     let mentionsSchema = containsStandaloneToken("schema", in: stripped) || codeLower.contains("schema")
-    let hasSchemaContext = mentionsSchema || mentionsWholeFormat
+    let hasExplicitKeywordSignal =
+      lowered.contains("unknown keyword") || lowered.contains("unrecognized keyword")
+    let hasSchemaContext = mentionsSchema || mentionsWholeFormat || hasExplicitKeywordSignal
 
     let mentionsUnambiguousConstraint = unambiguousConstraintKeywords.contains { stripped.contains($0) }
     let mentionsContextualConstraint =

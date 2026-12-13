@@ -113,7 +113,11 @@ private final class VirtualHTTPClock: Sendable {
     let waiterID = UUID()
     try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-        let countWaiters: [CheckedContinuation<Void, Never>] = state.withLock { state in
+        let registration: (cancelled: Bool, countWaiters: [CheckedContinuation<Void, Never>]) = state.withLock {
+          state in
+          if Task.isCancelled {
+            return (true, [])
+          }
           state.watchdogSleeps.append(duration)
           let currentCount = state.watchdogSleeps.count
           var satisfied: [CheckedContinuation<Void, Never>] = []
@@ -122,9 +126,13 @@ private final class VirtualHTTPClock: Sendable {
             state.sleepCountWaiters.removeValue(forKey: id)
           }
           state.pendingWatchdogWaiters[waiterID] = (state.elapsed + duration, continuation)
-          return satisfied
+          return (false, satisfied)
         }
-        for waiter in countWaiters {
+        if registration.cancelled {
+          continuation.resume(throwing: CancellationError())
+          return
+        }
+        for waiter in registration.countWaiters {
           waiter.resume()
         }
       }

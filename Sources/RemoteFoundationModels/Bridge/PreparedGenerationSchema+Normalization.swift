@@ -69,12 +69,14 @@ extension PreparedGenerationSchema {
     let xOrder = node["x-order"]?.arrayValue?.compactMap(\.stringValue) ?? []
     let originalRequired = Set(node["required"]?.arrayValue?.compactMap(\.stringValue) ?? [])
 
+    let childInAllOf = inAllOfBranch || (node["allOf"] != nil)
+
     var combinedAnyOf: [JSONValue] = []
     if let anyOf = node["anyOf"]?.arrayValue {
-      combinedAnyOf.append(contentsOf: anyOf.map { normalizeValue($0, inAllOfBranch: inAllOfBranch) })
+      combinedAnyOf.append(contentsOf: anyOf.map { normalizeValue($0, inAllOfBranch: childInAllOf) })
     }
     if let oneOf = node["oneOf"]?.arrayValue {
-      combinedAnyOf.append(contentsOf: oneOf.map { normalizeValue($0, inAllOfBranch: inAllOfBranch) })
+      combinedAnyOf.append(contentsOf: oneOf.map { normalizeValue($0, inAllOfBranch: childInAllOf) })
     }
 
     var hasObjectProperties = false
@@ -100,7 +102,7 @@ extension PreparedGenerationSchema {
           guard let propValue = rawProps[propName] else { continue }
           let normalizedProp: JSONValue
           if case .object(let propObj) = propValue {
-            let base = normalizeNode(propObj)
+            let base = normalizeNode(propObj, inAllOfBranch: childInAllOf)
             if originalRequired.contains(propName) {
               normalizedProp = .object(base)
             } else {
@@ -114,7 +116,7 @@ extension PreparedGenerationSchema {
         result["properties"] = .object(normalizedProps)
 
       case "items":
-        result["items"] = normalizeValue(value)
+        result["items"] = normalizeValue(value, inAllOfBranch: childInAllOf)
 
       case "$defs", "definitions":
         if let defs = value.objectValue {
@@ -146,10 +148,12 @@ extension PreparedGenerationSchema {
       } else {
         result["required"] = .array([])
       }
-      // Never inject `additionalProperties: false` on `allOf` branches or parent objects that
-      // combine `properties` with `allOf`: sibling branches would reject each other's properties.
-      if !inAllOfBranch && result["allOf"] == nil {
+      // Never auto-inject `additionalProperties: false` on `allOf` branches or objects combining
+      // `properties` with `allOf`, while preserving any explicitly supplied `additionalProperties`.
+      if !childInAllOf {
         result["additionalProperties"] = .bool(false)
+      } else if let explicitAdditionalProperties = node["additionalProperties"] {
+        result["additionalProperties"] = normalizeValue(explicitAdditionalProperties, inAllOfBranch: false)
       }
     }
 
@@ -200,7 +204,8 @@ extension PreparedGenerationSchema {
     }
 
     func walk(_ node: JSONObject, inAllOf: Bool) {
-      if inAllOf, let ref = node["$ref"]?.stringValue, let defName = localDefinitionName(from: ref) {
+      let childInAllOf = inAllOf || (node["allOf"] != nil)
+      if childInAllOf, let ref = node["$ref"]?.stringValue, let defName = localDefinitionName(from: ref) {
         referenced.insert(defName)
         if visitedDefs.insert(defName).inserted, let defObj = allDefs[defName] {
           walk(defObj, inAllOf: true)
@@ -215,19 +220,19 @@ extension PreparedGenerationSchema {
       for key in ["anyOf", "oneOf"] {
         if let branches = node[key]?.arrayValue {
           for case .object(let branch) in branches {
-            walk(branch, inAllOf: inAllOf)
+            walk(branch, inAllOf: childInAllOf)
           }
         }
       }
       if let props = node["properties"]?.objectValue {
         for (_, propVal) in props {
           if case .object(let propObj) = propVal {
-            walk(propObj, inAllOf: false)
+            walk(propObj, inAllOf: childInAllOf)
           }
         }
       }
       if case .object(let itemsObj) = node["items"] {
-        walk(itemsObj, inAllOf: false)
+        walk(itemsObj, inAllOf: childInAllOf)
       }
       for defsKey in ["$defs", "definitions"] {
         if let defs = node[defsKey]?.objectValue {

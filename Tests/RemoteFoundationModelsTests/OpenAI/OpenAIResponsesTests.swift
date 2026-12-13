@@ -588,6 +588,20 @@ struct OpenAIResponsesTests {
     )
     #expect(v10.endpointURL.absoluteString == "https://api.example.com/v1.0/responses")
 
+    let v123 = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://api.example.com/v1.2.3")),
+      modelID: "gpt-5.2",
+      authentication: .none,
+    )
+    #expect(v123.endpointURL.absoluteString == "https://api.example.com/v1.2.3/responses")
+
+    let malformedDot = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://api.example.com/v1..2")),
+      modelID: "gpt-5.2",
+      authentication: .none,
+    )
+    #expect(malformedDot.endpointURL.absoluteString == "https://api.example.com/v1..2/v1/responses")
+
     let azureExplicit = OpenAIResponsesModel(
       baseURL: try #require(
         URL(string: "https://my-resource.openai.azure.com/openai/responses?api-version=2025-04-01-preview#frag")
