@@ -30,6 +30,154 @@ struct ModelDiscoveryClientTests {
     }
   }
 
+  @Test("OpenAI discovery URL accepts dotted versions, preserves query & explicit /models, and strips fragments")
+  func openAIURLNormalizationEdgeCases() throws {
+    let cases: [(String, String)] = [
+      // Dotted & suffixed strict version segments do not duplicate /v1
+      ("https://api.example.com/v1.0", "https://api.example.com/v1.0/models"),
+      ("https://api.example.com/v2.1beta", "https://api.example.com/v2.1beta/models"),
+      ("https://api.example.com/V1.0/", "https://api.example.com/V1.0/models"),
+      // Malformed version segments are rejected and fall back to appending /v1/models
+      ("https://api.example.com/v.", "https://api.example.com/v./v1/models"),
+      ("https://api.example.com/v1.", "https://api.example.com/v1./v1/models"),
+      ("https://api.example.com/v.1", "https://api.example.com/v.1/v1/models"),
+      ("https://api.example.com/v", "https://api.example.com/v/v1/models"),
+      ("https://api.example.com/vbeta", "https://api.example.com/vbeta/v1/models"),
+      // Preserves query parameters (e.g. Azure api-version) while stripping fragments
+      (
+        "https://my-resource.openai.azure.com/openai?api-version=2024-10-21#docs",
+        "https://my-resource.openai.azure.com/openai/models?api-version=2024-10-21",
+      ),
+      (
+        "https://api.openai.com/v1/chat/completions?api-version=2024-10-21#frag",
+        "https://api.openai.com/v1/models?api-version=2024-10-21",
+      ),
+      ("https://api.openai.com/v1#section", "https://api.openai.com/v1/models"),
+      // Protects explicit /models suffix on non-/v1 gateways
+      ("https://gateway.example.com/custom-gateway/models", "https://gateway.example.com/custom-gateway/models"),
+      (
+        "https://gateway.example.com/custom-gateway/models/?api-version=2024-10-21#top",
+        "https://gateway.example.com/custom-gateway/models?api-version=2024-10-21",
+      ),
+      ("https://gateway.example.com/models", "https://gateway.example.com/models"),
+      // Loop-strips stacked OpenAI suffixes when not already ending in /models
+      ("https://api.openai.com/v1/models/chat/completions", "https://api.openai.com/v1/models"),
+      ("https://api.openai.com/v1/chat/completions/responses", "https://api.openai.com/v1/models"),
+      // Non-HTTP(S) or hostless URLs fall back unchanged
+      ("ftp://api.openai.com", "ftp://api.openai.com"),
+      ("https://", "https://"),
+    ]
+
+    for (input, expected) in cases {
+      let resolved = ModelDiscoveryClient.resolveOpenAIModelsURL(from: try #require(URL(string: input)))
+      #expect(resolved.absoluteString == expected)
+    }
+  }
+
+  @Test("Gemini discovery URL deduplicates custom stages, trims apiVersion whitespace, and rejects malformed versions")
+  func geminiURLNormalizationEdgeCases() throws {
+    let cases: [(base: String, apiVersion: String, pageToken: String?, expected: String)] = [
+      // Custom stage deduplication (case-insensitive)
+      (
+        "https://proxy.example.com/custom-stage",
+        "custom-stage",
+        nil,
+        "https://proxy.example.com/custom-stage/models?pageSize=1000",
+      ),
+      (
+        "https://proxy.example.com/Custom-Stage/models/",
+        "custom-stage",
+        nil,
+        "https://proxy.example.com/Custom-Stage/models?pageSize=1000",
+      ),
+      // apiVersion trimming of /, spaces, \t, \r, \n and fallback to v1beta
+      (
+        "https://generativelanguage.googleapis.com",
+        " \t/v1alpha/\r\n ",
+        nil,
+        "https://generativelanguage.googleapis.com/v1alpha/models?pageSize=1000",
+      ),
+      (
+        "https://generativelanguage.googleapis.com",
+        " / \t\r\n ",
+        nil,
+        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
+      ),
+      // Strict version segments accepted vs malformed version segments rejected
+      (
+        "https://generativelanguage.googleapis.com/v1.0",
+        "v1beta",
+        nil,
+        "https://generativelanguage.googleapis.com/v1.0/models?pageSize=1000",
+      ),
+      (
+        "https://generativelanguage.googleapis.com/v2.1beta",
+        "v1beta",
+        nil,
+        "https://generativelanguage.googleapis.com/v2.1beta/models?pageSize=1000",
+      ),
+      (
+        "https://generativelanguage.googleapis.com/v1.",
+        "v1beta",
+        nil,
+        "https://generativelanguage.googleapis.com/v1./v1beta/models?pageSize=1000",
+      ),
+      (
+        "https://generativelanguage.googleapis.com/v.",
+        "v1beta",
+        nil,
+        "https://generativelanguage.googleapis.com/v./v1beta/models?pageSize=1000",
+      ),
+      (
+        "https://generativelanguage.googleapis.com/v.1",
+        "v1beta",
+        nil,
+        "https://generativelanguage.googleapis.com/v.1/v1beta/models?pageSize=1000",
+      ),
+      (
+        "https://generativelanguage.googleapis.com/v",
+        "v1beta",
+        nil,
+        "https://generativelanguage.googleapis.com/v/v1beta/models?pageSize=1000",
+      ),
+      (
+        "https://generativelanguage.googleapis.com/vbeta",
+        "v1beta",
+        nil,
+        "https://generativelanguage.googleapis.com/vbeta/v1beta/models?pageSize=1000",
+      ),
+      // Strips fragment & prior query, ignores blank pageToken, and trims non-empty pageToken
+      (
+        "https://generativelanguage.googleapis.com/v1beta/openai/interactions?foo=bar#frag",
+        "v1beta",
+        " \t\n ",
+        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
+      ),
+      (
+        "https://generativelanguage.googleapis.com/v1beta?foo=bar#frag",
+        "v1beta",
+        " page-2-token \n",
+        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&pageToken=page-2-token",
+      ),
+      // Invalid URL falls back unchanged
+      (
+        "ftp://generativelanguage.googleapis.com",
+        "v1beta",
+        nil,
+        "ftp://generativelanguage.googleapis.com",
+      ),
+    ]
+
+    for testCase in cases {
+      let resolved = ModelDiscoveryClient.resolveGeminiModelsURL(
+        from: try #require(URL(string: testCase.base)),
+        apiVersion: testCase.apiVersion,
+        pageToken: testCase.pageToken,
+      )
+      #expect(resolved.absoluteString == testCase.expected)
+    }
+  }
+
   @Test("Decodes lenient multi-envelope payloads with tri-state Bool? capabilities, deprecation, and rawMetadata")
   func decodesLenientMultiEnvelopePayloads() async throws {
     let transport = StubHTTPTransport([
