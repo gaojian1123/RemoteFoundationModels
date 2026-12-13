@@ -953,6 +953,53 @@ struct PreparedGenerationSchemaTests {
     #expect(throws: GeneratedContent.ParsingError.self) {
       _ = try nestedWireValidator.validateOutput(#"{"x":{"a":1,"b":2},"extra":true}"#, for: .strict)
     }
+
+    // Optional properties inside `allOf` branches must not be forced into `required` or made nullable,
+    // and typeless `required` / `additionalProperties` branches inside `allOf` must not be discarded.
+    let typelessAndOptionalAllOfRaw: JSONObject = [
+      "allOf": .array([
+        .object([
+          "type": .string("object"),
+          "properties": .object([
+            "a": .object(["type": .string("string")]),
+            "opt": .object(["type": .string("integer")]),
+            "extra": .object(["type": .string("string")]),
+          ]),
+          "required": .array([.string("a")]),
+        ]),
+        .object([
+          "required": .array([.string("extra")])
+        ]),
+        .object([
+          "additionalProperties": .bool(false),
+          "properties": .object([
+            "a": .object(["type": .string("string")]),
+            "opt": .object(["type": .string("integer")]),
+            "extra": .object(["type": .string("string")]),
+          ]),
+        ]),
+      ])
+    ]
+    let typelessPrepared = PreparedGenerationSchema(rawJSONObject: typelessAndOptionalAllOfRaw, name: "TypelessAllOf")
+    for tierSchema in [typelessPrepared.strictSchema, typelessPrepared.portableSchema] {
+      let branches = try #require(tierSchema["allOf"]?.arrayValue)
+      #expect(branches[0]["required"] == .array([.string("a")]))
+      #expect(branches[0]["properties"]?["opt"]?["type"] == .string("integer"))
+      #expect(branches[1]["required"] == .array([.string("extra")]))
+      #expect(branches[2]["additionalProperties"] == .bool(false))
+
+      let wireValidator = PreparedGenerationSchema(rawJSONObject: tierSchema, name: "WireCheckTypeless")
+      // Valid: omits optional `opt`, supplies `a` and `extra`
+      _ = try wireValidator.validateOutput(#"{"a":"ok","extra":"yes"}"#, for: .strict)
+      // Invalid: missing typeless `required: ["extra"]`
+      #expect(throws: GeneratedContent.ParsingError.self) {
+        _ = try wireValidator.validateOutput(#"{"a":"ok"}"#, for: .strict)
+      }
+      // Invalid: extra key violates `additionalProperties: false` branch
+      #expect(throws: GeneratedContent.ParsingError.self) {
+        _ = try wireValidator.validateOutput(#"{"a":"ok","extra":"yes","bogus":1}"#, for: .strict)
+      }
+    }
   }
 
   @Test("JSONObject.isValidJSONObjectString accepts only valid top-level JSON objects")

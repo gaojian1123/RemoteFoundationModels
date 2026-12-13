@@ -103,7 +103,7 @@ extension PreparedGenerationSchema {
           let normalizedProp: JSONValue
           if case .object(let propObj) = propValue {
             let base = normalizeNode(propObj, inAllOfBranch: childInAllOf)
-            if originalRequired.contains(propName) {
+            if childInAllOf || originalRequired.contains(propName) {
               normalizedProp = .object(base)
             } else {
               normalizedProp = .object(makeNullable(base))
@@ -140,7 +140,17 @@ extension PreparedGenerationSchema {
     }
 
     let isObjectNode = hasObjectProperties || isObjectType(node["type"])
-    if isObjectNode {
+    if childInAllOf {
+      // Preserve authored `required` and `additionalProperties` verbatim (even on typeless branches
+      // such as `{"required": ["extra"]}` or `{"additionalProperties": false}`), never auto-closing
+      // objects or forcing optional fields into `required` across `allOf` intersections.
+      if let req = node["required"] {
+        result["required"] = req
+      }
+      if let explicitAdditionalProperties = node["additionalProperties"] {
+        result["additionalProperties"] = normalizeValue(explicitAdditionalProperties, inAllOfBranch: true)
+      }
+    } else if isObjectNode {
       if hasObjectProperties {
         result["required"] = .array(orderedPropertyNames.map { .string($0) })
       } else if let req = node["required"] {
@@ -148,11 +158,12 @@ extension PreparedGenerationSchema {
       } else {
         result["required"] = .array([])
       }
-      // Never auto-inject `additionalProperties: false` on `allOf` branches or objects combining
-      // `properties` with `allOf`, while preserving any explicitly supplied `additionalProperties`.
-      if !childInAllOf {
-        result["additionalProperties"] = .bool(false)
-      } else if let explicitAdditionalProperties = node["additionalProperties"] {
+      result["additionalProperties"] = .bool(false)
+    } else {
+      if let req = node["required"] {
+        result["required"] = req
+      }
+      if let explicitAdditionalProperties = node["additionalProperties"] {
         result["additionalProperties"] = normalizeValue(explicitAdditionalProperties, inAllOfBranch: false)
       }
     }
@@ -233,6 +244,9 @@ extension PreparedGenerationSchema {
       }
       if case .object(let itemsObj) = node["items"] {
         walk(itemsObj, inAllOf: childInAllOf)
+      }
+      if case .object(let addPropsObj) = node["additionalProperties"] {
+        walk(addPropsObj, inAllOf: childInAllOf)
       }
       for defsKey in ["$defs", "definitions"] {
         if let defs = node[defsKey]?.objectValue {
