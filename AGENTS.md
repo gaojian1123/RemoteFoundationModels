@@ -43,7 +43,7 @@ Run the applicable checks before committing or opening a pull request:
 
 ## Pull Request Labels
 
-`.github/workflows/pr-label-check.yml` enforces that every PR carries at least one valid release label from [.github/release.yml](.github/release.yml) (source of truth).
+`.github/workflows/pr-label-check.yml` enforces that every ready (non-draft) PR carries at least one valid release label from [.github/release.yml](.github/release.yml) (source of truth).
 
 Apply matching labels immediately after creating a PR, and update them (add with `POST`, remove stale labels with `DELETE .../labels/<label>`) whenever subsequent commits expand or change the PR's scope. Use the GitHub REST API rather than `gh pr edit` to avoid GraphQL dependencies:
 
@@ -52,7 +52,7 @@ gh api repos/gaojian1123/RemoteFoundationModels/issues/<PR_NUMBER>/labels \
   -X POST -f 'labels[]=<label>'
 ```
 
-Repeat `-f 'labels[]=<label>'` when a PR spans multiple categories (for example, `breaking-change` and `chore`). Fill out [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) when writing PR descriptions.
+Repeat `-f 'labels[]=<label>'` when a PR spans multiple categories (for example, `breaking-change` and `chore`). If the active account lacks triage or write permissions (for example, an external fork PR receiving HTTP 403 from the labels endpoint), note the suggested label(s) in the PR description or final response for a maintainer to apply before merge instead of retrying or treating it as a failure. Fill out [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) when writing PR descriptions.
 
 | Label | When to apply |
 |---|---|
