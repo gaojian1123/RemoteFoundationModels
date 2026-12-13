@@ -1024,6 +1024,21 @@ struct PreparedGenerationSchemaTests {
       name: "WireRootRef",
     )
     _ = try rootRefWireValidator.validateOutput(#"{"count":2}"#, for: .strict)
+
+    // Object-valued `additionalProperties` preserved in `allOf` must also downgrade recursively in `portableSchema`
+    let addPropsSchemaRaw: JSONObject = [
+      "allOf": .array([
+        .object([
+          "type": .string("object"),
+          "additionalProperties": .object(["type": .string("integer"), "minimum": .integer(1)]),
+        ])
+      ])
+    ]
+    let addPropsPrepared = PreparedGenerationSchema(rawJSONObject: addPropsSchemaRaw, name: "AddPropsAllOf")
+    let portableAddProps = addPropsPrepared.portableSchema["allOf"]?[0]?["additionalProperties"]?.objectValue
+    #expect(portableAddProps?["minimum"] == nil)
+    #expect(portableAddProps?["description"]?.stringValue?.contains("Minimum value: 1.") == true)
+    verifyOnlyPortableKeywords(addPropsPrepared.portableSchema)
   }
 
   @Test("JSONObject.isValidJSONObjectString accepts only valid top-level JSON objects")

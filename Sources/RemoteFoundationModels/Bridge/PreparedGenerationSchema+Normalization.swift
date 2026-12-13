@@ -403,8 +403,8 @@ extension PreparedGenerationSchema {
             }
             result["$defs"] = .object(portableDefs)
           }
-        case "items":
-          result["items"] = makePortableValue(value)
+        case "items", "additionalProperties":
+          result[key] = makePortableValue(value)
         case "anyOf", "allOf":
           if let branches = value.arrayValue {
             result[key] = .array(branches.map(makePortableValue))
