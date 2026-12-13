@@ -1000,6 +1000,30 @@ struct PreparedGenerationSchemaTests {
         _ = try wireValidator.validateOutput(#"{"a":"ok","extra":"yes","bogus":1}"#, for: .strict)
       }
     }
+
+    // Root schema with `$ref` + sibling `definitions` must preserve normalized `$defs` in both tiers
+    let rootRefRaw: JSONObject = [
+      "$ref": .string("#/definitions/Payload"),
+      "description": .string("Stripped root sibling"),
+      "definitions": .object([
+        "Payload": .object([
+          "type": .string("object"),
+          "properties": .object(["count": .object(["type": .string("integer"), "minimum": .integer(1)])]),
+          "required": .array([.string("count")]),
+        ])
+      ]),
+    ]
+    let rootRefPrepared = PreparedGenerationSchema(rawJSONObject: rootRefRaw, name: "RootRef")
+    #expect(rootRefPrepared.strictSchema["$ref"] == .string("#/$defs/Payload"))
+    #expect(rootRefPrepared.strictSchema["description"] == nil)
+    #expect(rootRefPrepared.strictSchema["$defs"]?["Payload"]?["properties"]?["count"]?["minimum"] == .integer(1))
+    #expect(rootRefPrepared.portableSchema["$ref"] == .string("#/$defs/Payload"))
+    #expect(rootRefPrepared.portableSchema["$defs"]?["Payload"]?["properties"]?["count"]?["minimum"] == nil)
+    let rootRefWireValidator = PreparedGenerationSchema(
+      rawJSONObject: rootRefPrepared.strictSchema,
+      name: "WireRootRef",
+    )
+    _ = try rootRefWireValidator.validateOutput(#"{"count":2}"#, for: .strict)
   }
 
   @Test("JSONObject.isValidJSONObjectString accepts only valid top-level JSON objects")

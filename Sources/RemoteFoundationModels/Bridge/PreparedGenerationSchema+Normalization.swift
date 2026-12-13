@@ -40,29 +40,48 @@ extension PreparedGenerationSchema {
   /// an `allOf` intersection context so referenced definitions do not gain `additionalProperties: false`.
   static func normalizeRoot(_ root: JSONObject) -> JSONObject {
     let allOfDefs = collectAllOfReferencedDefinitions(in: root)
-    return normalizeNode(root, inAllOfBranch: false, allOfReferencedDefs: allOfDefs)
+    return normalizeNode(root, isRoot: true, inAllOfBranch: false, allOfReferencedDefs: allOfDefs)
   }
 
   /// Normalizes a JSON Schema node for strict remote structured-output compatibility.
   ///
   /// - Reorders `properties` and `required` according to `x-order`
-  /// - Strips `$schema`, `x-order`, and any sibling keywords next to `$ref`
+  /// - Strips `$schema`, `x-order`, and any sibling keywords next to `$ref` (preserving root `$defs`/`definitions`)
   /// - Rewrites `oneOf` to `anyOf` and `definitions` to `$defs`
   /// - Enforces `additionalProperties: false` and full `required` on non-intersected object nodes
   /// - Marks originally optional properties nullable
   static func normalizeNode(
     _ node: JSONObject,
+    isRoot: Bool = false,
     inAllOfBranch: Bool = false,
     allOfReferencedDefs: Set<String> = [],
   ) -> JSONObject {
-    // `$ref` must have zero sibling keywords under strict remote JSON Schema; also rewrite
-    // Draft-07 `#/definitions/...` pointers because `definitions` is migrated to `$defs`.
+    // `$ref` must have zero sibling keywords under strict remote JSON Schema (except root `$defs`/
+    // `definitions`, which define the `$ref` target itself); also rewrite Draft-07 `#/definitions/...`
+    // pointers because `definitions` is migrated to `$defs`.
     if let ref = node["$ref"]?.stringValue {
       let rewritten =
         ref.hasPrefix("#/definitions/")
         ? "#/$defs/" + ref.dropFirst("#/definitions/".count)
         : ref
-      return JSONObject([("$ref", .string(rewritten))])
+      var refObject = JSONObject([("$ref", .string(rewritten))])
+      if isRoot {
+        var normalizedDefs = JSONObject()
+        for defsKey in ["$defs", "definitions"] {
+          if let defs = node[defsKey]?.objectValue {
+            for (defName, defVal) in defs {
+              normalizedDefs[defName] = normalizeValue(
+                defVal,
+                inAllOfBranch: allOfReferencedDefs.contains(defName),
+              )
+            }
+          }
+        }
+        if !normalizedDefs.isEmpty {
+          refObject["$defs"] = .object(normalizedDefs)
+        }
+      }
+      return refObject
     }
 
     var result = JSONObject()
@@ -345,7 +364,15 @@ extension PreparedGenerationSchema {
 
   static func makePortableNode(_ node: JSONObject) -> JSONObject {
     if let ref = node["$ref"]?.stringValue {
-      return JSONObject([("$ref", .string(ref))])
+      var refObject = JSONObject([("$ref", .string(ref))])
+      if let defs = node["$defs"]?.objectValue, !defs.isEmpty {
+        var portableDefs = JSONObject()
+        for (defName, defVal) in defs {
+          portableDefs[defName] = makePortableValue(defVal)
+        }
+        refObject["$defs"] = .object(portableDefs)
+      }
+      return refObject
     }
 
     var result = JSONObject()

@@ -613,15 +613,21 @@ struct OpenAIResponsesTests {
       azureExplicit.endpointURL.absoluteString
         == "https://my-resource.openai.azure.com/openai/responses?api-version=2025-04-01-preview")
 
-    // Invalid scheme rejected
+    // Invalid scheme rejected without leaking URL userinfo or query secrets into error diagnostics
     do {
       _ = try OpenAIResponsesModel.Executor(
-        configuration: .init(baseURL: try #require(URL(string: "ftp://api.openai.com/v1")), modelID: "gpt-5.2")
+        configuration: .init(
+          baseURL: try #require(URL(string: "ftp://alice:top-secret@api.openai.com/v1?api_key=leak-me")),
+          modelID: "gpt-5.2",
+        )
       )
       Issue.record("Expected incompatibleEndpoint for non-http(s) scheme")
     } catch let error as RemoteModelError {
-      if case .incompatibleEndpoint = error {
-        // expected
+      if case .incompatibleEndpoint(_, _, let message) = error {
+        #expect(!message.contains("alice"))
+        #expect(!message.contains("top-secret"))
+        #expect(!message.contains("leak-me"))
+        #expect(message.contains("ftp://api.openai.com/v1"))
       } else {
         Issue.record("Expected incompatibleEndpoint, got \(error)")
       }

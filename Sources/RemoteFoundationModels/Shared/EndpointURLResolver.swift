@@ -51,7 +51,7 @@ enum EndpointURLResolver {
     guard validatedComponents(for: baseURL) != nil else {
       throw RemoteModelError.incompatibleEndpoint(
         statusCode: nil,
-        message: "Invalid base URL '\(baseURL.absoluteString)': expected http or https URL with host.",
+        message: "Invalid base URL '\(redactedURLDescription(baseURL))': expected http or https URL with host.",
       )
     }
   }
@@ -82,7 +82,7 @@ enum EndpointURLResolver {
     guard let resolvedURL = resolveComponents(baseURL: baseURL, target: target.endpointTarget) else {
       throw RemoteModelError.incompatibleEndpoint(
         statusCode: nil,
-        message: "Unable to construct endpoint URL from '\(baseURL.absoluteString)'.",
+        message: "Unable to construct endpoint URL from '\(redactedURLDescription(baseURL))'.",
       )
     }
     let origin = makeCanonicalOrigin(
@@ -94,6 +94,17 @@ enum EndpointURLResolver {
   }
 
   // MARK: - Private Resolution Helpers
+
+  private static func redactedURLDescription(_ url: URL) -> String {
+    guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
+      return "<invalid URL>"
+    }
+    components.user = nil
+    components.password = nil
+    components.query = nil
+    components.fragment = nil
+    return components.string ?? "<invalid URL>"
+  }
 
   private static func validatedComponents(for baseURL: URL) -> URLComponents? {
     guard let components = URLComponents(url: baseURL, resolvingAgainstBaseURL: true),
