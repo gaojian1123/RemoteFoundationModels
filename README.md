@@ -238,9 +238,10 @@ Every `DiscoveredModel` uses **tri-state `Bool?` capability flags** (`supportsVi
 - **`OpenAI/` (`Sources/RemoteFoundationModels/OpenAI/`)**: `OpenAIChatCompletionsModel`, `OpenAIResponsesModel`, `OpenAITurnDriver` (unified L1/L2/L3 adaptive loop behind `OpenAIProtocolDialect`), `OpenAICompatibilityPolicy`, and protocol SSE accumulators (`OpenAIChatWire`, `OpenAIResponsesWire`).
 - **`Gemini/` (`Sources/RemoteFoundationModels/Gemini/`)**: `GeminiInteractionsModel`, `GeminiInteractionsOptions`, `GeminiTranscriptEncoder`, `GeminiStreamTranslator`, and `GeminiInteractionsWireTypes`.
 
-> **Migration from `0.1.0`**: The internal `RemoteFoundationModelsWire` module has been merged into `RemoteFoundationModels`. Unqualified Swift references via `import RemoteFoundationModels` continue to compile unchanged, with two source/runtime migration cases to check:
-> - Replace any `import RemoteFoundationModelsWire` statements and module-qualified type names (for example `RemoteFoundationModelsWire.JSONValue`) with `RemoteFoundationModels`.
-> - Update any `NSError` domain-based handlers for moved public error types (`RemoteModelError`, `ImageEncodingError`, `JSONParsingError`): their bridged `NSError` domains change from `RemoteFoundationModelsWire.*` to `RemoteFoundationModels.*` (for example `RemoteFoundationModelsWire.RemoteModelError` becomes `RemoteFoundationModels.RemoteModelError`).
+> **Migration from `0.1.0`**:
+> - **Merged `RemoteFoundationModelsWire` target**: Replace any `import RemoteFoundationModelsWire` statements and module-qualified type names (for example `RemoteFoundationModelsWire.JSONValue`) with `RemoteFoundationModels`, and update `NSError` domain checks for moved error types (`RemoteModelError`, `ImageEncodingError`, `JSONParsingError`) from `RemoteFoundationModelsWire.*` to `RemoteFoundationModels.*`.
+> - **Removed `HTTPRequest.sseIdleTimeout`**: `URLSessionHTTPTransport` is now a pure byte transport; configure SSE idle timeouts on the model options (`OpenAIChatCompletionsOptions.sseIdleTimeout`, `OpenAIResponsesOptions.sseIdleTimeout`, `GeminiInteractionsOptions.sseIdleTimeout`) instead of `HTTPRequest`.
+> - **Unified OpenAI canonical origin format**: OpenAI persisted `rfm.origin` transcript metadata now hashes the resolved endpoint URL (matching Gemini); pre-existing `0.1.0` OpenAI transcripts with raw-`baseURL` origin tags fail closed and drop legacy replay metadata rather than replaying across mismatched origins.
 
 ## Testing & Verification
 

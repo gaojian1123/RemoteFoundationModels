@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import Synchronization
 import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
@@ -450,5 +451,65 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     #expect(session.usage.input.cachedTokenCount == 5)
     #expect(session.usage.output.totalTokenCount == 40)
     #expect(session.usage.output.reasoningTokenCount == 40)
+  }
+
+  @Test("Does not double-count token usage when a pre-commit retryable failed interaction carries usage")
+  func doesNotDoubleCountUsageOnRetryableFailedInteraction() async throws {
+    let failedRetryableSSE = """
+      event: interaction.created
+      data: {"event_type":"interaction.created","interaction":{"id":"int_fail_retry","status":"in_progress"}}
+
+      event: interaction.completed
+      data: {"event_type":"interaction.completed","interaction":{"id":"int_fail_retry","status":"failed","error":{"code":"service_unavailable","message":"Temporarily busy"},"usage":{"total_input_tokens":100,"total_output_tokens":50,"total_thought_tokens":10}}}
+
+      data: [DONE]
+
+      """
+    let successSSE = """
+      event: interaction.created
+      data: {"event_type":"interaction.created","interaction":{"id":"int_ok_retry","status":"in_progress"}}
+
+      event: step.start
+      data: {"event_type":"step.start","index":0,"step":{"type":"model_output"}}
+
+      event: step.delta
+      data: {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"Recovered cleanly."}}
+
+      event: step.stop
+      data: {"event_type":"step.stop","index":0}
+
+      event: interaction.completed
+      data: {"event_type":"interaction.completed","interaction":{"id":"int_ok_retry","status":"completed","usage":{"total_input_tokens":12,"total_output_tokens":5,"total_thought_tokens":3}}}
+
+      data: [DONE]
+
+      """
+    let observedUsage = Mutex<[RemoteTokenUsage]>([])
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(failedRetryableSSE.utf8)]),
+      .stream(chunks: [Data(successSSE.utf8)]),
+    ])
+    let model = GeminiInteractionsModel(
+      modelID: "gemini-4-hydrogen",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(
+        retryPolicy: RetryPolicy(maxRetries: 1, initialDelay: .milliseconds(1), jitterFactor: 0)
+      ),
+      transport: transport,
+      tokenUsageObserver: { usage in
+        observedUsage.withLock { $0.append(usage) }
+      },
+    )
+    let session = LanguageModelSession(model: model)
+    let response = try await session.respond(to: Prompt("Retry test"))
+    #expect(response.content == "Recovered cleanly.")
+    #expect(transport.recordedRequests.count == 2)
+    #expect(
+      observedUsage.withLock { $0 } == [
+        RemoteTokenUsage(inputTokens: 12, outputTokens: 8, cachedInputTokens: 0, reasoningTokens: 3)
+      ])
+    #expect(session.usage.input.totalTokenCount == 12)
+    #expect(session.usage.output.totalTokenCount == 8)
+    #expect(session.usage.output.reasoningTokenCount == 3)
   }
 }

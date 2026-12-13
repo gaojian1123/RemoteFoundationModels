@@ -18,12 +18,9 @@ final class GenerationChannelSink: Sendable {
   private let channel: LanguageModelExecutorGenerationChannel
   private let state: Mutex<State>
 
-  init(
-    channel: LanguageModelExecutorGenerationChannel,
-    onCommit: (@Sendable () -> Void)? = nil,
-  ) {
+  init(channel: LanguageModelExecutorGenerationChannel) {
     self.channel = channel
-    self.state = Mutex(State(onCommit: onCommit))
+    self.state = Mutex(State())
   }
 
   // MARK: - Observed State
@@ -36,14 +33,6 @@ final class GenerationChannelSink: Sendable {
     state.withLock { $0.lastResponseEntryID }
   }
 
-  var lastToolCallsEntryID: String? {
-    state.withLock { $0.lastToolCallsEntryID }
-  }
-
-  var lastReasoningEntryID: String? {
-    state.withLock { $0.lastReasoningEntryID }
-  }
-
   var didEmitResponseText: Bool {
     state.withLock { $0.didEmitResponseText }
   }
@@ -53,10 +42,6 @@ final class GenerationChannelSink: Sendable {
   }
 
   // MARK: - Commit Barrier Hook
-
-  func setCommitObserver(_ observer: (@Sendable () -> Void)?) {
-    state.withLock { $0.onCommit = observer }
-  }
 
   func withCommitObserver<R>(
     _ observer: @escaping @Sendable () -> Void,

@@ -480,4 +480,45 @@ struct ModelDiscoveryClientTests {
     }
     #expect(transport.recordedRequests.count == 3)
   }
+
+  @Test("Preserves underlying URLError and custom transport errors when retries are exhausted")
+  func preservesUnderlyingTransportErrors() async throws {
+    struct CustomTransportFailure: Error, Equatable {}
+
+    let offlineTransport = StubHTTPTransport([
+      .error(URLError(.notConnectedToInternet)),
+      .error(URLError(.notConnectedToInternet)),
+    ])
+    let client = ModelDiscoveryClient(
+      transport: offlineTransport,
+      retryPolicy: RetryPolicy(maxRetries: 1, initialDelay: .milliseconds(1), jitterFactor: 0),
+    )
+
+    do {
+      _ = try await client.listModels(
+        baseURL: try #require(URL(string: "https://api.openai.com")),
+        protocol: .openAICompatible,
+        authentication: .apiKey("sk-test"),
+      )
+      Issue.record("Expected URLError.notConnectedToInternet")
+    } catch let urlError as URLError {
+      #expect(urlError.code == .notConnectedToInternet)
+    }
+    #expect(offlineTransport.recordedRequests.count == 2)
+
+    let customTransport = StubHTTPTransport([
+      .error(CustomTransportFailure())
+    ])
+    let noRetryClient = ModelDiscoveryClient(transport: customTransport, retryPolicy: .disabled)
+    do {
+      _ = try await noRetryClient.listModels(
+        baseURL: try #require(URL(string: "https://api.openai.com")),
+        protocol: .openAICompatible,
+        authentication: .apiKey("sk-test"),
+      )
+      Issue.record("Expected CustomTransportFailure")
+    } catch is CustomTransportFailure {
+      // expected
+    }
+  }
 }

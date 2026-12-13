@@ -61,7 +61,7 @@ import sys
 repo_root = sys.argv[1]
 errors = []
 
-def strip_comments(source: str):
+def strip_comments(source: str, redact_strings: bool = False):
     """Yields (1-based lineno, code_without_comments) respecting Swift strings, interpolation, regex literals, and nested /* */."""
     n = len(source)
     i = 0
@@ -74,6 +74,12 @@ def strip_comments(source: str):
     #   ("ext_regex", hashes: int)
     #   ("interp", paren_depth: int)
     stack = []
+
+    def append_literal(text: str):
+        if redact_strings:
+            out.append(" " * len(text))
+        else:
+            out.append(text)
 
     def count_hashes(pos: int) -> int:
         c = 0
@@ -142,16 +148,16 @@ def strip_comments(source: str):
         if stack and stack[-1][0] == "ext_regex":
             _, hashes = stack[-1]
             if ch == "\\" and i + 1 < n and source[i + 1] != "\n":
-                out.append(source[i : i + 2])
+                append_literal(source[i : i + 2])
                 i += 2
                 continue
             if ch == "/" and has_hashes(i + 1, hashes):
                 end = i + 1 + hashes
-                out.append(source[i:end])
+                append_literal(source[i:end])
                 stack.pop()
                 i = end
                 continue
-            out.append(ch)
+            append_literal(ch)
             i += 1
             continue
 
@@ -161,33 +167,33 @@ def strip_comments(source: str):
                 after = i + 1 + hashes
                 if after < n and source[after] == "(":
                     end = after + 1
-                    out.append(source[i:end])
+                    append_literal(source[i:end])
                     stack.append(("interp", 1))
                     i = end
                     continue
                 if after < n and source[after] != "\n":
                     end = after + 1
-                    out.append(source[i:end])
+                    append_literal(source[i:end])
                     i = end
                     continue
             if is_multiline and source.startswith('"""', i):
                 if i + 3 < n and source[i + 3] == '"':
-                    out.append(ch)
+                    append_literal(ch)
                     i += 1
                     continue
                 if has_hashes(i + 3, hashes):
                     end = i + 3 + hashes
-                    out.append(source[i:end])
+                    append_literal(source[i:end])
                     stack.pop()
                     i = end
                     continue
             elif not is_multiline and ch == '"' and has_hashes(i + 1, hashes):
                 end = i + 1 + hashes
-                out.append(source[i:end])
+                append_literal(source[i:end])
                 stack.pop()
                 i = end
                 continue
-            out.append(ch)
+            append_literal(ch)
             i += 1
             continue
 
@@ -202,7 +208,7 @@ def strip_comments(source: str):
         if ch == "/":
             regex_end = try_scan_bare_regex(i)
             if regex_end is not None:
-                out.append(source[i:regex_end])
+                append_literal(source[i:regex_end])
                 i = regex_end
                 continue
         if stack and stack[-1][0] == "interp":
@@ -225,19 +231,19 @@ def strip_comments(source: str):
             q_pos = i + h
             if h > 0 and q_pos < n and source[q_pos] == "/":
                 end = q_pos + 1
-                out.append(source[i:end])
+                append_literal(source[i:end])
                 stack.append(("ext_regex", h))
                 i = end
                 continue
             if source.startswith('"""', q_pos):
                 end = q_pos + 3
-                out.append(source[i:end])
+                append_literal(source[i:end])
                 stack.append(("string", True, h))
                 i = end
                 continue
             if q_pos < n and source[q_pos] == '"':
                 end = q_pos + 1
-                out.append(source[i:end])
+                append_literal(source[i:end])
                 stack.append(("string", False, h))
                 i = end
                 continue
@@ -298,35 +304,53 @@ for allowed_rel in sorted(testable_allowlist):
             f"[testable-seam-allowlist] Allowlisted test file does not exist (remove stale entry): {allowed_rel}"
         )
 
-testable_import_re = re.compile(r'^\s*@testable\s+import\s+RemoteFoundationModels\b')
+testable_import_re = re.compile(r'@testable\s+import\s+RemoteFoundationModels\b')
 for path in swift_files(["Tests"]):
     rel_path = rel(path)
     raw = open(path, encoding="utf-8").read()
+    joined = "\n".join(code for _, code in strip_comments(raw, redact_strings=True))
     has_testable = False
-    for lineno, code in strip_comments(raw):
-        if testable_import_re.search(code):
-            has_testable = True
-            if rel_path not in testable_allowlist:
-                errors.append(
-                    f"[testable-seam-allowlist] {rel_path}:{lineno}: @testable import RemoteFoundationModels is restricted to the deep-module allowlist"
-                )
+    for match in testable_import_re.finditer(joined):
+        has_testable = True
+        if rel_path not in testable_allowlist:
+            lineno = joined[:match.start()].count("\n") + 1
+            errors.append(
+                f"[testable-seam-allowlist] {rel_path}:{lineno}: @testable import RemoteFoundationModels is restricted to the deep-module allowlist"
+            )
     if rel_path in testable_allowlist and not has_testable:
         errors.append(
             f"[testable-seam-allowlist] {rel_path}: listed in allowlist but does not use @testable import RemoteFoundationModels"
         )
 
+swift_decl_modifiers = (
+    r'final|indirect|override|required|convenience|dynamic|lazy|weak|unowned(?:\((?:safe|unsafe)\))?'
+    r'|nonisolated(?:\((?:unsafe|nonsending)\))?|isolated|consuming|borrowing|mutating|nonmutating'
+    r'|static|class|distributed|open|public|internal|fileprivate|private|actor|async|inout'
+)
+swift_decl_keywords = (
+    r'import|func|var|let|struct|class|enum|protocol|actor|extension|typealias|init|subscript|operator|precedencegroup|macro'
+)
+package_setter_re = re.compile(r'(\bpackage\s*\(\s*set\s*\))')
 package_decl_re = re.compile(
-    r'^\s*(?:(?:@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?\s+)*)package\s+'
-    r'(?:import|func|var|let|struct|class|final\s+class|enum|protocol|actor|extension|typealias|init|subscript|static|nonisolated|mutating)\b'
+    r'(?:^|[;{])[ \t]*'
+    r'(?:(?:@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?|\b(?:' + swift_decl_modifiers + r'))\s+)*'
+    r'(\bpackage\b)(?=\s+(?:@[A-Za-z_]|(?:private|fileprivate|internal|public|open)\s*\(\s*set\s*\)|(?:'
+    + swift_decl_modifiers + r'|' + swift_decl_keywords + r')(?![A-Za-z0-9_])))',
+    re.MULTILINE,
 )
 prod_swift = swift_files(["Sources/RemoteFoundationModels"])
 for path in prod_swift:
     raw = open(path, encoding="utf-8").read()
-    for lineno, code in strip_comments(raw):
-        if package_decl_re.search(code):
-            errors.append(
-                f"[testable-seam-allowlist] {rel(path)}:{lineno}: use internal instead of package visibility in Sources/RemoteFoundationModels"
-            )
+    joined = "\n".join(code for _, code in strip_comments(raw, redact_strings=True))
+    seen_lines = set()
+    for pattern in (package_setter_re, package_decl_re):
+        for match in pattern.finditer(joined):
+            lineno = joined[:match.start(1)].count("\n") + 1
+            if lineno not in seen_lines:
+                seen_lines.add(lineno)
+                errors.append(
+                    f"[testable-seam-allowlist] {rel(path)}:{lineno}: use internal instead of package visibility in Sources/RemoteFoundationModels"
+                )
 
 # 3. 800 effective-LOC ceiling (excluding comments and blank lines) for non-test production Swift files
 DEFAULT_LOC_CEILING = 800

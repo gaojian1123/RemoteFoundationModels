@@ -1026,4 +1026,83 @@ struct OpenAICompatibilityTests {
         }
       })
   }
+
+  @Test("Concurrent sessions sharing one adaptive model both retry cleanly when one latches first")
+  func concurrentSessionsRetryAfterSiblingLatchesCapability() async throws {
+    let okSSE = """
+      data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let controllerA = StubHTTPStreamController()
+    let controllerB = StubHTTPStreamController()
+    let transport = StubHTTPTransport([
+      .controlledStream(
+        statusCode: 400,
+        headers: HTTPHeaders(["Content-Type": "application/json"]),
+        controller: controllerA,
+      ),
+      .controlledStream(
+        statusCode: 400,
+        headers: HTTPHeaders(["Content-Type": "application/json"]),
+        controller: controllerB,
+      ),
+      .stream(chunks: [Data(okSSE.utf8)]),
+      .stream(chunks: [Data(okSSE.utf8)]),
+    ])
+    let events = Mutex<[CompatibilityEvent]>([])
+    let model = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
+      modelID: "concurrent-latch-model",
+      authentication: .apiKey("sk-conc"),
+      options: .init(compatibilityPolicy: .adaptive),
+      transport: transport,
+      compatibilityEventObserver: { event in events.withLock { $0.append(event) } },
+    )
+
+    let sessionA = LanguageModelSession(model: model)
+    let sessionB = LanguageModelSession(model: model)
+
+    let taskA = Task {
+      try await sessionA.respond(to: "First", options: GenerationOptions(temperature: 0.7)).content
+    }
+    try await controllerA.waitUntilAttached()
+
+    let taskB = Task {
+      try await sessionB.respond(to: "Second", options: GenerationOptions(temperature: 0.7)).content
+    }
+    try await controllerB.waitUntilAttached()
+
+    // Both requests are now in flight with `temperature: 0.7` before either latches.
+    let err400 = #"{"error":{"message":"Unsupported value: temperature is not supported"}}"#
+    controllerA.yield(err400)
+    controllerA.finish()
+    controllerB.yield(err400)
+    controllerB.finish()
+
+    let replyA = try await taskA.value
+    let replyB = try await taskB.value
+    #expect(replyA == "ok")
+    #expect(replyB == "ok")
+    #expect(transport.recordedRequests.count == 4)
+
+    let initialWithTemp = transport.recordedRequests.prefix(2).compactMap { req -> JSONValue? in
+      try? JSONObject.parse(req.body ?? Data())["temperature"]
+    }
+    #expect(initialWithTemp.count == 2)
+
+    let retriesWithTemp = transport.recordedRequests.dropFirst(2).compactMap { req -> JSONValue? in
+      try? JSONObject.parse(req.body ?? Data())["temperature"]
+    }
+    #expect(retriesWithTemp.isEmpty)
+
+    let omittedCount = events.withLock {
+      $0.filter {
+        if case .omittedTemperature = $0 { return true }
+        return false
+      }.count
+    }
+    #expect(omittedCount == 1)
+  }
 }

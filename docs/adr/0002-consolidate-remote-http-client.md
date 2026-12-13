@@ -10,6 +10,6 @@ Previously, outbound request sanitization, pre-first-byte retry arbitration, bou
 
 ## Consequences
 
-- `RemoteHTTPClient.stream` strips `sseIdleTimeout` before forwarding requests to `HTTPTransport`, runs a detached frame-level watchdog that refreshes activity only on dispatched `SSEEvent` frames (ignoring `: keep-alive` comments), and guarantees `Task.isCancelled` always takes precedence over `didTimeOut`.
+- `RemoteHTTPClient.stream` accepts an explicit internal `sseIdleTimeout` parameter (fed by each model's options), runs a detached frame-level watchdog that refreshes activity only on dispatched `SSEEvent` frames (ignoring `: keep-alive` comments), and guarantees `Task.isCancelled` always takes precedence over `didTimeOut`.
+- `HTTPRequest` removes the transport-unused `sseIdleTimeout` property so direct `HTTPTransport` callers are never misled by an unenforced field, while each model's public options (`OpenAIChatCompletionsOptions`, `OpenAIResponsesOptions`, `GeminiInteractionsOptions`) keep their `sseIdleTimeout` configuration unchanged.
 - `URLSessionHTTPTransport` becomes a pure byte transport free of SSE awareness, and `StubHTTPTransport` gains deterministic stream cancellation and `StubHTTPStreamController` for sub-millisecond virtual-clock watchdog tests.
-- Public API surface remains unchanged; Wave 2 migrates OpenAI, Gemini, and `ModelDiscoveryClient` onto `RemoteHTTPClient` before Wave 3 retires the legacy shallow files.

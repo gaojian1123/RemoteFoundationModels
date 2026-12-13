@@ -80,7 +80,6 @@ extension RemoteHTTPClient {
     private var dataLines: [String] = []
     private var currentID: String?
     private var currentRetry: Int?
-    private(set) var lastEventID: String?
 
     mutating func feed(_ chunk: Data) -> [SSEEvent] {
       let lines = byteLines.feed(chunk)
@@ -122,9 +121,7 @@ extension RemoteHTTPClient {
         currentEvent = String(value)
       case "id":
         if !value.contains("\0") {
-          let idString = String(value)
-          currentID = idString
-          lastEventID = idString
+          currentID = String(value)
         }
       case "retry":
         if !value.isEmpty, value.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }), let ms = Int(value) {
@@ -440,19 +437,9 @@ extension RemoteHTTPClient {
       if Task.isCancelled || error is CancellationError {
         throw CancellationError()
       }
-      if controller.didTimeOut {
-        if var failure = error as? RemoteHTTPFailure {
-          failure.hadCommittedOutput = attempt.isCommitted
-          throw failure
-        }
-        if error is URLError {
-          let message = Self.idleTimeoutMessage(idleTimeout)
-          throw RemoteHTTPFailure(
-            classification: .timeout(message: message),
-            message: message,
-            hadCommittedOutput: attempt.isCommitted,
-          )
-        }
+      if controller.didTimeOut, var failure = error as? RemoteHTTPFailure {
+        failure.hadCommittedOutput = attempt.isCommitted
+        throw failure
       }
       throw error
     }

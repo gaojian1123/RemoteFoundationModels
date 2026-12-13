@@ -19,13 +19,13 @@ extension RemoteHTTPClient {
     now: Date = Date(),
   ) -> RemoteHTTPFailure {
     let extracted = extractFromJSON(.object(payload))
-    let resolvedStatus = statusCode ?? extracted.numericStatus
-    let rawBody = payload.encodedData()
+    let classificationStatus = statusCode ?? extracted.numericStatus
     return buildFailure(
       extracted: extracted,
-      resolvedStatus: resolvedStatus,
+      httpStatusCode: nil,
+      classificationStatus: classificationStatus,
       headers: HTTPHeaders(),
-      rawBody: rawBody,
+      rawBody: nil,
       hadCommittedOutput: false,
       now: now,
     )
@@ -41,7 +41,8 @@ extension RemoteHTTPClient {
     let extracted = extractPayload(from: body, contentType: headers["content-type"])
     return buildFailure(
       extracted: extracted,
-      resolvedStatus: statusCode,
+      httpStatusCode: statusCode,
+      classificationStatus: statusCode,
       headers: headers,
       rawBody: body,
       hadCommittedOutput: hadCommittedOutput,
@@ -79,12 +80,14 @@ extension RemoteHTTPClient {
           classification: .timeout(message: urlError.localizedDescription),
           message: urlError.localizedDescription,
           hadCommittedOutput: hadCommittedOutput,
+          underlyingTransportError: urlError,
         )
       default:
         return RemoteHTTPFailure(
           classification: .remote(.networkUnavailable(message: urlError.localizedDescription)),
           message: urlError.localizedDescription,
           hadCommittedOutput: hadCommittedOutput,
+          underlyingTransportError: urlError,
         )
       }
     }
@@ -92,6 +95,7 @@ extension RemoteHTTPClient {
       classification: .remote(.networkUnavailable(message: error.localizedDescription)),
       message: error.localizedDescription,
       hadCommittedOutput: hadCommittedOutput,
+      underlyingTransportError: error,
     )
   }
 
@@ -113,7 +117,8 @@ extension RemoteHTTPClient {
 
   private static func buildFailure(
     extracted: ExtractedErrorPayload,
-    resolvedStatus: Int?,
+    httpStatusCode: Int?,
+    classificationStatus: Int?,
     headers: HTTPHeaders,
     rawBody: Data?,
     hadCommittedOutput: Bool,
@@ -127,7 +132,7 @@ extension RemoteHTTPClient {
     let message: String
     if let rawMessage, !rawMessage.isEmpty {
       message = rawMessage
-    } else if let status = resolvedStatus {
+    } else if let status = classificationStatus {
       message = rawBody.flatMap(fallbackSnippet) ?? "HTTP \(status) error"
     } else if let effectiveCode, !effectiveCode.isEmpty {
       message = "Stream error [\(effectiveCode)]"
@@ -142,7 +147,7 @@ extension RemoteHTTPClient {
     let loweredMessage = message.lowercased()
 
     let classification = classify(
-      resolvedStatus: resolvedStatus,
+      resolvedStatus: classificationStatus,
       effectiveCode: effectiveCode,
       loweredCodes: loweredCodes,
       loweredMessage: loweredMessage,
@@ -153,7 +158,7 @@ extension RemoteHTTPClient {
 
     return RemoteHTTPFailure(
       classification: classification,
-      statusCode: resolvedStatus,
+      statusCode: httpStatusCode,
       providerCode: effectiveCode,
       message: message,
       rawBody: rawBody,
@@ -301,7 +306,10 @@ extension RemoteHTTPClient {
         ))
     }
 
-    // 11. Statusless unknown/client mid-stream errors never fabricate HTTP 500.
+    // 11. Statusless unknown/client mid-stream errors never fabricate HTTP 500; preserve providerCode in message.
+    if let code = effectiveCode, !code.isEmpty, !message.contains("[\(code)]") {
+      return .remote(.streamInterrupted(message: "[\(code)] \(message)"))
+    }
     return .remote(.streamInterrupted(message: message))
   }
 
@@ -363,8 +371,11 @@ extension RemoteHTTPClient {
     var payload = ExtractedErrorPayload()
     payload.message =
       errorObj["message"]?.stringValue
+      ?? errorObj["detail"]?.stringValue
       ?? root["message"]?.stringValue
       ?? root["detail"]?.stringValue
+      ?? root["error"]?.stringValue
+      ?? root["response"]?["error"]?.stringValue
     payload.type = errorObj["type"]?.stringValue
     payload.status = errorObj["status"]?.stringValue
 

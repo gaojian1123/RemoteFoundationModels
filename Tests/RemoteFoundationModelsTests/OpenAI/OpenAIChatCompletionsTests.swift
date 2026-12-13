@@ -300,4 +300,32 @@ struct OpenAIChatCompletionsTests {
     #expect(req1["reasoning_effort"] == nil)
     #expect(req2["reasoning_effort"] == .string("high"))
   }
+
+  @Test("Ignores explicit null error field on successful streaming and unary Chat Completions payloads")
+  func ignoresNullErrorFieldOnValidResponses() async throws {
+    let sseWithNullError = """
+      data: {"choices":[{"index":0,"delta":{"content":"Stream OK"},"finish_reason":"stop"}],"error":null}
+
+      data: [DONE]
+
+      """
+    let unaryWithNullError = """
+      {"choices":[{"index":0,"message":{"role":"assistant","content":"Unary OK"},"finish_reason":"stop"}],"error":null}
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(sseWithNullError.utf8)]),
+      .json(statusCode: 200, body: unaryWithNullError),
+    ])
+    let model = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      transport: transport,
+    )
+    let session = LanguageModelSession(model: model)
+    let streamed = try await session.respond(to: "First")
+    #expect(streamed.content == "Stream OK")
+    let unary = try await session.respond(to: "Second")
+    #expect(unary.content == "Unary OK")
+  }
 }

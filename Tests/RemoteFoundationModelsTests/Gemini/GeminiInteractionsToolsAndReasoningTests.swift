@@ -14,6 +14,21 @@ private struct WeatherArguments {
   var unit: String
 }
 
+@Generable
+private struct ConstrainedForecastArguments {
+  @Guide(description: "Number of forecast days", .range(1...7))
+  var days: Int
+}
+
+private struct ForecastTool: Tool {
+  let name = "get_forecast"
+  let description = "Fetch multi-day forecast"
+
+  func call(arguments: ConstrainedForecastArguments) async throws -> String {
+    "\(arguments.days)-day forecast: clear"
+  }
+}
+
 private final class WeatherCallRecorder: Sendable {
   private let storage = Mutex<[WeatherArguments]>([])
 
@@ -345,5 +360,54 @@ struct GeminiInteractionsToolsAndReasoningTests {
     #expect(calls.count == 1)
     #expect(calls[0].city == "Paris")
     #expect(calls[0].unit == "celsius")
+  }
+
+  @Test("Falls back to portable tool parameter schema on HTTP 400 constraint rejection without output schema")
+  func fallsBackToPortableToolSchemaOnConstraintRejection() async throws {
+    let toolCallSSE = """
+      event: interaction.created
+      data: {"event_type":"interaction.created","interaction":{"id":"int_tool_port","status":"in_progress"}}
+
+      event: step.start
+      data: {"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_fc1","name":"get_forecast","arguments":{"days":3}}}
+
+      event: step.stop
+      data: {"event_type":"step.stop","index":0}
+
+      event: interaction.completed
+      data: {"event_type":"interaction.completed","interaction":{"id":"int_tool_port","status":"requires_action","usage":{"total_input_tokens":20,"total_output_tokens":8,"total_thought_tokens":0}}}
+
+      data: [DONE]
+
+      """
+
+    let transport = StubHTTPTransport([
+      .json(
+        statusCode: 400,
+        body: #"{"error":{"code":"invalid_request","message":"Unsupported schema keyword: minimum is not supported"}}"#,
+      ),
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
+        chunks: [Data(toolCallSSE.utf8)],
+      ),
+      try StubHTTPResponse.sseFixture(named: "gemini-tool-final-answer.sse", chunking: .whole),
+    ])
+
+    let model = GeminiInteractionsModel(
+      modelID: "gemini-4-hydrogen",
+      authentication: .apiKey("gm-key"),
+      transport: transport,
+    )
+    let session = LanguageModelSession(model: model, tools: [ForecastTool()])
+    let response = try await session.respond(to: Prompt("3 day forecast"))
+    #expect(response.content == "Tokyo is 22C and sunny.")
+    #expect(transport.recordedRequests.count == 3)
+
+    let req1 = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    let req2 = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+    #expect(req1["tools"]?[0]?["parameters"]?["properties"]?["days"]?["minimum"] == .integer(1))
+    #expect(req2["tools"]?[0]?["parameters"]?["properties"]?["days"]?["minimum"] == nil)
+    #expect(req2["tools"]?[0]?["parameters"]?["properties"]?["days"]?["maximum"] == nil)
   }
 }

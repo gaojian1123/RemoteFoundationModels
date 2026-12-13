@@ -262,6 +262,8 @@ enum EndpointURLResolver {
     }
     components.scheme = components.scheme?.lowercased()
     components.host = components.host?.lowercased()
+    components.user = nil
+    components.password = nil
     components.query = nil
     components.fragment = nil
     var path = components.path

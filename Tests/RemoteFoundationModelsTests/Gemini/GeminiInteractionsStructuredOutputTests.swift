@@ -225,7 +225,8 @@ struct GeminiInteractionsStructuredOutputTests {
     }
   }
 
-  @Test("Throws GeneratedContent.ParsingError when structured output ends with status incomplete")
+  @Test(
+    "Throws GeneratedContent.ParsingError and still notifies tokenUsageObserver when structured output ends incomplete")
   func throwsParsingErrorOnIncompleteStructuredOutput() async throws {
     let incompleteSSE = """
       event: interaction.created
@@ -241,11 +242,12 @@ struct GeminiInteractionsStructuredOutputTests {
       data: {"event_type":"step.stop","index":0}
 
       event: interaction.completed
-      data: {"event_type":"interaction.completed","interaction":{"id":"int_inc","status":"incomplete"}}
+      data: {"event_type":"interaction.completed","interaction":{"id":"int_inc","status":"incomplete","usage":{"total_input_tokens":42,"total_output_tokens":18,"total_thought_tokens":7}}}
 
       data: [DONE]
 
       """
+    let observedUsage = Mutex<[RemoteTokenUsage]>([])
     let transport = StubHTTPTransport([
       .stream(
         statusCode: 200,
@@ -257,12 +259,18 @@ struct GeminiInteractionsStructuredOutputTests {
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       transport: transport,
+      tokenUsageObserver: { usage in
+        observedUsage.withLock { $0.append(usage) }
+      },
     )
     let session = LanguageModelSession(model: model)
 
     await #expect(throws: GeneratedContent.ParsingError.self) {
       _ = try await session.respond(to: Prompt("Extract"), generating: StructuredReceipt.self)
     }
+    let recorded = observedUsage.withLock { $0 }
+    #expect(
+      recorded == [RemoteTokenUsage(inputTokens: 42, outputTokens: 25, cachedInputTokens: 0, reasoningTokens: 7)])
   }
 
   @Test("Skips structured validation during intermediate requires_action tool rounds and validates final turn")

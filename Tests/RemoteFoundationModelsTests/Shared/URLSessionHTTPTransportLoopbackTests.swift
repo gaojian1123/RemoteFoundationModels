@@ -170,7 +170,6 @@ struct URLSessionHTTPTransportLoopbackTests {
         url: server.baseURL.appendingPathComponent("sse-live"),
         headers: ["Accept": "text/event-stream"],
         timeout: .seconds(10),
-        sseIdleTimeout: .milliseconds(50),
       ))
 
     var rawChunks: [Data] = []

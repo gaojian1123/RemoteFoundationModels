@@ -653,4 +653,25 @@ struct OpenAIResponsesTests {
     #expect(req1["reasoning"] == nil)
     #expect(req2["reasoning"]?["effort"] == .string("xhigh"))
   }
+
+  @Test("Strips URL userinfo credentials before persisting rfm.origin into transcript metadata")
+  func stripsUserinfoFromCanonicalOriginMetadata() async throws {
+    let fixture = try Fixtures.loadData(named: "openai-responses-basic-stream.sse")
+    let transport = StubHTTPTransport([.stream(chunks: [fixture])])
+    let model = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://alice:super-secret@proxy.example.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .none,
+      transport: transport,
+    )
+    let session = LanguageModelSession(model: model)
+    _ = try await session.respond(to: "Hello")
+
+    let originValues = session.transcript.compactMap { entry -> String? in
+      guard case .response(let resp) = entry else { return nil }
+      return try? resp.metadata["rfm.origin"]?.value(String.self)
+    }
+    #expect(originValues == ["https://proxy.example.com/v1/responses|responses|gpt-5.2"])
+    #expect(originValues.allSatisfy { !$0.contains("alice") && !$0.contains("super-secret") })
+  }
 }

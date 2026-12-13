@@ -96,6 +96,9 @@ struct RemoteHTTPFailure: Error, Sendable, Equatable {
   var rawBody: Data?
   var hadCommittedOutput: Bool
   var shouldRetryHeader: Bool?
+  /// Original non-`RemoteModelError` transport failure (for example, `URLError` or a custom
+  /// `HTTPTransport` error) preserved for callers such as `ModelDiscoveryClient`.
+  var underlyingTransportError: (any Error)?
 
   init(
     classification: WireErrorClassification,
@@ -105,6 +108,7 @@ struct RemoteHTTPFailure: Error, Sendable, Equatable {
     rawBody: Data? = nil,
     hadCommittedOutput: Bool = false,
     shouldRetryHeader: Bool? = nil,
+    underlyingTransportError: (any Error)? = nil,
   ) {
     self.classification = classification
     self.statusCode = statusCode
@@ -113,11 +117,29 @@ struct RemoteHTTPFailure: Error, Sendable, Equatable {
     self.rawBody = rawBody
     self.hadCommittedOutput = hadCommittedOutput
     self.shouldRetryHeader = shouldRetryHeader
+    self.underlyingTransportError = underlyingTransportError
+  }
+
+  static func == (lhs: RemoteHTTPFailure, rhs: RemoteHTTPFailure) -> Bool {
+    lhs.classification == rhs.classification
+      && lhs.statusCode == rhs.statusCode
+      && lhs.providerCode == rhs.providerCode
+      && lhs.message == rhs.message
+      && lhs.rawBody == rhs.rawBody
+      && lhs.hadCommittedOutput == rhs.hadCommittedOutput
+      && lhs.shouldRetryHeader == rhs.shouldRetryHeader
   }
 
   /// Converts this failure into a `FoundationModels`-independent caller error (`RemoteModelError`,
-  /// `URLError`, or `CancellationError`) suitable for utilities such as `ModelDiscoveryClient`.
+  /// `URLError`, custom transport error, or `CancellationError`) suitable for utilities such as
+  /// `ModelDiscoveryClient`.
   func toRemoteError() -> any Error {
+    if case .cancelled = classification {
+      return CancellationError()
+    }
+    if let underlyingTransportError {
+      return underlyingTransportError
+    }
     switch classification {
     case .remote(let error):
       return error
@@ -183,57 +205,15 @@ struct RemoteHTTPClient: Sendable {
     for request: HTTPRequest,
     hasImageAttachments: Bool = false,
   ) async throws -> HTTPResponse {
-    var attemptIndex = 0
-    while true {
-      try Task.checkCancellation()
-      observe(request: request, hasImageAttachments: hasImageAttachments)
-
-      let failure: RemoteHTTPFailure
-      do {
-        let response = try await transport.data(for: request)
-        try Task.checkCancellation()
-
-        if (200...299).contains(response.statusCode) {
-          return response
-        }
-
-        let boundedBody =
-          response.body.count > Self.maxErrorBodyBytes
-          ? Data(response.body.prefix(Self.maxErrorBodyBytes))
-          : response.body
-        failure = Self.decodeHTTPFailure(
-          statusCode: response.statusCode,
-          headers: response.headers,
-          body: boundedBody,
-          hadCommittedOutput: false,
-          now: clock.now(),
-        )
-      } catch is CancellationError {
-        throw CancellationError()
-      } catch {
-        if Task.isCancelled {
-          throw CancellationError()
-        }
-        if let urlError = error as? URLError, urlError.code == .cancelled {
-          throw CancellationError()
-        }
-        failure = Self.classifyTransportFailure(error, hadCommittedOutput: false)
+    try await stream(
+      request,
+      mode: .buffered,
+      hasImageAttachments: hasImageAttachments,
+    ) { delivery, _ in
+      guard case .buffered(let response) = delivery else {
+        preconditionFailure("Buffered delivery mode must always yield `.buffered`.")
       }
-
-      guard
-        let delay = retryDelay(
-          for: failure,
-          attemptIndex: attemptIndex,
-          isCommitted: false,
-        )
-      else {
-        throw failure
-      }
-
-      attemptIndex += 1
-      if delay > .zero {
-        try await clock.sleep(delay)
-      }
+      return response
     }
   }
 
@@ -243,14 +223,12 @@ struct RemoteHTTPClient: Sendable {
   func stream<Result>(
     _ request: HTTPRequest,
     mode: DeliveryMode = .sseWithJSONFallback,
+    sseIdleTimeout: Duration? = nil,
     hasImageAttachments: Bool = false,
     initiallyCommitted: Bool = false,
     consume: (RemoteHTTPDelivery, RemoteHTTPAttempt) async throws -> Result,
   ) async throws -> Result {
     var hasCommittedOutput = initiallyCommitted
-    let idleTimeout = request.sseIdleTimeout
-    var forwardedRequest = request
-    forwardedRequest.sseIdleTimeout = nil
 
     var attemptIndex = 0
     while true {
@@ -268,14 +246,14 @@ struct RemoteHTTPClient: Sendable {
         switch mode {
         case .buffered:
           return try await performBufferedAttempt(
-            forwardedRequest: forwardedRequest,
+            forwardedRequest: request,
             attempt: attempt,
             consume: consume,
           )
         case .sseWithJSONFallback:
           return try await performStreamingAttempt(
-            forwardedRequest: forwardedRequest,
-            idleTimeout: idleTimeout,
+            forwardedRequest: request,
+            idleTimeout: sseIdleTimeout,
             attempt: attempt,
             consume: consume,
           )
@@ -315,6 +293,19 @@ struct RemoteHTTPClient: Sendable {
 
   // MARK: - Attempt Execution
 
+  private static func mapTransportError(
+    _ error: any Error,
+    hadCommittedOutput: Bool,
+  ) -> any Error {
+    if error is CancellationError || Task.isCancelled {
+      return CancellationError()
+    }
+    if let urlError = error as? URLError, urlError.code == .cancelled {
+      return CancellationError()
+    }
+    return classifyTransportFailure(error, hadCommittedOutput: hadCommittedOutput)
+  }
+
   private func performBufferedAttempt<Result>(
     forwardedRequest: HTTPRequest,
     attempt: RemoteHTTPAttempt,
@@ -323,16 +314,8 @@ struct RemoteHTTPClient: Sendable {
     let response: HTTPResponse
     do {
       response = try await transport.data(for: forwardedRequest)
-    } catch is CancellationError {
-      throw CancellationError()
     } catch {
-      if Task.isCancelled {
-        throw CancellationError()
-      }
-      if let urlError = error as? URLError, urlError.code == .cancelled {
-        throw CancellationError()
-      }
-      throw Self.classifyTransportFailure(error, hadCommittedOutput: attempt.isCommitted)
+      throw Self.mapTransportError(error, hadCommittedOutput: attempt.isCommitted)
     }
 
     try Task.checkCancellation()
@@ -363,16 +346,8 @@ struct RemoteHTTPClient: Sendable {
     let streamResponse: HTTPStreamResponse
     do {
       streamResponse = try await transport.stream(for: forwardedRequest)
-    } catch is CancellationError {
-      throw CancellationError()
     } catch {
-      if Task.isCancelled {
-        throw CancellationError()
-      }
-      if let urlError = error as? URLError, urlError.code == .cancelled {
-        throw CancellationError()
-      }
-      throw Self.classifyTransportFailure(error, hadCommittedOutput: attempt.isCommitted)
+      throw Self.mapTransportError(error, hadCommittedOutput: attempt.isCommitted)
     }
 
     if Task.isCancelled {
@@ -432,16 +407,8 @@ struct RemoteHTTPClient: Sendable {
       }
       try Task.checkCancellation()
       return body
-    } catch is CancellationError {
-      throw CancellationError()
     } catch {
-      if Task.isCancelled {
-        throw CancellationError()
-      }
-      if let urlError = error as? URLError, urlError.code == .cancelled {
-        throw CancellationError()
-      }
-      throw Self.classifyTransportFailure(error, hadCommittedOutput: hadCommittedOutput)
+      throw Self.mapTransportError(error, hadCommittedOutput: hadCommittedOutput)
     }
   }
 

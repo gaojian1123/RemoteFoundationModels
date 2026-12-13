@@ -56,7 +56,8 @@ private final class SchemaCaptureModel: LanguageModel, Sendable {
       model: SchemaCaptureModel,
       streamingInto channel: LanguageModelExecutorGenerationChannel,
     ) async throws {
-      let prepared = try PreparedTurnSchemas(for: request)
+      let bridged = try BridgedGenerationRequest(request)
+      let prepared = try PreparedTurnSchemas(schema: bridged.schema, tools: bridged.options.effectiveTools)
       model.captured.withLock {
         $0.append(
           TurnCaptureSnapshot(
@@ -266,7 +267,7 @@ struct PreparedGenerationSchemaTests {
         "x-order": ["amount", "note", "amount", "unknownKey", "category", "nested"],
         "properties": {
           "nested": {
-            "$ref": "#/$defs/Detail",
+            "$ref": "#/definitions/Detail",
             "description": "Should be stripped next to $ref",
             "title": "Also stripped"
           },
@@ -765,11 +766,14 @@ struct PreparedGenerationSchemaTests {
         ) == .unrelated)
     }
 
-    // 4. Unrelated HTTP 400 errors -> .unrelated
+    // 4. Unrelated HTTP 400 errors -> .unrelated (including prose containing "information", image format, and token limits)
     let unrelatedCases: [(String, String?)] = [
       ("Invalid API key provided.", "invalid_api_key"),
       ("Unsupported parameter: max_completion_tokens", nil),
+      ("Invalid parameter 'max_completion_tokens': maximum allowed is 4096, value is not valid", nil),
+      ("Unsupported image format", nil),
       ("Unsupported value: temperature is not supported", nil),
+      ("Unsupported parameter 'temperature'. For more information, see the documentation.", nil),
       ("Invalid tools parameter: strict is not supported", nil),
       ("response_format json_schema accepted", nil),
       ("minimum value configured to 1", nil),
@@ -780,6 +784,124 @@ struct PreparedGenerationSchemaTests {
         "Expected .unrelated for: \(message)",
       )
     }
+
+    // Whole-format rejections mentioning "information", "output format", or "json_schema" + "format"
+    // must NOT false-match standalone "format" or "schema"
+    #expect(
+      PreparedGenerationSchema.classifyRejection(
+        statusCode: 400,
+        message: "response_format json_schema is not supported. For more information, see docs.",
+      ) == .wholeFormatUnsupported)
+    #expect(
+      PreparedGenerationSchema.classifyRejection(
+        statusCode: 400,
+        message: "The output format 'json_schema' is not supported",
+      ) == .wholeFormatUnsupported)
+    #expect(
+      PreparedGenerationSchema.classifyRejection(
+        statusCode: 400,
+        message: "This model does not support the json_schema format",
+      ) == .wholeFormatUnsupported)
+    #expect(
+      PreparedGenerationSchema.classifyRejection(
+        statusCode: 400,
+        message: "Unsupported format: json_schema",
+      ) == .wholeFormatUnsupported)
+
+    // Standalone "format" keyword rejection still maps to .constraintUnsupported
+    #expect(
+      PreparedGenerationSchema.classifyRejection(
+        statusCode: 400,
+        message: "Schema constraint 'format' is not supported for this model.",
+      ) == .constraintUnsupported)
+  }
+
+  @Test(
+    "Preserves allOf object branch intersection semantics while normalizing $ref pointers and nested oneOf inside allOf"
+  )
+  func preservesAllOfBranchIntersectionSemantics() throws {
+    let raw: JSONObject = [
+      "allOf": .array([
+        .object([
+          "type": .string("object"),
+          "properties": .object([
+            "a": .object(["type": .string("string")]),
+            "choice": .object([
+              "oneOf": .array([
+                .object(["type": .string("string")]),
+                .object(["type": .string("integer")]),
+              ])
+            ]),
+          ]),
+          "required": .array([.string("a"), .string("choice")]),
+        ]),
+        .object([
+          "$ref": .string("#/definitions/Second~1Part")
+        ]),
+      ]),
+      "definitions": .object([
+        "Second/Part": .object([
+          "type": .string("object"),
+          "properties": .object(["b": .object(["type": .string("integer")])]),
+          "required": .array([.string("b")]),
+        ])
+      ]),
+    ]
+
+    let prepared = PreparedGenerationSchema(rawJSONObject: raw, name: "AllOfIntersection")
+    let strictBranches = try #require(prepared.strictSchema["allOf"]?.arrayValue)
+    #expect(strictBranches.count == 2)
+    #expect(strictBranches[0]["additionalProperties"] == nil)
+    #expect(strictBranches[0]["properties"]?["choice"]?["anyOf"]?.arrayValue?.count == 2)
+    #expect(strictBranches[0]["properties"]?["choice"]?["oneOf"] == nil)
+    #expect(strictBranches[1]["$ref"] == .string("#/$defs/Second~1Part"))
+    // Referenced definition (including RFC 6901 escaped key) must omit `additionalProperties: false`
+    #expect(prepared.strictSchema["$defs"]?["Second/Part"]?["additionalProperties"] == nil)
+
+    let portableBranches = try #require(prepared.portableSchema["allOf"]?.arrayValue)
+    #expect(portableBranches.count == 2)
+    #expect(portableBranches[0]["additionalProperties"] == nil)
+    #expect(portableBranches[0]["properties"]?["choice"]?["anyOf"]?.arrayValue?.count == 2)
+    #expect(portableBranches[1]["$ref"] == .string("#/$defs/Second~1Part"))
+    #expect(prepared.portableSchema["$defs"]?["Second/Part"]?["additionalProperties"] == nil)
+
+    let validated = try prepared.validateOutput(#"{"a":"ok","choice":"x","b":42}"#, for: .strict)
+    #expect(validated == #"{"a":"ok","choice":"x","b":42}"#)
+    // Also validate directly against the emitted wire `strictSchema`!
+    let wireValidator = PreparedGenerationSchema(rawJSONObject: prepared.strictSchema, name: "WireCheck")
+    _ = try wireValidator.validateOutput(#"{"a":"ok","choice":"x","b":42}"#, for: .strict)
+
+    // Parent object combining `properties` + `allOf` + nested `oneOf` inside `allOf`
+    let parentAndNestedRaw: JSONObject = [
+      "type": .string("object"),
+      "properties": .object(["a": .object(["type": .string("string")])]),
+      "required": .array([.string("a")]),
+      "allOf": .array([
+        .object([
+          "oneOf": .array([
+            .object([
+              "type": .string("object"),
+              "properties": .object(["b": .object(["type": .string("integer")])]),
+              "required": .array([.string("b")]),
+            ]),
+            .object([
+              "type": .string("object"),
+              "properties": .object(["c": .object(["type": .string("boolean")])]),
+              "required": .array([.string("c")]),
+            ]),
+          ])
+        ])
+      ]),
+    ]
+    let parentPrepared = PreparedGenerationSchema(rawJSONObject: parentAndNestedRaw, name: "ParentAllOf")
+    #expect(parentPrepared.strictSchema["additionalProperties"] == nil)
+    let nestedAnyOf = try #require(parentPrepared.strictSchema["allOf"]?[0]?["anyOf"]?.arrayValue)
+    #expect(nestedAnyOf.count == 2)
+    #expect(nestedAnyOf[0]["additionalProperties"] == nil)
+    #expect(nestedAnyOf[1]["additionalProperties"] == nil)
+    let parentWireValidator = PreparedGenerationSchema(rawJSONObject: parentPrepared.strictSchema, name: "WireCheck2")
+    _ = try parentWireValidator.validateOutput(#"{"a":"ok","b":7}"#, for: .strict)
+    _ = try parentWireValidator.validateOutput(#"{"a":"ok","c":true}"#, for: .strict)
   }
 
   @Test("JSONObject.isValidJSONObjectString accepts only valid top-level JSON objects")

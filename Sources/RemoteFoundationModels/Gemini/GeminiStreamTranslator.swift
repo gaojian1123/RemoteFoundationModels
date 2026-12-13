@@ -555,20 +555,11 @@ final class GeminiStreamTranslator {
       try await handleStepStop(index: index)
     }
 
-    if let usage = GeminiInteractionsUsage(from: interaction["usage"]?.objectValue) {
-      accumulatedUsage.formAccumulate(usage)
-      hasUsage = true
-    }
-
     let status = (interaction["status"]?.stringValue ?? "completed")
       .trimmingCharacters(in: .whitespacesAndNewlines)
       .lowercased()
 
     switch status {
-    case "requires_continuation":
-      let token = interaction["continuation_token"]?.stringValue
-      return .requiresContinuation(token: token)
-
     case "cancelled", "canceled":
       throw CancellationError()
 
@@ -576,17 +567,26 @@ final class GeminiStreamTranslator {
       let errorPayload = extractFailurePayload(from: interaction)
       throw attempt.decodeEmbeddedError(from: errorPayload)
 
+    case "requires_continuation":
+      if let usage = GeminiInteractionsUsage(from: interaction["usage"]?.objectValue) {
+        accumulatedUsage.formAccumulate(usage)
+        hasUsage = true
+      }
+      let token = interaction["continuation_token"]?.stringValue
+      return .requiresContinuation(token: token)
+
     case "incomplete":
-      if isStructuredOutput {
-        throw GeneratedContent.ParsingError(
-          rawContent: finalStructuredText ?? "",
-          debugDescription:
-            "Gemini interaction terminated with status 'incomplete' before completing structured output.",
-        )
+      if let usage = GeminiInteractionsUsage(from: interaction["usage"]?.objectValue) {
+        accumulatedUsage.formAccumulate(usage)
+        hasUsage = true
       }
       return .completed(status: status)
 
     default:
+      if let usage = GeminiInteractionsUsage(from: interaction["usage"]?.objectValue) {
+        accumulatedUsage.formAccumulate(usage)
+        hasUsage = true
+      }
       return .completed(status: status)
     }
   }

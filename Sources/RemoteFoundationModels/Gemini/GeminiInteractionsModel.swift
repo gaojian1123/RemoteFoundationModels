@@ -186,7 +186,6 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
         headers: headers,
         body: body.encodedData(),
         timeout: options.requestTimeout,
-        sseIdleTimeout: options.sseIdleTimeout,
         sensitiveHeaderNames: authHeaders.sensitiveHeaderNames,
       )
 
@@ -195,6 +194,7 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
         hopOutcome = try await httpClient.stream(
           httpRequest,
           mode: .sseWithJSONFallback,
+          sseIdleTimeout: options.sseIdleTimeout,
           hasImageAttachments: bridged.hasImageAttachments,
           initiallyCommitted: translator.hasCommittedOutput,
         ) { delivery, attempt in
@@ -253,6 +253,14 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
 
     await translator.emitAccumulatedUsage(finalStatus: finalStatus)
     translator.notifyUsageObserver(model.tokenUsageObserver)
+
+    if finalStatus == "incomplete", preparedSchemas.output != nil {
+      throw GeneratedContent.ParsingError(
+        rawContent: translator.finalStructuredText ?? "",
+        debugDescription:
+          "Gemini interaction terminated with status 'incomplete' before completing structured output.",
+      )
+    }
 
     if let outputSchema = preparedSchemas.output,
       finalStatus != "requires_action",

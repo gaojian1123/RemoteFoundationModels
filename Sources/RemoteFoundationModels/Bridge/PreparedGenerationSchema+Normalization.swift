@@ -36,17 +36,33 @@ extension PreparedGenerationSchema {
 
   // MARK: - Strict Normalization
 
+  /// Normalizes a root JSON Schema document, tracking any `$defs`/`definitions` reachable from
+  /// an `allOf` intersection context so referenced definitions do not gain `additionalProperties: false`.
+  static func normalizeRoot(_ root: JSONObject) -> JSONObject {
+    let allOfDefs = collectAllOfReferencedDefinitions(in: root)
+    return normalizeNode(root, inAllOfBranch: false, allOfReferencedDefs: allOfDefs)
+  }
+
   /// Normalizes a JSON Schema node for strict remote structured-output compatibility.
   ///
   /// - Reorders `properties` and `required` according to `x-order`
   /// - Strips `$schema`, `x-order`, and any sibling keywords next to `$ref`
   /// - Rewrites `oneOf` to `anyOf` and `definitions` to `$defs`
-  /// - Enforces `additionalProperties: false` and full `required` on all object nodes
+  /// - Enforces `additionalProperties: false` and full `required` on non-intersected object nodes
   /// - Marks originally optional properties nullable
-  static func normalizeNode(_ node: JSONObject) -> JSONObject {
-    // `$ref` must have zero sibling keywords under strict remote JSON Schema.
+  static func normalizeNode(
+    _ node: JSONObject,
+    inAllOfBranch: Bool = false,
+    allOfReferencedDefs: Set<String> = [],
+  ) -> JSONObject {
+    // `$ref` must have zero sibling keywords under strict remote JSON Schema; also rewrite
+    // Draft-07 `#/definitions/...` pointers because `definitions` is migrated to `$defs`.
     if let ref = node["$ref"]?.stringValue {
-      return JSONObject([("$ref", .string(ref))])
+      let rewritten =
+        ref.hasPrefix("#/definitions/")
+        ? "#/$defs/" + ref.dropFirst("#/definitions/".count)
+        : ref
+      return JSONObject([("$ref", .string(rewritten))])
     }
 
     var result = JSONObject()
@@ -55,10 +71,10 @@ extension PreparedGenerationSchema {
 
     var combinedAnyOf: [JSONValue] = []
     if let anyOf = node["anyOf"]?.arrayValue {
-      combinedAnyOf.append(contentsOf: anyOf.map(normalizeValue))
+      combinedAnyOf.append(contentsOf: anyOf.map { normalizeValue($0, inAllOfBranch: inAllOfBranch) })
     }
     if let oneOf = node["oneOf"]?.arrayValue {
-      combinedAnyOf.append(contentsOf: oneOf.map(normalizeValue))
+      combinedAnyOf.append(contentsOf: oneOf.map { normalizeValue($0, inAllOfBranch: inAllOfBranch) })
     }
 
     var hasObjectProperties = false
@@ -71,7 +87,7 @@ extension PreparedGenerationSchema {
 
       case "allOf":
         if let branches = value.arrayValue {
-          result["allOf"] = .array(branches.map(normalizeValue))
+          result["allOf"] = .array(branches.map { normalizeValue($0, inAllOfBranch: true) })
         }
 
       case "properties":
@@ -104,7 +120,10 @@ extension PreparedGenerationSchema {
         if let defs = value.objectValue {
           var normalizedDefs = result["$defs"]?.objectValue ?? JSONObject()
           for (defName, defVal) in defs {
-            normalizedDefs[defName] = normalizeValue(defVal)
+            normalizedDefs[defName] = normalizeValue(
+              defVal,
+              inAllOfBranch: allOfReferencedDefs.contains(defName),
+            )
           }
           result["$defs"] = .object(normalizedDefs)
         }
@@ -127,17 +146,102 @@ extension PreparedGenerationSchema {
       } else {
         result["required"] = .array([])
       }
-      result["additionalProperties"] = .bool(false)
+      // Never inject `additionalProperties: false` on `allOf` branches or parent objects that
+      // combine `properties` with `allOf`: sibling branches would reject each other's properties.
+      if !inAllOfBranch && result["allOf"] == nil {
+        result["additionalProperties"] = .bool(false)
+      }
     }
 
     return result
   }
 
-  private static func normalizeValue(_ value: JSONValue) -> JSONValue {
+  private static func normalizeValue(_ value: JSONValue, inAllOfBranch: Bool = false) -> JSONValue {
     if case .object(let obj) = value {
-      return .object(normalizeNode(obj))
+      return .object(normalizeNode(obj, inAllOfBranch: inAllOfBranch))
     }
     return value
+  }
+
+  /// Collects root local definition names (`$defs` / `definitions`) transitively reachable from
+  /// any `allOf` intersection branch across `allOf` / `anyOf` / `oneOf` / `$ref`.
+  private static func collectAllOfReferencedDefinitions(in root: JSONObject) -> Set<String> {
+    var allDefs: [String: JSONObject] = [:]
+    for defsKey in ["$defs", "definitions"] {
+      if let defs = root[defsKey]?.objectValue {
+        for (name, value) in defs {
+          if let obj = value.objectValue {
+            allDefs[name] = obj
+          }
+        }
+      }
+    }
+    guard !allDefs.isEmpty else { return [] }
+
+    var referenced: Set<String> = []
+    var visitedDefs: Set<String> = []
+
+    func localDefinitionName(from ref: String) -> String? {
+      let rawSuffix: Substring
+      if ref.hasPrefix("#/$defs/") {
+        rawSuffix = ref.dropFirst("#/$defs/".count)
+      } else if ref.hasPrefix("#/definitions/") {
+        rawSuffix = ref.dropFirst("#/definitions/".count)
+      } else {
+        return nil
+      }
+      // Only match direct single-segment root definition pointers; decode RFC 6901 escapes.
+      guard !rawSuffix.isEmpty, !rawSuffix.contains("/") else {
+        return nil
+      }
+      return String(rawSuffix)
+        .replacingOccurrences(of: "~1", with: "/")
+        .replacingOccurrences(of: "~0", with: "~")
+    }
+
+    func walk(_ node: JSONObject, inAllOf: Bool) {
+      if inAllOf, let ref = node["$ref"]?.stringValue, let defName = localDefinitionName(from: ref) {
+        referenced.insert(defName)
+        if visitedDefs.insert(defName).inserted, let defObj = allDefs[defName] {
+          walk(defObj, inAllOf: true)
+        }
+        return
+      }
+      if let branches = node["allOf"]?.arrayValue {
+        for case .object(let branch) in branches {
+          walk(branch, inAllOf: true)
+        }
+      }
+      for key in ["anyOf", "oneOf"] {
+        if let branches = node[key]?.arrayValue {
+          for case .object(let branch) in branches {
+            walk(branch, inAllOf: inAllOf)
+          }
+        }
+      }
+      if let props = node["properties"]?.objectValue {
+        for (_, propVal) in props {
+          if case .object(let propObj) = propVal {
+            walk(propObj, inAllOf: false)
+          }
+        }
+      }
+      if case .object(let itemsObj) = node["items"] {
+        walk(itemsObj, inAllOf: false)
+      }
+      for defsKey in ["$defs", "definitions"] {
+        if let defs = node[defsKey]?.objectValue {
+          for (_, defVal) in defs {
+            if case .object(let defObj) = defVal {
+              walk(defObj, inAllOf: false)
+            }
+          }
+        }
+      }
+    }
+
+    walk(root, inAllOf: false)
+    return referenced
   }
 
   private static func orderedKeys(for props: JSONObject, preferredOrder: [String]) -> [String] {

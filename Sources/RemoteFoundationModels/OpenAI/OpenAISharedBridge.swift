@@ -138,8 +138,10 @@ struct OpenAISentRequestFeatures: Sendable {
 enum OpenAICompatibilityClassifier {
   enum Action: Sendable {
     case retryWithPortableSchema(reason: String)
-    case retryWithAdaptiveMutation(CompatibilityEvent)
-    case latchToolCallingUnsupported(reason: String)
+    /// Retries with updated shared capabilities; `CompatibilityEvent` is `nil` when a concurrent
+    /// session already flipped the latch while this attempt was in flight.
+    case retryWithAdaptiveMutation(CompatibilityEvent?)
+    case latchToolCallingUnsupported(reason: String, shouldNotify: Bool)
     case none
   }
 
@@ -167,13 +169,15 @@ enum OpenAICompatibilityClassifier {
         }
         let shouldYieldToL16 =
           policy == .adaptive && sent.strictTools && !mentionsStructuredFormatContext(detail: detail)
-        if !shouldYieldToL16, sent.allowsJSONObjectFallback, latchJSONObjectStructuredOutput(stateBox: stateBox) {
-          return .retryWithAdaptiveMutation(.downgradedStructuredOutputToJSONObject(reason: message))
+        if !shouldYieldToL16, sent.allowsJSONObjectFallback {
+          let changed = latchJSONObjectStructuredOutput(stateBox: stateBox)
+          return .retryWithAdaptiveMutation(changed ? .downgradedStructuredOutputToJSONObject(reason: message) : nil)
         }
 
       case (.strict, .wholeFormatUnsupported), (.portable, .wholeFormatUnsupported):
-        if sent.allowsJSONObjectFallback, latchJSONObjectStructuredOutput(stateBox: stateBox) {
-          return .retryWithAdaptiveMutation(.downgradedStructuredOutputToJSONObject(reason: message))
+        if sent.allowsJSONObjectFallback {
+          let changed = latchJSONObjectStructuredOutput(stateBox: stateBox)
+          return .retryWithAdaptiveMutation(changed ? .downgradedStructuredOutputToJSONObject(reason: message) : nil)
         }
 
       case (.portable, .constraintUnsupported):
@@ -181,8 +185,9 @@ enum OpenAICompatibilityClassifier {
         // format context, yield to L1.6 instead of prematurely entering Tier 3 `json_object`.
         let shouldYieldToL16 =
           policy == .adaptive && sent.strictTools && !mentionsStructuredFormatContext(detail: detail)
-        if !shouldYieldToL16, sent.allowsJSONObjectFallback, latchJSONObjectStructuredOutput(stateBox: stateBox) {
-          return .retryWithAdaptiveMutation(.downgradedStructuredOutputToJSONObject(reason: message))
+        if !shouldYieldToL16, sent.allowsJSONObjectFallback {
+          let changed = latchJSONObjectStructuredOutput(stateBox: stateBox)
+          return .retryWithAdaptiveMutation(changed ? .downgradedStructuredOutputToJSONObject(reason: message) : nil)
         }
 
       case (.jsonObject, _), (_, .unrelated):
@@ -206,9 +211,7 @@ enum OpenAICompatibilityClassifier {
         caps.stripsReplayItemIDs = true
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.strippedReplayItemIDs(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .strippedReplayItemIDs(reason: message) : nil)
     }
 
     guard statusCode == 400 || statusCode == 422 else {
@@ -222,9 +225,7 @@ enum OpenAICompatibilityClassifier {
         caps.omitsTemperature = true
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.omittedTemperature(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .omittedTemperature(reason: message) : nil)
     }
 
     // L1.2: max_completion_tokens -> max_tokens on Chat Completions
@@ -237,9 +238,7 @@ enum OpenAICompatibilityClassifier {
         caps.usesLegacyMaxTokens = true
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.switchedToLegacyMaxTokens(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .switchedToLegacyMaxTokens(reason: message) : nil)
     }
 
     // L1.3: include: ["reasoning.encrypted_content"] rejected on Responses
@@ -251,9 +250,7 @@ enum OpenAICompatibilityClassifier {
         caps.omitsEncryptedReasoningInclude = true
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.omittedEncryptedReasoningInclude(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .omittedEncryptedReasoningInclude(reason: message) : nil)
     }
 
     // L1.4: tool_stream rejected
@@ -263,9 +260,7 @@ enum OpenAICompatibilityClassifier {
         caps.omitsToolStreamParameter = true
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.omittedToolStreamParameter(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .omittedToolStreamParameter(reason: message) : nil)
     }
 
     // L1.5: stream_options / include_usage rejected
@@ -277,9 +272,7 @@ enum OpenAICompatibilityClassifier {
         caps.streamUsage = .omitStreamOptions
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.omittedStreamOptions(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .omittedStreamOptions(reason: message) : nil)
     }
 
     // L1.6: tools[].strict rejected
@@ -295,9 +288,7 @@ enum OpenAICompatibilityClassifier {
         caps.toolCalling = .nativeNonStrict
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.downgradedToolSchemaToNonStrict(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .downgradedToolSchemaToNonStrict(reason: message) : nil)
     }
 
     // L1.7: parallel_tool_calls rejected
@@ -307,9 +298,7 @@ enum OpenAICompatibilityClassifier {
         caps.supportsParallelToolCalls = false
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.omittedParallelToolCalls(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .omittedParallelToolCalls(reason: message) : nil)
     }
 
     // L1.8: non-auto tool_choice rejected
@@ -323,9 +312,7 @@ enum OpenAICompatibilityClassifier {
         caps.avoidsNonAutoToolChoice = true
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.downgradedToolChoiceToAuto(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .downgradedToolChoiceToAuto(reason: message) : nil)
     }
 
     // L2: streaming + tools rejected
@@ -335,19 +322,17 @@ enum OpenAICompatibilityClassifier {
         caps.toolStreaming = .nonStreamingTools
         return true
       }
-      if changed {
-        return .retryWithAdaptiveMutation(.switchedToNonStreamingTools(reason: message))
-      }
+      return .retryWithAdaptiveMutation(changed ? .switchedToNonStreamingTools(reason: message) : nil)
     }
 
     // L3: native tool calling unsupported
     if sent.tools, isNativeToolCallingUnsupported(detail: detail) {
-      _ = stateBox.update { caps in
+      let changed = stateBox.update { caps in
         guard caps.toolCalling != .unsupported else { return false }
         caps.toolCalling = .unsupported
         return true
       }
-      return .latchToolCallingUnsupported(reason: message)
+      return .latchToolCallingUnsupported(reason: message, shouldNotify: changed)
     }
 
     return .none

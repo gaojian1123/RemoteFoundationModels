@@ -73,11 +73,6 @@ public struct HTTPRequest: Sendable, Equatable {
   public var body: Data?
   /// Overall request/first-byte timeout duration.
   public var timeout: Duration
-  /// Optional maximum idle duration between SSE events on streaming responses.
-  ///
-  /// Enforced as a frame-level SSE idle watchdog by `RemoteHTTPClient` (which ignores `: keep-alive`
-  /// comments and strips this value before forwarding requests to raw `HTTPTransport` implementations).
-  public var sseIdleTimeout: Duration?
   /// Lowercased header names holding credentials that must be restored on same-origin redirects
   /// and stripped before outbound request observation.
   public var sensitiveHeaderNames: Set<String>
@@ -89,7 +84,6 @@ public struct HTTPRequest: Sendable, Equatable {
     headers: [String: String] = [:],
     body: Data? = nil,
     timeout: Duration = .seconds(60),
-    sseIdleTimeout: Duration? = nil,
     sensitiveHeaderNames: Set<String> = [],
   ) {
     self.method = method
@@ -97,7 +91,6 @@ public struct HTTPRequest: Sendable, Equatable {
     self.headers = headers
     self.body = body
     self.timeout = timeout
-    self.sseIdleTimeout = sseIdleTimeout
     self.sensitiveHeaderNames = Set(sensitiveHeaderNames.map { $0.lowercased() })
   }
 }

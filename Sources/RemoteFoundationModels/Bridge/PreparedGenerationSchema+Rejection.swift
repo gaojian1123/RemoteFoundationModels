@@ -1,9 +1,8 @@
 import Foundation
 
 extension PreparedGenerationSchema {
-  private static let specificConstraintKeywords: [String] = [
-    "minimum",
-    "maximum",
+  /// Unambiguous JSON Schema constraint keywords safe to match anywhere in an error message.
+  private static let unambiguousConstraintKeywords: [String] = [
     "exclusiveminimum",
     "exclusivemaximum",
     "minitems",
@@ -12,11 +11,18 @@ extension PreparedGenerationSchema {
     "maxlength",
     "multipleof",
     "uniqueitems",
-    "pattern",
-    "format",
     "additionalproperties",
     "x-order",
     "oneof",
+  ]
+
+  /// Common English words that also name JSON Schema keywords; require standalone token matching
+  /// plus schema/structured-output context so unrelated errors (such as max_completion_tokens
+  /// limits) are never misclassified.
+  private static let contextualConstraintKeywords: [String] = [
+    "minimum",
+    "maximum",
+    "pattern",
     "keyword",
   ]
 
@@ -49,8 +55,9 @@ extension PreparedGenerationSchema {
   /// Classifies an HTTP error response into a structured-output rejection category.
   ///
   /// Only HTTP 400 responses participate; all other status codes return `.unrelated`.
-  /// Strips `response_format` and `text.format` before matching specific constraint keywords
-  /// so the `"format"` substring inside those parameter names never triggers a false positive.
+  /// Strips `response_format`, `text.format`, and `output format` before matching constraint
+  /// keywords and requires explicit schema/keyword context for ambiguous English words such as
+  /// `format`, `minimum`, `maximum`, and `pattern`.
   static func classifyRejection(
     statusCode: Int,
     message: String,
@@ -64,10 +71,26 @@ extension PreparedGenerationSchema {
       lowered
       .replacingOccurrences(of: "response_format", with: "")
       .replacingOccurrences(of: "text.format", with: "")
+      .replacingOccurrences(of: "output format", with: "")
 
-    let mentionsSpecificConstraint = specificConstraintKeywords.contains { stripped.contains($0) }
     let mentionsWholeFormat = wholeFormatMarkers.contains { lowered.contains($0) }
-    let mentionsSchema = lowered.contains("schema") || codeLower.contains("schema")
+    let mentionsSchema = containsStandaloneToken("schema", in: stripped) || codeLower.contains("schema")
+    let hasSchemaContext = mentionsSchema || mentionsWholeFormat
+
+    let mentionsUnambiguousConstraint = unambiguousConstraintKeywords.contains { stripped.contains($0) }
+    let mentionsContextualConstraint =
+      hasSchemaContext
+      && contextualConstraintKeywords.contains { containsStandaloneToken($0, in: stripped) }
+    let mentionsFormatConstraint =
+      containsStandaloneToken("format", in: stripped)
+      && (mentionsSchema
+        || stripped.contains("'format'")
+        || stripped.contains("\"format\"")
+        || containsStandaloneToken("keyword", in: stripped)
+        || containsStandaloneToken("constraint", in: stripped))
+
+    let mentionsSpecificConstraint =
+      mentionsUnambiguousConstraint || mentionsContextualConstraint || mentionsFormatConstraint
     let hasRejectionSignal = rejectionSignals.contains { lowered.contains($0) }
 
     if mentionsSpecificConstraint && hasRejectionSignal {
@@ -85,5 +108,23 @@ extension PreparedGenerationSchema {
     }
 
     return .unrelated
+  }
+
+  private static func containsStandaloneToken(_ token: String, in text: String) -> Bool {
+    var searchStart = text.startIndex
+    while let range = text.range(of: token, range: searchStart..<text.endIndex) {
+      let beforeIsWord =
+        range.lowerBound > text.startIndex && isTokenWordCharacter(text[text.index(before: range.lowerBound)])
+      let afterIsWord = range.upperBound < text.endIndex && isTokenWordCharacter(text[range.upperBound])
+      if !beforeIsWord && !afterIsWord {
+        return true
+      }
+      searchStart = range.upperBound
+    }
+    return false
+  }
+
+  private static func isTokenWordCharacter(_ character: Character) -> Bool {
+    character.isASCII && (character.isLetter || character.isNumber || character == "_")
   }
 }

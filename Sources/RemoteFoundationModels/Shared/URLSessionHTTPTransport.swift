@@ -4,8 +4,7 @@ import Synchronization
 /// Production `HTTPTransport` backed by timeout-bucketed `.ephemeral` `URLSession` pools.
 ///
 /// Guarantees:
-/// - Pure byte-level HTTP transport adapter; frame-level SSE parsing and `sseIdleTimeout`
-///   watchdogs are enforced above this layer by `RemoteHTTPClient`.
+/// - Pure byte-level HTTP transport adapter without protocol-specific SSE framing.
 /// - Zero disk caching, cookies, or shared credential storage (`URLSessionConfiguration.ephemeral`, `urlCache = nil`).
 /// - Same-origin 30x redirects restore stripped authentication and custom headers.
 /// - Cross-origin redirects are refused with `RemoteModelError.redirectRefused`.
@@ -324,9 +323,6 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
   }
 
   /// Executes an HTTP request and returns a raw byte-chunk `HTTPStreamResponse`.
-  ///
-  /// Frame-level SSE parsing and `request.sseIdleTimeout` enforcement are handled by
-  /// `RemoteHTTPClient`, not by this byte transport.
   public func stream(for request: HTTPRequest) async throws -> HTTPStreamResponse {
     try Task.checkCancellation()
     let session = session(for: request.timeout)

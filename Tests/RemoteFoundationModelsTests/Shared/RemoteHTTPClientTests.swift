@@ -141,7 +141,6 @@ private func makeRequest(
   headers: [String: String] = ["Content-Type": "application/json"],
   body: Data? = Data("{}".utf8),
   timeout: Duration = .seconds(30),
-  sseIdleTimeout: Duration? = nil,
   sensitiveHeaderNames: Set<String> = [],
 ) -> HTTPRequest {
   HTTPRequest(
@@ -150,7 +149,6 @@ private func makeRequest(
     headers: headers,
     body: body,
     timeout: timeout,
-    sseIdleTimeout: sseIdleTimeout,
     sensitiveHeaderNames: sensitiveHeaderNames,
   )
 }
@@ -693,46 +691,78 @@ struct RemoteHTTPClientTests {
       }
     }
 
-    // 4. Numeric 500...599 inside payload -> serverError(status)
+    // 4. Numeric 500...599 inside payload -> serverError(status), keeping HTTP statusCode & rawBody nil
     let numeric502 = try JSONObject.parse(#"{"error":{"code":502,"message":"Bad gateway"}}"#)
     let f502 = RemoteHTTPClient.decodeEmbeddedError(from: numeric502, now: fixedNow)
     if case .remote(.serverError(let status, _, _, _)) = f502.classification {
       #expect(status == 502)
-      #expect(f502.statusCode == 502)
+      #expect(f502.statusCode == nil)
+      #expect(f502.rawBody == nil)
       #expect(f502.classification.isRetryable == true)
     } else {
       Issue.record("Expected serverError(502), got \(f502.classification)")
     }
 
-    // 5. Numeric 4xx inside payload -> semantic match or .httpError(statusCode:)
+    // 5. Numeric 4xx inside payload -> semantic match or .httpError(statusCode:), keeping HTTP statusCode & rawBody nil
     let numeric422 = try JSONObject.parse(#"{"error":{"code":422,"message":"Unprocessable schema"}}"#)
     let f422 = RemoteHTTPClient.decodeEmbeddedError(from: numeric422, now: fixedNow)
     if case .remote(.httpError(let status, _, _, let msg)) = f422.classification {
       #expect(status == 422)
-      #expect(f422.statusCode == 422)
+      #expect(f422.statusCode == nil)
+      #expect(f422.rawBody == nil)
       #expect(msg == "Unprocessable schema")
       #expect(f422.classification.isRetryable == false)
     } else {
       Issue.record("Expected httpError(422), got \(f422.classification)")
     }
 
-    // 6. Statusless unknown/client errors MUST map to .streamInterrupted (NEVER fabricate 500!)
-    let statuslessCases = [
-      #"{"error":{"code":"invalid_request","message":"Unsupported parameter"}}"#,
-      #"{"error":{"code":"mystery_failure","message":"Unknown mid-stream failure"}}"#,
-      #"{"message":"Bare mid-stream failure"}"#,
+    // 6. Statusless unknown/client errors MUST map to .streamInterrupted (NEVER fabricate 500!) and preserve providerCode
+    let statuslessCases: [(raw: String, expectedCode: String?)] = [
+      (#"{"error":{"code":"invalid_request","message":"Unsupported parameter"}}"#, "invalid_request"),
+      (#"{"error":{"code":"mystery_failure","message":"Unknown mid-stream failure"}}"#, "mystery_failure"),
+      (#"{"message":"Bare mid-stream failure"}"#, nil),
     ]
-    for raw in statuslessCases {
+    for (raw, expectedCode) in statuslessCases {
       let payload = try JSONObject.parse(raw)
       let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload, now: fixedNow)
       if case .remote(.streamInterrupted(let message)) = failure.classification {
         #expect(!message.isEmpty)
+        if let expectedCode {
+          #expect(message.contains("[\(expectedCode)]"))
+        }
         #expect(failure.statusCode == nil)
+        #expect(failure.rawBody == nil)
         #expect(failure.classification.isRetryable == false)
       } else {
         Issue.record("Expected streamInterrupted (never HTTP 500) for \(raw), got \(failure.classification)")
       }
     }
+
+    // 6b. String-valued `"error"` payloads preserve real message and semantic classification
+    let stringCtx = try JSONObject.parse(#"{"error":"maximum context length is 8192 tokens, requested 9000"}"#)
+    let fStringCtx = RemoteHTTPClient.decodeEmbeddedError(from: stringCtx, now: fixedNow)
+    if case .contextSizeExceeded(let limit, let count, let msg) = fStringCtx.classification {
+      #expect(limit == 8192)
+      #expect(count == 9000)
+      #expect(msg.contains("8192"))
+      #expect(fStringCtx.statusCode == nil)
+      #expect(fStringCtx.rawBody == nil)
+    } else {
+      Issue.record("Expected contextSizeExceeded for string error, got \(fStringCtx.classification)")
+    }
+
+    let stringAuth = try JSONObject.parse(#"{"error":"API key not valid"}"#)
+    let fStringAuth = RemoteHTTPClient.decodeEmbeddedError(from: stringAuth, now: fixedNow)
+    if case .remote(.unauthorized(_, _, let msg)) = fStringAuth.classification {
+      #expect(msg == "API key not valid")
+      #expect(fStringAuth.statusCode == nil)
+    } else {
+      Issue.record("Expected unauthorized for string error, got \(fStringAuth.classification)")
+    }
+
+    let stringGeneric = try JSONObject.parse(#"{"error":"Custom proxy fault"}"#)
+    let fStringGeneric = RemoteHTTPClient.decodeEmbeddedError(from: stringGeneric, now: fixedNow)
+    #expect(fStringGeneric.classification == .remote(.streamInterrupted(message: "Custom proxy fault")))
 
     // 7. End-to-end inside stream(): statusless unknown error does NOT retry; explicit transient code DOES retry before commit
     let virtualClock = VirtualHTTPClock()
@@ -751,8 +781,9 @@ struct RemoteHTTPClientTests {
       }
       Issue.record("Expected streamInterrupted failure")
     } catch let failure as RemoteHTTPFailure {
-      #expect(failure.classification == .remote(.streamInterrupted(message: "Bad arg")))
+      #expect(failure.classification == .remote(.streamInterrupted(message: "[invalid_request] Bad arg")))
       #expect(failure.statusCode == nil)
+      #expect(failure.rawBody == nil)
       #expect(failure.hadCommittedOutput == false)
     }
     #expect(tNoRetry.recordedRequests.count == 1)
@@ -984,9 +1015,9 @@ struct RemoteHTTPClientTests {
     #expect(commentEvents[0].data == "final payload")
   }
 
-  @Test("Handles JSON fallback, buffered mode, 64 KiB error cap, 16 MiB JSON cap, and clears forwarded sseIdleTimeout")
-  func deliveryModesBoundedReadsAndStrippedIdleTimeout() async throws {
-    // 1. sseWithJSONFallback receiving application/json -> .buffered + forwarded sseIdleTimeout == nil
+  @Test("Handles JSON fallback, buffered mode, 64 KiB error cap, and 16 MiB JSON cap")
+  func deliveryModesAndBoundedReads() async throws {
+    // 1. sseWithJSONFallback receiving application/json -> .buffered
     let tJSON = StubHTTPTransport([
       .stream(
         statusCode: 200,
@@ -995,7 +1026,7 @@ struct RemoteHTTPClientTests {
       )
     ])
     let bodyString: String = try await RemoteHTTPClient(transport: tJSON, retryPolicy: .disabled)
-      .stream(makeRequest(sseIdleTimeout: .seconds(15))) { delivery, _ in
+      .stream(makeRequest(), sseIdleTimeout: .seconds(15)) { delivery, _ in
         #expect(delivery.isSSE == false)
         guard case .buffered(let response) = delivery else {
           Issue.record("Expected buffered JSON fallback")
@@ -1004,13 +1035,12 @@ struct RemoteHTTPClientTests {
         return String(decoding: response.body, as: UTF8.self)
       }
     #expect(bodyString == #"{"result":"ok"}"#)
-    #expect(tJSON.recordedRequests.first?.sseIdleTimeout == nil)
     #expect(tJSON.streamCancelCount == 1)
 
-    // 2. DeliveryMode.buffered calls transport.data(for:) with sseIdleTimeout cleared
+    // 2. DeliveryMode.buffered calls transport.data(for:)
     let tBuffered = StubHTTPTransport([.json(body: #"{"buffered":true}"#)])
     let bufferedResp: HTTPResponse = try await RemoteHTTPClient(transport: tBuffered, retryPolicy: .disabled)
-      .stream(makeRequest(sseIdleTimeout: .seconds(15)), mode: .buffered) { delivery, _ in
+      .stream(makeRequest(), mode: .buffered, sseIdleTimeout: .seconds(15)) { delivery, _ in
         #expect(delivery.isSSE == false)
         guard case .buffered(let response) = delivery else {
           Issue.record("Expected buffered response")
@@ -1019,7 +1049,6 @@ struct RemoteHTTPClientTests {
         return response
       }
     #expect(bufferedResp.statusCode == 200)
-    #expect(tBuffered.recordedRequests.first?.sseIdleTimeout == nil)
 
     // 3. Non-2xx streaming response caps error body at 64 KiB and cancels stream
     let hugeErrorChunks = Array(repeating: Data(repeating: UInt8(ascii: "X"), count: 16_384), count: 8)
@@ -1153,7 +1182,7 @@ struct RemoteHTTPClientTests {
     let client1 = RemoteHTTPClient(transport: transport1, retryPolicy: .disabled, clock: clock1.clock)
 
     let task1 = Task {
-      try await client1.stream(makeRequest(sseIdleTimeout: .milliseconds(200))) { delivery, _ in
+      try await client1.stream(makeRequest(), sseIdleTimeout: .milliseconds(200)) { delivery, _ in
         guard case .sse(let events) = delivery else { return 0 }
         var count = 0
         for try await _ in events {
@@ -1191,7 +1220,6 @@ struct RemoteHTTPClientTests {
     }
     #expect(control1.isCancelled == true)
     #expect(transport1.streamCancelCount == 1)
-    #expect(transport1.recordedRequests.first?.sseIdleTimeout == nil)
 
     // Part 2: Valid SSEEvent resets activity timer, allowing total stream duration > idleTimeout
     let clock2 = VirtualHTTPClock(maxWatchdogPollInterval: .milliseconds(50))
@@ -1201,7 +1229,7 @@ struct RemoteHTTPClientTests {
 
     let (receivedSignal, receivedCont) = AsyncStream<String>.makeStream()
     let task2 = Task {
-      try await client2.stream(makeRequest(sseIdleTimeout: .milliseconds(200))) { delivery, _ in
+      try await client2.stream(makeRequest(), sseIdleTimeout: .milliseconds(200)) { delivery, _ in
         guard case .sse(let events) = delivery else { return [String]() }
         var payloads: [String] = []
         for try await event in events {
@@ -1250,7 +1278,7 @@ struct RemoteHTTPClientTests {
     )
 
     let retryTask = Task {
-      try await clientRetry.stream(makeRequest(sseIdleTimeout: .milliseconds(100))) { delivery, _ in
+      try await clientRetry.stream(makeRequest(), sseIdleTimeout: .milliseconds(100)) { delivery, _ in
         guard case .sse(let events) = delivery else { return "" }
         var out = ""
         for try await event in events {
@@ -1285,7 +1313,7 @@ struct RemoteHTTPClientTests {
 
     let (committedSignal, committedCont) = AsyncStream<Void>.makeStream()
     let postCommitTask = Task {
-      try await clientPostCommit.stream(makeRequest(sseIdleTimeout: .milliseconds(100))) { delivery, attempt in
+      try await clientPostCommit.stream(makeRequest(), sseIdleTimeout: .milliseconds(100)) { delivery, attempt in
         guard case .sse(let events) = delivery else { return "" }
         for try await _ in events {
           attempt.markCommitted()
@@ -1331,7 +1359,7 @@ struct RemoteHTTPClientTests {
     let (allowRethrowStream, allowRethrowCont) = AsyncStream<Void>.makeStream()
 
     let raceTask = Task {
-      try await clientRace.stream(makeRequest(sseIdleTimeout: .milliseconds(100))) { delivery, _ in
+      try await clientRace.stream(makeRequest(), sseIdleTimeout: .milliseconds(100)) { delivery, _ in
         guard case .sse(let events) = delivery else { return "" }
         do {
           for try await _ in events {}
@@ -1405,7 +1433,7 @@ struct RemoteHTTPClientTests {
     let client = RemoteHTTPClient(transport: transport, retryPolicy: .disabled, clock: clock.clock)
 
     control.yield("data: [DONE]\n\n")
-    let sawDone: Bool = try await client.stream(makeRequest(sseIdleTimeout: .seconds(5))) { delivery, _ in
+    let sawDone: Bool = try await client.stream(makeRequest(), sseIdleTimeout: .seconds(5)) { delivery, _ in
       guard case .sse(let events) = delivery else { return false }
       for try await event in events where event.isDoneSentinel {
         return true
@@ -1485,7 +1513,7 @@ struct RemoteHTTPClientTests {
     }
 
     do {
-      _ = try await client.stream(makeRequest(sseIdleTimeout: .milliseconds(100))) { delivery, _ in
+      _ = try await client.stream(makeRequest(), sseIdleTimeout: .milliseconds(100)) { delivery, _ in
         guard case .sse(let events) = delivery else { return }
         for try await _ in events {}
       }
@@ -1543,8 +1571,8 @@ struct RemoteHTTPClientTests {
           url: keepAliveServer.baseURL.appendingPathComponent("sse-keepalive"),
           headers: ["Accept": "text/event-stream"],
           timeout: .seconds(10),
-          sseIdleTimeout: .milliseconds(250),
-        )
+        ),
+        sseIdleTimeout: .milliseconds(250),
       ) { delivery, _ in
         guard case .sse(let events) = delivery else { return }
         for try await _ in events {}
@@ -1587,8 +1615,8 @@ struct RemoteHTTPClientTests {
         url: liveServer.baseURL.appendingPathComponent("sse-live"),
         headers: ["Accept": "text/event-stream"],
         timeout: .seconds(10),
-        sseIdleTimeout: .milliseconds(300),
-      )
+      ),
+      sseIdleTimeout: .milliseconds(300),
     ) { delivery, _ in
       guard case .sse(let stream) = delivery else { return [] }
       var received: [SSEEvent] = []
@@ -1600,5 +1628,82 @@ struct RemoteHTTPClientTests {
 
     #expect(events.count == 4)
     #expect(events.map(\.data) == [#"{"n":1}"#, #"{"n":2}"#, #"{"n":3}"#, #"{"n":4}"#])
+  }
+
+  @Test("StubHTTPStreamController handles pre-cancelled waiters, FIFO pre-buffered chunks, and data(for:) cancellation")
+  func stubControllerCancellationAndOrdering() async throws {
+    // 1. Pre-cancelled task must not hang in waitUntilAttached() or waitUntilCancelled()
+    let idleController = StubHTTPStreamController()
+    let preCancelledAttach = Task {
+      try await idleController.waitUntilAttached()
+    }
+    preCancelledAttach.cancel()
+    do {
+      try await preCancelledAttach.value
+      Issue.record("Expected CancellationError from waitUntilAttached")
+    } catch is CancellationError {
+      // expected
+    }
+
+    let preCancelledCancel = Task {
+      try await idleController.waitUntilCancelled()
+    }
+    preCancelledCancel.cancel()
+    do {
+      try await preCancelledCancel.value
+      Issue.record("Expected CancellationError from waitUntilCancelled")
+    } catch is CancellationError {
+      // expected
+    }
+
+    // 2. Pre-buffered chunks must arrive before post-attach yield/finish in strict FIFO order
+    let fifoController = StubHTTPStreamController()
+    fifoController.yield("A")
+    let fifoTransport = StubHTTPTransport([.controlledStream(controller: fifoController)])
+    let readTask = Task {
+      try await fifoTransport.data(
+        for: HTTPRequest(method: "GET", url: try #require(URL(string: "https://example.com/fifo")))
+      )
+    }
+    try await fifoController.waitUntilAttached()
+    fifoController.yield("B")
+    fifoController.finish()
+    let response = try await readTask.value
+    #expect(String(data: response.body, encoding: .utf8) == "AB")
+    #expect(fifoController.isCancelled == false)
+
+    // 2b. Normal stream(for:) finish() must NOT mark controller.isCancelled = true
+    let eofController = StubHTTPStreamController()
+    let eofTransport = StubHTTPTransport([.controlledStream(controller: eofController)])
+    let eofStream = try await eofTransport.stream(
+      for: HTTPRequest(method: "GET", url: try #require(URL(string: "https://example.com/eof")))
+    )
+    eofController.yield("ok")
+    eofController.finish()
+    var eofData = Data()
+    for try await chunk in eofStream.chunks {
+      eofData.append(chunk)
+    }
+    #expect(String(data: eofData, encoding: .utf8) == "ok")
+    #expect(eofController.isCancelled == false)
+
+    // 3. Cancelling a task suspended inside data(for:) .controlledStream notifies controller and throws CancellationError
+    let cancelController = StubHTTPStreamController()
+    let cancelTransport = StubHTTPTransport([.controlledStream(controller: cancelController)])
+    let dataTask = Task {
+      try await cancelTransport.data(
+        for: HTTPRequest(method: "GET", url: try #require(URL(string: "https://example.com/cancel")))
+      )
+    }
+    try await cancelController.waitUntilAttached()
+    cancelController.yield("partial")
+    dataTask.cancel()
+    try await cancelController.waitUntilCancelled()
+    do {
+      _ = try await dataTask.value
+      Issue.record("Expected CancellationError from cancelled data(for:) controlledStream")
+    } catch is CancellationError {
+      // expected
+    }
   }
 }

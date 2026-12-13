@@ -4,6 +4,7 @@ import FoundationModels
 /// Outbound OpenAI HTTP request paired with feature flags used by adaptive compatibility downgrade rules.
 struct OpenAIBuiltRequest: Sendable {
   var httpRequest: HTTPRequest
+  var sseIdleTimeout: Duration?
   var features: OpenAISentRequestFeatures
 }
 
@@ -176,6 +177,15 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       try Task.checkCancellation()
 
       let caps = configuration.adaptiveState.snapshot()
+      // Re-check L3 on every retry in case a concurrent session latched `.unsupported` mid-flight.
+      if bridged.options.hasActiveTools && caps.toolCalling == .unsupported {
+        throw LanguageModelError.unsupportedCapability(
+          .init(
+            capability: .toolCalling,
+            debugDescription: "Tool calling is marked unsupported for this endpoint.",
+          )
+        )
+      }
       let structuredTier: PreparedGenerationSchema.Tier?
       if preparedSchemas.output != nil {
         if caps.usesJSONObjectStructuredOutput {
@@ -209,6 +219,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
         outcome = try await httpClient.stream(
           built.httpRequest,
           mode: deliveryMode,
+          sseIdleTimeout: built.sseIdleTimeout,
           hasImageAttachments: bridged.hasImageAttachments,
           initiallyCommitted: sink.hasCommittedOutput,
         ) { delivery, attempt in
@@ -249,11 +260,15 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
           continue
 
         case .retryWithAdaptiveMutation(let event):
-          configuration.compatibilityEventObserver?(event)
+          if let event {
+            configuration.compatibilityEventObserver?(event)
+          }
           continue
 
-        case .latchToolCallingUnsupported(let reason):
-          configuration.compatibilityEventObserver?(.latchedToolCallingUnsupported(reason: reason))
+        case .latchToolCallingUnsupported(let reason, let shouldNotify):
+          if shouldNotify {
+            configuration.compatibilityEventObserver?(.latchedToolCallingUnsupported(reason: reason))
+          }
           throw LanguageModelError.unsupportedCapability(
             .init(
               capability: .toolCalling,
@@ -283,8 +298,8 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
           }
           if changed {
             configuration.compatibilityEventObserver?(.switchedToNonStreamingTools(reason: reason))
-            continue
           }
+          continue
         }
         throw RemoteModelError.incompatibleEndpoint(statusCode: 200, message: reason)
       }
@@ -299,6 +314,16 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
 
   // MARK: - Delivery Consumption & Unified L2 Deferred Reasoning
 
+  private struct DeliveryEmissionState {
+    let roundPrefix: String
+    let suppressDirectTextStream: Bool
+    var deferReasoning: Bool
+    var deferredReasoning: [DeferredReasoningChunk] = []
+    var streamedReasoningKeys: Set<String> = []
+    var hasVisibleText = false
+    let sink: GenerationChannelSink
+  }
+
   private nonisolated(nonsending) func consumeDelivery(
     _ delivery: RemoteHTTPDelivery,
     roundPrefix: String,
@@ -311,46 +336,25 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
   ) async throws -> AttemptOutcome {
     var decoder = dialect.makeTurnDecoder(request: request)
     let isStreaming = delivery.isSSE
-    let suppressDirectTextStream = (structuredTier == .jsonObject)
-    let deferReasoning =
-      isStreaming
-      && configuration.compatibilityPolicy == .adaptive
-      && bridged.options.hasActiveTools
-
-    var deferredReasoning: [DeferredReasoningChunk] = []
-    var streamedReasoningKeys: Set<String> = []
-    var hasVisibleText = false
+    var emission = DeliveryEmissionState(
+      roundPrefix: roundPrefix,
+      suppressDirectTextStream: structuredTier == .jsonObject,
+      deferReasoning: isStreaming
+        && configuration.compatibilityPolicy == .adaptive
+        && bridged.options.hasActiveTools,
+      sink: sink,
+    )
 
     switch delivery {
     case .sse(let eventStream):
       for try await event in eventStream {
         try Task.checkCancellation()
-        let deltas = decoder.ingestSSEEvent(event)
-        try await dispatchDeltas(
-          deltas,
-          roundPrefix: roundPrefix,
-          suppressDirectTextStream: suppressDirectTextStream,
-          deferReasoning: deferReasoning,
-          deferredReasoning: &deferredReasoning,
-          streamedReasoningKeys: &streamedReasoningKeys,
-          hasVisibleText: &hasVisibleText,
-          sink: sink,
-        )
+        try await dispatchDeltas(decoder.ingestSSEEvent(event), state: &emission)
       }
       // Mandatory post-loop cancellation check before emitting trailing/final events.
       try Task.checkCancellation()
 
-      let tailDeltas = decoder.finishSSE()
-      try await dispatchDeltas(
-        tailDeltas,
-        roundPrefix: roundPrefix,
-        suppressDirectTextStream: suppressDirectTextStream,
-        deferReasoning: deferReasoning,
-        deferredReasoning: &deferredReasoning,
-        streamedReasoningKeys: &streamedReasoningKeys,
-        hasVisibleText: &hasVisibleText,
-        sink: sink,
-      )
+      try await dispatchDeltas(decoder.finishSSE(), state: &emission)
 
     case .buffered(let response):
       let root: JSONObject
@@ -363,17 +367,8 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
         )
       }
 
-      let deltas = decoder.ingestUnaryJSON(root)
-      try await dispatchDeltas(
-        deltas,
-        roundPrefix: roundPrefix,
-        suppressDirectTextStream: suppressDirectTextStream,
-        deferReasoning: false,
-        deferredReasoning: &deferredReasoning,
-        streamedReasoningKeys: &streamedReasoningKeys,
-        hasVisibleText: &hasVisibleText,
-        sink: sink,
-      )
+      emission.deferReasoning = false
+      try await dispatchDeltas(decoder.ingestUnaryJSON(root), state: &emission)
     }
 
     let turn = decoder.finalize(isStreaming: isStreaming, origin: origin)
@@ -383,47 +378,41 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       roundPrefix: roundPrefix,
       preparedSchemas: preparedSchemas,
       structuredTier: structuredTier,
-      deferredReasoning: deferredReasoning,
-      streamedReasoningKeys: streamedReasoningKeys,
+      deferredReasoning: emission.deferredReasoning,
+      streamedReasoningKeys: emission.streamedReasoningKeys,
       sink: sink,
     )
   }
 
   private nonisolated(nonsending) func dispatchDeltas(
     _ deltas: [OpenAITurnDelta],
-    roundPrefix: String,
-    suppressDirectTextStream: Bool,
-    deferReasoning: Bool,
-    deferredReasoning: inout [DeferredReasoningChunk],
-    streamedReasoningKeys: inout Set<String>,
-    hasVisibleText: inout Bool,
-    sink: GenerationChannelSink,
+    state: inout DeliveryEmissionState,
   ) async throws {
     for delta in deltas {
       try Task.checkCancellation()
       switch delta {
       case .reasoning(let entryKey, let text):
         guard !text.isEmpty else { continue }
-        if deferReasoning && !hasVisibleText {
-          deferredReasoning.append(DeferredReasoningChunk(entryKey: entryKey, text: text))
+        if state.deferReasoning && !state.hasVisibleText {
+          state.deferredReasoning.append(DeferredReasoningChunk(entryKey: entryKey, text: text))
         } else {
-          streamedReasoningKeys.insert(entryKey)
-          await sink.appendReasoningText(text, entryID: "\(roundPrefix)_\(entryKey)")
+          state.streamedReasoningKeys.insert(entryKey)
+          await state.sink.appendReasoningText(text, entryID: "\(state.roundPrefix)_\(entryKey)")
         }
 
       case .text(let entryKey, let text):
-        guard !suppressDirectTextStream, !text.isEmpty else { continue }
-        if !deferredReasoning.isEmpty {
+        guard !state.suppressDirectTextStream, !text.isEmpty else { continue }
+        if !state.deferredReasoning.isEmpty {
           await flushDeferredReasoning(
-            deferredReasoning,
-            roundPrefix: roundPrefix,
-            streamedReasoningKeys: &streamedReasoningKeys,
-            sink: sink,
+            state.deferredReasoning,
+            roundPrefix: state.roundPrefix,
+            streamedReasoningKeys: &state.streamedReasoningKeys,
+            sink: state.sink,
           )
-          deferredReasoning.removeAll(keepingCapacity: false)
+          state.deferredReasoning.removeAll(keepingCapacity: false)
         }
-        hasVisibleText = true
-        await sink.appendResponseText(text, entryID: "\(roundPrefix)_\(entryKey)")
+        state.hasVisibleText = true
+        await state.sink.appendResponseText(text, entryID: "\(state.roundPrefix)_\(entryKey)")
       }
     }
   }

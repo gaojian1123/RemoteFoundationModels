@@ -57,7 +57,7 @@ struct PreparedGenerationSchema: Sendable, Equatable {
   init(rawJSONObject: JSONObject, name: String = "structured_output") {
     self.rawSchema = rawJSONObject
     self.sanitizedName = Self.sanitizeSchemaName(name)
-    self.strictSchema = Self.normalizeNode(rawJSONObject)
+    self.strictSchema = Self.normalizeRoot(rawJSONObject)
   }
 
   /// Produces the wire payload format for `tier`.
@@ -119,13 +119,5 @@ struct PreparedTurnSchemas: Sendable, Equatable {
       )
     }
     self.init(output: preparedOutput, tools: preparedTools)
-  }
-
-  init(for request: LanguageModelExecutorGenerationRequest) throws {
-    let effectiveTools: [Transcript.ToolDefinition] =
-      request.generationOptions.toolCallingMode == .disallowed
-      ? []
-      : request.enabledToolDefinitions
-    try self.init(schema: request.schema, tools: effectiveTools)
   }
 }

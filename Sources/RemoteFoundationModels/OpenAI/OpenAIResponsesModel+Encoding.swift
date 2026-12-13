@@ -141,7 +141,6 @@ extension OpenAIResponsesModel {
       headers: headers,
       body: body.encodedData(),
       timeout: options.requestTimeout,
-      sseIdleTimeout: useStreaming ? options.sseIdleTimeout : nil,
       sensitiveHeaderNames: context.authHeaders.sensitiveHeaderNames,
     )
 
@@ -165,6 +164,7 @@ extension OpenAIResponsesModel {
 
     return OpenAIBuiltRequest(
       httpRequest: httpRequest,
+      sseIdleTimeout: useStreaming ? options.sseIdleTimeout : nil,
       features: features,
     )
   }
