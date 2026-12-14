@@ -5,6 +5,7 @@ extension RemoteHTTPClient {
     var code: String?
     var numericStatus: Int?
     var type: String?
+    var billingEvent: String?
     var status: String?
     var reason: String?
     var message: String?
@@ -16,15 +17,17 @@ extension RemoteHTTPClient {
   static func decodeEmbeddedError(
     from payload: JSONObject,
     statusCode: Int? = nil,
+    event: String? = nil,
+    headers: HTTPHeaders = HTTPHeaders(),
     now: Date = Date(),
   ) -> RemoteHTTPFailure {
-    let extracted = extractFromJSON(.object(payload))
+    let extracted = extractFromJSON(.object(payload), event: event)
     let classificationStatus = statusCode ?? extracted.numericStatus
     return buildFailure(
       extracted: extracted,
       httpStatusCode: nil,
       classificationStatus: classificationStatus,
-      headers: HTTPHeaders(),
+      headers: headers,
       rawBody: nil,
       hadCommittedOutput: false,
       now: now,
@@ -139,7 +142,8 @@ extension RemoteHTTPClient {
   ) -> RemoteHTTPFailure {
     let retryAfter = extractRetryAfter(headers: headers, rpcRetryDelay: extracted.retryDelay, now: now)
     let shouldRetryHeader = parseShouldRetryHeader(headers)
-    let effectiveCode = extracted.reason ?? extracted.code ?? extracted.status ?? extracted.type
+    let effectiveCode =
+      extracted.reason ?? extracted.billingEvent ?? extracted.code ?? extracted.status ?? extracted.type
 
     let rawMessage = extracted.message?.trimmingCharacters(in: .whitespacesAndNewlines)
     let message: String
@@ -154,7 +158,7 @@ extension RemoteHTTPClient {
     }
 
     let loweredCodes = Set(
-      [extracted.code, extracted.type, extracted.status, extracted.reason]
+      [extracted.code, extracted.type, extracted.status, extracted.reason, extracted.billingEvent]
         .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
     )
     let loweredMessage = message.lowercased()
@@ -196,7 +200,8 @@ extension RemoteHTTPClient {
 
     // 2. Quota exhaustion MUST precede HTTP 429 rate-limit classification.
     if isQuotaExhausted(statusCode: resolvedStatus, loweredCodes: loweredCodes, loweredMessage: loweredMessage) {
-      let quotaStatus = resolvedStatus ?? (loweredCodes.contains("payment_required") ? 402 : 429)
+      let quotaStatus =
+        resolvedStatus ?? (loweredCodes.isDisjoint(with: ["payment_required", "billing_error"]) ? 429 : 402)
       return .remote(
         .quotaExceeded(
           statusCode: quotaStatus,
@@ -214,7 +219,7 @@ extension RemoteHTTPClient {
           message: message,
         ))
     }
-    if resolvedStatus == 403 || loweredCodes.contains("permission_denied") || loweredCodes.contains("forbidden") {
+    if resolvedStatus == 403 || !loweredCodes.isDisjoint(with: ["permission_denied", "forbidden", "permission_error"]) {
       return .remote(
         .forbidden(
           statusCode: resolvedStatus ?? 403,
@@ -225,6 +230,7 @@ extension RemoteHTTPClient {
 
     // 4. Rate limit (HTTP 429 or explicit rate_limit_exceeded / too_many_requests)
     if resolvedStatus == 429
+      || loweredCodes.contains("rate_limit_error")
       || loweredCodes.contains("rate_limit_exceeded")
       || loweredCodes.contains("too_many_requests")
     {
@@ -257,8 +263,9 @@ extension RemoteHTTPClient {
       || resolvedStatus == 504
       || loweredCodes.contains("deadline_exceeded")
       || loweredCodes.contains("timeout")
+      || loweredCodes.contains("timeout_error")
     {
-      return .timeout(message: message)
+      return .timeout(message: message, retryAfter: retryAfter)
     }
 
     // 8. Incompatible endpoint / missing model / unsupported method
@@ -266,6 +273,7 @@ extension RemoteHTTPClient {
       || resolvedStatus == 405
       || resolvedStatus == 501
       || loweredCodes.contains("not_found")
+      || loweredCodes.contains("not_found_error")
       || loweredCodes.contains("model_not_found")
       || loweredCodes.contains("unsupported_endpoint")
     {
@@ -288,6 +296,10 @@ extension RemoteHTTPClient {
         ))
     }
     if resolvedStatus == nil {
+      if loweredCodes.contains("overloaded_error") {
+        return .remote(
+          .serverError(statusCode: 529, providerCode: effectiveCode, retryAfter: retryAfter, message: message))
+      }
       if !loweredCodes.isDisjoint(with: ["service_unavailable", "unavailable", "overloaded"]) {
         return .remote(
           .serverError(
@@ -326,7 +338,17 @@ extension RemoteHTTPClient {
     return .remote(.streamInterrupted(message: message))
   }
 
-  // MARK: - Payload Extraction (OpenAI, Google Interactions, Google RPC, SSE)
+  // MARK: - Payload Extraction (OpenAI, Google Interactions, Google RPC, Messages, SSE)
+
+  static func isErrorEnvelope(_ payload: JSONObject, event: String? = nil) -> Bool {
+    let type = payload["type"]?.stringValue
+    return event == "error" || type == "error" || isProviderErrorType(type)
+      || isProviderErrorType(event) || payload["error"]?.isNull == false
+  }
+
+  private static func isProviderErrorType(_ type: String?) -> Bool {
+    type?.hasSuffix("_error") == true || type == "enforced_spend_limit_reached"
+  }
 
   private static func extractPayload(from body: Data, contentType: String?) -> ExtractedErrorPayload {
     guard !body.isEmpty else { return ExtractedErrorPayload() }
@@ -342,8 +364,10 @@ extension RemoteHTTPClient {
       let events = parseSSEEvents(from: body)
       for event in events.reversed() where !event.isDoneSentinel {
         if let json = try? JSONValue.parse(event.data) {
-          let payload = extractFromJSON(json)
-          if payload.message != nil || payload.code != nil || payload.status != nil {
+          let payload = extractFromJSON(json, event: event.event)
+          if payload.message != nil || payload.code != nil || payload.status != nil || payload.reason != nil
+            || json.objectValue.map({ isErrorEnvelope($0, event: event.event) }) == true
+          {
             return payload
           }
         }
@@ -363,9 +387,9 @@ extension RemoteHTTPClient {
     return prefix.hasPrefix("event:") || prefix.hasPrefix("data:") || prefix.hasPrefix(":")
   }
 
-  private static func extractFromJSON(_ json: JSONValue) -> ExtractedErrorPayload {
+  private static func extractFromJSON(_ json: JSONValue, event: String? = nil) -> ExtractedErrorPayload {
     if case .array(let items) = json, let first = items.first {
-      return extractFromJSON(first)
+      return extractFromJSON(first, event: event)
     }
 
     guard case .object(let root) = json else {
@@ -390,6 +414,9 @@ extension RemoteHTTPClient {
       ?? root["error"]?.stringValue
       ?? root["response"]?["error"]?.stringValue
     payload.type = errorObj["type"]?.stringValue
+    if (payload.type == nil || payload.type == "error"), isProviderErrorType(event) {
+      payload.type = event
+    }
     payload.status = errorObj["status"]?.stringValue
 
     if let codeInt = errorObj["code"]?.intValue, (400...599).contains(codeInt) {
@@ -410,7 +437,13 @@ extension RemoteHTTPClient {
       payload.code = String(codeInt)
     }
 
-    if let details = errorObj["details"]?.arrayValue {
+    // Keep billing evidence even when the payload uses a generic rate-limit type.
+    if event == "enforced_spend_limit_reached" || event == "billing_error" {
+      payload.billingEvent = event
+    }
+    if let code = errorObj["details"]?["error_code"]?.stringValue, !code.isEmpty {
+      payload.reason = code
+    } else if let details = errorObj["details"]?.arrayValue {
       for detail in details {
         guard let obj = detail.objectValue else { continue }
         let typeURL = obj["@type"]?.stringValue ?? ""
@@ -438,7 +471,7 @@ extension RemoteHTTPClient {
     loweredCodes: Set<String>,
     loweredMessage: String,
   ) -> Bool {
-    if statusCode == 402 {
+    if statusCode == 402 || !loweredCodes.isDisjoint(with: ["billing_error", "enforced_spend_limit_reached"]) {
       return true
     }
     let quotaExactCodes: Set<String> = [
@@ -512,6 +545,7 @@ extension RemoteHTTPClient {
       return true
     }
     return loweredMessage.contains("maximum context length")
+      || loweredMessage.contains("prompt is too long")
       || loweredMessage.contains("context window exceeds")
       || loweredMessage.contains("input token count exceeds")
       || loweredMessage.contains("exceeds the maximum number of tokens")
@@ -534,6 +568,11 @@ extension RemoteHTTPClient {
   }
 
   private static func parseContextTokens(from message: String) -> (contextSize: Int, tokenCount: Int) {
+    if let match = message.firstMatch(of: /(?i)\b([0-9]+)\s+tokens?\s*>\s*([0-9]+)\s+maximum\b/),
+      let count = Int(match.1), let limit = Int(match.2)
+    {
+      return (limit, count)
+    }
     let numbers = extractPositiveIntegers(from: message)
     if numbers.count >= 2 {
       return (numbers[0], numbers[1])

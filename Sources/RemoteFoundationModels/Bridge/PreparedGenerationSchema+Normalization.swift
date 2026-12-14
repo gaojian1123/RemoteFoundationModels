@@ -360,15 +360,39 @@ extension PreparedGenerationSchema {
     ])
   }
 
-  // MARK: - Portable 13-Keyword Downgrade
+  // MARK: - Wire constraint projection
 
   static func makePortableNode(_ node: JSONObject) -> JSONObject {
+    project(node) { key, _ in !portableKeywords.contains(key) }
+  }
+
+  /// Anthropic accepts simple patterns, formats and minItems 0/1 even in strict tools.
+  var anthropicSchema: JSONObject {
+    Self.project(strictSchema) { key, value in
+      switch key {
+      case "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+        "minLength", "maxLength", "maxItems", "uniqueItems":
+        true
+      case "minItems":
+        value.intValue != 0 && value.intValue != 1
+      default:
+        false
+      }
+    }
+  }
+
+  private static func project(_ node: JSONObject, folding: (String, JSONValue) -> Bool) -> JSONObject {
+    func projectValue(_ value: JSONValue) -> JSONValue {
+      guard let child = value.objectValue else { return value }
+      return .object(project(child, folding: folding))
+    }
+
     if let ref = node["$ref"]?.stringValue {
       var refObject = JSONObject([("$ref", .string(ref))])
       if let defs = node["$defs"]?.objectValue, !defs.isEmpty {
         var portableDefs = JSONObject()
         for (defName, defVal) in defs {
-          portableDefs[defName] = makePortableValue(defVal)
+          portableDefs[defName] = projectValue(defVal)
         }
         refObject["$defs"] = .object(portableDefs)
       }
@@ -385,13 +409,13 @@ extension PreparedGenerationSchema {
         continue
       }
 
-      if portableKeywords.contains(key) {
+      if !folding(key, value) {
         switch key {
         case "properties":
           if let props = value.objectValue {
             var portableProps = JSONObject()
             for (propName, propVal) in props {
-              portableProps[propName] = makePortableValue(propVal)
+              portableProps[propName] = projectValue(propVal)
             }
             result["properties"] = .object(portableProps)
           }
@@ -399,15 +423,15 @@ extension PreparedGenerationSchema {
           if let defs = value.objectValue {
             var portableDefs = JSONObject()
             for (defName, defVal) in defs {
-              portableDefs[defName] = makePortableValue(defVal)
+              portableDefs[defName] = projectValue(defVal)
             }
             result["$defs"] = .object(portableDefs)
           }
         case "items", "additionalProperties":
-          result[key] = makePortableValue(value)
+          result[key] = projectValue(value)
         case "anyOf", "allOf":
           if let branches = value.arrayValue {
-            result[key] = .array(branches.map(makePortableValue))
+            result[key] = .array(branches.map(projectValue))
           }
         default:
           result[key] = value
@@ -429,13 +453,6 @@ extension PreparedGenerationSchema {
     }
 
     return result
-  }
-
-  private static func makePortableValue(_ value: JSONValue) -> JSONValue {
-    if case .object(let obj) = value {
-      return .object(makePortableNode(obj))
-    }
-    return value
   }
 
   private static func constraintHint(forKeyword key: String, value: JSONValue) -> String? {

@@ -1,5 +1,18 @@
 import Foundation
 
+/// Opts a vision model into sending original inline PDF bytes in user prompts on OS 27.2+.
+///
+/// PDF metadata is not stripped. The limit covers all retained prompts before Base64 encoding.
+public struct PDFAttachmentOptions: Sendable, Hashable, Codable {
+  /// Maximum combined PDF byte count per request (nonpositive limits reject all PDFs).
+  public var maxTotalBytes: Int
+
+  /// Enables inline PDFs with a default aggregate limit of 10 MiB.
+  public init(maxTotalBytes: Int = 10 * 1024 * 1024) {
+    self.maxTotalBytes = maxTotalBytes
+  }
+}
+
 /// Controls whether a remote endpoint stores request/response state server-side.
 ///
 /// Shared by OpenAI Responses and Google Gemini Interactions.

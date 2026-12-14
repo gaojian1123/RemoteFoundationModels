@@ -81,7 +81,9 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
     /// Reports whether this model accepts data attachments conforming to `type`.
     @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
     public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
-      BridgedGenerationRequest.supportsDataAttachmentType(type, capabilities: capabilities)
+      BridgedGenerationRequest.supportsDataAttachmentType(
+        type, capabilities: capabilities, pdfAttachments: executorConfiguration.options.pdfAttachments,
+      )
     }
   #endif
 }
@@ -135,6 +137,7 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
     let bridged = try BridgedGenerationRequest(
       request,
       imageEncoding: options.imageEncoding,
+      pdfAttachments: model.capabilities.contains(.vision) ? options.pdfAttachments : nil,
       replaysPriorTurnReasoning: options.replaysPriorTurnReasoning,
       defaultReasoningEffort: options.thinkingLevel?.wireValue,
     )
@@ -201,6 +204,7 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
           mode: .sseWithJSONFallback,
           sseIdleTimeout: options.sseIdleTimeout,
           hasImageAttachments: bridged.hasImageAttachments,
+          hasPDFAttachments: bridged.hasPDFAttachments,
           initiallyCommitted: translator.hasCommittedOutput,
         ) { delivery, attempt in
           try await translator.process(delivery, attempt: attempt)

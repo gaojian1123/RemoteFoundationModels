@@ -50,6 +50,68 @@ private func makeResponsesTestImage(width: Int = 32, height: Int = 16) throws ->
 
 @Suite("OpenAIResponsesModel Core, Replay, Commentary & Multimodal")
 struct OpenAIResponsesTests {
+  @Test(
+    "Stateless Responses gateway examples preserve paths, auth and tool links across an optional-field rejection",
+    arguments: ["https://openrouter.ai/api/v1", "http://localhost:11434/v1", "http://localhost:8000/v1"],
+  )
+  func gatewayExamples(base: String) async throws {
+    let authenticated = base.hasPrefix("https:")
+    let transport = StubHTTPTransport([
+      .json(statusCode: 400, body: #"{"error":{"message":"Unknown parameter: include reasoning.encrypted_content"}}"#),
+      .json(
+        body: """
+          {"status":"completed","output":[{"type":"function_call","call_id":"lookup-1",
+          "name":"lookup_stock","arguments":"{\\"sku\\":\\"abc\\"}"}]}
+          """),
+      .stream(chunks: [
+        Data(
+          """
+          event: response.output_text.delta
+          data: {"type":"response.output_text.delta","output_index":0,"delta":"12"}
+
+          event: response.completed
+          data: {"type":"response.completed","response":{"status":"completed","error":null}}
+
+
+          """.utf8)
+      ]),
+    ])
+    let model = OpenAIResponsesModel(
+      baseURL: URL(string: base)!, modelID: "test",
+      authentication: authenticated ? .apiKey("gateway") : .none,
+      options: .init(compatibilityPolicy: .adaptive), transport: transport,
+    )
+    let response = try await LanguageModelSession(model: model, tools: [StockLookupTool()]).respond(to: "Check abc")
+    #expect(response.content == "12")
+    let requests = transport.recordedRequests
+    try #require(requests.count == 3)
+    for (index, request) in requests.enumerated() {
+      #expect(request.url.absoluteString == base + "/responses")
+      #expect(request.headers["Authorization"] == (authenticated ? "Bearer gateway" : nil))
+      let body = try JSONObject.parse(#require(request.body))
+      #expect(body["store"] == false && body["previous_response_id"] == nil && body["conversation"] == nil)
+      #expect(body["include"] == (index == 0 ? .array(["reasoning.encrypted_content"]) : nil))
+    }
+    let last = try JSONObject.parse(#require(requests.last?.body))
+    let items = try #require(last["input"]?.arrayValue)
+    #expect(
+      items.filter { $0["call_id"] == "lookup-1" }.compactMap { $0["type"]?.stringValue }
+        == ["function_call", "function_call_output"])
+  }
+
+  @Test("Adaptive Responses never removes store:false to satisfy an incompatible gateway")
+  func rejectsStatefulOnlyGateway() async throws {
+    let transport = StubHTTPTransport([
+      .json(statusCode: 400, body: #"{"error":{"message":"Unknown parameter: store"}}"#)
+    ])
+    let model = OpenAIResponsesModel(
+      baseURL: URL(string: "http://localhost:8000/v1")!, modelID: "test",
+      authentication: .none, options: .init(compatibilityPolicy: .adaptive), transport: transport,
+    )
+    await #expect(throws: RemoteModelError.self) { _ = try await LanguageModelSession(model: model).respond(to: "hi") }
+    #expect(transport.recordedRequests.count == 1)
+  }
+
   @Test("Executor.Configuration is pure-value Hashable & Sendable with stateless notStored default")
   func configurationIsKeylessAndStatelessByDefault() throws {
     let baseURL = try #require(URL(string: "https://api.openai.com/v1"))

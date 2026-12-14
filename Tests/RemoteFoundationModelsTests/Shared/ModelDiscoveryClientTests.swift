@@ -6,6 +6,47 @@ import RemoteFoundationModelsTestSupport
 
 @Suite("ModelDiscoveryClient and DiscoveredModel")
 struct ModelDiscoveryClientTests {
+  @Test("Anthropic preserves cursor limits and reads lifecycle, not the retirement date or server tools")
+  func anthropicDiscovery() async throws {
+    let transport = StubHTTPTransport([
+      .json(
+        body: """
+          {"data":[{"id":"a","display_name":"A","lifecycle":"active","retires_at":"2020-01-01",
+            "max_input_tokens":123,"max_tokens":45,"capabilities":{"image_input":{"supported":true},
+            "thinking":{"supported":false},"server_tools":{"supported":true},"structured_outputs":{"supported":true}}},
+            {"id":"b","lifecycle":"deprecated","retires_at":"2020-01-01"}],"last_id":"b","has_more":true}
+          """),
+      .json(
+        body: """
+          {"data":[{"id":"b"},{"id":"c","lifecycle":"retired","capabilities":null},
+            {"id":"d","status":"active"}],"last_id":"d","has_more":false}
+          """),
+    ])
+    let models = try await ModelDiscoveryClient(transport: transport).listModels(
+      baseURL: URL(string: "https://proxy.example/api/v1/messages?limit=1")!,
+      protocol: .anthropic,
+      authentication: .apiKeyProvider { "key" },
+      extraHeaders: ["Anthropic-Version": "old", "X-API-key": "stale"],
+    )
+    try #require(models.map(\.id) == ["a", "b", "c", "d"])
+    #expect(models[0].displayName == "A")
+    #expect(models[0].contextWindow == 123 && models[0].maxOutputTokens == 45)
+    #expect(models[0].supportsReasoning == false && models[0].supportsVision == true)
+    #expect(models[0].supportsStructuredOutput == true && models[0].supportsToolCalling == nil)
+    #expect(models[0].lifecycleStatus == .active)
+    #expect(models[1].lifecycleStatus == .deprecated(Date(timeIntervalSince1970: 1_577_836_800)))
+    #expect(models[2].lifecycleStatus == .retired && models[2].supportsReasoning == nil)
+    #expect(models[3].lifecycleStatus == .unknown)
+    #expect(
+      transport.recordedRequests.map(\.url.absoluteString) == [
+        "https://proxy.example/api/v1/models?limit=1000", "https://proxy.example/api/v1/models?limit=1000&after_id=b",
+      ])
+    for request in transport.recordedRequests {
+      #expect(HTTPHeaders(request.headers).allValues(for: "anthropic-version") == ["2026-10-21"])
+      #expect(HTTPHeaders(request.headers).allValues(for: "x-api-key") == ["key"])
+    }
+  }
+
   @Test("Normalizes OpenAI-compatible /models URLs without duplicating version segments")
   func openAISmartURLNormalization() throws {
     let cases: [(String, String)] = [

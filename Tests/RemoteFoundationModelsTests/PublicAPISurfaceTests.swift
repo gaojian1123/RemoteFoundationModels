@@ -75,6 +75,7 @@ struct PublicAPISurfaceTests {
       _ = snapshot.url
       _ = snapshot.method
       _ = snapshot.hasImageAttachments
+      _ = snapshot.hasPDFAttachments
       _ = snapshot.bodyData
     }
     let defaultTransport: any HTTPTransport = URLSessionHTTPTransport.shared
@@ -127,6 +128,16 @@ struct PublicAPISurfaceTests {
       authentication: auth,
     )
     #expect(models.map(\.id) == ["consumer-model"])
+    let anthropic = AnthropicMessagesModel(
+      modelID: "example", authentication: auth,
+      options: .init(
+        thinking: .adaptive(display: .summarized), promptCaching: .systemPrefix(ttl: .oneHour),
+        pdfAttachments: PDFAttachmentOptions(),
+      ), transport: DummyConsumerTransport(),
+    )
+    #expect(anthropic.endpointURL.absoluteString == "https://api.anthropic.com/v1/messages")
+    _ = try AnthropicMessagesModel.Executor(configuration: anthropic.executorConfiguration)
+    _ = try await client.listModels(baseURL: anthropic.endpointURL, protocol: .anthropic, authentication: auth)
   }
 
   @Test("README Quick Start, guides, authentication, observability, and discovery signatures compile cleanly")

@@ -619,6 +619,7 @@ struct BridgedGenerationRequestTests {
     let mapped = multiContent.mapParts(
       text: { "T:\($0)" },
       image: { "I:\($0.pixelWidth)x\($0.pixelHeight)" },
+      pdf: { _ in "PDF" },
     )
     #expect(mapped == ["T:Describe these", "T:Receipt photo", "I:120x60", "I:100x100"])
 
@@ -628,6 +629,7 @@ struct BridgedGenerationRequestTests {
       multimodal: { "MULTI:\($0.joined(separator: ","))" },
       textPart: { "t(\($0))" },
       imagePart: { "img(\($0.pixelWidth))" },
+      pdfPart: { _ in "PDF" },
     )
     #expect(foldedMulti == "MULTI:t(Describe these),t(Receipt photo),img(120),img(100)")
 
@@ -643,6 +645,7 @@ struct BridgedGenerationRequestTests {
       multimodal: { _ in "UNEXPECTED" },
       textPart: { $0 },
       imagePart: { $0.mimeType },
+      pdfPart: { _ in "PDF" },
     )
     #expect(foldedText == "PLAIN:Line 1\nLine 2")
 
@@ -652,8 +655,11 @@ struct BridgedGenerationRequestTests {
       return
     }
     #expect(emptyContent.isEmpty == true)
-    #expect(emptyContent.mapParts(emptyTextFallback: false, text: { $0 }, image: { $0.mimeType }).isEmpty)
-    #expect(emptyContent.mapParts(emptyTextFallback: true, text: { $0 }, image: { $0.mimeType }) == [""])
+    #expect(
+      emptyContent.mapParts(emptyTextFallback: false, text: { $0 }, image: { $0.mimeType }, pdf: { _ in "PDF" }).isEmpty
+    )
+    #expect(
+      emptyContent.mapParts(emptyTextFallback: true, text: { $0 }, image: { $0.mimeType }, pdf: { _ in "PDF" }) == [""])
   }
 
   @Test("File-URL ImageAttachment with EXIF .right rotates once to upright dimensions")

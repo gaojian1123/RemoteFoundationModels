@@ -2,7 +2,7 @@ import Foundation
 
 /// API version path segment used by `GeminiInteractionsModel`.
 public enum GeminiInteractionsAPIVersion: Sendable, Hashable, Codable {
-  /// Public beta Interactions API segment (`v1beta`).
+  /// Default REST path segment (`v1beta`), also used by the generally available Interactions API.
   case v1beta
   /// Stable Interactions API segment (`v1`).
   case v1
@@ -125,6 +125,8 @@ public struct GeminiInteractionsOptions: Sendable, Hashable, Codable {
   public var imageResolution: GeminiImageResolution
   /// Cross-platform `CoreGraphics`/`ImageIO` image encoder settings.
   public var imageEncoding: ImageEncoding
+  /// Inline PDF policy for user prompts, disabled by default.
+  public var pdfAttachments: PDFAttachmentOptions?
   /// Maximum automatic intra-turn `requires_continuation` hops (default: `4`; `0` disables).
   public var maxContinuations: Int
   /// Whether to replay prior-turn `thought` steps before the last `user_input` (default: `false`).
@@ -152,6 +154,7 @@ public struct GeminiInteractionsOptions: Sendable, Hashable, Codable {
     thinkingSummaries: GeminiThinkingSummaries = .auto,
     imageResolution: GeminiImageResolution = .providerDefault,
     imageEncoding: ImageEncoding = .default,
+    pdfAttachments: PDFAttachmentOptions? = nil,
     maxContinuations: Int = 4,
     replaysPriorTurnReasoning: Bool = false,
     sendsDeprecatedSamplingParameters: Bool = false,
@@ -168,6 +171,7 @@ public struct GeminiInteractionsOptions: Sendable, Hashable, Codable {
     self.thinkingSummaries = thinkingSummaries
     self.imageResolution = imageResolution
     self.imageEncoding = imageEncoding
+    self.pdfAttachments = pdfAttachments
     self.maxContinuations = max(0, maxContinuations)
     self.replaysPriorTurnReasoning = replaysPriorTurnReasoning
     self.sendsDeprecatedSamplingParameters = sendsDeprecatedSamplingParameters

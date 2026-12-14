@@ -11,6 +11,8 @@ public struct DiscoveredModel: Sendable, Hashable, Codable {
     case active
     /// The model is deprecated, with an optional sunset date.
     case deprecated(Date?)
+    /// The provider has retired this model; it is no longer available for inference.
+    case retired
     /// The provider did not report lifecycle metadata.
     case unknown
   }
@@ -76,6 +78,11 @@ public enum ModelDiscoveryProtocol: Sendable, Hashable {
   case openAICompatible
   /// Google Gemini native `GET .../{apiVersion}/models?pageSize=1000` with `x-goog-api-key` and `nextPageToken`.
   case geminiNative(apiVersion: String = "v1beta")
+  /// Anthropic `GET .../v1/models` with cursor pagination and an explicit API version.
+  case anthropic(apiVersion: AnthropicAPIVersion)
+
+  /// Anthropic model discovery with the default API version.
+  public static var anthropic: Self { .anthropic(apiVersion: .default) }
 }
 
 /// Authentication header style for custom discovery endpoints.
@@ -84,11 +91,14 @@ public enum ModelDiscoveryAuthStyle: Sendable, Hashable {
   case bearer
   /// Sends credentials via Google's `x-goog-api-key` header.
   case googleAPIKey
+  /// Sends credentials via Anthropic's `x-api-key` header.
+  case anthropicAPIKey
 
   var wireStyle: ProtocolAuthHeaderStyle {
     switch self {
     case .bearer: return .bearer
     case .googleAPIKey: return .googleAPIKey
+    case .anthropicAPIKey: return .anthropicAPIKey
     }
   }
 }

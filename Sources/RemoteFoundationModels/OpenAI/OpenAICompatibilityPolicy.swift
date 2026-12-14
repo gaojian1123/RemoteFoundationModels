@@ -1,6 +1,6 @@
 import Foundation
 
-/// Controls whether OpenAI protocol adapters operate strictly per specification
+/// Controls whether OpenAI and Anthropic protocol adapters operate strictly per specification
 /// or adaptively strip unsupported parameters and fall back on quirky gateways.
 public enum CompatibilityPolicy: String, Sendable, Hashable, Codable {
   /// Strict specification compliance (package default).
@@ -10,8 +10,8 @@ public enum CompatibilityPolicy: String, Sendable, Hashable, Codable {
   case strict
   /// Adaptive gateway compatibility mode.
   ///
-  /// Permits up to 8 pre-visible-output L1 parameter strips, L2 non-streaming tool fallback
-  /// with buffered tool JSON validation, and L3 unsupported tool-calling latching.
+  /// OpenAI permits parameter stripping, buffered tool fallback and unsupported tool latching.
+  /// Messages only drops an explicitly rejected tool `strict` flag.
   case adaptive
 
   /// Default policy (`.strict`).
@@ -103,7 +103,7 @@ public struct OpenAICompatibilityCapabilities: Sendable, Hashable, Codable {
   }
 }
 
-/// Read-only notification emitted when an OpenAI model adapter downgrades a parameter
+/// Read-only notification emitted when a model adapter downgrades a parameter
 /// or latches an endpoint compatibility constraint.
 public enum CompatibilityEvent: Sendable, Equatable, Hashable {
   /// Omitted `temperature` after the endpoint rejected it.
@@ -154,7 +154,7 @@ public enum CompatibilityEvent: Sendable, Equatable, Hashable {
   }
 }
 
-/// Read-only callback observing compatibility downgrades during OpenAI execution.
+/// Read-only callback observing compatibility downgrades during inference.
 public typealias CompatibilityEventObserver = @Sendable (CompatibilityEvent) -> Void
 
 /// Controls how Chat Completions replays assistant reasoning across turns.
@@ -212,6 +212,8 @@ public struct OpenAIChatCompletionsOptions: Sendable, Hashable, Codable {
   public var initialCapabilities: OpenAICompatibilityCapabilities
   /// Image normalization and encoding policy for vision attachments.
   public var imageEncoding: ImageEncoding
+  /// Inline PDF policy for user prompts, disabled by default.
+  public var pdfAttachments: PDFAttachmentOptions?
 
   /// Default Chat Completions options.
   public static let `default` = OpenAIChatCompletionsOptions()
@@ -232,6 +234,7 @@ public struct OpenAIChatCompletionsOptions: Sendable, Hashable, Codable {
     compatibilityPolicy: CompatibilityPolicy = .strict,
     initialCapabilities: OpenAICompatibilityCapabilities = .default,
     imageEncoding: ImageEncoding = .default,
+    pdfAttachments: PDFAttachmentOptions? = nil,
   ) {
     self.reasoningDialect = reasoningDialect
     self.extractsTaggedReasoning = extractsTaggedReasoning
@@ -247,6 +250,7 @@ public struct OpenAIChatCompletionsOptions: Sendable, Hashable, Codable {
     self.compatibilityPolicy = compatibilityPolicy
     self.initialCapabilities = initialCapabilities
     self.imageEncoding = imageEncoding
+    self.pdfAttachments = pdfAttachments
   }
 }
 
@@ -287,6 +291,8 @@ public struct OpenAIResponsesOptions: Sendable, Hashable, Codable {
   public var initialCapabilities: OpenAICompatibilityCapabilities
   /// Image normalization and encoding policy for vision attachments.
   public var imageEncoding: ImageEncoding
+  /// Inline PDF policy for user prompts, disabled by default.
+  public var pdfAttachments: PDFAttachmentOptions?
 
   /// Default Responses API options.
   public static let `default` = OpenAIResponsesOptions()
@@ -306,6 +312,7 @@ public struct OpenAIResponsesOptions: Sendable, Hashable, Codable {
     compatibilityPolicy: CompatibilityPolicy = .strict,
     initialCapabilities: OpenAICompatibilityCapabilities = .default,
     imageEncoding: ImageEncoding = .default,
+    pdfAttachments: PDFAttachmentOptions? = nil,
   ) {
     self.storagePolicy = storagePolicy
     self.includesEncryptedReasoning = includesEncryptedReasoning
@@ -320,5 +327,6 @@ public struct OpenAIResponsesOptions: Sendable, Hashable, Codable {
     self.compatibilityPolicy = compatibilityPolicy
     self.initialCapabilities = initialCapabilities
     self.imageEncoding = imageEncoding
+    self.pdfAttachments = pdfAttachments
   }
 }

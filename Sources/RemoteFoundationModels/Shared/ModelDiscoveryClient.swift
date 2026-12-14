@@ -1,7 +1,7 @@
 public import Foundation
 
 /// Stateless, vendor-agnostic model discovery client supporting OpenAI-compatible `/models`,
-/// Google Gemini native `/{version}/models`, and caller-injected custom discovery endpoints.
+/// Gemini native `/{version}/models`, Anthropic `/v1/models`, and custom endpoints.
 public struct ModelDiscoveryClient: Sendable {
   /// HTTP transport used to send discovery requests.
   public let transport: any HTTPTransport
@@ -29,7 +29,7 @@ public struct ModelDiscoveryClient: Sendable {
     self.outboundRequestObserver = outboundRequestObserver
   }
 
-  /// Discovers available models from a standard OpenAI-compatible or Gemini native endpoint.
+  /// Discovers available models from a standard OpenAI-compatible, Gemini, or Anthropic endpoint.
   public func listModels(
     baseURL: URL,
     protocol discoveryProtocol: ModelDiscoveryProtocol,
@@ -37,6 +37,18 @@ public struct ModelDiscoveryClient: Sendable {
     extraHeaders: [String: String] = [:],
   ) async throws -> [DiscoveredModel] {
     switch discoveryProtocol {
+    case .anthropic(let version):
+      try EndpointURLResolver.validateBaseURL(baseURL)
+      return try await fetchAllPages(
+        initialURL: EndpointURLResolver.resolve(baseURL: baseURL, target: .anthropicModels),
+        authStyle: .anthropicAPIKey,
+        authentication: authentication,
+        extraHeaders: extraHeaders,
+        isGeminiNative: false,
+        anthropicVersion: version,
+        customParser: nil,
+      )
+
     case .openAICompatible:
       let initialURL = Self.resolveOpenAIModelsURL(from: baseURL)
       return try await fetchAllPages(
@@ -105,9 +117,19 @@ public struct ModelDiscoveryClient: Sendable {
     authentication: RemoteAuthentication,
     extraHeaders: [String: String],
     isGeminiNative: Bool,
+    anthropicVersion: AnthropicAPIVersion? = nil,
     customParser: (@Sendable (Data) throws -> ModelDiscoveryPage)?,
   ) async throws -> [DiscoveredModel] {
     let authHeaders = try await authentication.resolvedHeaders(style: authStyle)
+    var headers: [String: String]
+    if let anthropicVersion {
+      headers = try anthropicVersion.headers(extra: extraHeaders, authentication: authHeaders, streaming: false)
+    } else {
+      headers = try authHeaders.merged(extra: extraHeaders)
+      if !headers.keys.contains(where: { $0.lowercased() == "accept" }) {
+        headers["Accept"] = "application/json"
+      }
+    }
     let httpClient = RemoteHTTPClient(
       transport: transport,
       retryPolicy: retryPolicy,
@@ -126,14 +148,6 @@ public struct ModelDiscoveryClient: Sendable {
         break
       }
       pageCount += 1
-
-      var headers: [String: String] = ["Accept": "application/json"]
-      for (k, v) in extraHeaders {
-        headers[k] = v
-      }
-      for (k, v) in authHeaders.headers {
-        headers[k] = v
-      }
 
       let request = HTTPRequest(
         method: "GET",
@@ -155,7 +169,9 @@ public struct ModelDiscoveryClient: Sendable {
       if let customParser {
         page = try customParser(response.body)
       } else {
-        page = try Self.parseLenientPage(from: response.body, isGeminiNative: isGeminiNative)
+        page = try Self.parseLenientPage(
+          from: response.body, isGeminiNative: isGeminiNative, isAnthropic: anthropicVersion != nil,
+        )
       }
 
       for model in page.models where seenModelIDs.insert(model.id).inserted {
@@ -213,6 +229,7 @@ public struct ModelDiscoveryClient: Sendable {
   static func parseLenientPage(
     from data: Data,
     isGeminiNative: Bool,
+    isAnthropic: Bool = false,
   ) throws -> ModelDiscoveryPage {
     let root: JSONValue
     do {
@@ -268,6 +285,7 @@ public struct ModelDiscoveryClient: Sendable {
 
     let models = rawItems.compactMap { item -> DiscoveredModel? in
       guard let obj = item.objectValue else { return nil }
+      if isAnthropic { return normalizeAnthropicModel(obj) }
       return normalizeModel(from: obj, isGeminiNative: isGeminiNative)
     }
 
@@ -276,6 +294,29 @@ public struct ModelDiscoveryClient: Sendable {
       nextPageURL: nextPageURL,
       nextPageToken: nextPageToken,
       nextCursorID: nextCursorID,
+    )
+  }
+
+  private static func normalizeAnthropicModel(_ obj: JSONObject) -> DiscoveredModel? {
+    guard let id = nonEmptyString(obj["id"]) else { return nil }
+    let lifecycle: DiscoveredModel.LifecycleStatus =
+      switch obj["lifecycle"]?.stringValue {
+      case "active": .active
+      case "deprecated": .deprecated(nonEmptyString(obj["retires_at"]).flatMap(parseDate))
+      case "retired": .retired
+      default: .unknown
+      }
+    let capabilities = obj["capabilities"]
+    return DiscoveredModel(
+      id: id,
+      displayName: nonEmptyString(obj["display_name"]),
+      contextWindow: obj["max_input_tokens"]?.intValue,
+      maxOutputTokens: obj["max_tokens"]?.intValue,
+      supportsVision: capabilities?["image_input"]?["supported"]?.boolValue,
+      supportsStructuredOutput: capabilities?["structured_outputs"]?["supported"]?.boolValue,
+      supportsReasoning: capabilities?["thinking"]?["supported"]?.boolValue,
+      lifecycleStatus: lifecycle,
+      rawMetadata: obj,
     )
   }
 

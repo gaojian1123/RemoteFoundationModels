@@ -106,7 +106,9 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     /// Reports whether this model accepts data attachments conforming to `type`.
     @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
     public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
-      BridgedGenerationRequest.supportsDataAttachmentType(type, capabilities: capabilities)
+      BridgedGenerationRequest.supportsDataAttachmentType(
+        type, capabilities: capabilities, pdfAttachments: configuration.options.pdfAttachments,
+      )
     }
   #endif
 
@@ -119,6 +121,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
         baseURL: configuration.baseURL,
         modelID: configuration.modelID,
         imageEncoding: options.imageEncoding,
+        pdfAttachments: capabilities.contains(.vision) ? options.pdfAttachments : nil,
         replaysPriorTurnReasoning: options.replaysPriorTurnReasoning,
         retryPolicy: options.retryPolicy,
         compatibilityPolicy: options.compatibilityPolicy,

@@ -49,7 +49,7 @@ enum RemoteHTTPDelivery: Sendable {
 /// Per-attempt state passed to a `RemoteHTTPClient.stream` consumer closure.
 final class RemoteHTTPAttempt: Sendable {
   let attemptIndex: Int
-  private let committedFlag: Mutex<Bool>
+  private let state: Mutex<(committed: Bool, headers: HTTPHeaders)>
   private let now: @Sendable () -> Date
 
   init(
@@ -58,17 +58,21 @@ final class RemoteHTTPAttempt: Sendable {
     now: @escaping @Sendable () -> Date,
   ) {
     self.attemptIndex = attemptIndex
-    self.committedFlag = Mutex(initiallyCommitted)
+    self.state = Mutex((initiallyCommitted, HTTPHeaders()))
     self.now = now
   }
 
   var isCommitted: Bool {
-    committedFlag.withLock { $0 }
+    state.withLock { $0.committed }
   }
 
   /// Irreversibly marks that caller-visible output has been committed, disabling further retries.
   func markCommitted() {
-    committedFlag.withLock { $0 = true }
+    state.withLock { $0.committed = true }
+  }
+
+  fileprivate func recordResponseHeaders(_ headers: HTTPHeaders) {
+    state.withLock { $0.headers = headers }
   }
 
   /// Decodes a mid-stream embedded JSON error object into a `RemoteHTTPFailure` carrying the
@@ -76,10 +80,13 @@ final class RemoteHTTPAttempt: Sendable {
   func decodeEmbeddedError(
     from payload: JSONObject,
     statusCode: Int? = nil,
+    event: String? = nil,
   ) -> RemoteHTTPFailure {
     var failure = RemoteHTTPClient.decodeEmbeddedError(
       from: payload,
       statusCode: statusCode,
+      event: event,
+      headers: state.withLock { $0.headers },
       now: now(),
     )
     failure.hadCommittedOutput = isCommitted
@@ -225,6 +232,7 @@ struct RemoteHTTPClient: Sendable {
     mode: DeliveryMode = .sseWithJSONFallback,
     sseIdleTimeout: Duration? = nil,
     hasImageAttachments: Bool = false,
+    hasPDFAttachments: Bool = false,
     initiallyCommitted: Bool = false,
     consume: (RemoteHTTPDelivery, RemoteHTTPAttempt) async throws -> Result,
   ) async throws -> Result {
@@ -233,7 +241,11 @@ struct RemoteHTTPClient: Sendable {
     var attemptIndex = 0
     while true {
       try Task.checkCancellation()
-      observe(request: request, hasImageAttachments: hasImageAttachments)
+      outboundRequestObserver?(
+        .sanitized(
+          from: request, hasImageAttachments: hasImageAttachments,
+          hasPDFAttachments: hasPDFAttachments,
+        ))
 
       let attempt = RemoteHTTPAttempt(
         attemptIndex: attemptIndex,
@@ -339,6 +351,7 @@ struct RemoteHTTPClient: Sendable {
       )
     }
 
+    attempt.recordResponseHeaders(response.headers)
     return try await consume(.buffered(response), attempt)
   }
 
@@ -375,6 +388,7 @@ struct RemoteHTTPClient: Sendable {
       )
     }
 
+    attempt.recordResponseHeaders(streamResponse.headers)
     let contentType = streamResponse.headers["content-type"]?.lowercased() ?? ""
     if contentType.contains("application/json") && !contentType.contains("event-stream") {
       let body = try await collectBoundedBody(
@@ -417,12 +431,7 @@ struct RemoteHTTPClient: Sendable {
     }
   }
 
-  // MARK: - Observation & Retry Arbitration
-
-  private func observe(request: HTTPRequest, hasImageAttachments: Bool) {
-    guard let observer = outboundRequestObserver else { return }
-    observer(OutboundRequestSnapshot.sanitized(from: request, hasImageAttachments: hasImageAttachments))
-  }
+  // MARK: - Retry Arbitration
 
   private func retryDelay(
     for failure: RemoteHTTPFailure,
@@ -443,8 +452,8 @@ struct RemoteHTTPClient: Sendable {
       return nil
     }
 
-    let allowed = failure.shouldRetryHeader ?? failure.classification.isRetryable
-    guard allowed else {
+    // A successful response's headers cannot turn an embedded client error into a transient one.
+    guard failure.classification.isRetryable || (failure.statusCode != nil && failure.shouldRetryHeader == true) else {
       return nil
     }
 

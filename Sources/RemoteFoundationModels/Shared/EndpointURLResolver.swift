@@ -10,6 +10,7 @@ struct ResolvedInferenceEndpoint: Sendable, Equatable {
 enum InferenceEndpointTarget: Sendable, Equatable {
   case openAIChatCompletions
   case openAIResponses
+  case anthropicMessages
   case geminiInteractions(apiVersion: String)
 
   var protocolID: String {
@@ -18,6 +19,8 @@ enum InferenceEndpointTarget: Sendable, Equatable {
       "chat_completions"
     case .openAIResponses:
       "responses"
+    case .anthropicMessages:
+      "anthropic-messages"
     case .geminiInteractions:
       "gemini-interactions"
     }
@@ -29,6 +32,8 @@ enum InferenceEndpointTarget: Sendable, Equatable {
       .openAIChatCompletions
     case .openAIResponses:
       .openAIResponses
+    case .anthropicMessages:
+      .anthropicMessages
     case .geminiInteractions(let apiVersion):
       .geminiInteractions(apiVersion: apiVersion)
     }
@@ -40,6 +45,8 @@ enum EndpointTarget: Sendable, Equatable {
   case openAIChatCompletions
   case openAIResponses
   case openAIModels
+  case anthropicMessages
+  case anthropicModels
   case geminiInteractions(apiVersion: String)
   case geminiModels(apiVersion: String, pageToken: String?)
 }
@@ -137,6 +144,20 @@ enum EndpointURLResolver {
 
     case .openAIModels:
       resolveOpenAISegments(&segments, targetSuffix: ["models"])
+
+    case .anthropicMessages, .anthropicModels:
+      if hasTrailingSuffix(segments, ["messages"]) || hasTrailingSuffix(segments, ["models"]) {
+        segments.removeLast()
+      }
+      if !hasTrailingSuffix(segments, ["v1"]) {
+        segments.append("v1")
+      }
+      segments.append(target == .anthropicMessages ? "messages" : "models")
+      if target == .anthropicModels {
+        var items = (components.queryItems ?? []).filter { $0.name != "limit" }
+        items.append(URLQueryItem(name: "limit", value: "1000"))
+        components.queryItems = items
+      }
 
     case .geminiInteractions(let apiVersion):
       resolveGeminiSegments(&segments, apiVersion: apiVersion, endpointSegment: "interactions")

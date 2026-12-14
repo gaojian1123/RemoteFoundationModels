@@ -6,6 +6,7 @@ enum ProtocolAuthHeaderStyle: Sendable, Equatable {
   case bearer
   /// `x-goog-api-key: <key>` (Google Gemini Interactions & Native Models).
   case googleAPIKey
+  case anthropicAPIKey
 }
 
 /// Resolved outbound authentication headers paired with the set of lowercased sensitive header names.
@@ -16,6 +17,29 @@ struct ResolvedAuthenticationHeaders: Sendable, Equatable {
   init(headers: [String: String], sensitiveHeaderNames: Set<String>) {
     self.headers = headers
     self.sensitiveHeaderNames = sensitiveHeaderNames
+  }
+
+  /// Protocol fields take precedence over credentials, then extras, independent of casing.
+  func merged(extra: [String: String], required: [String: String] = [:]) throws -> [String: String] {
+    var result = required
+    var reserved = Set(required.keys.map { $0.lowercased() })
+    for source in [headers, extra] {
+      var names: [String: String] = [:]
+      for (name, value) in source {
+        let key = name.lowercased()
+        guard !reserved.contains(key) else { continue }
+        if let previous = names[key] {
+          guard result[previous] == value else {
+            throw RemoteModelError.incompatibleEndpoint(message: "Ambiguous HTTP header '\(name)'.")
+          }
+        } else {
+          names[key] = name
+          result[name] = value
+        }
+      }
+      reserved.formUnion(names.keys)
+    }
+    return result
   }
 }
 
@@ -96,6 +120,8 @@ public enum RemoteAuthentication: Sendable {
         headers: ["x-goog-api-key": key],
         sensitiveHeaderNames: ["x-goog-api-key"],
       )
+    case .anthropicAPIKey:
+      return ResolvedAuthenticationHeaders(headers: ["x-api-key": key], sensitiveHeaderNames: ["x-api-key"])
     }
   }
 }

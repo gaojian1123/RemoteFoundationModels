@@ -163,6 +163,113 @@ private func makeRequest(
 
 @Suite("RemoteHTTPClient Deep Module")
 struct RemoteHTTPClientTests {
+  @Test("Anthropic JSON and in-stream errors use the same classification, including statusless failures")
+  func anthropicFailures() throws {
+    for (type, status) in [
+      ("permission_error", 403), ("not_found_error", 404), ("billing_error", 402),
+      ("rate_limit_error", 429), ("overloaded_error", 529), ("timeout_error", 500),
+    ] {
+      let payload: JSONObject = ["type": "error", "error": ["type": .string(type)]]
+      let embedded = RemoteHTTPClient.decodeEmbeddedError(from: payload)
+      let http = RemoteHTTPClient.decodeHTTPFailure(
+        statusCode: status, headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
+        body: Data("event: error\ndata: \(payload.encodedString())\n\n".utf8), hadCommittedOutput: false,
+      )
+      for error in [embedded, http] {
+        #expect(error.providerCode == type)
+        switch (type, error.classification) {
+        case ("permission_error", .remote(.forbidden)), ("not_found_error", .remote(.incompatibleEndpoint)),
+          ("billing_error", .remote(.quotaExceeded)), ("rate_limit_error", .rateLimited),
+          ("overloaded_error", .remote(.serverError(statusCode: 529, providerCode: _, retryAfter: _, message: _))),
+          ("timeout_error", .timeout):
+          break
+        default: Issue.record("Wrong classification for \(type): \(error)")
+        }
+      }
+    }
+    for message in [
+      "prompt is too long: 120 tokens > 100 maximum",
+      "HTTP 400: prompt is too long: 120 tokens > 100 maximum",
+      "proxy-v2 request 123: prompt is too long (120 tokens > 100 maximum)",
+    ] {
+      let failure = RemoteHTTPClient.decodeEmbeddedError(from: [
+        "error": ["type": "invalid_request_error", "message": .string(message)]
+      ])
+      guard case .contextSizeExceeded(let size, let count, _) = failure.classification else {
+        Issue.record("Expected context size failure")
+        return
+      }
+      #expect(size == 100)
+      #expect(count == 120)
+    }
+  }
+
+  @Test("SSE spending-limit errors with only a type do not become retryable HTTP 429s")
+  func spendingLimitEvent() {
+    for line in [
+      "event: error\ndata: {\"type\":\"enforced_spend_limit_reached\"}",
+      "event: enforced_spend_limit_reached\ndata: {}",
+      "event: enforced_spend_limit_reached\ndata: {\"type\":\"rate_limit_error\"}",
+      "event: billing_error\ndata: {\"error\":{\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}}",
+      #"data: {"error":{"type":"enforced_spend_limit_reached"}}"#,
+    ] {
+      let failure = RemoteHTTPClient.decodeHTTPFailure(
+        statusCode: 429, headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
+        body: Data((line + "\n\n").utf8), hadCommittedOutput: false,
+      )
+      #expect(failure.providerCode == "enforced_spend_limit_reached")
+      #expect((failure.toRemoteError() as? RemoteModelError)?.isQuotaExhausted == true)
+    }
+  }
+
+  @Test("Timeout classification retains server backoff on HTTP 500 and embedded errors")
+  func timeoutBackoff() async throws {
+    let timeout = #"{"error":{"type":"timeout_error"}}"#
+    let headers = ["Retry-After": "120"]
+    for status in [200, 500] {
+      let transport = StubHTTPTransport([.json(statusCode: status, headers: headers, body: timeout)])
+      let clock = VirtualHTTPClock()
+      let client = RemoteHTTPClient(transport: transport, retryPolicy: .default, clock: clock.clock)
+      do {
+        try await client.stream(makeRequest()) { delivery, attempt in
+          guard case .buffered(let response) = delivery else {
+            Issue.record("Expected buffered JSON")
+            return
+          }
+          throw attempt.decodeEmbeddedError(from: try JSONObject.parse(response.body))
+        }
+        Issue.record("Expected timeout")
+      } catch let failure as RemoteHTTPFailure {
+        guard case .timeout = failure.classification else {
+          Issue.record("Expected a classified timeout")
+          return
+        }
+        #expect(failure.classification.retryAfter == .seconds(120))
+      }
+      #expect(clock.retrySleeps.isEmpty)
+      #expect(transport.recordedRequests.count == 1)
+    }
+  }
+
+  @Test("Anthropic spending limits are never retried even on 429 with a retry hint", arguments: [400, 429])
+  func anthropicSpendingLimit(status: Int) async throws {
+    let transport = StubHTTPTransport([
+      .json(
+        statusCode: status, headers: ["x-should-retry": "true"],
+        body: #"{"error":{"type":"rate_limit_error","details":{"error_code":"enforced_spend_limit_reached"}}}"#,
+      )
+    ])
+    let client = RemoteHTTPClient(transport: transport, retryPolicy: .default, outboundRequestObserver: nil)
+    do {
+      _ = try await client.data(for: makeRequest())
+      Issue.record("Expected quota failure")
+    } catch let error as RemoteHTTPFailure {
+      #expect(error.providerCode == "enforced_spend_limit_reached")
+      #expect((error.toRemoteError() as? RemoteModelError)?.isQuotaExhausted == true)
+    }
+    #expect(transport.recordedRequests.count == 1)
+  }
+
   // MARK: - RetryPolicy Public Defaults
 
   @Test("RetryPolicy exposes documented public defaults and clamps invalid inputs")
@@ -775,7 +882,10 @@ struct RemoteHTTPClientTests {
     // 7. End-to-end inside stream(): statusless unknown error does NOT retry; explicit transient code DOES retry before commit
     let virtualClock = VirtualHTTPClock()
     let tNoRetry = StubHTTPTransport([
-      .stream(chunks: [Data("data: {\"error\":{\"code\":\"invalid_request\",\"message\":\"Bad arg\"}}\n\n".utf8)])
+      .stream(
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "x-should-retry": "true"]),
+        chunks: [Data("data: {\"error\":{\"code\":\"invalid_request\",\"message\":\"Bad arg\"}}\n\n".utf8)],
+      )
     ])
     let cNoRetry = RemoteHTTPClient(transport: tNoRetry, retryPolicy: .default, clock: virtualClock.clock)
     do {

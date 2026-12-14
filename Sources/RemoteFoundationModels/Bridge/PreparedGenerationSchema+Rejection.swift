@@ -30,6 +30,7 @@ extension PreparedGenerationSchema {
     "json_schema",
     "response_format",
     "text.format",
+    "output_config.format",
     "structured output",
   ]
 
@@ -55,13 +56,14 @@ extension PreparedGenerationSchema {
   /// Classifies an HTTP error response into a structured-output rejection category.
   ///
   /// Only HTTP 400 responses participate; all other status codes return `.unrelated`.
-  /// Strips `response_format`, `text.format`, and `output format` before matching constraint
+  /// Strips provider format paths before matching constraint
   /// keywords and requires explicit schema/keyword context for ambiguous English words such as
   /// `format`, `minimum`, `maximum`, and `pattern`.
   static func classifyRejection(
     statusCode: Int,
     message: String,
     providerCode: String? = nil,
+    requiresExplicitConstraint: Bool = false,
   ) -> Rejection {
     guard statusCode == 400 else { return .unrelated }
 
@@ -71,10 +73,13 @@ extension PreparedGenerationSchema {
       lowered
       .replacingOccurrences(of: "response_format", with: "")
       .replacingOccurrences(of: "text.format", with: "")
+      .replacingOccurrences(of: "output_config.format", with: "")
       .replacingOccurrences(of: "output format", with: "")
 
     let mentionsWholeFormat = wholeFormatMarkers.contains { lowered.contains($0) }
-    let mentionsSchema = containsStandaloneToken("schema", in: stripped) || codeLower.contains("schema")
+    let mentionsSchema =
+      containsStandaloneToken("schema", in: stripped)
+      || containsStandaloneToken("input_schema", in: stripped) || codeLower.contains("schema")
     let hasExplicitKeywordSignal =
       lowered.contains("unknown keyword") || lowered.contains("unrecognized keyword")
     let hasSchemaContext = mentionsSchema || mentionsWholeFormat || hasExplicitKeywordSignal
@@ -91,15 +96,25 @@ extension PreparedGenerationSchema {
         || containsStandaloneToken("keyword", in: stripped)
         || containsStandaloneToken("constraint", in: stripped))
 
-    let mentionsSpecificConstraint =
-      mentionsUnambiguousConstraint || mentionsContextualConstraint || mentionsFormatConstraint
+    // "keyword", "maximum" and "JSON schema format" can describe a parameter error
+    // rather than a rejected schema keyword. Require a named constraint for Messages.
+    let mentionsSpecificConstraint: Bool
+    if requiresExplicitConstraint {
+      let namesConstraint =
+        stripped.contains(/(?:\b(?:keyword|constraint)\s*:?\s*|[."'`])(?:minimum|maximum|pattern|format)\b/)
+        || containsStandaloneToken("pattern", in: stripped)
+      mentionsSpecificConstraint = mentionsUnambiguousConstraint || (hasSchemaContext && namesConstraint)
+    } else {
+      mentionsSpecificConstraint =
+        mentionsUnambiguousConstraint || mentionsContextualConstraint || mentionsFormatConstraint
+    }
     let hasRejectionSignal = rejectionSignals.contains { lowered.contains($0) }
 
     if mentionsSpecificConstraint && hasRejectionSignal {
       return .constraintUnsupported
     }
 
-    if !mentionsWholeFormat && mentionsSchema && hasRejectionSignal {
+    if !requiresExplicitConstraint && !mentionsWholeFormat && mentionsSchema && hasRejectionSignal {
       return .constraintUnsupported
     }
 

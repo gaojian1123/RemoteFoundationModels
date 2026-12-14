@@ -6,6 +6,31 @@ import RemoteFoundationModelsTestSupport
 
 @Suite("RemoteAuthentication, Policies, and OutboundRequestObserver")
 struct AuthenticationAndObserverTests {
+  @Test("Anthropic discovery supports explicit versions and custom x-api-key endpoints without leaking credentials")
+  func anthropicHeaders() async throws {
+    let transport = StubHTTPTransport([.json(body: "[]"), .json(body: "[]")])
+    let client = ModelDiscoveryClient(transport: transport) { snapshot in
+      #expect(HTTPHeaders(snapshot.headers)["x-api-key"] == nil)
+      #expect(HTTPHeaders(snapshot.headers)["x-proxy"] == nil)
+    }
+    let url = URL(string: "https://proxy.example/list")!
+    _ = try await client.listModels(
+      baseURL: url, protocol: .anthropic(apiVersion: .v20230601),
+      authentication: .headersProvider { ["X-Proxy": "fresh"] }, extraHeaders: ["x-proxy": "old"],
+    )
+    _ = try await client.listModels(
+      endpoint: .init(requestURL: url, extraHeaders: ["X-Api-Key": "stale"], authHeaderStyle: .anthropicAPIKey),
+      authentication: .apiKey("key"),
+    )
+    let requests = transport.recordedRequests
+    try #require(requests.count == 2)
+    #expect(requests[0].headers["anthropic-version"] == "2023-06-01")
+    #expect(HTTPHeaders(requests[0].headers).allValues(for: "x-proxy") == ["fresh"])
+    #expect(HTTPHeaders(requests[1].headers).allValues(for: "x-api-key") == ["key"])
+    #expect(requests[1].url == url)
+    #expect(requests[1].headers["anthropic-version"] == nil)
+  }
+
   @Test("Resolves all five RemoteAuthentication modes across OpenAI-compatible and Gemini native discovery")
   func resolvesAllAuthModes() async throws {
     let transport = StubHTTPTransport([

@@ -20,14 +20,16 @@ struct BridgedGenerationRequest: Sendable {
 
   /// Normalized multimodal content extracted from a `.prompt` or `.toolOutput` entry.
   struct Content: Sendable, Equatable {
-    /// Single ordered text or image part within a normalized content payload.
+    /// Single ordered part within a normalized content payload.
     enum Part: Sendable, Equatable {
       case text(String)
       case image(EncodedImage, label: String?)
+      case pdf(Data, label: String?)
     }
 
     let parts: [Part]
     let hasImages: Bool
+    let hasPDFs: Bool
     let plainText: String
 
     var isEmpty: Bool {
@@ -37,6 +39,7 @@ struct BridgedGenerationRequest: Sendable {
     init(parts: [Part]) {
       self.parts = parts
       var hasImages = false
+      var hasPDFs = false
       var textParts: [String] = []
       for part in parts {
         switch part {
@@ -46,18 +49,22 @@ struct BridgedGenerationRequest: Sendable {
           }
         case .image:
           hasImages = true
+        case .pdf:
+          hasPDFs = true
         }
       }
       self.hasImages = hasImages
+      self.hasPDFs = hasPDFs
       self.plainText = textParts.joined(separator: "\n")
     }
 
     /// Maps normalized content parts into wire-specific blocks, injecting any non-empty image
-    /// label as a preceding text block and optionally emitting an empty text block when empty.
+    /// or PDF label as a preceding text block and optionally emitting an empty text block when empty.
     func mapParts<Encoded>(
       emptyTextFallback: Bool = false,
       text: (String) -> Encoded,
       image: (EncodedImage) -> Encoded,
+      pdf: (Data) -> Encoded,
     ) -> [Encoded] {
       var encoded: [Encoded] = []
       encoded.reserveCapacity(parts.count)
@@ -72,6 +79,9 @@ struct BridgedGenerationRequest: Sendable {
             encoded.append(text(label))
           }
           encoded.append(image(encodedImage))
+        case .pdf(let data, let label):
+          if let label { encoded.append(text(label)) }
+          encoded.append(pdf(data))
         }
       }
       if encoded.isEmpty && emptyTextFallback {
@@ -86,11 +96,12 @@ struct BridgedGenerationRequest: Sendable {
       multimodal: ([Encoded]) -> Result,
       textPart: (String) -> Encoded,
       imagePart: (EncodedImage) -> Encoded,
+      pdfPart: (Data) -> Encoded,
     ) -> Result {
-      guard hasImages else {
+      guard hasImages || hasPDFs else {
         return plainText(self.plainText)
       }
-      return multimodal(mapParts(emptyTextFallback: false, text: textPart, image: imagePart))
+      return multimodal(mapParts(text: textPart, image: imagePart, pdf: pdfPart))
     }
   }
 
@@ -271,12 +282,14 @@ struct BridgedGenerationRequest: Sendable {
   let instructions: String?
   let turns: [Turn]
   let hasImageAttachments: Bool
+  let hasPDFAttachments: Bool
   let schema: GenerationSchema?
   let options: Options
 
   init(
     _ request: LanguageModelExecutorGenerationRequest,
     imageEncoding: ImageEncoding = .default,
+    pdfAttachments: PDFAttachmentOptions? = nil,
     replaysPriorTurnReasoning: Bool = false,
     defaultReasoningEffort: String? = nil,
     imageCache: EncodedImageCache = .shared,
@@ -287,6 +300,7 @@ struct BridgedGenerationRequest: Sendable {
     var turns: [Turn] = []
     var pendingAssistantItems: [AssistantTurn.Item] = []
     var hasImageAttachments = false
+    var pdfBytes = 0
 
     func flushPendingAssistant() {
       guard !pendingAssistantItems.isEmpty else { return }
@@ -312,6 +326,8 @@ struct BridgedGenerationRequest: Sendable {
         flushPendingAssistant()
         let content = try Self.encodeContent(
           from: prompt.segments,
+          pdfAttachments: pdfAttachments,
+          pdfBytes: &pdfBytes,
           imageEncoding: imageEncoding,
           imageCache: imageCache,
           sourceEntry: entry,
@@ -344,6 +360,8 @@ struct BridgedGenerationRequest: Sendable {
         }
         let content = try Self.encodeContent(
           from: output.segments,
+          pdfAttachments: nil,
+          pdfBytes: &pdfBytes,
           imageEncoding: imageEncoding,
           imageCache: imageCache,
           sourceEntry: entry,
@@ -368,6 +386,7 @@ struct BridgedGenerationRequest: Sendable {
     self.instructions = instructionParts.isEmpty ? nil : instructionParts.joined(separator: "\n\n")
     self.turns = turns
     self.hasImageAttachments = hasImageAttachments
+    self.hasPDFAttachments = pdfBytes > 0
     self.schema = request.schema
     self.options = Options(request: request, defaultReasoningEffort: defaultReasoningEffort)
   }
@@ -389,8 +408,10 @@ struct BridgedGenerationRequest: Sendable {
     static func supportsDataAttachmentType(
       _ type: UTType,
       capabilities: LanguageModelCapabilities,
+      pdfAttachments: PDFAttachmentOptions? = nil,
     ) -> Bool {
-      capabilities.contains(.vision) && type.conforms(to: .image)
+      capabilities.contains(.vision)
+        && (type.conforms(to: .image) || (type.conforms(to: .pdf) && (pdfAttachments?.maxTotalBytes ?? 0) > 0))
     }
   #endif
 
@@ -440,7 +461,15 @@ struct BridgedGenerationRequest: Sendable {
         if !json.isEmpty {
           parts.append(json)
         }
-      case .attachment:
+      case .attachment(let attachment):
+        #if canImport(FoundationModels, _version: 2.1.14)
+          if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *),
+            case .data(let data) = attachment.content, data.contentType.conforms(to: .pdf)
+          {
+            throw LanguageModelError.unsupportedTranscriptContent(
+              .init(unsupportedContent: [sourceEntry], debugDescription: "PDFs are supported only in user prompts."))
+          }
+        #endif
         if rejectAttachments {
           throw LanguageModelError.unsupportedTranscriptContent(
             .init(
@@ -463,6 +492,8 @@ struct BridgedGenerationRequest: Sendable {
 
   private static func encodeContent(
     from segments: [Transcript.Segment],
+    pdfAttachments: PDFAttachmentOptions?,
+    pdfBytes: inout Int,
     imageEncoding: ImageEncoding,
     imageCache: EncodedImageCache,
     sourceEntry: Transcript.Entry,
@@ -482,6 +513,25 @@ struct BridgedGenerationRequest: Sendable {
           parts.append(.text(json))
         }
       case .attachment(let attachmentSegment):
+        #if canImport(FoundationModels, _version: 2.1.14)
+          if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *),
+            case .data(let attachment) = attachmentSegment.content, attachment.contentType.conforms(to: .pdf)
+          {
+            func unsupported(_ reason: String) -> LanguageModelError {
+              .unsupportedTranscriptContent(.init(unsupportedContent: [sourceEntry], debugDescription: reason))
+            }
+            guard case .prompt = sourceEntry else { throw unsupported("PDFs are supported only in user prompts.") }
+            guard let limit = pdfAttachments?.maxTotalBytes, limit > 0 else {
+              throw unsupported("PDFs require a vision model with a positive inline PDF limit enabled.")
+            }
+            let data = attachment.content
+            guard data.count <= limit - pdfBytes else { throw unsupported("PDF attachments exceed \(limit) bytes.") }
+            guard data.starts(with: "%PDF-".utf8) else { throw unsupported("Missing PDF header.") }
+            pdfBytes += data.count
+            parts.append(.pdf(data, label: trimmedNonEmpty(attachmentSegment.label)))
+            continue
+          }
+        #endif
         let encoded = try encodeImageAttachment(
           attachmentSegment,
           encoding: imageEncoding,
@@ -539,7 +589,7 @@ struct BridgedGenerationRequest: Sendable {
               .init(
                 unsupportedContent: [sourceEntry],
                 debugDescription:
-                  "Unsupported data attachment type '\(dataAttachment.contentType.identifier)'; only image attachments are supported.",
+                  "Unsupported data attachment type '\(dataAttachment.contentType.identifier)'.",
               )
             )
           }

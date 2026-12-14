@@ -83,6 +83,7 @@ struct OpenAITurnDriverConfiguration: Sendable {
   var baseURL: URL
   var modelID: String
   var imageEncoding: ImageEncoding
+  var pdfAttachments: PDFAttachmentOptions?
   var replaysPriorTurnReasoning: Bool
   var retryPolicy: RetryPolicy
   var compatibilityPolicy: CompatibilityPolicy
@@ -134,6 +135,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     let bridged = try BridgedGenerationRequest(
       request,
       imageEncoding: configuration.imageEncoding,
+      pdfAttachments: configuration.pdfAttachments,
       replaysPriorTurnReasoning: configuration.replaysPriorTurnReasoning,
     )
 
@@ -221,6 +223,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
           mode: deliveryMode,
           sseIdleTimeout: built.sseIdleTimeout,
           hasImageAttachments: bridged.hasImageAttachments,
+          hasPDFAttachments: bridged.hasPDFAttachments,
           initiallyCommitted: sink.hasCommittedOutput,
         ) { delivery, attempt in
           try await sink.withCommitObserver({ attempt.markCommitted() }) {

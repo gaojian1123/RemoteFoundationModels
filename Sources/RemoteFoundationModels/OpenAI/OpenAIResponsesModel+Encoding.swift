@@ -215,12 +215,8 @@ extension OpenAIResponsesModel {
         inputItems.append(contentsOf: encodedItems)
 
       case .toolOutput(let id, _, let content):
-        let outputValue: JSONValue = content.fold(
-          plainText: { .string($0) },
-          multimodal: { .array($0) },
-          textPart: { .object(["type": .string("input_text"), "text": .string($0)]) },
-          imagePart: { .object(["type": .string("input_image"), "image_url": .string($0.dataURI)]) },
-        )
+        let outputValue: JSONValue =
+          content.hasImages ? .array(encodeInputContentParts(content)) : .string(content.plainText)
         inputItems.append(
           .object([
             "type": .string("function_call_output"),
@@ -241,6 +237,12 @@ extension OpenAIResponsesModel {
       emptyTextFallback: true,
       text: { .object(["type": .string("input_text"), "text": .string($0)]) },
       image: { .object(["type": .string("input_image"), "image_url": .string($0.dataURI)]) },
+      pdf: { data in
+        [
+          "type": "input_file", "filename": "document.pdf",
+          "file_data": .string("data:application/pdf;base64," + data.base64EncodedString()),
+        ]
+      },
     )
   }
 

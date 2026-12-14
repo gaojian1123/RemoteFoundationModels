@@ -7,7 +7,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/gaojian1123/RemoteFoundationModels)](https://github.com/gaojian1123/RemoteFoundationModels/releases)
 [![License](https://img.shields.io/github/license/gaojian1123/RemoteFoundationModels)](LICENSE)
 
-Drop-in Apple OS 27 `FoundationModels` (`LanguageModel` & `LanguageModelExecutor`) adapters for remote OpenAI, Google Gemini, and OpenAI-compatible inference servers.
+Drop-in Apple OS 27 `FoundationModels` (`LanguageModel` & `LanguageModelExecutor`) adapters for OpenAI, Google Gemini, Anthropic, and compatible inference servers.
 
 Plug any supported remote model straight into `LanguageModelSession` using the same `Prompt`, `@Generable`, `Tool`, streaming, reasoning, and native image attachment APIs as on-device Apple Intelligence—with zero external package dependencies and zero `UIKit` / `AppKit` imports.
 
@@ -17,7 +17,7 @@ Plug any supported remote model straight into `LanguageModelSession` using the s
 - **Cross-platform Apple OS 27.0+**: Runs identically across iOS, macOS, visionOS, and watchOS using `CoreGraphics` and `ImageIO` (no `UIKit` / `AppKit`).
 - **Privacy-first defaults (configurable when needed)**: Ephemeral `URLSession` pools (no cookies or disk cache), cross-origin redirect refusal, sanitized request observers, EXIF/GPS-free image encoding, and server-side history storage disabled by default.
 - **Resilient structured output & tool calling**: Multi-tier JSON Schema fallback with full client-side `@Guide` validation, automatic tool call/output pairing, and streaming reasoning replay.
-- **Model discovery**: Built-in `ModelDiscoveryClient` for OpenAI-compatible `/models`, Google Gemini native `/{version}/models`, and custom discovery endpoints.
+- **Model discovery**: Built-in `ModelDiscoveryClient` for OpenAI-compatible, Gemini, Anthropic, and custom discovery endpoints.
 
 ## Choosing a Protocol
 
@@ -26,6 +26,7 @@ Plug any supported remote model straight into `LanguageModelSession` using the s
 | `OpenAIResponsesModel` | `POST .../responses` | `Authorization: Bearer` | Modern OpenAI models (`gpt-5`, reasoning models) |
 | `OpenAIChatCompletionsModel` | `POST .../chat/completions` | `Authorization: Bearer` | OpenAI-compatible gateways & local servers (OpenRouter, Azure, Ollama, vLLM, LM Studio) |
 | `GeminiInteractionsModel` | `POST .../{version}/interactions` | `x-goog-api-key` | Google Gemini models via the native Interactions API |
+| `AnthropicMessagesModel` | `POST .../v1/messages` | `x-api-key` | Claude and Messages-compatible gateways |
 
 ## Requirements
 
@@ -125,8 +126,36 @@ let response = try await session.respond(
 )
 ```
 
+### Anthropic Messages (`AnthropicMessagesModel`)
+
+```swift
+import FoundationModels
+import RemoteFoundationModels
+
+let model = AnthropicMessagesModel(
+  modelID: "claude-sonnet-4-6",
+  authentication: .apiKey(anthropicKey),
+  options: .init(
+    thinking: .adaptive(display: .summarized),
+    promptCaching: .systemPrefix(ttl: .oneHour)
+  )
+)
+let session = LanguageModelSession(model: model, instructions: "Keep answers concise.")
+let response = try await session.respond(
+  to: "Explain actors in Swift.",
+  contextOptions: ContextOptions(reasoningLevel: .moderate)
+)
+```
+
+Both options in the example are **opt-in**. `reasoningLevel` sets `output_config.effort` alongside any structured `format`; it doesn't turn on thinking. Signed blocks, even those with empty thinking text, and redacted blocks replay only with the same endpoint, protocol and model. Set `promptCaching` to `.automatic()` for a moving breakpoint or `.systemPrefix(ttl: .oneHour)` to cache through the system instructions only. The default TTL when enabled is `.fiveMinutes`. Cache writes can cost extra.
+
 <details>
 <summary>Protocol-specific wire behavior & advanced options</summary>
+
+- **Anthropic Messages (`AnthropicMessagesOptions`)**:
+  - Uses `anthropic-version: 2026-10-21` and omits removed sampling fields. For an older gateway, set `apiVersion: .v20230601`. Set `baseURL` to the gateway root or its `/v1` prefix. `GenerationOptions.maximumResponseTokens` overrides `defaultMaxTokens` (4096).
+  - Requests `strict: true` on client tools. Only `.adaptive` removes an explicitly rejected tool `strict` field. The executor checks that tool arguments are JSON objects; the tool handles semantic errors so the model can correct them. In guided generation with tools enabled, text is buffered until the stop reason is known. Tool-round commentary is replayed in order, not parsed as the final JSON answer.
+  - Supports client tools, not server-tool continuation (`pause_turn` fails with `incompatibleEndpoint`). Refusals and context overflow surface as `LanguageModelError`. A token limit can return partial plain text but never a successful truncated structured answer. Completed message usage is reported once before validation; cached reads and writes count toward total input, only reads count as cache hits.
 
 - **OpenAI Responses (`OpenAIResponsesOptions`)**:
   - Requests `include: ["reasoning.encrypted_content"]` by default for reasoning continuity across turns.
@@ -168,11 +197,11 @@ print(response.content.merchant, response.content.confidence)
 ```
 
 All adapters enforce an automatic **Structured Output Tier** ladder before the first visible output:
-1. **Tier 1 (Strict JSON Schema)**: Sends the full normalized schema.
+1. **Tier 1 (Strict JSON Schema)**: Sends the normalized schema. Messages first moves [unsupported numeric, length, and array bounds](https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations) into descriptions for both output and tool schemas, keeping supported constraints such as `minItems: 1`.
 2. **Tier 2 (`portableSchema`)**: On HTTP 400 schema-keyword rejection, automatically strips unsupported constraint keywords into prose descriptions and retries once (enabled by default).
 3. **Tier 3 (`json_object`, OpenAI opt-in)**: Available on OpenAI adapters via `allowsJSONObjectFallback: true`.
 
-Every tier runs full **client-side `@Guide` validation** against the original schema, throwing `GeneratedContent.ParsingError` on constraint violations or truncated JSON.
+Every tier validates the **final structured answer** against the original `@Guide` constraints, throwing `GeneratedContent.ParsingError` on violations or truncated JSON. Messages switches output and tool schemas together on a constraint rejection, but never silently drops `output_config.format`.
 
 ### Tool Calling (`Tool`)
 
@@ -213,9 +242,40 @@ let response = try await session.respond(to: prompt)
 ```
 
 > [!NOTE]
-> On iOS / macOS / visionOS / watchOS 27.2+ (built with Xcode 27.2+), all three models also implement `supportsDataAttachmentType(_:)` and support `DataAttachmentRepresentable` / `Transcript.DataAttachment`.
+> On iOS / macOS / visionOS / watchOS 27.2+ (built with Xcode 27.2+), all four models also implement `supportsDataAttachmentType(_:)` and support `DataAttachmentRepresentable` / `Transcript.DataAttachment`.
 
 `ImageEncoding` uses `CoreGraphics` and `ImageIO` (zero `UIKit` / `AppKit`) backed by a memory-pressure-aware LRU cache. By default (`ImageEncoding.default`), it downscales to `maxLongEdge: 2048`, bakes EXIF orientation upright, flattens alpha onto opaque sRGB white, strips 100% of EXIF/GPS/TIFF metadata, and encodes JPEG at `quality: 0.85`. Configure `imageEncoding` on model options to opt into lossless alpha-preserving PNG (`ImageEncoding.losslessPNG` / `.png(backgroundColor:)`), custom flattening backgrounds (e.g. `.black`), unscaled full resolution (`maxLongEdge: nil`), explicit metadata retention (`MetadataPolicy`: `.stripAll`, `.preserveExcludingLocation`, `.preserveAll`), or raw-byte passthrough (`ImageEncoding.passthrough(allowedFormats:fallback:)`). OpenAI adapters serialize `data:<mimeType>;base64,...` URIs; `GeminiInteractionsModel` serializes native inline image blocks with raw Base64, `mime_type`, and optional `GeminiImageResolution`.
+
+### Inline PDF prompts (OS 27.2+)
+
+On a vision-capable model that accepts PDF inputs, set `pdfAttachments: .init()` in its options. All four adapters default to **disabled**. With Xcode 27.2+ and a 27.2+ deployment target:
+
+```swift
+import Foundation
+import FoundationModels
+import RemoteFoundationModels
+import UniformTypeIdentifiers
+
+struct PDF: DataAttachmentRepresentable {
+  let transcriptRepresentation: Transcript.DataAttachment
+  init(_ attachment: Transcript.DataAttachment) { transcriptRepresentation = attachment }
+}
+
+let model = OpenAIResponsesModel(
+  baseURL: URL(string: "https://api.openai.com/v1")!,
+  modelID: "gpt-5",
+  authentication: .apiKey(apiKey),
+  options: .init(pdfAttachments: .init(maxTotalBytes: 10 * 1024 * 1024))
+)
+let document = PDF(.init(contentType: .pdf, content: pdfBytes))
+let prompt = Prompt {
+  "Summarize this receipt."
+  Attachment(document).label("Receipt")
+}
+let result = try await LanguageModelSession(model: model).respond(to: prompt)
+```
+
+The default limit when enabled is **10 MiB of original PDF bytes per request**, including retained prompts, before Base64 expansion. Disabled inputs, missing `.vision`, non-prompt attachments, missing `%PDF-` headers, and over-limit PDFs fail locally with `LanguageModelError.unsupportedTranscriptContent`. A header check doesn't validate the whole file. No Files API, remote URL or PDF conversion is involved. Original bytes, including metadata and annotations, are sent again when replaying history. Provider and gateway limits still apply.
 
 ### Third-Party & Local Gateways (`CompatibilityPolicy.adaptive`)
 
@@ -242,9 +302,22 @@ let gatewayModel = OpenAIChatCompletionsModel(
 )
 ```
 
+For stateless **Responses** calls, choose a model served by the target endpoint and use its own credentials:
+
+```swift
+let responses = OpenAIResponsesModel(
+  baseURL: URL(string: "http://localhost:11434/v1")!,
+  modelID: "qwen3:8b",
+  authentication: .none,
+  options: .init(compatibilityPolicy: .adaptive)
+)
+```
+
+Use `https://openrouter.ai/api/v1` with `.apiKey(openRouterKey)` for [OpenRouter](https://openrouter.ai/docs/api/api-reference/responses/create-a-response), `http://localhost:11434/v1` for [Ollama](https://docs.ollama.com/api/openai-compatibility), or `http://localhost:8000/v1` for a local [vLLM](https://docs.vllm.ai/en/stable/serving/online_serving/) server. Use `.none` only for an unauthenticated server. Offline examples check URL routing, authentication, stateless tool replay, and rejection of optional fields. They do not certify live model support or full Open Responses conformance. `.adaptive` never enables storage to satisfy a gateway.
+
 ### Model Discovery (`ModelDiscoveryClient`)
 
-`ModelDiscoveryClient` is stateless and vendor-agnostic, supporting OpenAI-compatible `GET .../models`, Google Gemini native `GET .../{version}/models?pageSize=1000`, and custom endpoint escape hatches (`ModelDiscoveryCustomEndpoint`):
+`ModelDiscoveryClient` supports OpenAI-compatible, Gemini, Anthropic and custom (`ModelDiscoveryCustomEndpoint`) discovery:
 
 ```swift
 let client = ModelDiscoveryClient()
@@ -260,7 +333,15 @@ let geminiModels = try await client.listModels(
   protocol: .geminiNative(apiVersion: "v1beta"),
   authentication: .apiKey(geminiKey)
 )
+
+let claudeModels = try await client.listModels(
+  baseURL: AnthropicMessagesModel.defaultBaseURL,
+  protocol: .anthropic,
+  authentication: .apiKey(anthropicKey)
+)
 ```
+
+Anthropic discovery requests `/v1/models?limit=1000` and follows `after_id`. Use `.anthropic(apiVersion: .v20230601)` for the older version. `lifecycle` determines the status, not the retirement date. `supportsToolCalling` stays `nil` because server tools aren't evidence of client tool support. When updating exhaustive switches, handle `ModelDiscoveryProtocol.anthropic`, `ModelDiscoveryAuthStyle.anthropicAPIKey` and `DiscoveredModel.LifecycleStatus.retired`.
 
 Every `DiscoveredModel` exposes **tri-state `Bool?` capability flags** (`supportsVision`, `supportsToolCalling`, `supportsStructuredOutput`, `supportsReasoning`) so missing provider metadata remains `nil` rather than guessing `false`, alongside `rawMetadata: JSONObject?` for downstream enrichment.
 
@@ -271,7 +352,7 @@ Every `DiscoveredModel` exposes **tri-state `Bool?` capability flags** (`support
 Every protocol's `Executor.Configuration` is a pure `Hashable & Sendable` value containing **zero secrets and zero closures**. Credentials, transport, and observers live on the `Model`:
 
 ```swift
-// Static API key (mapped automatically to `Authorization: Bearer` or `x-goog-api-key`)
+// Static API key (mapped to `Authorization: Bearer`, `x-goog-api-key` or `x-api-key`)
 RemoteAuthentication.apiKey("...")
 
 // Lazy async Keychain / secret store lookup per request
@@ -293,6 +374,21 @@ RemoteAuthentication.headersProvider {
 RemoteAuthentication.none
 ```
 
+For a distributed app, keep long-lived provider keys on your backend. Use `.apiKeyProvider` when the backend accepts the protocol's native header. For a Messages proxy that expects a short-lived bearer token instead of `x-api-key`, have your app's `Sendable` token provider refresh it when needed:
+
+```swift
+let model = AnthropicMessagesModel(
+  modelID: "claude-sonnet-4-6",
+  baseURL: URL(string: "https://proxy.example.com/anthropic")!,
+  authentication: .headersProvider {
+    let token = try await tokenProvider.validAccessToken()
+    return ["Authorization": "Bearer \(token)"]
+  }
+)
+```
+
+Put credentials in `authentication`, not in `extraHeaders` or the URL. Observers strip authentication headers, **not the URL or `bodyData`**. Avoid logging request bodies, which may contain prompts, images and entire PDFs.
+
 ### Token Usage, Request Observation & Custom Transport
 
 Attach `tokenUsageObserver` to track input, output, cached input, and reasoning tokens per inference attempt—including attempts whose output later fails client-side `@Guide` validation—and `outboundRequestObserver` to inspect sanitized outbound requests:
@@ -304,7 +400,7 @@ let model = OpenAIResponsesModel(
   authentication: .apiKey(apiKey),
   outboundRequestObserver: { snapshot in
     // All authentication headers are unconditionally stripped.
-    print(snapshot.method, snapshot.url, "hasImages:", snapshot.hasImageAttachments)
+    print(snapshot.method, "hasImages:", snapshot.hasImageAttachments, "hasPDFs:", snapshot.hasPDFAttachments)
   },
   tokenUsageObserver: { usage in
     print(
@@ -376,9 +472,18 @@ RFM_LIVE_TESTS=1 \
 RFM_LIVE_GEMINI_API_KEY="AIza..." \
 RFM_LIVE_GEMINI_MODEL="gemini-2.5-flash" \
 swift test --filter GeminiLiveSmokeTests
+
+# Anthropic Messages: text, @Generable, discovery, and a synthetic image
+RFM_LIVE_TESTS=1 RFM_LIVE_ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" \
+swift test --filter AnthropicLiveSmokeTests
+
+# Only the selected Responses endpoint. Leave the dedicated key empty for a local unauthenticated server.
+RFM_LIVE_TESTS=1 RFM_LIVE_RESPONSES_BASE_URL="http://localhost:11434/v1" \
+RFM_LIVE_RESPONSES_MODEL="qwen3:8b" RFM_LIVE_RESPONSES_API_KEY="" \
+swift test --filter ResponsesGatewayLiveSmokeTests
 ```
 
-Optional overrides: `RFM_LIVE_OPENAI_BASE_URL`, `RFM_LIVE_OPENAI_MODEL`, `RFM_LIVE_GEMINI_BASE_URL`, `RFM_LIVE_GEMINI_MODEL`.
+Optional overrides: `RFM_LIVE_OPENAI_BASE_URL`, `RFM_LIVE_OPENAI_MODEL`, `RFM_LIVE_GEMINI_BASE_URL`, `RFM_LIVE_GEMINI_MODEL`, `RFM_LIVE_ANTHROPIC_BASE_URL`, `RFM_LIVE_ANTHROPIC_MODEL`. Live requests may incur charges. The gateway suite never uses `RFM_LIVE_OPENAI_API_KEY`.
 
 </details>
 

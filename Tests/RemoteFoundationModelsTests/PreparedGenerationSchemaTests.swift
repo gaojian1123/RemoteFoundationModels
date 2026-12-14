@@ -817,10 +817,45 @@ struct PreparedGenerationSchemaTests {
     }
   }
 
+  @Test("Anthropic folds unsupported bounds without losing supported keywords, names or original validation")
+  func anthropicSchemaConstraints() throws {
+    let schema = PreparedGenerationSchema(
+      rawJSONObject: [
+        "type": "object", "required": ["minimum"],
+        "properties": [
+          "minimum": ["type": "array", "minItems": 2, "maxItems": 4, "items": ["$ref": "#/$defs/item"]],
+          "optional": ["type": "array", "minItems": 0, "items": ["type": "number", "minimum": 2]],
+        ],
+        "$defs": ["item": ["type": "string", "description": "Name", "minLength": 3, "pattern": "^[a-z]+$"]],
+      ], name: "Bounded",
+    )
+    let wire = schema.anthropicSchema
+    let item = try #require(wire["$defs"]?["item"]?.objectValue)
+    #expect(item["pattern"] == "^[a-z]+$" && item["minLength"] == nil)
+    #expect(item["description"]?.stringValue == "Name Minimum length: 3.")
+    #expect(wire["properties"]?["minimum"]?["minItems"] == nil)
+    #expect(wire["properties"]?["minimum"]?["description"]?.stringValue?.contains("Minimum items: 2.") == true)
+    #expect(wire["properties"]?["optional"]?["minItems"] == 0)
+    #expect(wire["properties"]?["optional"]?["items"]?["minimum"] == nil)
+    try assertSchemaInvariants(
+      schema, validExamples: [#"{"minimum":["abc","def"],"optional":[]}"#],
+      invalidExamples: [#"{"minimum":["abc"],"optional":[]}"#],
+    )
+  }
+
   @Test("Three-state HTTP 400 rejection classification matrix including format disambiguation")
   func classifiesRejectionsAccurately() {
+    for reason in ["not supported", "not permitted", "not allowed"] {
+      #expect(
+        PreparedGenerationSchema.classifyRejection(
+          statusCode: 400, message: "output_config.format.schema: pattern is \(reason)",
+          requiresExplicitConstraint: true,
+        ) == .constraintUnsupported)
+    }
     // 1. Specific constraint unsupported -> .constraintUnsupported
     let constraintCases: [(String, String?)] = [
+      ("output_config.format.schema: pattern is not supported", nil),
+      ("tools[0].input_schema: minimum is not supported", nil),
       ("Invalid schema for response_format: 'minimum' is not supported in strict mode.", "invalid_request_error"),
       ("Unsupported json_schema keyword: minimum is not supported", nil),
       ("Unsupported schema keyword: minimum is not supported in response_format", "invalid_request"),
@@ -854,6 +889,7 @@ struct PreparedGenerationSchemaTests {
 
     // 2. Whole format unsupported -> .wholeFormatUnsupported
     let wholeFormatCases: [String] = [
+      "output_config.format is not supported",
       // Disambiguation: `"format"` inside `response_format` / `text.format` MUST NOT be misclassified as constraintUnsupported
       "response_format json_schema is not supported",
       "text.format json_schema is not supported",
@@ -889,6 +925,8 @@ struct PreparedGenerationSchemaTests {
 
     // 4. Unrelated HTTP 400 errors -> .unrelated (including prose containing "information", image format, and token limits)
     let unrelatedCases: [(String, String?)] = [
+      ("Unsupported parameter output_config.effort", nil),
+      ("tools[0].strict is not supported", nil),
       ("Invalid API key provided.", "invalid_api_key"),
       ("Unsupported parameter: max_completion_tokens", nil),
       ("Invalid parameter 'max_completion_tokens': maximum allowed is 4096, value is not valid", nil),
@@ -1214,26 +1252,21 @@ struct PreparedGenerationSchemaTests {
     invalidExamples: [String] = [],
     sourceLocation: SourceLocation = #_sourceLocation,
   ) throws {
-    let strict = prepared.strictSchema
-    let portable = prepared.portableSchema
-
-    verifyLocalRefsResolve(strict, tierLabel: "strictSchema", sourceLocation: sourceLocation)
-    verifyLocalRefsResolve(portable, tierLabel: "portableSchema", sourceLocation: sourceLocation)
-    verifyOnlyPortableKeywords(portable, sourceLocation: sourceLocation)
-
-    let strictWireValidator = PreparedGenerationSchema(
-      rawJSONObject: strict,
-      name: prepared.sanitizedName,
-    )
-    let portableWireValidator = PreparedGenerationSchema(
-      rawJSONObject: portable,
-      name: prepared.sanitizedName,
-    )
-
+    let projections = [
+      ("strictSchema", prepared.strictSchema),
+      ("portableSchema", prepared.portableSchema),
+      ("anthropicSchema", prepared.anthropicSchema),
+    ]
+    verifyOnlyPortableKeywords(prepared.portableSchema, sourceLocation: sourceLocation)
+    for (label, wire) in projections {
+      verifyLocalRefsResolve(wire, tierLabel: label, sourceLocation: sourceLocation)
+      let validator = PreparedGenerationSchema(rawJSONObject: wire, name: prepared.sanitizedName)
+      for example in validExamples {
+        _ = try validator.validateOutput(example, for: .strict)
+      }
+    }
     for validExample in validExamples {
       _ = try prepared.validateOutput(validExample, for: .strict)
-      _ = try strictWireValidator.validateOutput(validExample, for: .strict)
-      _ = try portableWireValidator.validateOutput(validExample, for: .strict)
     }
 
     for invalidExample in invalidExamples {
