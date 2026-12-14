@@ -57,6 +57,14 @@ RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_API_KEY="..." swift test --filter OpenAILiveSmo
 RFM_LIVE_TESTS=1 RFM_LIVE_GEMINI_API_KEY="..." swift test --filter GeminiLiveSmokeTests
 ```
 
+## Versioning & API Stability
+
+`RemoteFoundationModels` follows [Semantic Versioning](https://semver.org/) and is currently in pre-`1.0` (`0.x`) development:
+
+- **Minor releases (`0.x.0`)** may introduce breaking public API changes as the surface is refined. Prefer clean, cohesive APIs over keeping compatibility shims or deprecated aliases, and label breaking pull requests with `breaking-change` so [.github/release.yml](.github/release.yml) groups them under **Breaking Changes** in release notes.
+- **Patch releases (`0.x.y`)** remain source-compatible (bug fixes, documentation, and internal improvements).
+- Starting with `1.0.0`, breaking public API changes will require a new major version.
+
 ## License
 
 By contributing, you agree that your contributions will be licensed under the [Apache License, Version 2.0](LICENSE).

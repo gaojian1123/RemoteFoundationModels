@@ -51,6 +51,9 @@ targets: [
 ]
 ```
 
+> [!NOTE]
+> `RemoteFoundationModels` is currently pre-`1.0` (`0.x`). Minor releases (`0.x.0`) may include breaking API changes while patch releases (`0.x.y`) remain source-compatible. Because SwiftPM's `from:` resolves up to `< 1.0.0`, use `.upToNextMinor(from: "0.3.0")` if you prefer to pin to a minor series.
+
 ### Xcode
 
 Open **File → Add Package Dependencies...** and enter:
