@@ -714,6 +714,28 @@ struct PreparedGenerationSchemaTests {
         ##"{"literalConst":{"$ref":"#/$defs/other","customKey":1},"literalEnum":{"definitions":{"x":2}}}"##
       ],
     )
+
+    // Root-relative local `$ref` outside `$defs` (such as `#/properties/a`) resolves against the schema root.
+    let siblingRefRaw = try JSONObject.parse(
+      #"""
+      {
+        "type": "object",
+        "properties": {
+          "a": { "type": "string", "minLength": 2 },
+          "b": { "$ref": "#/properties/a" }
+        },
+        "required": ["a", "b"]
+      }
+      """#)
+    let siblingRefSchema = PreparedGenerationSchema(rawJSONObject: siblingRefRaw)
+    try assertSchemaInvariants(
+      siblingRefSchema,
+      validExamples: [#"{"a":"ok","b":"go"}"#],
+      invalidExamples: [
+        #"{"a":"ok","b":"x"}"#,
+        #"{"a":"ok","b":123}"#,
+      ],
+    )
   }
 
   @Test("Tier 3 fence stripping, strict/portable fence rejection, optional omission, empty and malformed outputs")
@@ -1226,8 +1248,6 @@ struct PreparedGenerationSchemaTests {
     tierLabel: String,
     sourceLocation: SourceLocation,
   ) {
-    let defs = root["$defs"]?.objectValue ?? JSONObject()
-
     func walk(_ node: JSONObject, path: String) {
       #expect(
         node["definitions"] == nil,
@@ -1236,42 +1256,35 @@ struct PreparedGenerationSchemaTests {
       )
 
       if let ref = node["$ref"]?.stringValue {
-        #expect(
-          !ref.hasPrefix("#/definitions/"),
-          "\(tierLabel) at \(path) contains residual #/definitions/ pointer: \(ref)",
-          sourceLocation: sourceLocation,
-        )
-        if ref.hasPrefix("#/") {
-          #expect(
-            ref.hasPrefix("#/$defs/"),
-            "\(tierLabel) at \(path) local $ref must target #/$defs/: \(ref)",
+        if ref == "#/definitions" || ref.hasPrefix("#/definitions/") {
+          Issue.record(
+            "\(tierLabel) at \(path) contains residual #/definitions/ pointer: \(ref)",
             sourceLocation: sourceLocation,
           )
-          if ref.hasPrefix("#/$defs/") {
-            let suffix = ref.dropFirst("#/$defs/".count)
-            let segments =
-              suffix.isEmpty
-              ? []
-              : suffix.split(separator: "/", omittingEmptySubsequences: false).map { segment in
-                String(segment)
-                  .replacingOccurrences(of: "~1", with: "/")
-                  .replacingOccurrences(of: "~0", with: "~")
-              }
-            var current: JSONValue = .object(defs)
-            var resolved = !segments.isEmpty
-            for segment in segments {
-              guard let next = current[segment] else {
-                resolved = false
-                break
-              }
-              current = next
+        } else if ref.hasPrefix("#/") {
+          let suffix = ref.dropFirst(2)
+          let segments =
+            suffix.isEmpty
+            ? []
+            : suffix.split(separator: "/", omittingEmptySubsequences: false).map { segment in
+              String(segment)
+                .replacingOccurrences(of: "~1", with: "/")
+                .replacingOccurrences(of: "~0", with: "~")
             }
-            #expect(
-              resolved && current.objectValue != nil,
-              "\(tierLabel) at \(path) has dangling local $ref '\(ref)'",
-              sourceLocation: sourceLocation,
-            )
+          var current: JSONValue = .object(root)
+          var resolved = !segments.isEmpty
+          for segment in segments {
+            guard let next = current[segment] else {
+              resolved = false
+              break
+            }
+            current = next
           }
+          #expect(
+            resolved && current.objectValue != nil,
+            "\(tierLabel) at \(path) has dangling local $ref '\(ref)'",
+            sourceLocation: sourceLocation,
+          )
         }
       }
 
