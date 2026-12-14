@@ -725,6 +725,34 @@ struct URLSessionHTTPTransportLoopbackTests {
     #expect(returned.header("X-Mutable-Secret") == nil)
     #expect(returned.header("X-Trace-ID") == "trace-123")
 
+    // 2b. A .custom policy returning .follow(preservingCredentials: context.isSameOrigin)
+    // must likewise never restore credentials on A -> B -> A after hop 1 stripped them.
+    serverAReturnRequests.withLock { $0.removeAll() }
+    let customRoundtripTransport = URLSessionHTTPTransport(
+      configuration: .init(
+        redirectPolicy: .custom { context in
+          .follow(preservingCredentials: context.isSameOrigin)
+        }
+      )
+    )
+    defer { customRoundtripTransport.invalidateAndCancel() }
+    let customBounced = try await customRoundtripTransport.data(
+      for: HTTPRequest(
+        method: "POST",
+        url: serverA.baseURL.appendingPathComponent("roundtrip"),
+        headers: headers,
+        body: postBody,
+        sensitiveHeaderNames: ["x-gateway-secret", "x-mutable-secret"],
+      )
+    )
+    #expect(customBounced.statusCode == 200)
+    let customReturned = try #require(serverAReturnRequests.withLock { $0.first })
+    #expect(customReturned.header("Authorization") == nil)
+    #expect(customReturned.header("x-goog-api-key") == nil)
+    #expect(customReturned.header("X-Gateway-Secret") == nil)
+    #expect(customReturned.header("X-Mutable-Secret") == nil)
+    #expect(customReturned.header("X-Trace-ID") == "trace-123")
+
     // 3. HTTPS -> HTTP downgrade and explicit-port non-HTTP(S) schemes (e.g. ftp://...:21) are refused.
     let downgradeTransport = URLSessionHTTPTransport(
       configuration: .init(

@@ -63,6 +63,9 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
   /// Outcome returned by ``RedirectPolicy/custom(_:)`` for an HTTP 3xx redirect.
   public enum RedirectDecision: Sendable, Equatable {
     /// Follow the redirect, optionally preserving authentication and sensitive headers.
+    ///
+    /// Once credentials have been stripped on an earlier redirect hop, subsequent hops never
+    /// re-attach them even if `preservingCredentials` is `true`.
     case follow(preservingCredentials: Bool)
     /// Refuse the redirect and fail the request with ``RemoteModelError/redirectRefused(originalURL:redirectedURL:statusCode:)``.
     case refuse
@@ -315,11 +318,15 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
       case .stop:
         completionHandler(nil)
 
-      case .follow(let preservingCredentials):
+      case .follow(let requestedPreservingCredentials):
         guard snapshot.redirectCount <= maxRedirects else {
           completionHandler(nil)
           return
         }
+
+        // One-way credential-stripping latch: once credentials have been stripped on an earlier
+        // hop, later hops (e.g. A -> B -> A) must not re-attach them.
+        let preservingCredentials = requestedPreservingCredentials && !snapshot.strippedCredentials
 
         state.withLock { state in
           state.currentURL = targetURL
