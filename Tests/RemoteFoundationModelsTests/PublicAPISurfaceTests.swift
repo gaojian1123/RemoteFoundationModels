@@ -25,6 +25,30 @@ private struct DummyConsumerTransport: HTTPTransport {
   }
 }
 
+@Generable
+private struct ReadmeReceiptSummary {
+  @Guide(description: "Merchant name")
+  var merchant: String
+
+  @Guide(description: "Confidence score from 1 to 10", .range(1...10))
+  var confidence: Int
+}
+
+private struct ReadmeWeatherTool: Tool {
+  let name = "get_weather"
+  let description = "Return the current weather for a city."
+
+  @Generable
+  struct Arguments {
+    @Guide(description: "City name")
+    var city: String
+  }
+
+  func call(arguments: Arguments) async throws -> String {
+    "Sunny, 22°C in \(arguments.city)"
+  }
+}
+
 @Suite("Single-Import Public API Surface")
 struct PublicAPISurfaceTests {
   @Test("Consumer importing only RemoteFoundationModels can access all public types and conform to HTTPTransport")
@@ -68,35 +92,50 @@ struct PublicAPISurfaceTests {
     #expect(models.map(\.id) == ["consumer-model"])
   }
 
-  @Test("README Quick Start model, authentication, attachment, and discovery signatures compile cleanly")
+  @Test("README Quick Start, guides, authentication, observability, and discovery signatures compile cleanly")
   func readmeQuickStartSignaturesCompile() throws {
     let apiKey = "sk-readme"
-    let gemini = GeminiInteractionsModel(
-      modelID: "gemini-2.5-flash",
+    let responses = OpenAIResponsesModel(
+      baseURL: URL(string: "https://api.openai.com/v1")!,
+      modelID: "gpt-5",
       authentication: .apiKey(apiKey),
-      options: GeminiInteractionsOptions(
-        apiVersion: .v1beta,
-        storagePolicy: .notStored,
-        cacheControl: .providerDefault,
-        thinkingSummaries: .auto,
-        imageResolution: .high,
-        maxContinuations: 4,
-      ),
+      outboundRequestObserver: { snapshot in
+        _ = (snapshot.method, snapshot.url, snapshot.hasImageAttachments)
+      },
+      tokenUsageObserver: { usage in
+        _ = (usage.inputTokens, usage.outputTokens, usage.cachedInputTokens, usage.reasoningTokens)
+      },
     )
     let chat = OpenAIChatCompletionsModel(
       baseURL: URL(string: "https://api.openai.com/v1")!,
       modelID: "gpt-4.1",
       authentication: .apiKey(apiKey),
     )
-    let responses = OpenAIResponsesModel(
-      baseURL: URL(string: "https://api.openai.com/v1")!,
-      modelID: "gpt-5",
+    let gemini = GeminiInteractionsModel(
+      modelID: "gemini-2.5-flash",
       authentication: .apiKey(apiKey),
     )
+    let localModel = OpenAIChatCompletionsModel(
+      baseURL: URL(string: "http://localhost:11434/v1")!,
+      modelID: "qwen3:8b",
+      authentication: .none,
+      options: OpenAIChatCompletionsOptions(compatibilityPolicy: .adaptive),
+    )
+    let gatewayModel = OpenAIChatCompletionsModel(
+      baseURL: URL(string: "https://openrouter.ai/api/v1")!,
+      modelID: "openai/gpt-4.1",
+      authentication: .apiKey(apiKey),
+      options: OpenAIChatCompletionsOptions(compatibilityPolicy: .adaptive),
+      compatibilityEventObserver: { event in
+        _ = event.reason
+      },
+    )
 
-    #expect(gemini.endpointURL.absoluteString == "https://generativelanguage.googleapis.com/v1beta/interactions")
-    #expect(chat.endpointURL.absoluteString == "https://api.openai.com/v1/chat/completions")
     #expect(responses.endpointURL.absoluteString == "https://api.openai.com/v1/responses")
+    #expect(chat.endpointURL.absoluteString == "https://api.openai.com/v1/chat/completions")
+    #expect(gemini.endpointURL.absoluteString == "https://generativelanguage.googleapis.com/v1beta/interactions")
+    #expect(localModel.endpointURL.absoluteString == "http://localhost:11434/v1/chat/completions")
+    #expect(gatewayModel.endpointURL.absoluteString == "https://openrouter.ai/api/v1/chat/completions")
 
     let authVariants: [RemoteAuthentication] = [
       .apiKey("..."),
@@ -107,21 +146,28 @@ struct PublicAPISurfaceTests {
     ]
     #expect(authVariants.count == 5)
 
-    let geminiSession = LanguageModelSession(model: gemini, instructions: "Answer concisely.")
+    let responsesSession = LanguageModelSession(model: responses, instructions: "Answer concisely.")
     let chatSession = LanguageModelSession(model: chat)
-    let responsesSession = LanguageModelSession(model: responses)
-    _ = (geminiSession, chatSession, responsesSession)
+    let geminiSession = LanguageModelSession(model: gemini, instructions: "Answer concisely.")
+    let toolSession = LanguageModelSession(model: responses, tools: [ReadmeWeatherTool()])
+    _ = (responsesSession, chatSession, geminiSession, toolSession)
 
     // Compile-check README call patterns without performing network I/O.
     let _: @Sendable (CGImage) async throws -> Void = { cgImage in
+      let _ = try await responsesSession.respond(to: Prompt("Summarize the latest meeting notes."))
+      for try await snapshot in chatSession.streamResponse(to: Prompt("Write a haiku about Swift.")) {
+        _ = snapshot.content
+      }
       let _ = try await geminiSession.respond(
         to: Prompt("Explain structured concurrency in one paragraph."),
         contextOptions: ContextOptions(reasoningLevel: .moderate),
       )
-      for try await snapshot in chatSession.streamResponse(to: Prompt("Write a haiku about Swift.")) {
-        _ = snapshot.content
-      }
-      let _ = try await responsesSession.respond(to: Prompt("Summarize the latest meeting notes."))
+      let structured = try await responsesSession.respond(
+        to: Prompt("Extract the merchant from: Blue Bottle Coffee, $6.50."),
+        generating: ReadmeReceiptSummary.self,
+      )
+      _ = (structured.content.merchant, structured.content.confidence)
+      let _ = try await toolSession.respond(to: "What's the weather in Tokyo?")
       let prompt = Prompt {
         "Extract line items from this receipt."
         Attachment(cgImage).label("Receipt photo")
@@ -129,13 +175,13 @@ struct PublicAPISurfaceTests {
       let _ = try await chatSession.respond(to: prompt)
       let client = ModelDiscoveryClient()
       _ = try await client.listModels(
-        baseURL: GeminiInteractionsModel.defaultBaseURL,
-        protocol: .geminiNative(apiVersion: "v1beta"),
+        baseURL: URL(string: "https://api.openai.com")!,
+        protocol: .openAICompatible,
         authentication: .apiKey(apiKey),
       )
       _ = try await client.listModels(
-        baseURL: URL(string: "https://api.openai.com")!,
-        protocol: .openAICompatible,
+        baseURL: GeminiInteractionsModel.defaultBaseURL,
+        protocol: .geminiNative(apiVersion: "v1beta"),
         authentication: .apiKey(apiKey),
       )
     }
