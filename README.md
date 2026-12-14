@@ -21,11 +21,11 @@ Plug any supported remote model straight into `LanguageModelSession` using the s
 
 ## Choosing a Protocol
 
-| Model | Endpoint | Default Auth Header | Reasoning Continuity | Adaptive Gateway Mode | Best For |
-| --- | --- | --- | --- | --- | --- |
-| `OpenAIResponsesModel` | `POST .../responses` | `Authorization: Bearer` | Encrypted reasoning (`reasoning.encrypted_content`) | Opt-in (`.adaptive`) | Modern OpenAI models (`gpt-5`, reasoning models) |
-| `OpenAIChatCompletionsModel` | `POST .../chat/completions` | `Authorization: Bearer` | Multi-dialect (`reasoning_content`, `reasoning`, `reasoning_details`, `<think>`) | Opt-in (`.adaptive`) | OpenAI-compatible gateways & local servers (OpenRouter, Azure, Ollama, vLLM, LM Studio) |
-| `GeminiInteractionsModel` | `POST .../{version}/interactions` | `x-goog-api-key` | Native `thought` steps & cryptographic signatures | Native spec | Google Gemini models via the native Interactions API |
+| Model | Endpoint | Default Auth Header | Best For |
+| --- | --- | --- | --- |
+| `OpenAIResponsesModel` | `POST .../responses` | `Authorization: Bearer` | Modern OpenAI models (`gpt-5`, reasoning models) |
+| `OpenAIChatCompletionsModel` | `POST .../chat/completions` | `Authorization: Bearer` | OpenAI-compatible gateways & local servers (OpenRouter, Azure, Ollama, vLLM, LM Studio) |
+| `GeminiInteractionsModel` | `POST .../{version}/interactions` | `x-goog-api-key` | Google Gemini models via the native Interactions API |
 
 ## Requirements
 
