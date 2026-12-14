@@ -16,6 +16,7 @@ extension RemoteHTTPClient {
   static func decodeEmbeddedError(
     from payload: JSONObject,
     statusCode: Int? = nil,
+    headers: HTTPHeaders = HTTPHeaders(),
     now: Date = Date(),
   ) -> RemoteHTTPFailure {
     let extracted = extractFromJSON(.object(payload))
@@ -24,7 +25,7 @@ extension RemoteHTTPClient {
       extracted: extracted,
       httpStatusCode: nil,
       classificationStatus: classificationStatus,
-      headers: HTTPHeaders(),
+      headers: headers,
       rawBody: nil,
       hadCommittedOutput: false,
       now: now,
@@ -258,7 +259,7 @@ extension RemoteHTTPClient {
       || loweredCodes.contains("deadline_exceeded")
       || loweredCodes.contains("timeout")
     {
-      return .timeout(message: message)
+      return .timeout(retryAfter: retryAfter, message: message)
     }
 
     // 8. Incompatible endpoint / missing model / unsupported method

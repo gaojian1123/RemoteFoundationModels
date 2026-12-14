@@ -694,4 +694,394 @@ struct OpenAIResponsesTests {
     #expect(originValues == ["https://proxy.example.com/v1/responses|responses|gpt-5.2"])
     #expect(originValues.allSatisfy { !$0.contains("alice") && !$0.contains("super-secret") })
   }
+
+  @Test("Decodes legacy OpenAIResponsesOptions JSON missing pdfAttachments or with null as nil")
+  func decodesLegacyOptionsWithoutPDFAttachments() throws {
+    let encodedDefault = try JSONEncoder().encode(OpenAIResponsesOptions.default)
+    var jsonObject = try JSONObject.parse(encodedDefault)
+    jsonObject.removeValue(forKey: "pdfAttachments")
+    let missingDecoded = try JSONDecoder().decode(OpenAIResponsesOptions.self, from: jsonObject.encodedData())
+    #expect(missingDecoded.pdfAttachments == nil)
+
+    jsonObject["pdfAttachments"] = .null
+    let nullDecoded = try JSONDecoder().decode(OpenAIResponsesOptions.self, from: jsonObject.encodedData())
+    #expect(nullDecoded.pdfAttachments == nil)
+
+    let withPDF = OpenAIResponsesOptions(pdfAttachments: PDFAttachmentOptions(maxTotalBytes: 4096))
+    let roundTripped = try JSONDecoder().decode(OpenAIResponsesOptions.self, from: try JSONEncoder().encode(withPDF))
+    #expect(roundTripped.pdfAttachments == PDFAttachmentOptions(maxTotalBytes: 4096))
+  }
+
+  #if canImport(FoundationModels, _version: 2.1.14)
+    @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+    private struct ResponsesPDFDataAttachment: DataAttachmentRepresentable {
+      let data: Data
+
+      init(data: Data) {
+        self.data = data
+      }
+
+      init(_ attachment: Transcript.DataAttachment) throws {
+        self.data = attachment.content
+      }
+
+      var transcriptRepresentation: Transcript.DataAttachment {
+        Transcript.DataAttachment(contentType: .pdf, content: data)
+      }
+    }
+
+    @Test("Encodes opt-in OS 27.2 PDF prompts as Responses input_file, tracks observer flags, and enforces rejections")
+    func supportsOptInPDFAttachments() async throws {
+      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+        return
+      }
+
+      let baseURL = try #require(URL(string: "https://api.openai.com/v1"))
+      let pdfBytes = Data("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF".utf8)
+      let pdfBytesB = Data("%PDF-1.4\nsecond-doc".utf8)
+      let basicFixture = try Fixtures.loadData(named: "openai-responses-basic-stream.sse")
+
+      // 1. supportsDataAttachmentType(.pdf) requires both positive maxTotalBytes and .vision.
+      let defaultModel = OpenAIResponsesModel(baseURL: baseURL, modelID: "gpt-5.2", authentication: .apiKey("sk-resp"))
+      #expect(try await defaultModel.supportsDataAttachmentType(.pdf) == false)
+
+      let zeroLimitModel = OpenAIResponsesModel(
+        baseURL: baseURL,
+        modelID: "gpt-5.2",
+        authentication: .apiKey("sk-resp"),
+        options: .init(pdfAttachments: .init(maxTotalBytes: 0)),
+      )
+      #expect(try await zeroLimitModel.supportsDataAttachmentType(.pdf) == false)
+
+      let noVisionModel = OpenAIResponsesModel(
+        baseURL: baseURL,
+        modelID: "gpt-5.2",
+        authentication: .apiKey("sk-resp"),
+        options: .init(pdfAttachments: .default),
+        capabilities: LanguageModelCapabilities([.guidedGeneration, .toolCalling]),
+      )
+      #expect(try await noVisionModel.supportsDataAttachmentType(.pdf) == false)
+
+      // 2. PDF-only prompt, mixed prompt, and text-only prompt observer flags + exact byte round-trip.
+      let transport = StubHTTPTransport([
+        .stream(chunks: [basicFixture]),
+        .stream(chunks: [basicFixture]),
+        .stream(chunks: [basicFixture]),
+      ])
+      let observed = Mutex<[OutboundRequestSnapshot]>([])
+      let pdfModel = OpenAIResponsesModel(
+        baseURL: baseURL,
+        modelID: "gpt-5.2",
+        authentication: .apiKey("sk-resp"),
+        options: .init(pdfAttachments: .init(maxTotalBytes: pdfBytes.count + pdfBytesB.count)),
+        transport: transport,
+        outboundRequestObserver: { snap in
+          observed.withLock { $0.append(snap) }
+        },
+      )
+      #expect(try await pdfModel.supportsDataAttachmentType(.pdf) == true)
+
+      let pdfOnlyPrompt = Prompt {
+        Attachment(ResponsesPDFDataAttachment(data: pdfBytes))
+      }
+      _ = try await LanguageModelSession(model: pdfModel).respond(to: pdfOnlyPrompt)
+
+      let cgImage = try makeResponsesTestImage()
+      let mixedPrompt = Prompt {
+        "Compare the PDF and scan."
+        Attachment(ResponsesPDFDataAttachment(data: pdfBytes)).label("Invoice PDF")
+        Attachment(cgImage).label("Receipt scan")
+        Attachment(ResponsesPDFDataAttachment(data: pdfBytesB))
+      }
+      _ = try await LanguageModelSession(model: pdfModel).respond(to: mixedPrompt)
+      _ = try await LanguageModelSession(model: pdfModel).respond(to: "Plain text only")
+
+      let snapshots = observed.withLock { $0 }
+      #expect(snapshots.count == 3)
+      #expect(snapshots[0].hasImageAttachments == false)
+      #expect(snapshots[0].hasPDFAttachments == true)
+      #expect(snapshots[1].hasImageAttachments == true)
+      #expect(snapshots[1].hasPDFAttachments == true)
+      #expect(snapshots[2].hasImageAttachments == false)
+      #expect(snapshots[2].hasPDFAttachments == false)
+
+      let pdfOnlyBody = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+      let pdfOnlyParts = try #require(pdfOnlyBody["input"]?[0]?["content"]?.arrayValue)
+      #expect(pdfOnlyParts.count == 1)
+      #expect(pdfOnlyParts[0]["type"] == .string("input_file"))
+      #expect(pdfOnlyParts[0]["filename"] == .string("document.pdf"))
+      let fileData = try #require(pdfOnlyParts[0]["file_data"]?.stringValue)
+      #expect(fileData.hasPrefix("data:application/pdf;base64,"))
+      let decodedPDF = try #require(
+        Data(base64Encoded: String(fileData.dropFirst("data:application/pdf;base64,".count))))
+      #expect(decodedPDF == pdfBytes)
+
+      let mixedBody = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+      let mixedParts = try #require(mixedBody["input"]?[0]?["content"]?.arrayValue)
+      #expect(mixedParts.count == 6)
+      #expect(mixedParts[0] == .object(["type": .string("input_text"), "text": .string("Compare the PDF and scan.")]))
+      #expect(mixedParts[1] == .object(["type": .string("input_text"), "text": .string("Invoice PDF")]))
+      #expect(mixedParts[2]["type"] == .string("input_file"))
+      #expect(mixedParts[3] == .object(["type": .string("input_text"), "text": .string("Receipt scan")]))
+      #expect(mixedParts[4]["type"] == .string("input_image"))
+      #expect(mixedParts[5]["type"] == .string("input_file"))
+
+      // 3. Rejections dispatch ZERO HTTP requests: disabled, missing .vision, invalid header, over-limit, paired toolOutput.
+      let rejectTransport = StubHTTPTransport()
+      let rejectCases: [(OpenAIResponsesModel, Transcript?, Prompt)] = [
+        (
+          OpenAIResponsesModel(
+            baseURL: baseURL,
+            modelID: "gpt-5.2",
+            authentication: .apiKey("sk-resp"),
+            transport: rejectTransport,
+          ),
+          nil,
+          pdfOnlyPrompt,
+        ),
+        (
+          OpenAIResponsesModel(
+            baseURL: baseURL,
+            modelID: "gpt-5.2",
+            authentication: .apiKey("sk-resp"),
+            options: .init(pdfAttachments: .default),
+            capabilities: LanguageModelCapabilities([.toolCalling]),
+            transport: rejectTransport,
+          ),
+          nil,
+          pdfOnlyPrompt,
+        ),
+        (
+          OpenAIResponsesModel(
+            baseURL: baseURL,
+            modelID: "gpt-5.2",
+            authentication: .apiKey("sk-resp"),
+            options: .init(pdfAttachments: .default),
+            transport: rejectTransport,
+          ),
+          nil,
+          Prompt { Attachment(ResponsesPDFDataAttachment(data: Data("not-a-pdf".utf8))) },
+        ),
+        (
+          OpenAIResponsesModel(
+            baseURL: baseURL,
+            modelID: "gpt-5.2",
+            authentication: .apiKey("sk-resp"),
+            options: .init(pdfAttachments: .init(maxTotalBytes: pdfBytes.count + pdfBytesB.count - 1)),
+            transport: rejectTransport,
+          ),
+          nil,
+          Prompt {
+            Attachment(ResponsesPDFDataAttachment(data: pdfBytes))
+            Attachment(ResponsesPDFDataAttachment(data: pdfBytesB))
+          },
+        ),
+        (
+          OpenAIResponsesModel(
+            baseURL: baseURL,
+            modelID: "gpt-5.2",
+            authentication: .apiKey("sk-resp"),
+            options: .init(pdfAttachments: .default),
+            transport: rejectTransport,
+          ),
+          Transcript(entries: [
+            .prompt(.init(segments: [.text(.init(content: "Lookup"))])),
+            .toolCalls(
+              .init([
+                .init(id: "c_pdf", toolName: "lookup_stock", arguments: try GeneratedContent(json: #"{"sku":"A"}"#))
+              ])),
+            .toolOutput(
+              .init(
+                id: "c_pdf",
+                toolName: "lookup_stock",
+                segments: [.attachment(.init(content: .data(.init(contentType: .pdf, content: pdfBytes))))],
+              )),
+          ]),
+          Prompt("Continue"),
+        ),
+      ]
+      for (modelCase, transcriptCase, promptCase) in rejectCases {
+        let session =
+          if let transcriptCase {
+            LanguageModelSession(model: modelCase, transcript: transcriptCase)
+          } else {
+            LanguageModelSession(model: modelCase)
+          }
+        do {
+          _ = try await session.respond(to: promptCase)
+          Issue.record("Expected LanguageModelError.unsupportedTranscriptContent")
+        } catch LanguageModelError.unsupportedTranscriptContent(let details) {
+          #expect(details.unsupportedContent.count == 1)
+        }
+      }
+      #expect(rejectTransport.recordedRequests.isEmpty)
+    }
+  #endif
+
+  @Test("Verifies stateless OpenAI Responses gateway behavior for OpenRouter, Ollama, and vLLM offline")
+  func verifiesThirdPartyResponsesGatewaysOffline() async throws {
+    let toolCallSSE = """
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"call_gw_1","name":"lookup_stock","arguments":"{\\"sku\\":\\"GW-9\\"}"}}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_gw_1","status":"completed","usage":{"input_tokens":12,"output_tokens":6,"total_tokens":18}}}
+
+      data: [DONE]
+
+      """
+    let finalAnswerSSE = """
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"12 units ready."}]}}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_gw_2","status":"completed","usage":{"input_tokens":24,"output_tokens":5,"total_tokens":29}}}
+
+      data: [DONE]
+
+      """
+
+    struct GatewaySpec {
+      let baseURL: String
+      let expectedEndpoint: String
+      let modelID: String
+      let authentication: RemoteAuthentication
+      let expectedAuthHeader: String?
+      let includeRejectionBody: String
+    }
+
+    let gateways: [GatewaySpec] = [
+      GatewaySpec(
+        baseURL: "https://openrouter.ai/api/v1",
+        expectedEndpoint: "https://openrouter.ai/api/v1/responses",
+        modelID: "openai/gpt-5-mini",
+        authentication: .apiKey("sk-or-gateway-test"),
+        expectedAuthHeader: "Bearer sk-or-gateway-test",
+        includeRejectionBody: #"{"error":{"message":"Unsupported parameter: include reasoning.encrypted_content"}}"#,
+      ),
+      GatewaySpec(
+        baseURL: "http://localhost:11434/v1",
+        expectedEndpoint: "http://localhost:11434/v1/responses",
+        modelID: "qwen3:8b",
+        authentication: .none,
+        expectedAuthHeader: nil,
+        includeRejectionBody: #"{"error":{"message":"Unknown parameter: 'include'"}}"#,
+      ),
+      GatewaySpec(
+        baseURL: "http://localhost:8000/v1",
+        expectedEndpoint: "http://localhost:8000/v1/responses",
+        modelID: "Qwen/Qwen3-8B",
+        authentication: .none,
+        expectedAuthHeader: nil,
+        includeRejectionBody: #"{"error":{"message":"Invalid field reasoning.encrypted_content in include"}}"#,
+      ),
+    ]
+
+    for gateway in gateways {
+      let transport = StubHTTPTransport([
+        .json(statusCode: 400, body: gateway.includeRejectionBody),
+        .stream(chunks: [Data(toolCallSSE.utf8)]),
+        .stream(chunks: [Data(finalAnswerSSE.utf8)]),
+      ])
+      let observedSnapshots = Mutex<[OutboundRequestSnapshot]>([])
+      let compatEvents = Mutex<[CompatibilityEvent]>([])
+
+      let model = OpenAIResponsesModel(
+        baseURL: try #require(URL(string: gateway.baseURL)),
+        modelID: gateway.modelID,
+        authentication: gateway.authentication,
+        options: OpenAIResponsesOptions(
+          storagePolicy: .notStored,
+          retryPolicy: .disabled,
+          compatibilityPolicy: .adaptive,
+        ),
+        transport: transport,
+        outboundRequestObserver: { snap in
+          observedSnapshots.withLock { $0.append(snap) }
+        },
+        compatibilityEventObserver: { event in
+          compatEvents.withLock { $0.append(event) }
+        },
+      )
+      #expect(model.endpointURL.absoluteString == gateway.expectedEndpoint)
+
+      let session = LanguageModelSession(model: model, tools: [StockLookupTool()])
+      let reply = try await session.respond(to: "Check stock for GW-9")
+      #expect(reply.content == "12 units ready.")
+
+      // 3 requests: initial rejected include -> retry without include -> tool output round-trip (still without include)
+      #expect(transport.recordedRequests.count == 3)
+      for request in transport.recordedRequests {
+        #expect(request.url.absoluteString == gateway.expectedEndpoint)
+        #expect(request.headers["Authorization"] == gateway.expectedAuthHeader)
+        let body = try JSONObject.parse(try #require(request.body))
+        #expect(body["store"] == .bool(false))
+        #expect(body["previous_response_id"] == nil)
+        #expect(body["conversation"] == nil)
+      }
+
+      let req1Body = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+      #expect(req1Body["include"] == .array([.string("reasoning.encrypted_content")]))
+
+      let req2Body = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+      #expect(req2Body["include"] == nil)
+
+      let req3Body = try JSONObject.parse(try #require(transport.recordedRequests[2].body))
+      #expect(req3Body["include"] == nil)
+      let req3Input = try #require(req3Body["input"]?.arrayValue)
+      let callItems = req3Input.filter { $0["type"] == .string("function_call") }
+      let outputItems = req3Input.filter { $0["type"] == .string("function_call_output") }
+      #expect(callItems.count == 1)
+      #expect(callItems[0]["call_id"] == .string("call_gw_1"))
+      #expect(outputItems.count == 1)
+      #expect(outputItems[0]["call_id"] == .string("call_gw_1"))
+      #expect(outputItems[0]["output"]?.stringValue?.contains("GW-9") == true)
+
+      let events = compatEvents.withLock { $0 }
+      #expect(events.count == 1)
+      if case .omittedEncryptedReasoningInclude = events[0] {
+        // expected
+      } else {
+        Issue.record("Expected omittedEncryptedReasoningInclude, got \(events[0])")
+      }
+
+      for snapshot in observedSnapshots.withLock({ $0 }) {
+        #expect(snapshot.headers["Authorization"] == nil)
+      }
+    }
+
+    // Confirm `.adaptive` NEVER strips `store: false` when a gateway rejects the `store` parameter.
+    let rejectStoreTransport = StubHTTPTransport([
+      .json(statusCode: 400, body: #"{"error":{"message":"Unknown parameter: 'store'"}}"#)
+    ])
+    let rejectStoreEvents = Mutex<[CompatibilityEvent]>([])
+    let strictPrivacyModel = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "http://localhost:8000/v1")),
+      modelID: "Qwen/Qwen3-8B",
+      authentication: .none,
+      options: OpenAIResponsesOptions(
+        storagePolicy: .notStored,
+        retryPolicy: .disabled,
+        compatibilityPolicy: .adaptive,
+      ),
+      transport: rejectStoreTransport,
+      compatibilityEventObserver: { event in
+        rejectStoreEvents.withLock { $0.append(event) }
+      },
+    )
+    do {
+      _ = try await LanguageModelSession(model: strictPrivacyModel).respond(to: "Hello")
+      Issue.record("Expected RemoteModelError.httpError when gateway rejects store: false")
+    } catch let error as RemoteModelError {
+      if case .httpError(let statusCode, _, _, _) = error {
+        #expect(statusCode == 400)
+      } else {
+        Issue.record("Expected httpError(400), got \(error)")
+      }
+    }
+    #expect(rejectStoreTransport.recordedRequests.count == 1)
+    let rejectedBody = try JSONObject.parse(try #require(rejectStoreTransport.recordedRequests[0].body))
+    #expect(rejectedBody["store"] == .bool(false))
+    #expect(rejectStoreEvents.withLock { $0.isEmpty })
+  }
 }

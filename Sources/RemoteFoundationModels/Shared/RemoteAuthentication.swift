@@ -17,6 +17,63 @@ struct ResolvedAuthenticationHeaders: Sendable, Equatable {
     self.headers = headers
     self.sensitiveHeaderNames = sensitiveHeaderNames
   }
+
+  /// Merges `defaults`, `extraHeaders`, and resolved authentication headers case-insensitively.
+  ///
+  /// Precedence from highest to lowest: resolved authentication headers, `extraHeaders`,
+  /// then `defaults`. Rejects ambiguous differing values for the same lowercased header name
+  /// within the same source dictionary.
+  func mergedRequestHeaders(
+    defaults: [(String, String)] = [],
+    extraHeaders: [String: String] = [:],
+  ) throws -> [String: String] {
+    var mergedByLowercased: [String: (name: String, value: String)] = [:]
+
+    for (rawName, value) in defaults {
+      let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { continue }
+      mergedByLowercased[trimmed.lowercased()] = (name: trimmed, value: value)
+    }
+
+    let normalizedExtra = try Self.normalizeSingleSource(extraHeaders, sourceDescription: "extraHeaders")
+    for (lowered, entry) in normalizedExtra {
+      mergedByLowercased[lowered] = entry
+    }
+
+    let normalizedAuth = try Self.normalizeSingleSource(headers, sourceDescription: "authentication headers")
+    for (lowered, entry) in normalizedAuth {
+      mergedByLowercased[lowered] = entry
+    }
+
+    var result: [String: String] = [:]
+    result.reserveCapacity(mergedByLowercased.count)
+    for entry in mergedByLowercased.values {
+      result[entry.name] = entry.value
+    }
+    return result
+  }
+
+  static func normalizeSingleSource(
+    _ source: [String: String],
+    sourceDescription: String,
+    errorFactory: ((String) -> RemoteModelError)? = nil,
+  ) throws -> [String: (name: String, value: String)] {
+    var normalized: [String: (name: String, value: String)] = [:]
+    for (rawName, rawValue) in source.sorted(by: { $0.key < $1.key }) {
+      let trimmedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmedName.isEmpty else { continue }
+      let lowered = trimmedName.lowercased()
+      if let existing = normalized[lowered] {
+        guard existing.value == rawValue else {
+          let message = "Conflicting values in \(sourceDescription) for header '\(trimmedName)'."
+          throw errorFactory?(message) ?? RemoteModelError.incompatibleEndpoint(message: message)
+        }
+        continue
+      }
+      normalized[lowered] = (name: trimmedName, value: rawValue)
+    }
+    return normalized
+  }
 }
 
 /// Lazy credential provider attached to remote `LanguageModel` instances (never stored inside
@@ -59,13 +116,18 @@ public enum RemoteAuthentication: Sendable {
 
     case .headersProvider(let provider):
       let resolved = try await provider()
+      let normalized = try ResolvedAuthenticationHeaders.normalizeSingleSource(
+        resolved,
+        sourceDescription: "authentication headersProvider",
+        errorFactory: { .missingCredentials(message: $0) },
+      )
       var cleaned: [String: String] = [:]
+      cleaned.reserveCapacity(normalized.count)
       var sensitive: Set<String> = []
-      for (rawName, rawValue) in resolved {
-        let trimmedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty else { continue }
-        cleaned[trimmedName] = rawValue
-        sensitive.insert(trimmedName.lowercased())
+      sensitive.reserveCapacity(normalized.count)
+      for (lowered, entry) in normalized {
+        cleaned[entry.name] = entry.value
+        sensitive.insert(lowered)
       }
       return ResolvedAuthenticationHeaders(
         headers: cleaned,

@@ -166,6 +166,7 @@ struct GeminiInteractionsConfigurationTests {
     #expect(options.replaysPriorTurnReasoning == false)
     #expect(options.sendsDeprecatedSamplingParameters == false)
     #expect(options.streamFunctionCallArguments == false)
+    #expect(options.pdfAttachments == nil)
 
     let modelA = GeminiInteractionsModel(
       modelID: "gemini-2.5-flash",
@@ -186,5 +187,23 @@ struct GeminiInteractionsConfigurationTests {
 
     let decoded = try JSONDecoder().decode(GeminiInteractionsExecutor.Configuration.self, from: encoded)
     #expect(decoded == modelA.executorConfiguration)
+
+    // Legacy JSON missing `pdfAttachments` or encoding `null` decodes cleanly as `nil`.
+    let encodedOptions = try JSONEncoder().encode(options)
+    var optionsObj = try JSONObject.parse(encodedOptions)
+    optionsObj.removeValue(forKey: "pdfAttachments")
+    let decodedMissing = try JSONDecoder().decode(GeminiInteractionsOptions.self, from: optionsObj.encodedData())
+    #expect(decodedMissing.pdfAttachments == nil)
+
+    optionsObj["pdfAttachments"] = .null
+    let decodedNull = try JSONDecoder().decode(GeminiInteractionsOptions.self, from: optionsObj.encodedData())
+    #expect(decodedNull.pdfAttachments == nil)
+
+    let enabledOptions = GeminiInteractionsOptions(pdfAttachments: PDFAttachmentOptions(maxTotalBytes: 2048))
+    let decodedEnabled = try JSONDecoder().decode(
+      GeminiInteractionsOptions.self,
+      from: try JSONEncoder().encode(enabledOptions),
+    )
+    #expect(decodedEnabled.pdfAttachments == PDFAttachmentOptions(maxTotalBytes: 2048))
   }
 }

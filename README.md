@@ -23,7 +23,7 @@ Plug any supported remote model straight into `LanguageModelSession` using the s
 
 | Model | Endpoint | Default Auth Header | Best For |
 | --- | --- | --- | --- |
-| `OpenAIResponsesModel` | `POST .../responses` | `Authorization: Bearer` | Modern OpenAI models (`gpt-5`, reasoning models) |
+| `OpenAIResponsesModel` | `POST .../responses` | `Authorization: Bearer` | Modern OpenAI models (`gpt-5`, reasoning models) and Responses-capable gateways |
 | `OpenAIChatCompletionsModel` | `POST .../chat/completions` | `Authorization: Bearer` | OpenAI-compatible gateways & local servers (OpenRouter, Azure, Ollama, vLLM, LM Studio) |
 | `GeminiInteractionsModel` | `POST .../{version}/interactions` | `x-goog-api-key` | Google Gemini models via the native Interactions API |
 
@@ -200,7 +200,7 @@ let response = try await session.respond(to: "What's the weather in Tokyo?")
 
 Orphaned tool calls and orphaned tool outputs are pruned automatically before encoding, and current-turn reasoning is preserved across multi-round tool loops while prior-turn reasoning is pruned by default (`replaysPriorTurnReasoning = false`).
 
-### Native Image Attachments
+### Native Image & Opt-In PDF Attachments
 
 Pass images using standard `FoundationModels` `Attachment(cgImage)` / `Attachment(imageURL:)` segments:
 
@@ -213,16 +213,37 @@ let response = try await session.respond(to: prompt)
 ```
 
 > [!NOTE]
-> On iOS / macOS / visionOS / watchOS 27.2+ (built with Xcode 27.2+), all three models also implement `supportsDataAttachmentType(_:)` and support `DataAttachmentRepresentable` / `Transcript.DataAttachment`.
+> On iOS / macOS / visionOS / watchOS 27.2+ (built with Xcode 27.2+), all three models also implement `supportsDataAttachmentType(_:)` and support `DataAttachmentRepresentable` / `Transcript.DataAttachment` for images and opt-in inline PDFs.
 
 `ImageEncoding` uses `CoreGraphics` and `ImageIO` (zero `UIKit` / `AppKit`) backed by a memory-pressure-aware LRU cache. By default (`ImageEncoding.default`), it downscales to `maxLongEdge: 2048`, bakes EXIF orientation upright, flattens alpha onto opaque sRGB white, strips 100% of EXIF/GPS/TIFF metadata, and encodes JPEG at `quality: 0.85`. Configure `imageEncoding` on model options to opt into lossless alpha-preserving PNG (`ImageEncoding.losslessPNG` / `.png(backgroundColor:)`), custom flattening backgrounds (e.g. `.black`), unscaled full resolution (`maxLongEdge: nil`), explicit metadata retention (`MetadataPolicy`: `.stripAll`, `.preserveExcludingLocation`, `.preserveAll`), or raw-byte passthrough (`ImageEncoding.passthrough(allowedFormats:fallback:)`). OpenAI adapters serialize `data:<mimeType>;base64,...` URIs; `GeminiInteractionsModel` serializes native inline image blocks with raw Base64, `mime_type`, and optional `GeminiImageResolution`.
+
+#### Opt-In Inline PDF Attachments (OS 27.2+)
+
+Inline PDF prompt attachments (`UTType.pdf` via `Transcript.DataAttachment` / `DataAttachmentRepresentable`) are **disabled by default** (`pdfAttachments == nil`) across `OpenAIResponsesModel`, `OpenAIChatCompletionsModel`, and `GeminiInteractionsModel`. Opt in by configuring `pdfAttachments` with `PDFAttachmentOptions` on a model whose `capabilities` include `.vision`:
+
+```swift
+let pdfModel = OpenAIResponsesModel(
+  baseURL: URL(string: "https://api.openai.com/v1")!,
+  modelID: "gpt-5",
+  authentication: .apiKey(apiKey),
+  options: OpenAIResponsesOptions(
+    pdfAttachments: .default // 10 MiB aggregate raw byte limit
+  )
+)
+```
+
+Key validation and privacy characteristics:
+- **Validation before dispatch**: Accepted only in user `.prompt` entries (rejected in system instructions and paired `.toolOutput` entries). Each PDF must be non-empty and begin with the 5-byte `%PDF-` header, and the aggregate raw size of all retained PDFs in the request must not exceed `maxTotalBytes` (default `10 * 1024 * 1024`, checked before Base64 encoding; exact limit allowed). Violations throw `LanguageModelError.unsupportedTranscriptContent` before any HTTP request is sent.
+- **Inline Base64 wire encoding**: Serialized inline as `input_file` (`OpenAIResponsesModel`), `file` (`OpenAIChatCompletionsModel`), or `document` with raw Base64 (`GeminiInteractionsModel`)—no Files API uploads or remote PDF URLs.
+- **Privacy caveats**: Unlike `ImageEncoding`, original PDF bytes are sent verbatim without stripping PDF document metadata or embedded objects. Because adapters operate statelessly (`store: false` by default), PDFs kept in a `LanguageModelSession`'s transcript history are replayed inline on subsequent turns within that session and continue counting toward `maxTotalBytes`.
+- **Observability**: `OutboundRequestSnapshot.hasPDFAttachments` flags requests containing inline PDFs independently of `hasImageAttachments`.
 
 ### Third-Party & Local Gateways (`CompatibilityPolicy.adaptive`)
 
 OpenAI adapters default to `CompatibilityPolicy.strict`. When targeting local servers or non-conformant OpenAI-compatible gateways, opt into `.adaptive` to learn and cache endpoint capability downgrades (parameter stripping, non-streaming tool fallback, unsupported tool latching) before the first visible output:
 
 ```swift
-// Local unauthenticated server (Ollama, LM Studio, vLLM)
+// Local unauthenticated Chat Completions server (Ollama, LM Studio, vLLM)
 let localModel = OpenAIChatCompletionsModel(
   baseURL: URL(string: "http://localhost:11434/v1")!,
   modelID: "qwen3:8b",
@@ -230,7 +251,7 @@ let localModel = OpenAIChatCompletionsModel(
   options: OpenAIChatCompletionsOptions(compatibilityPolicy: .adaptive)
 )
 
-// Third-party gateway with read-only compatibility event logging
+// Third-party Chat Completions gateway with read-only compatibility event logging
 let gatewayModel = OpenAIChatCompletionsModel(
   baseURL: URL(string: "https://openrouter.ai/api/v1")!,
   modelID: "openai/gpt-4.1",
@@ -241,6 +262,39 @@ let gatewayModel = OpenAIChatCompletionsModel(
   }
 )
 ```
+
+#### Stateless Responses Gateways (OpenRouter, Ollama, vLLM)
+
+`OpenAIResponsesModel` can also target Responses-capable third-party and local gateways with `storagePolicy: .notStored` (`store: false`, never emitting `previous_response_id` or `conversation`) and `compatibilityPolicy: .adaptive` (which strips optional parameters such as `include: ["reasoning.encrypted_content"]` if rejected, while **never** stripping `store: false`):
+
+```swift
+// OpenRouter Responses gateway (authenticated)
+let openRouterResponses = OpenAIResponsesModel(
+  baseURL: URL(string: "https://openrouter.ai/api/v1")!,
+  modelID: "openai/gpt-5-mini",
+  authentication: .apiKey(openRouterKey),
+  options: OpenAIResponsesOptions(compatibilityPolicy: .adaptive)
+)
+
+// Local Ollama Responses endpoint (unauthenticated)
+let ollamaResponses = OpenAIResponsesModel(
+  baseURL: URL(string: "http://localhost:11434/v1")!,
+  modelID: "qwen3:8b",
+  authentication: .none,
+  options: OpenAIResponsesOptions(compatibilityPolicy: .adaptive)
+)
+
+// Local vLLM Responses endpoint (unauthenticated)
+let vllmResponses = OpenAIResponsesModel(
+  baseURL: URL(string: "http://localhost:8000/v1")!,
+  modelID: "Qwen/Qwen3-8B",
+  authentication: .none,
+  options: OpenAIResponsesOptions(compatibilityPolicy: .adaptive)
+)
+```
+
+> [!NOTE]
+> The examples and offline tests cover endpoint resolution, stateless `store: false` payloads, optional-field downgrade under `.adaptive`, and tool `call_id` round-trips, but do **not** certify live third-party gateway behavior or full Open Responses specification conformance. Verify against your target server with the gated `ResponsesGatewayLiveSmokeTests` command below.
 
 ### Model Discovery (`ModelDiscoveryClient`)
 
@@ -293,6 +347,15 @@ RemoteAuthentication.headersProvider {
 RemoteAuthentication.none
 ```
 
+#### Short-Lived Backend Proxy Tokens for Distributed & Mobile Apps
+
+For shipped iOS, macOS, visionOS, or watchOS apps, keep long-lived upstream provider API keys strictly on your backend rather than embedding them in client binaries. Point `baseURL` at your backend proxy and mint short-lived per-user tokens dynamically:
+- Use `.apiKeyProvider` when your proxy accepts the protocol's standard credential header (`Authorization: Bearer` for OpenAI endpoints or `x-goog-api-key` for Gemini).
+- Use `.headersProvider` when your proxy expects custom headers (for example `X-Gateway-Token`, `X-Tenant-ID`, or a custom bearer scheme alongside correlation metadata).
+
+> [!IMPORTANT]
+> `OutboundRequestObserver` unconditionally strips standard and custom authentication headers from `OutboundRequestSnapshot.headers`, but it preserves `snapshot.url` and `snapshot.bodyData` verbatim for request inspection. Never put credentials in URL query parameters or request bodies if your observer logs `url` or `bodyData`.
+
 ### Token Usage, Request Observation & Custom Transport
 
 Attach `tokenUsageObserver` to track input, output, cached input, and reasoning tokens per inference attempt—including attempts whose output later fails client-side `@Guide` validation—and `outboundRequestObserver` to inspect sanitized outbound requests:
@@ -303,8 +366,13 @@ let model = OpenAIResponsesModel(
   modelID: "gpt-5",
   authentication: .apiKey(apiKey),
   outboundRequestObserver: { snapshot in
-    // All authentication headers are unconditionally stripped.
-    print(snapshot.method, snapshot.url, "hasImages:", snapshot.hasImageAttachments)
+    // All authentication headers are unconditionally stripped (url and bodyData remain intact).
+    print(
+      snapshot.method,
+      snapshot.url,
+      "hasImages:", snapshot.hasImageAttachments,
+      "hasPDFs:", snapshot.hasPDFAttachments
+    )
   },
   tokenUsageObserver: { usage in
     print(
@@ -324,8 +392,8 @@ All models and `ModelDiscoveryClient` accept any `HTTPTransport: Sendable` (defa
 
 - **Zero-persistence `URLSession` pools**: Ephemeral configurations pooled by timeout bucket with `urlCache = nil` and disabled cookie/credential storage by default (customizable via `URLSessionHTTPTransport.Configuration.configureSession`).
 - **Same-origin redirect guard**: Preserves authentication headers across same-origin 30x redirects and refuses cross-origin redirects with `RemoteModelError.redirectRefused` by default (configurable via `URLSessionHTTPTransport.RedirectPolicy`).
-- **Sanitized request observation**: `OutboundRequestObserver` unconditionally strips standard and custom authentication headers before invoking callbacks.
-- **Metadata-free images**: `ImageEncoding` strips 100% of EXIF, GPS, and TIFF metadata by default before upload (opt-in retention or raw passthrough available via `ImageEncoding`).
+- **Sanitized request observation**: `OutboundRequestObserver` unconditionally strips standard and custom authentication headers before invoking callbacks (leaving `url` and `bodyData` intact for inspection).
+- **Metadata-free images (opt-in raw PDFs)**: `ImageEncoding` strips 100% of EXIF, GPS, and TIFF metadata by default before upload (opt-in retention or raw passthrough available via `ImageEncoding`); opt-in inline PDFs (`PDFAttachmentOptions`) are transmitted verbatim without stripping original PDF document metadata.
 - **No server-side history storage**: Sends `"store": false` by default (`ServerStoragePolicy.notStored`) on OpenAI Responses and Gemini Interactions.
 
 To report a security issue privately, see [SECURITY.md](SECURITY.md).
@@ -376,9 +444,16 @@ RFM_LIVE_TESTS=1 \
 RFM_LIVE_GEMINI_API_KEY="AIza..." \
 RFM_LIVE_GEMINI_MODEL="gemini-2.5-flash" \
 swift test --filter GeminiLiveSmokeTests
+
+# Third-party / local OpenAI Responses gateway (OpenRouter, Ollama, vLLM)
+# Omit RFM_LIVE_RESPONSES_API_KEY for unauthenticated local servers (uses .none; never falls back to RFM_LIVE_OPENAI_API_KEY)
+RFM_LIVE_TESTS=1 \
+RFM_LIVE_RESPONSES_BASE_URL="http://localhost:11434/v1" \
+RFM_LIVE_RESPONSES_MODEL="qwen3:8b" \
+swift test --filter ResponsesGatewayLiveSmokeTests
 ```
 
-Optional overrides: `RFM_LIVE_OPENAI_BASE_URL`, `RFM_LIVE_OPENAI_MODEL`, `RFM_LIVE_GEMINI_BASE_URL`, `RFM_LIVE_GEMINI_MODEL`.
+Optional overrides: `RFM_LIVE_OPENAI_BASE_URL`, `RFM_LIVE_OPENAI_MODEL`, `RFM_LIVE_GEMINI_BASE_URL`, `RFM_LIVE_GEMINI_MODEL`, `RFM_LIVE_RESPONSES_API_KEY`.
 
 </details>
 

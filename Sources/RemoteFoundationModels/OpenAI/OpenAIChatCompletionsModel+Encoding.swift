@@ -246,6 +246,15 @@ extension OpenAIChatCompletionsModel {
           ]),
         ])
       },
+      pdfPart: { pdfData in
+        .object([
+          "type": .string("file"),
+          "file": .object([
+            "filename": .string("document.pdf"),
+            "file_data": .string("data:application/pdf;base64,\(pdfData.base64EncodedString())"),
+          ]),
+        ])
+      },
     )
   }
 

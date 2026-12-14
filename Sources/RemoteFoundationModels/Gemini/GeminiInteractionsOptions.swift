@@ -2,7 +2,11 @@ import Foundation
 
 /// API version path segment used by `GeminiInteractionsModel`.
 public enum GeminiInteractionsAPIVersion: Sendable, Hashable, Codable {
-  /// Public beta Interactions API segment (`v1beta`).
+  /// Default REST path segment (`v1beta`) used by the Gemini Interactions endpoint.
+  ///
+  /// The `v1beta` segment identifies Google's REST URL routing path rather than API maturity;
+  /// the Gemini Interactions API is generally available (GA) while remaining served under
+  /// `/v1beta/interactions`.
   case v1beta
   /// Stable Interactions API segment (`v1`).
   case v1
@@ -142,6 +146,8 @@ public struct GeminiInteractionsOptions: Sendable, Hashable, Codable {
   public var requestTimeout: Duration
   /// Maximum idle duration between SSE events before aborting the stream.
   public var sseIdleTimeout: Duration
+  /// Opt-in inline PDF attachment configuration (disabled by default when `nil`).
+  public var pdfAttachments: PDFAttachmentOptions?
 
   /// Creates pure-value protocol options for `GeminiInteractionsModel`.
   public init(
@@ -160,6 +166,7 @@ public struct GeminiInteractionsOptions: Sendable, Hashable, Codable {
     retryPolicy: RetryPolicy = .default,
     requestTimeout: Duration = .seconds(120),
     sseIdleTimeout: Duration = .seconds(60),
+    pdfAttachments: PDFAttachmentOptions? = nil,
   ) {
     self.apiVersion = apiVersion
     self.storagePolicy = storagePolicy
@@ -176,5 +183,6 @@ public struct GeminiInteractionsOptions: Sendable, Hashable, Codable {
     self.retryPolicy = retryPolicy
     self.requestTimeout = requestTimeout
     self.sseIdleTimeout = sseIdleTimeout
+    self.pdfAttachments = pdfAttachments
   }
 }

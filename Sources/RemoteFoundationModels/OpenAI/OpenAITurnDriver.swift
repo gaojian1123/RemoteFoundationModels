@@ -42,7 +42,7 @@ struct OpenAINormalizedToolCall: Sendable {
   var corruptionDetail: String?
 }
 
-/// Protocol-normalized turn snapshot produced by `OpenAITurnDecoder.finalize(isStreaming:origin:)`.
+/// Protocol-normalized turn snapshot produced by `OpenAITurnDecoder.finalize(isStreaming:origin:attempt:)`.
 struct OpenAINormalizedTurn: Sendable {
   var wireError: RemoteHTTPFailure?
   var prematureEOFMessage: String?
@@ -63,7 +63,7 @@ protocol OpenAITurnDecoder: Sendable {
   mutating func ingestSSEEvent(_ event: SSEEvent) -> [OpenAITurnDelta]
   mutating func finishSSE() -> [OpenAITurnDelta]
   mutating func ingestUnaryJSON(_ root: JSONObject) -> [OpenAITurnDelta]
-  func finalize(isStreaming: Bool, origin: String) -> OpenAINormalizedTurn
+  func finalize(isStreaming: Bool, origin: String, attempt: RemoteHTTPAttempt) -> OpenAINormalizedTurn
 }
 
 /// Minimal 2-operation protocol seam separating OpenAI Chat Completions and Responses dialects
@@ -82,7 +82,9 @@ protocol OpenAIProtocolDialect: Sendable {
 struct OpenAITurnDriverConfiguration: Sendable {
   var baseURL: URL
   var modelID: String
+  var capabilities: LanguageModelCapabilities
   var imageEncoding: ImageEncoding
+  var pdfAttachments: PDFAttachmentOptions?
   var replaysPriorTurnReasoning: Bool
   var retryPolicy: RetryPolicy
   var compatibilityPolicy: CompatibilityPolicy
@@ -130,10 +132,12 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       modelID: configuration.modelID,
     )
 
-    // 2. Normalize transcript, tool pairing, image attachments, and options once per turn.
+    // 2. Normalize transcript, tool pairing, image/PDF attachments, and options once per turn.
     let bridged = try BridgedGenerationRequest(
       request,
       imageEncoding: configuration.imageEncoding,
+      pdfAttachments: configuration.pdfAttachments,
+      capabilities: configuration.capabilities,
       replaysPriorTurnReasoning: configuration.replaysPriorTurnReasoning,
     )
 
@@ -221,11 +225,13 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
           mode: deliveryMode,
           sseIdleTimeout: built.sseIdleTimeout,
           hasImageAttachments: bridged.hasImageAttachments,
+          hasPDFAttachments: bridged.hasPDFAttachments,
           initiallyCommitted: sink.hasCommittedOutput,
         ) { delivery, attempt in
           try await sink.withCommitObserver({ attempt.markCommitted() }) {
             try await consumeDelivery(
               delivery,
+              attempt: attempt,
               roundPrefix: roundPrefix,
               origin: resolvedEndpoint.canonicalOrigin,
               request: request,
@@ -326,6 +332,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
 
   private nonisolated(nonsending) func consumeDelivery(
     _ delivery: RemoteHTTPDelivery,
+    attempt: RemoteHTTPAttempt,
     roundPrefix: String,
     origin: String,
     request: LanguageModelExecutorGenerationRequest,
@@ -371,7 +378,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       try await dispatchDeltas(decoder.ingestUnaryJSON(root), state: &emission)
     }
 
-    let turn = decoder.finalize(isStreaming: isStreaming, origin: origin)
+    let turn = decoder.finalize(isStreaming: isStreaming, origin: origin, attempt: attempt)
     return try await finalizeTurn(
       turn,
       isStreaming: isStreaming,

@@ -343,6 +343,14 @@ enum GeminiTranscriptEncoder {
         }
         return .object(imageBlock)
       },
+      pdf: { pdfData in
+        .object(
+          JSONObject([
+            ("type", .string("document")),
+            ("mime_type", .string("application/pdf")),
+            ("data", .string(pdfData.base64EncodedString())),
+          ]))
+      },
     )
   }
 

@@ -151,7 +151,7 @@ public enum RemoteModelError: Error, LocalizedError, Sendable, Equatable {
 enum WireErrorClassification: Sendable, Equatable {
   case remote(RemoteModelError)
   case rateLimited(resetDate: Date?, retryAfter: Duration?, providerCode: String?, message: String)
-  case timeout(message: String)
+  case timeout(retryAfter: Duration? = nil, message: String)
   case contextSizeExceeded(contextSize: Int, tokenCount: Int, message: String)
   case guardrailViolation(providerCode: String?, message: String)
   case cancelled
@@ -171,7 +171,8 @@ enum WireErrorClassification: Sendable, Equatable {
 
   var retryAfter: Duration? {
     switch self {
-    case .rateLimited(_, let delay, _, _):
+    case .rateLimited(_, let delay, _, _),
+      .timeout(let delay, _):
       return delay
     case .remote(let error):
       return error.retryAfter
@@ -192,7 +193,7 @@ extension WireErrorClassification {
       return LanguageModelError.rateLimited(
         .init(resetDate: resetDate, debugDescription: message)
       )
-    case .timeout(let message):
+    case .timeout(_, let message):
       return LanguageModelError.timeout(
         .init(debugDescription: message)
       )

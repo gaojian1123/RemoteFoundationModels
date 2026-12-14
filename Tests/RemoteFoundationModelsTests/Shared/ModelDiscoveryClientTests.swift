@@ -521,4 +521,89 @@ struct ModelDiscoveryClientTests {
       // expected
     }
   }
+
+  @Test("Merges headers case-insensitively with auth precedence, single Accept default, and conflict rejection")
+  func mergesHeadersCaseInsensitively() async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"data":[{"id":"m1"}]}"#),
+      .json(body: #"{"models":[{"name":"models/g1"}]}"#),
+    ])
+    let observed = Mutex<[OutboundRequestSnapshot]>([])
+    let client = ModelDiscoveryClient(
+      transport: transport,
+      retryPolicy: .disabled,
+      outboundRequestObserver: { snap in
+        observed.withLock { $0.append(snap) }
+      },
+    )
+
+    // 1. Stale differently-cased credential header and lowercase accept in extraHeaders
+    _ = try await client.listModels(
+      baseURL: try #require(URL(string: "https://api.example.com/v1")),
+      protocol: .openAICompatible,
+      authentication: .apiKey("sk-fresh"),
+      extraHeaders: [
+        "authorization": "Bearer sk-stale",
+        "accept": "application/vnd.custom+json",
+        "X-Trace": "same",
+        "x-trace": "same",
+      ],
+    )
+
+    // 2. Gemini native stale differently-cased x-goog-api-key overridden by resolved auth
+    _ = try await client.listModels(
+      baseURL: try #require(URL(string: "https://generativelanguage.googleapis.com")),
+      protocol: .geminiNative(),
+      authentication: .apiKey("AIza-fresh"),
+      extraHeaders: ["X-Goog-Api-Key": "AIza-stale"],
+    )
+
+    let reqs = transport.recordedRequests
+    #expect(reqs.count == 2)
+
+    let req1AuthEntries = reqs[0].headers.filter { $0.key.lowercased() == "authorization" }
+    #expect(req1AuthEntries.count == 1)
+    #expect(reqs[0].headers["Authorization"] == "Bearer sk-fresh")
+    #expect(reqs[0].headers["authorization"] == nil)
+
+    let req1AcceptEntries = reqs[0].headers.filter { $0.key.lowercased() == "accept" }
+    #expect(req1AcceptEntries.count == 1)
+    #expect(reqs[0].headers["accept"] == "application/vnd.custom+json")
+    #expect(reqs[0].headers["Accept"] == nil)
+
+    let req1TraceEntries = reqs[0].headers.filter { $0.key.lowercased() == "x-trace" }
+    #expect(req1TraceEntries.count == 1)
+    #expect(req1TraceEntries.values.first == "same")
+
+    let req2AuthEntries = reqs[1].headers.filter { $0.key.lowercased() == "x-goog-api-key" }
+    #expect(req2AuthEntries.count == 1)
+    #expect(reqs[1].headers["x-goog-api-key"] == "AIza-fresh")
+    #expect(reqs[1].headers["X-Goog-Api-Key"] == nil)
+    #expect(reqs[1].headers["Accept"] == "application/json")
+
+    let snapshots = observed.withLock { $0 }
+    #expect(snapshots.count == 2)
+    #expect(snapshots[0].headers.keys.allSatisfy { $0.lowercased() != "authorization" })
+    #expect(snapshots[1].headers.keys.allSatisfy { $0.lowercased() != "x-goog-api-key" })
+
+    // 3. Ambiguous differing values for the same lowercased header name in extraHeaders fail before any HTTP call.
+    let conflictTransport = StubHTTPTransport()
+    let conflictClient = ModelDiscoveryClient(transport: conflictTransport, retryPolicy: .disabled)
+    do {
+      _ = try await conflictClient.listModels(
+        baseURL: try #require(URL(string: "https://api.example.com/v1")),
+        protocol: .openAICompatible,
+        authentication: .apiKey("sk-fresh"),
+        extraHeaders: ["X-Tenant": "acme", "x-tenant": "globex"],
+      )
+      Issue.record("Expected RemoteModelError.incompatibleEndpoint for conflicting extraHeaders")
+    } catch let error as RemoteModelError {
+      if case .incompatibleEndpoint = error {
+        // expected
+      } else {
+        Issue.record("Expected incompatibleEndpoint, got \(error)")
+      }
+    }
+    #expect(conflictTransport.recordedRequests.isEmpty)
+  }
 }

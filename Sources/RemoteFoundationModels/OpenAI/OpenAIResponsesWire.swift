@@ -59,7 +59,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   private(set) var seenCompleted: Bool = false
   private(set) var seenDoneSentinel: Bool = false
   private(set) var incompleteReason: String?
-  private(set) var wireError: RemoteHTTPFailure?
+  private(set) var wireErrorPayload: JSONObject?
 
   init(suppressesCommentaryForStructuredOutput: Bool = false) {
     self.suppressesCommentaryForStructuredOutput = suppressesCommentaryForStructuredOutput
@@ -243,7 +243,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       if let usageObj = obj["response"]?["usage"]?.objectValue {
         usage = OpenAITokenUsageParser.parse(from: usageObj)
       }
-      wireError = RemoteHTTPClient.decodeEmbeddedError(from: obj)
+      wireErrorPayload = obj
       return []
 
     default:
@@ -257,7 +257,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     }
     let status = root["status"]?.stringValue?.lowercased()
     if status == "failed" {
-      wireError = RemoteHTTPClient.decodeEmbeddedError(from: root)
+      wireErrorPayload = root
       return []
     }
     if status == "incomplete" {

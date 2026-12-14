@@ -108,6 +108,10 @@ public struct ModelDiscoveryClient: Sendable {
     customParser: (@Sendable (Data) throws -> ModelDiscoveryPage)?,
   ) async throws -> [DiscoveredModel] {
     let authHeaders = try await authentication.resolvedHeaders(style: authStyle)
+    let requestHeaders = try authHeaders.mergedRequestHeaders(
+      defaults: [("Accept", "application/json")],
+      extraHeaders: extraHeaders,
+    )
     let httpClient = RemoteHTTPClient(
       transport: transport,
       retryPolicy: retryPolicy,
@@ -127,18 +131,10 @@ public struct ModelDiscoveryClient: Sendable {
       }
       pageCount += 1
 
-      var headers: [String: String] = ["Accept": "application/json"]
-      for (k, v) in extraHeaders {
-        headers[k] = v
-      }
-      for (k, v) in authHeaders.headers {
-        headers[k] = v
-      }
-
       let request = HTTPRequest(
         method: "GET",
         url: url,
-        headers: headers,
+        headers: requestHeaders,
         body: nil,
         timeout: timeout,
         sensitiveHeaderNames: authHeaders.sensitiveHeaderNames,

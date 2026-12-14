@@ -188,6 +188,7 @@ struct AuthenticationAndObserverTests {
     #expect(snapshots[0].url == ModelDiscoveryClient.resolveOpenAIModelsURL(from: openAIBaseURL))
     #expect(snapshots[0].method == "GET")
     #expect(snapshots[0].hasImageAttachments == false)
+    #expect(snapshots[0].hasPDFAttachments == false)
     #expect(snapshots[0].bodyData == nil)
     #expect(snapshots[0].headers["Accept"] == "application/json")
     #expect(snapshots[0].headers["X-Trace-ID"] == "trace-openai")
@@ -217,5 +218,31 @@ struct AuthenticationAndObserverTests {
   func policyDefaults() {
     #expect(ServerStoragePolicy.default == .notStored)
     #expect(ImplicitCacheControl.default == .providerDefault)
+    #expect(PDFAttachmentOptions.default.maxTotalBytes == 10 * 1024 * 1024)
+  }
+
+  @Test("Rejects conflicting case-insensitive header values returned by headersProvider")
+  func rejectsConflictingHeadersProviderEntries() async throws {
+    let transport = StubHTTPTransport()
+    let client = ModelDiscoveryClient(transport: transport, retryPolicy: .disabled)
+    let baseURL = try #require(URL(string: "https://api.example.com/v1"))
+
+    do {
+      _ = try await client.listModels(
+        baseURL: baseURL,
+        protocol: .openAICompatible,
+        authentication: .headersProvider {
+          ["X-Gateway-Token": "tok-a", "x-gateway-token": "tok-b"]
+        },
+      )
+      Issue.record("Expected RemoteModelError.missingCredentials for conflicting auth headers")
+    } catch let error as RemoteModelError {
+      if case .missingCredentials = error {
+        // expected
+      } else {
+        Issue.record("Expected missingCredentials, got \(error)")
+      }
+    }
+    #expect(transport.recordedRequests.isEmpty)
   }
 }

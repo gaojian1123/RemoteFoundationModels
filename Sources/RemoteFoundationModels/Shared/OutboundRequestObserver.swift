@@ -12,6 +12,8 @@ public struct OutboundRequestSnapshot: Sendable, Equatable {
   public var headers: [String: String]
   /// Whether the serialized request payload contains encoded image attachments.
   public var hasImageAttachments: Bool
+  /// Whether the serialized request payload contains inline PDF attachments.
+  public var hasPDFAttachments: Bool
   /// Raw serialized request body bytes, if any.
   public var bodyData: Data?
 
@@ -21,12 +23,14 @@ public struct OutboundRequestSnapshot: Sendable, Equatable {
     method: String,
     headers: [String: String] = [:],
     hasImageAttachments: Bool = false,
+    hasPDFAttachments: Bool = false,
     bodyData: Data? = nil,
   ) {
     self.url = url
     self.method = method
     self.headers = headers
     self.hasImageAttachments = hasImageAttachments
+    self.hasPDFAttachments = hasPDFAttachments
     self.bodyData = bodyData
   }
 
@@ -44,6 +48,7 @@ public struct OutboundRequestSnapshot: Sendable, Equatable {
   static func sanitized(
     from request: HTTPRequest,
     hasImageAttachments: Bool = false,
+    hasPDFAttachments: Bool = false,
   ) -> OutboundRequestSnapshot {
     let blocked = standardSensitiveHeaderNames.union(request.sensitiveHeaderNames.map { $0.lowercased() })
     var sanitizedHeaders: [String: String] = [:]
@@ -56,6 +61,7 @@ public struct OutboundRequestSnapshot: Sendable, Equatable {
       method: request.method,
       headers: sanitizedHeaders,
       hasImageAttachments: hasImageAttachments,
+      hasPDFAttachments: hasPDFAttachments,
       bodyData: request.body,
     )
   }

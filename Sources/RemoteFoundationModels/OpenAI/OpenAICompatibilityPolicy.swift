@@ -212,6 +212,8 @@ public struct OpenAIChatCompletionsOptions: Sendable, Hashable, Codable {
   public var initialCapabilities: OpenAICompatibilityCapabilities
   /// Image normalization and encoding policy for vision attachments.
   public var imageEncoding: ImageEncoding
+  /// Opt-in inline PDF attachment configuration (disabled by default when `nil`).
+  public var pdfAttachments: PDFAttachmentOptions?
 
   /// Default Chat Completions options.
   public static let `default` = OpenAIChatCompletionsOptions()
@@ -232,6 +234,7 @@ public struct OpenAIChatCompletionsOptions: Sendable, Hashable, Codable {
     compatibilityPolicy: CompatibilityPolicy = .strict,
     initialCapabilities: OpenAICompatibilityCapabilities = .default,
     imageEncoding: ImageEncoding = .default,
+    pdfAttachments: PDFAttachmentOptions? = nil,
   ) {
     self.reasoningDialect = reasoningDialect
     self.extractsTaggedReasoning = extractsTaggedReasoning
@@ -247,6 +250,7 @@ public struct OpenAIChatCompletionsOptions: Sendable, Hashable, Codable {
     self.compatibilityPolicy = compatibilityPolicy
     self.initialCapabilities = initialCapabilities
     self.imageEncoding = imageEncoding
+    self.pdfAttachments = pdfAttachments
   }
 }
 
@@ -287,6 +291,8 @@ public struct OpenAIResponsesOptions: Sendable, Hashable, Codable {
   public var initialCapabilities: OpenAICompatibilityCapabilities
   /// Image normalization and encoding policy for vision attachments.
   public var imageEncoding: ImageEncoding
+  /// Opt-in inline PDF attachment configuration (disabled by default when `nil`).
+  public var pdfAttachments: PDFAttachmentOptions?
 
   /// Default Responses API options.
   public static let `default` = OpenAIResponsesOptions()
@@ -306,6 +312,7 @@ public struct OpenAIResponsesOptions: Sendable, Hashable, Codable {
     compatibilityPolicy: CompatibilityPolicy = .strict,
     initialCapabilities: OpenAICompatibilityCapabilities = .default,
     imageEncoding: ImageEncoding = .default,
+    pdfAttachments: PDFAttachmentOptions? = nil,
   ) {
     self.storagePolicy = storagePolicy
     self.includesEncryptedReasoning = includesEncryptedReasoning
@@ -320,5 +327,6 @@ public struct OpenAIResponsesOptions: Sendable, Hashable, Codable {
     self.compatibilityPolicy = compatibilityPolicy
     self.initialCapabilities = initialCapabilities
     self.imageEncoding = imageEncoding
+    self.pdfAttachments = pdfAttachments
   }
 }

@@ -70,11 +70,14 @@ struct PublicAPISurfaceTests {
         metadataPolicy: .preserveExcludingLocation,
       ),
     )
+    let pdfOptions = PDFAttachmentOptions.default
+    #expect(pdfOptions.maxTotalBytes == 10 * 1024 * 1024)
     let auth: RemoteAuthentication = .apiKey("sk-demo")
     let observer: OutboundRequestObserver = { snapshot in
       _ = snapshot.url
       _ = snapshot.method
       _ = snapshot.hasImageAttachments
+      _ = snapshot.hasPDFAttachments
       _ = snapshot.bodyData
     }
     let defaultTransport: any HTTPTransport = URLSessionHTTPTransport.shared
@@ -136,21 +139,42 @@ struct PublicAPISurfaceTests {
       baseURL: URL(string: "https://api.openai.com/v1")!,
       modelID: "gpt-5",
       authentication: .apiKey(apiKey),
+      options: OpenAIResponsesOptions(pdfAttachments: .default),
       outboundRequestObserver: { snapshot in
-        _ = (snapshot.method, snapshot.url, snapshot.hasImageAttachments)
+        _ = (snapshot.method, snapshot.url, snapshot.hasImageAttachments, snapshot.hasPDFAttachments)
       },
       tokenUsageObserver: { usage in
         _ = (usage.inputTokens, usage.outputTokens, usage.cachedInputTokens, usage.reasoningTokens)
       },
     )
+    let openRouterResponses = OpenAIResponsesModel(
+      baseURL: URL(string: "https://openrouter.ai/api/v1")!,
+      modelID: "openai/gpt-5-mini",
+      authentication: .apiKey(apiKey),
+      options: OpenAIResponsesOptions(compatibilityPolicy: .adaptive),
+    )
+    let ollamaResponses = OpenAIResponsesModel(
+      baseURL: URL(string: "http://localhost:11434/v1")!,
+      modelID: "qwen3:8b",
+      authentication: .none,
+      options: OpenAIResponsesOptions(compatibilityPolicy: .adaptive),
+    )
+    let vllmResponses = OpenAIResponsesModel(
+      baseURL: URL(string: "http://localhost:8000/v1")!,
+      modelID: "Qwen/Qwen3-8B",
+      authentication: .none,
+      options: OpenAIResponsesOptions(compatibilityPolicy: .adaptive),
+    )
     let chat = OpenAIChatCompletionsModel(
       baseURL: URL(string: "https://api.openai.com/v1")!,
       modelID: "gpt-4.1",
       authentication: .apiKey(apiKey),
+      options: OpenAIChatCompletionsOptions(pdfAttachments: .default),
     )
     let gemini = GeminiInteractionsModel(
       modelID: "gemini-2.5-flash",
       authentication: .apiKey(apiKey),
+      options: GeminiInteractionsOptions(pdfAttachments: .default),
     )
     let localModel = OpenAIChatCompletionsModel(
       baseURL: URL(string: "http://localhost:11434/v1")!,
@@ -169,6 +193,9 @@ struct PublicAPISurfaceTests {
     )
 
     #expect(responses.endpointURL.absoluteString == "https://api.openai.com/v1/responses")
+    #expect(openRouterResponses.endpointURL.absoluteString == "https://openrouter.ai/api/v1/responses")
+    #expect(ollamaResponses.endpointURL.absoluteString == "http://localhost:11434/v1/responses")
+    #expect(vllmResponses.endpointURL.absoluteString == "http://localhost:8000/v1/responses")
     #expect(chat.endpointURL.absoluteString == "https://api.openai.com/v1/chat/completions")
     #expect(gemini.endpointURL.absoluteString == "https://generativelanguage.googleapis.com/v1beta/interactions")
     #expect(localModel.endpointURL.absoluteString == "http://localhost:11434/v1/chat/completions")

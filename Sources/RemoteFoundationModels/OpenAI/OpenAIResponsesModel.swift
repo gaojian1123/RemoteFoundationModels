@@ -106,7 +106,11 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     /// Reports whether this model accepts data attachments conforming to `type`.
     @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
     public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
-      BridgedGenerationRequest.supportsDataAttachmentType(type, capabilities: capabilities)
+      BridgedGenerationRequest.supportsDataAttachmentType(
+        type,
+        capabilities: capabilities,
+        pdfAttachments: configuration.options.pdfAttachments,
+      )
     }
   #endif
 
@@ -118,7 +122,9 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       configuration: OpenAITurnDriverConfiguration(
         baseURL: configuration.baseURL,
         modelID: configuration.modelID,
+        capabilities: capabilities,
         imageEncoding: options.imageEncoding,
+        pdfAttachments: options.pdfAttachments,
         replaysPriorTurnReasoning: options.replaysPriorTurnReasoning,
         retryPolicy: options.retryPolicy,
         compatibilityPolicy: options.compatibilityPolicy,
@@ -171,7 +177,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       Self.mapEmissions(accumulator.ingestNonStreamingJSON(root))
     }
 
-    func finalize(isStreaming: Bool, origin: String) -> OpenAINormalizedTurn {
+    func finalize(isStreaming: Bool, origin: String, attempt: RemoteHTTPAttempt) -> OpenAINormalizedTurn {
       let prematureEOFMessage: String?
       if isStreaming && !accumulator.seenCompleted && accumulator.incompleteReason == nil {
         prematureEOFMessage =
@@ -223,7 +229,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
       let refusals = accumulator.extractRefusals()
       return OpenAINormalizedTurn(
-        wireError: accumulator.wireError,
+        wireError: accumulator.wireErrorPayload.map { attempt.decodeEmbeddedError(from: $0) },
         prematureEOFMessage: prematureEOFMessage,
         usage: accumulator.usage,
         reasoningItems: reasoningItems,
