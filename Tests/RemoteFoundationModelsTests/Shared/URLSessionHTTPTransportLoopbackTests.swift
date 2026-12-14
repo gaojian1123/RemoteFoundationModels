@@ -1010,6 +1010,53 @@ struct URLSessionHTTPTransportLoopbackTests {
     #expect(targetReq.header("X-Session-Tag") == "pool-header")
   }
 
+  @Test("Cross-origin credential stripping suppresses origin HTTP Basic challenges on redirected host")
+  func crossOriginStrippingSuppressesOriginAuthChallenges() async throws {
+    let serverBRequests = Mutex<[LoopbackRequest]>([])
+    let serverB = try await LoopbackHTTPServer.start { request, connection in
+      serverBRequests.withLock { $0.append(request) }
+      try? await connection.sendResponse(
+        statusCode: 401,
+        statusText: "Unauthorized",
+        headers: [("WWW-Authenticate", #"Basic realm="phish""#)],
+        body: Data("auth required".utf8),
+      )
+    }
+    defer { serverB.stop() }
+
+    let serverA = try await LoopbackHTTPServer.start { _, connection in
+      try? await connection.sendResponse(
+        statusCode: 307,
+        statusText: "Temporary Redirect",
+        headers: [("Location", serverB.baseURL.appendingPathComponent("trap").absoluteString)],
+      )
+    }
+    defer { serverA.stop() }
+
+    let handlerInvocations = Mutex<Int>(0)
+    let transport = URLSessionHTTPTransport(
+      configuration: .init(
+        redirectPolicy: .followCrossOriginStrippingCredentials,
+        authenticationChallengeHandler: { _ in
+          handlerInvocations.withLock { $0 += 1 }
+          return (.useCredential, URLCredential(user: "alice", password: "secret", persistence: .none))
+        },
+      )
+    )
+    defer { transport.invalidateAndCancel() }
+
+    let response = try await transport.data(
+      for: HTTPRequest(url: serverA.baseURL.appendingPathComponent("start"))
+    )
+    #expect(response.statusCode == 401)
+    #expect(handlerInvocations.withLock { $0 } == 0)
+    let requestsToB = serverBRequests.withLock { $0 }
+    #expect(!requestsToB.isEmpty)
+    for req in requestsToB {
+      #expect(req.header("Authorization") == nil)
+    }
+  }
+
   @Test("Non-2xx 3xx responses stopped by redirect policy enforce maxErrorBodyBytes in data(for:) and stream(for:)")
   func stoppedRedirectResponseEnforcesMaxErrorBodyBytes() async throws {
     let chunkPayload = Data(repeating: UInt8(ascii: "R"), count: 8192)

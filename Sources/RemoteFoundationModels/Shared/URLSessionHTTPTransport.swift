@@ -15,7 +15,9 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
   ///
   /// The configuration arrives pre-populated with hardened `.ephemeral` defaults (`urlCache = nil`,
   /// disabled cookies and credential storage, `waitsForConnectivity = false`) and the bucket's
-  /// `timeoutIntervalForRequest` / `timeoutIntervalForResource`.
+  /// `timeoutIntervalForRequest` / `timeoutIntervalForResource`. Supply custom authentication
+  /// credentials via ``RemoteAuthentication`` rather than `httpAdditionalHeaders` so both
+  /// ``OutboundRequestObserver`` and redirect stripping track non-standard credential headers.
   public typealias SessionConfigurator = @Sendable (URLSessionConfiguration) -> Void
 
   /// Closure handling task- and session-level `URLAuthenticationChallenge` prompts such as TLS
@@ -231,6 +233,13 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
       didReceive challenge: URLAuthenticationChallenge,
       completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void,
     ) {
+      let space = challenge.protectionSpace
+      let isOriginCredentialChallenge =
+        !space.isProxy() && space.authenticationMethod != NSURLAuthenticationMethodServerTrust
+      if isOriginCredentialChallenge, state.withLock({ $0.strippedCredentials }) {
+        completionHandler(.useCredential, nil)
+        return
+      }
       guard let authenticationChallengeHandler else {
         completionHandler(.performDefaultHandling, nil)
         return
@@ -238,8 +247,8 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
       let (disposition, credential) = authenticationChallengeHandler(challenge)
       if disposition == .cancelAuthenticationChallenge {
         let info = CancelledChallenge(
-          authenticationMethod: challenge.protectionSpace.authenticationMethod,
-          host: challenge.protectionSpace.host,
+          authenticationMethod: space.authenticationMethod,
+          host: space.host,
         )
         state.withLock { $0.cancelledChallenge = info }
       }
