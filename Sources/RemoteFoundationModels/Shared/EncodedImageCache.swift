@@ -5,13 +5,12 @@ import Foundation
 import ImageIO
 import Synchronization
 
-/// Memory-pressure-aware LRU cache for encoded sRGB JPEGs keyed by content fingerprint
-/// and encoding parameters.
+/// Memory-pressure-aware LRU cache for encoded images keyed by content fingerprint
+/// and encoding policy.
 final class EncodedImageCache: Sendable {
   private struct CacheKey: Hashable, Sendable {
     let fingerprint: Data
-    let maxLongEdge: Int
-    let qualityBits: UInt64
+    let encoding: ImageEncoding
     let orientationRaw: UInt32
   }
 
@@ -75,8 +74,7 @@ final class EncodedImageCache: Sendable {
   ) throws -> EncodedImage {
     let key = CacheKey(
       fingerprint: Data(SHA256.hash(data: data)),
-      maxLongEdge: encoding.maxLongEdge,
-      qualityBits: encoding.quality.bitPattern,
+      encoding: encoding,
       orientationRaw: orientation?.rawValue ?? 0,
     )
     if let cached = lookup(key) {
@@ -94,8 +92,7 @@ final class EncodedImageCache: Sendable {
   ) throws -> EncodedImage {
     let key = CacheKey(
       fingerprint: fileFingerprint(for: url),
-      maxLongEdge: encoding.maxLongEdge,
-      qualityBits: encoding.quality.bitPattern,
+      encoding: encoding,
       orientationRaw: orientation?.rawValue ?? 0,
     )
     if let cached = lookup(key) {
@@ -116,8 +113,7 @@ final class EncodedImageCache: Sendable {
     }
     let key = CacheKey(
       fingerprint: fingerprint,
-      maxLongEdge: encoding.maxLongEdge,
-      qualityBits: encoding.quality.bitPattern,
+      encoding: encoding,
       orientationRaw: orientation.rawValue,
     )
     if let cached = lookup(key) {

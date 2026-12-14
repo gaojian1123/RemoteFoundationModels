@@ -15,7 +15,7 @@ Plug any supported remote model straight into `LanguageModelSession` using the s
 
 - **Native `FoundationModels` ergonomics**: Single-module `import RemoteFoundationModels` exposes all adapters, model discovery, image encoding, and transport types under Swift 6 strict concurrency.
 - **Cross-platform Apple OS 27.0+**: Runs identically across iOS, macOS, visionOS, and watchOS using `CoreGraphics` and `ImageIO` (no `UIKit` / `AppKit`).
-- **Privacy-first defaults**: Ephemeral `URLSession` pools (no cookies or disk cache), cross-origin redirect refusal, sanitized request observers, EXIF/GPS-free image encoding, and server-side history storage disabled by default.
+- **Privacy-first defaults (configurable when needed)**: Ephemeral `URLSession` pools (no cookies or disk cache), cross-origin redirect refusal, sanitized request observers, EXIF/GPS-free image encoding, and server-side history storage disabled by default.
 - **Resilient structured output & tool calling**: Multi-tier JSON Schema fallback with full client-side `@Guide` validation, automatic tool call/output pairing, and streaming reasoning replay.
 - **Model discovery**: Built-in `ModelDiscoveryClient` for OpenAI-compatible `/models`, Google Gemini native `/{version}/models`, and custom discovery endpoints.
 
@@ -37,9 +37,14 @@ Plug any supported remote model straight into `LanguageModelSession` using the s
 
 ### Swift Package Manager (`Package.swift`)
 
+Replace `<latest-release>` with the latest tag from [Releases](https://github.com/gaojian1123/RemoteFoundationModels/releases) (or the badge above):
+
 ```swift
 dependencies: [
-  .package(url: "https://github.com/gaojian1123/RemoteFoundationModels.git", from: "0.3.0"),
+  .package(
+    url: "https://github.com/gaojian1123/RemoteFoundationModels.git",
+    .upToNextMinor(from: "<latest-release>")
+  ),
 ],
 targets: [
   .target(
@@ -52,7 +57,7 @@ targets: [
 ```
 
 > [!NOTE]
-> `RemoteFoundationModels` is currently pre-`1.0` (`0.x`). Minor releases (`0.x.0`) may include breaking API changes while patch releases (`0.x.y`) remain source-compatible. Because SwiftPM's `from:` resolves up to `< 1.0.0`, use `.upToNextMinor(from: "0.3.0")` if you prefer to pin to a minor series.
+> `RemoteFoundationModels` is currently pre-`1.0` (`0.x`). Minor releases (`0.x.0`) may include breaking API changes while patch releases (`0.x.y`) remain source-compatible. Pinning with `.upToNextMinor(from: "<latest-release>")` avoids unintended minor upgrades; use `from: "<latest-release>"` if you want SwiftPM to resolve across `0.x` minors up to `< 1.0.0`.
 
 ### Xcode
 
@@ -210,7 +215,7 @@ let response = try await session.respond(to: prompt)
 > [!NOTE]
 > On iOS / macOS / visionOS / watchOS 27.2+ (built with Xcode 27.2+), all three models also implement `supportsDataAttachmentType(_:)` and support `DataAttachmentRepresentable` / `Transcript.DataAttachment`.
 
-`ImageEncoding` uses `CoreGraphics` and `ImageIO` (zero `UIKit` / `AppKit`) to downscale to `maxLongEdge` (default `2048`), bake EXIF orientation upright, flatten alpha onto opaque sRGB white, strip 100% of EXIF/GPS/TIFF metadata, and encode JPEG at `quality` (default `0.85`) backed by a memory-pressure-aware LRU cache. OpenAI adapters serialize `data:image/jpeg;base64,...` URIs; `GeminiInteractionsModel` serializes native inline image blocks with raw Base64 and optional `GeminiImageResolution`.
+`ImageEncoding` uses `CoreGraphics` and `ImageIO` (zero `UIKit` / `AppKit`) backed by a memory-pressure-aware LRU cache. By default (`ImageEncoding.default`), it downscales to `maxLongEdge: 2048`, bakes EXIF orientation upright, flattens alpha onto opaque sRGB white, strips 100% of EXIF/GPS/TIFF metadata, and encodes JPEG at `quality: 0.85`. Configure `imageEncoding` on model options to opt into lossless alpha-preserving PNG (`ImageEncoding.losslessPNG` / `.png(backgroundColor:)`), custom flattening backgrounds (e.g. `.black`), unscaled full resolution (`maxLongEdge: nil`), explicit metadata retention (`MetadataPolicy`: `.stripAll`, `.preserveExcludingLocation`, `.preserveAll`), or raw-byte passthrough (`ImageEncoding.passthrough(allowedFormats:fallback:)`). OpenAI adapters serialize `data:<mimeType>;base64,...` URIs; `GeminiInteractionsModel` serializes native inline image blocks with raw Base64, `mime_type`, and optional `GeminiImageResolution`.
 
 ### Third-Party & Local Gateways (`CompatibilityPolicy.adaptive`)
 
@@ -311,15 +316,16 @@ let model = OpenAIResponsesModel(
 ```
 
 All models and `ModelDiscoveryClient` accept any `HTTPTransport: Sendable` (defaulting to `URLSessionHTTPTransport.shared`), featuring:
+- **Configurable `URLSessionHTTPTransport.Configuration`**: Customize `URLSessionConfiguration` (`configureSession` for proxies, `waitsForConnectivity`, TLS settings, or caching), handle TLS pinning / mTLS / HTTP challenges (`authenticationChallengeHandler`), and tune `redirectPolicy` (`.sameOrigin`, `.followCrossOriginStrippingCredentials`, `.refuseAll`, `.custom`), `maxRedirects`, and `maxErrorBodyBytes` without re-implementing `HTTPTransport`.
 - **Frame-level SSE idle watchdog**: Uses `ContinuousClock` (`sseIdleTimeout`, default `60s`) and resets only on real SSE frames (ignoring `: keep-alive` comments).
-- **Bounded error body reads**: Caps error payload reads and cancels the underlying stream immediately.
+- **Bounded error body reads**: Caps error payload reads (`maxErrorBodyBytes`, default `65_536`) across both unary and streaming paths and cancels the underlying transfer immediately.
 
 ### Privacy & Security by Default
 
-- **Zero-persistence `URLSession` pools**: Ephemeral configurations pooled by timeout bucket with `urlCache = nil` and disabled cookie/credential storage.
-- **Same-origin redirect guard**: Preserves authentication headers across same-origin 30x redirects and refuses any cross-origin redirect with `RemoteModelError.redirectRefused`.
+- **Zero-persistence `URLSession` pools**: Ephemeral configurations pooled by timeout bucket with `urlCache = nil` and disabled cookie/credential storage by default (customizable via `URLSessionHTTPTransport.Configuration.configureSession`).
+- **Same-origin redirect guard**: Preserves authentication headers across same-origin 30x redirects and refuses cross-origin redirects with `RemoteModelError.redirectRefused` by default (configurable via `URLSessionHTTPTransport.RedirectPolicy`).
 - **Sanitized request observation**: `OutboundRequestObserver` unconditionally strips standard and custom authentication headers before invoking callbacks.
-- **Metadata-free images**: `ImageEncoding` strips 100% of EXIF, GPS, and TIFF metadata before upload.
+- **Metadata-free images**: `ImageEncoding` strips 100% of EXIF, GPS, and TIFF metadata by default before upload (opt-in retention or raw passthrough available via `ImageEncoding`).
 - **No server-side history storage**: Sends `"store": false` by default (`ServerStoragePolicy.notStored`) on OpenAI Responses and Gemini Interactions.
 
 To report a security issue privately, see [SECURITY.md](SECURITY.md).
@@ -331,7 +337,7 @@ Errors are classified into two layers so callers can handle standard `Foundation
 | Layer | Error Types | Notes |
 | --- | --- | --- |
 | **Apple `FoundationModels`** | `LanguageModelError.rateLimited`, `.timeout`, `.contextSizeExceeded`, `.guardrailViolation`, `.refusal`, `.unsupportedCapability`, `.unsupportedTranscriptContent`, `.unsupportedGenerationGuide`, `GeneratedContent.ParsingError`, `CancellationError` | Honors `Retry-After`, `retry-after-ms`, and `google.rpc.RetryInfo`; `CancellationError` is strictly propagated and never retried. |
-| **Structured `RemoteModelError`** | `missingCredentials`, `unauthorized`, `forbidden`, `quotaExceeded`, `incompatibleEndpoint`, `streamInterrupted`, `redirectRefused`, `networkUnavailable`, `serverError`, `httpError` | Exposes `statusCode`, `providerCode`, `retryAfter`, `isRetryable`, and `isQuotaExhausted`. |
+| **Structured `RemoteModelError`** | `missingCredentials`, `unauthorized`, `forbidden`, `quotaExceeded`, `incompatibleEndpoint`, `streamInterrupted`, `redirectRefused`, `authenticationChallengeCancelled`, `networkUnavailable`, `serverError`, `httpError` | Exposes `statusCode`, `providerCode`, `retryAfter`, `isRetryable`, and `isQuotaExhausted`. |
 
 Key reliability guarantees:
 - **Quota before throttling**: `RemoteModelError.quotaExceeded` (HTTP 402, `insufficient_quota`, `RESOURCE_EXHAUSTED`, spend limits) is **always classified before HTTP 429** so depleted accounts fail fast instead of retrying.

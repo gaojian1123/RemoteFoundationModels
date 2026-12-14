@@ -1504,6 +1504,34 @@ struct RemoteHTTPClientTests {
     }
     #expect(tCancelled.recordedRequests.count == 1)
     #expect(clock.retrySleeps.isEmpty)
+
+    // 4. RemoteModelError.authenticationChallengeCancelled and URLError(.userCancelledAuthentication) never retry
+    let challengeErr = RemoteModelError.authenticationChallengeCancelled(
+      authenticationMethod: "NSURLAuthenticationMethodServerTrust",
+      host: "api.example.com",
+    )
+    let tChallenge = StubHTTPTransport([.error(challengeErr)])
+    let cChallenge = RemoteHTTPClient(transport: tChallenge, retryPolicy: .default, clock: clock.clock)
+    do {
+      _ = try await cChallenge.data(for: makeRequest())
+      Issue.record("Expected authenticationChallengeCancelled")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.classification == .remote(challengeErr))
+      #expect(failure.toRemoteError() as? RemoteModelError == challengeErr)
+    }
+    #expect(tChallenge.recordedRequests.count == 1)
+    #expect(clock.retrySleeps.isEmpty)
+
+    let tUserCancelledAuth = StubHTTPTransport([.error(URLError(.userCancelledAuthentication))])
+    let cUserCancelledAuth = RemoteHTTPClient(transport: tUserCancelledAuth, retryPolicy: .default, clock: clock.clock)
+    do {
+      _ = try await cUserCancelledAuth.data(for: makeRequest())
+      Issue.record("Expected userCancelledAuthentication failure")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.classification.isRetryable == false)
+    }
+    #expect(tUserCancelledAuth.recordedRequests.count == 1)
+    #expect(clock.retrySleeps.isEmpty)
   }
 
   @Test("Detached watchdog triggers cleanly when stream is initiated from @MainActor")
@@ -1712,6 +1740,56 @@ struct RemoteHTTPClientTests {
       Issue.record("Expected CancellationError from cancelled data(for:) controlledStream")
     } catch is CancellationError {
       // expected
+    }
+  }
+
+  @Test("RemoteHTTPClient.stream honors URLSessionHTTPTransport.maxErrorBodyBytes for both smaller and larger bounds")
+  func streamingErrorBodyHonorsConfiguredMaxErrorBodyBytes() async throws {
+    let padding = String(repeating: "z", count: 72_000)
+    let largeErrorJSON = Data(
+      #"{"error":{"message":"\#(padding)","code":"large_stream_error"}}"#.utf8
+    )
+    #expect(largeErrorJSON.count > RemoteHTTPClient.maxErrorBodyBytes)
+
+    let server = try await LoopbackHTTPServer.start { _, connection in
+      try? await connection.sendResponse(
+        statusCode: 500,
+        statusText: "Internal Server Error",
+        headers: [("Content-Type", "application/json")],
+        body: largeErrorJSON,
+      )
+    }
+    defer { server.stop() }
+
+    let request = HTTPRequest(
+      method: "POST",
+      url: server.baseURL.appendingPathComponent("stream-err"),
+      headers: ["Accept": "text/event-stream"],
+      timeout: .seconds(10),
+    )
+
+    let largeTransport = URLSessionHTTPTransport(configuration: .init(maxErrorBodyBytes: 131_072))
+    defer { largeTransport.invalidateAndCancel() }
+    let largeClient = RemoteHTTPClient(transport: largeTransport, retryPolicy: .disabled)
+    do {
+      _ = try await largeClient.stream(request) { _, _ in }
+      Issue.record("Expected RemoteHTTPFailure with decoded large_stream_error")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.statusCode == 500)
+      #expect(failure.providerCode == "large_stream_error")
+      #expect(failure.rawBody?.count == largeErrorJSON.count)
+    }
+
+    let smallTransport = URLSessionHTTPTransport(configuration: .init(maxErrorBodyBytes: 2048))
+    defer { smallTransport.invalidateAndCancel() }
+    let smallClient = RemoteHTTPClient(transport: smallTransport, retryPolicy: .disabled)
+    do {
+      _ = try await smallClient.stream(request) { _, _ in }
+      Issue.record("Expected bounded RemoteHTTPFailure")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.statusCode == 500)
+      #expect(failure.rawBody?.count == 2048)
+      #expect(failure.providerCode == nil)
     }
   }
 }

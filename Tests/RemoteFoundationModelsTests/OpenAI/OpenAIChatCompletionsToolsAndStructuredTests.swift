@@ -370,7 +370,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       baseURL: try #require(URL(string: "https://api.openai.com/v1")),
       modelID: "gpt-5.2",
       authentication: .apiKey("sk-img"),
-      options: .init(imageEncoding: ImageEncoding(maxLongEdge: 16, quality: 0.8)),
+      options: .init(imageEncoding: ImageEncoding(format: .jpeg(quality: 0.8), maxLongEdge: 16)),
       transport: transport,
       outboundRequestObserver: { snap in
         observed.withLock { $0.append(snap) }
@@ -399,6 +399,23 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     #expect(parts[1] == .object(["type": .string("text"), "text": .string("Receipt photo")]))
     let imageURL = try #require(parts[2]["image_url"]?["url"]?.stringValue)
     #expect(imageURL.hasPrefix("data:image/jpeg;base64,"))
+
+    // Verify lossless PNG encoding serializes as data:image/png;base64,...
+    let pngTransport = StubHTTPTransport([.stream(chunks: [Data(replySSE.utf8)])])
+    let pngModel = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-img"),
+      options: .init(imageEncoding: .losslessPNG),
+      transport: pngTransport,
+    )
+    _ = try await LanguageModelSession(model: pngModel).respond(to: prompt)
+    let pngReqBody = try JSONObject.parse(try #require(pngTransport.recordedRequests[0].body))
+    let pngUserMsg = try #require(
+      pngReqBody["messages"]?.arrayValue?.first(where: { $0["role"] == .string("user") })?.objectValue)
+    let pngParts = try #require(pngUserMsg["content"]?.arrayValue)
+    let pngImageURL = try #require(pngParts[2]["image_url"]?["url"]?.stringValue)
+    #expect(pngImageURL.hasPrefix("data:image/png;base64,"))
 
     // Reject attachment inside instructions with zero network calls
     let rejectTransport = StubHTTPTransport([])

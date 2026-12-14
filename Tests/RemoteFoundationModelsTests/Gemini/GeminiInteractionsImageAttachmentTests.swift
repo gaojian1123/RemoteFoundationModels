@@ -43,7 +43,7 @@ struct GeminiInteractionsImageAttachmentTests {
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(
         imageResolution: .providerDefault,
-        imageEncoding: ImageEncoding(maxLongEdge: 120, quality: 0.78),
+        imageEncoding: ImageEncoding(format: .jpeg(quality: 0.78), maxLongEdge: 120),
       ),
       transport: transport,
       outboundRequestObserver: { snapshot in
@@ -66,7 +66,7 @@ struct GeminiInteractionsImageAttachmentTests {
         thinkingLevel: .low,
         thinkingSummaries: .none,
         imageResolution: .high,
-        imageEncoding: ImageEncoding(maxLongEdge: 120, quality: 0.78),
+        imageEncoding: ImageEncoding(format: .jpeg(quality: 0.78), maxLongEdge: 120),
       ),
       transport: transport,
       outboundRequestObserver: { snapshot in
@@ -110,6 +110,34 @@ struct GeminiInteractionsImageAttachmentTests {
     #expect(body2["generation_config"]?["thinking_summaries"] == .string("none"))
     let content2 = try #require(body2["input"]?[0]?["content"]?.arrayValue)
     #expect(content2[2]["resolution"] == .string("high"))
+  }
+
+  @Test("Serializes lossless PNG image attachments with image/png mime_type")
+  func encodesLosslessPNGAttachment() async throws {
+    let transport = StubHTTPTransport([
+      try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole)
+    ])
+    let cg = try makeTestImage(width: 64, height: 32)
+    let model = GeminiInteractionsModel(
+      modelID: "gemini-4-hydrogen",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(imageEncoding: .losslessPNG),
+      transport: transport,
+    )
+    let session = LanguageModelSession(model: model)
+    _ = try await session.respond(
+      to: Prompt {
+        "Inspect UI screenshot."
+        Attachment(cg)
+      })
+
+    let body = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    let content = try #require(body["input"]?[0]?["content"]?.arrayValue)
+    let imageBlock = try #require(content[1].objectValue)
+    #expect(imageBlock["mime_type"] == .string("image/png"))
+    let pngBase64 = try #require(imageBlock["data"]?.stringValue)
+    let pngBytes = try #require(Data(base64Encoded: pngBase64))
+    #expect(pngBytes.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]))
   }
 
   @Test("Trims attachment labels consistently and omits whitespace-only labels")

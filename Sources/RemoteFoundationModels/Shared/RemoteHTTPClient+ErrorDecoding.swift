@@ -82,6 +82,19 @@ extension RemoteHTTPClient {
           hadCommittedOutput: hadCommittedOutput,
           underlyingTransportError: urlError,
         )
+      case .userCancelledAuthentication:
+        let host = urlError.failingURL?.host ?? "<unknown>"
+        return RemoteHTTPFailure(
+          classification: .remote(
+            .authenticationChallengeCancelled(
+              authenticationMethod: "unknown",
+              host: host,
+            )
+          ),
+          message: urlError.localizedDescription,
+          hadCommittedOutput: hadCommittedOutput,
+          underlyingTransportError: urlError,
+        )
       default:
         return RemoteHTTPFailure(
           classification: .remote(.networkUnavailable(message: urlError.localizedDescription)),

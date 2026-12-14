@@ -210,7 +210,7 @@ public struct OpenAIChatCompletionsOptions: Sendable, Hashable, Codable {
   public var compatibilityPolicy: CompatibilityPolicy
   /// Initial known endpoint capability flags.
   public var initialCapabilities: OpenAICompatibilityCapabilities
-  /// Image normalization and JPEG compression policy for vision attachments.
+  /// Image normalization and encoding policy for vision attachments.
   public var imageEncoding: ImageEncoding
 
   /// Default Chat Completions options.
@@ -285,7 +285,7 @@ public struct OpenAIResponsesOptions: Sendable, Hashable, Codable {
   public var compatibilityPolicy: CompatibilityPolicy
   /// Initial known endpoint capability flags.
   public var initialCapabilities: OpenAICompatibilityCapabilities
-  /// Image normalization and JPEG compression policy for vision attachments.
+  /// Image normalization and encoding policy for vision attachments.
   public var imageEncoding: ImageEncoding
 
   /// Default Responses API options.

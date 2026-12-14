@@ -55,7 +55,7 @@ struct EncodedImageCacheTests {
     let d2 = try makeJPEGWithEXIFAndGPS(image: img2, orientation: .up)
     let d3 = try makeJPEGWithEXIFAndGPS(image: img3, orientation: .up)
 
-    let encoding = ImageEncoding(maxLongEdge: 512, quality: 0.8)
+    let encoding = ImageEncoding(format: .jpeg(quality: 0.8), maxLongEdge: 512)
     let first = try cache.encodedImage(forData: d1, orientation: nil, encoding: encoding)
     #expect(cache.entryCount == 1)
 
@@ -132,7 +132,7 @@ struct EncodedImageCacheTests {
       ))
 
     let cache = EncodedImageCache(maxBytes: 1_000_000, maxEntries: 8)
-    let encoding = ImageEncoding(maxLongEdge: 64, quality: 0.95)
+    let encoding = ImageEncoding(format: .jpeg(quality: 0.95), maxLongEdge: 64)
 
     let encodedRed = try cache.encodedImage(forCGImage: redImage, orientation: .up, encoding: encoding)
     let encodedBlue = try cache.encodedImage(forCGImage: blueImage, orientation: .up, encoding: encoding)
@@ -206,11 +206,44 @@ struct EncodedImageCacheTests {
     #expect(mask1.colorSpace == nil)
 
     let cache = EncodedImageCache(maxBytes: 1_000_000, maxEntries: 8)
-    let encoding = ImageEncoding(maxLongEdge: 64, quality: 0.9)
+    let encoding = ImageEncoding(format: .jpeg(quality: 0.9), maxLongEdge: 64)
     let encoded1 = try cache.encodedImage(forCGImage: mask1, orientation: .up, encoding: encoding)
     let encoded2 = try cache.encodedImage(forCGImage: mask2, orientation: .up, encoding: encoding)
     #expect(cache.entryCount == 2)
     #expect(!encoded1.data.isEmpty)
     #expect(!encoded2.data.isEmpty)
+  }
+
+  @Test("EncodedImageCache isolates entries across format, background, maxLongEdge, metadataPolicy, and passthrough")
+  func isolatesEntriesAcrossImageEncodingPolicies() throws {
+    let rawCG = try makeTestCGImage(width: 40, height: 20)
+    let sourceJPEG = try makeJPEGWithEXIFAndGPS(image: rawCG, orientation: .up)
+    let cache = EncodedImageCache(maxBytes: 2_000_000, maxEntries: 16)
+
+    let jpegWhite = ImageEncoding(format: .jpeg(quality: 0.85, backgroundColor: .white), maxLongEdge: 32)
+    let jpegBlack = ImageEncoding(format: .jpeg(quality: 0.85, backgroundColor: .black), maxLongEdge: 32)
+    let jpegUnscaled = ImageEncoding(format: .jpeg(quality: 0.85, backgroundColor: .white), maxLongEdge: nil)
+    let jpegKeepEXIF = ImageEncoding(
+      format: .jpeg(quality: 0.85, backgroundColor: .white),
+      maxLongEdge: 32,
+      metadataPolicy: .preserveAll,
+    )
+    let pngAlpha = ImageEncoding(format: .png(), maxLongEdge: 32)
+    let passthrough = ImageEncoding.passthrough(allowedFormats: [.jpeg])
+
+    let r1 = try cache.encodedImage(forData: sourceJPEG, orientation: nil, encoding: jpegWhite)
+    let r2 = try cache.encodedImage(forData: sourceJPEG, orientation: nil, encoding: jpegBlack)
+    let r3 = try cache.encodedImage(forData: sourceJPEG, orientation: nil, encoding: jpegUnscaled)
+    let r4 = try cache.encodedImage(forData: sourceJPEG, orientation: nil, encoding: jpegKeepEXIF)
+    let r5 = try cache.encodedImage(forData: sourceJPEG, orientation: nil, encoding: pngAlpha)
+    let r6 = try cache.encodedImage(forData: sourceJPEG, orientation: nil, encoding: passthrough)
+
+    #expect(cache.entryCount == 6)
+    #expect(r1.pixelWidth == 32)
+    #expect(r2.mimeType == "image/jpeg")
+    #expect(r3.pixelWidth == 40)
+    #expect(r4.data != r1.data)
+    #expect(r5.mimeType == "image/png")
+    #expect(r6.data == sourceJPEG)
   }
 }

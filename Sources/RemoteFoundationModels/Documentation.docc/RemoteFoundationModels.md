@@ -103,6 +103,12 @@ let models = try await client.listModels(
 ### Image Attachments
 
 - ``ImageEncoding``
+- ``ImageEncoding/Mode``
+- ``ImageEncoding/Normalization``
+- ``ImageEncoding/Format``
+- ``ImageEncoding/BackgroundColor``
+- ``ImageEncoding/MetadataPolicy``
+- ``ImageEncoding/PassthroughFormat``
 - ``EncodedImage``
 - ``ImageEncodingError``
 
@@ -110,6 +116,10 @@ let models = try await client.listModels(
 
 - ``HTTPTransport``
 - ``URLSessionHTTPTransport``
+- ``URLSessionHTTPTransport/Configuration``
+- ``URLSessionHTTPTransport/RedirectPolicy``
+- ``URLSessionHTTPTransport/RedirectContext``
+- ``URLSessionHTTPTransport/RedirectDecision``
 - ``HTTPRequest``
 - ``HTTPResponse``
 - ``HTTPStreamResponse``

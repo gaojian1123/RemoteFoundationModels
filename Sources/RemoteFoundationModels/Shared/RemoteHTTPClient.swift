@@ -306,6 +306,10 @@ struct RemoteHTTPClient: Sendable {
     return classifyTransportFailure(error, hadCommittedOutput: hadCommittedOutput)
   }
 
+  private var effectiveMaxErrorBodyBytes: Int {
+    max(1, transport.maxErrorBodyBytes)
+  }
+
   private func performBufferedAttempt<Result>(
     forwardedRequest: HTTPRequest,
     attempt: RemoteHTTPAttempt,
@@ -321,9 +325,10 @@ struct RemoteHTTPClient: Sendable {
     try Task.checkCancellation()
 
     guard (200...299).contains(response.statusCode) else {
+      let limit = effectiveMaxErrorBodyBytes
       let boundedBody =
-        response.body.count > Self.maxErrorBodyBytes
-        ? Data(response.body.prefix(Self.maxErrorBodyBytes))
+        response.body.count > limit
+        ? Data(response.body.prefix(limit))
         : response.body
       throw Self.decodeHTTPFailure(
         statusCode: response.statusCode,
@@ -358,7 +363,7 @@ struct RemoteHTTPClient: Sendable {
     guard (200...299).contains(streamResponse.statusCode) else {
       let errorBody = try await collectBoundedBody(
         from: streamResponse,
-        maxBytes: Self.maxErrorBodyBytes,
+        maxBytes: effectiveMaxErrorBodyBytes,
         hadCommittedOutput: attempt.isCommitted,
       )
       throw Self.decodeHTTPFailure(

@@ -56,7 +56,20 @@ struct PublicAPISurfaceTests {
     let storage: ServerStoragePolicy = .notStored
     let cacheControl: ImplicitCacheControl = .providerDefault
     let retry: RetryPolicy = .default
-    let imageEncoding = ImageEncoding(maxLongEdge: 1536, quality: 0.78)
+    let imageEncoding = ImageEncoding(
+      format: .jpeg(quality: 0.78, backgroundColor: .white),
+      maxLongEdge: 1536,
+      metadataPolicy: .stripAll,
+    )
+    let pngEncoding: ImageEncoding = .losslessPNG
+    let passthroughEncoding: ImageEncoding = .passthrough(
+      allowedFormats: [.jpeg, .png],
+      fallback: .init(
+        format: .png(backgroundColor: .black),
+        maxLongEdge: nil,
+        metadataPolicy: .preserveExcludingLocation,
+      ),
+    )
     let auth: RemoteAuthentication = .apiKey("sk-demo")
     let observer: OutboundRequestObserver = { snapshot in
       _ = snapshot.url
@@ -65,7 +78,25 @@ struct PublicAPISurfaceTests {
       _ = snapshot.bodyData
     }
     let defaultTransport: any HTTPTransport = URLSessionHTTPTransport.shared
-    _ = defaultTransport
+    let configuredTransport = URLSessionHTTPTransport(
+      configuration: .init(
+        maxErrorBodyBytes: 8192,
+        redirectPolicy: .custom { context in
+          context.isSameOrigin ? .follow(preservingCredentials: true) : .refuse
+        },
+        maxRedirects: 5,
+        configureSession: { config in
+          config.waitsForConnectivity = true
+        },
+        authenticationChallengeHandler: { _ in
+          (.performDefaultHandling, nil)
+        },
+      )
+    )
+    defer { configuredTransport.invalidateAndCancel() }
+    _ = (defaultTransport, pngEncoding, passthroughEncoding)
+    let encodingError = ImageEncodingError.encodingFailed(mimeType: "image/png")
+    #expect(encodingError.errorDescription?.contains("image/png") == true)
 
     let obj: JSONObject = ["key": .string("value")]
     let val: JSONValue = .object(obj)
@@ -73,11 +104,17 @@ struct PublicAPISurfaceTests {
     #expect(storage == .notStored)
     #expect(cacheControl == .providerDefault)
     #expect(retry.maxRetries == 2)
-    #expect(imageEncoding.maxLongEdge == 1536)
+    #expect(imageEncoding.mode == .normalize(.init(format: .jpeg(quality: 0.78), maxLongEdge: 1536)))
+    #expect(configuredTransport.maxErrorBodyBytes == 8192)
 
     let error = RemoteModelError.quotaExceeded(statusCode: 402, providerCode: "resource_exhausted", message: "Billing")
     #expect(error.isQuotaExhausted == true)
     #expect(error.isRetryable == false)
+    let challengeError = RemoteModelError.authenticationChallengeCancelled(
+      authenticationMethod: NSURLAuthenticationMethodServerTrust,
+      host: "api.example.com",
+    )
+    #expect(challengeError.isRetryable == false)
 
     let client = ModelDiscoveryClient(
       transport: DummyConsumerTransport(),

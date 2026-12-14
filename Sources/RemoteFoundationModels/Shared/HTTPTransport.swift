@@ -75,7 +75,11 @@ public struct HTTPRequest: Sendable, Equatable {
   public var timeout: Duration
   /// Lowercased header names holding credentials that must be restored on same-origin redirects
   /// and stripped before outbound request observation.
-  public var sensitiveHeaderNames: Set<String>
+  public var sensitiveHeaderNames: Set<String> {
+    didSet {
+      sensitiveHeaderNames = Set(sensitiveHeaderNames.map { $0.lowercased() })
+    }
+  }
 
   /// Creates an outbound HTTP request descriptor.
   public init(
@@ -178,8 +182,17 @@ public struct HTTPStreamResponse: Sendable {
 
 /// Concurrency-safe HTTP transport abstraction replacing global `URLProtocol` testing hooks.
 public protocol HTTPTransport: Sendable {
+  /// Maximum response body size in bytes read for non-2xx responses (default: `65_536`).
+  var maxErrorBodyBytes: Int { get }
   /// Executes an HTTP request and buffers the full response body.
   func data(for request: HTTPRequest) async throws -> HTTPResponse
   /// Executes an HTTP request and returns a streaming response body.
   func stream(for request: HTTPRequest) async throws -> HTTPStreamResponse
+}
+
+extension HTTPTransport {
+  /// Default non-2xx response body read cap (`65_536` bytes).
+  public var maxErrorBodyBytes: Int {
+    65_536
+  }
 }
