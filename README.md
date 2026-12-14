@@ -318,7 +318,7 @@ All models and `ModelDiscoveryClient` accept any `HTTPTransport: Sendable` (defa
 
 - **Zero-persistence `URLSession` pools**: Ephemeral configurations pooled by timeout bucket with `urlCache = nil` and disabled cookie/credential storage.
 - **Same-origin redirect guard**: Preserves authentication headers across same-origin 30x redirects and refuses any cross-origin redirect with `RemoteModelError.redirectRefused`.
-- **Sanitized diagnostics**: `OutboundRequestObserver` unconditionally strips standard and custom authentication headers; URL credentials/queries are redacted from error diagnostics and persisted transcript metadata.
+- **Sanitized request observation**: `OutboundRequestObserver` unconditionally strips standard and custom authentication headers before invoking callbacks.
 - **Metadata-free images**: `ImageEncoding` strips 100% of EXIF, GPS, and TIFF metadata before upload.
 - **No server-side history storage**: Sends `"store": false` by default (`ServerStoragePolicy.notStored`) on OpenAI Responses and Gemini Interactions.
 

@@ -167,6 +167,13 @@ struct PublicAPISurfaceTests {
         generating: ReadmeReceiptSummary.self,
       )
       _ = (structured.content.merchant, structured.content.confidence)
+      let structuredStream = responsesSession.streamResponse(
+        to: Prompt("Extract the merchant from: Blue Bottle Coffee, $6.50."),
+        generating: ReadmeReceiptSummary.self,
+      )
+      for try await partial in structuredStream {
+        _ = partial.content.merchant
+      }
       let _ = try await toolSession.respond(to: "What's the weather in Tokyo?")
       let prompt = Prompt {
         "Extract line items from this receipt."
