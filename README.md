@@ -37,9 +37,14 @@ Plug any supported remote model straight into `LanguageModelSession` using the s
 
 ### Swift Package Manager (`Package.swift`)
 
+Replace `<latest-release>` with the latest tag from [Releases](https://github.com/gaojian1123/RemoteFoundationModels/releases) (or the badge above):
+
 ```swift
 dependencies: [
-  .package(url: "https://github.com/gaojian1123/RemoteFoundationModels.git", from: "0.3.0"),
+  .package(
+    url: "https://github.com/gaojian1123/RemoteFoundationModels.git",
+    .upToNextMinor(from: "<latest-release>")
+  ),
 ],
 targets: [
   .target(
@@ -52,7 +57,7 @@ targets: [
 ```
 
 > [!NOTE]
-> `RemoteFoundationModels` is currently pre-`1.0` (`0.x`). Minor releases (`0.x.0`) may include breaking API changes while patch releases (`0.x.y`) remain source-compatible. Because SwiftPM's `from:` resolves up to `< 1.0.0`, use `.upToNextMinor(from: "0.3.0")` if you prefer to pin to a minor series.
+> `RemoteFoundationModels` is currently pre-`1.0` (`0.x`). Minor releases (`0.x.0`) may include breaking API changes while patch releases (`0.x.y`) remain source-compatible. Pinning with `.upToNextMinor(from: "<latest-release>")` avoids unintended minor upgrades; use `from: "<latest-release>"` if you want SwiftPM to resolve across `0.x` minors up to `< 1.0.0`.
 
 ### Xcode
 
