@@ -4,7 +4,7 @@ set -euo pipefail
 # Canonical verification & guardrail script for RemoteFoundationModels.
 #
 # Usage:
-#   ./scripts/check.sh [--lint] [--test] [--release] [--all] [--scratch-path <dir>]
+#   ./scripts/check.sh [--self-test] [--lint] [--test] [--release] [--docc] [--all] [--scratch-path <dir>]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -14,6 +14,10 @@ SCRATCH_PATH=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --self-test)
+      MODE="self-test"
+      shift
+      ;;
     --lint)
       MODE="lint"
       shift
@@ -24,6 +28,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --release)
       MODE="release"
+      shift
+      ;;
+    --docc)
+      MODE="docc"
       shift
       ;;
     --all)
@@ -39,7 +47,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      sed -n '4,10p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '4,8p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -49,17 +57,24 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-run_static_lint() {
-  echo "==> [lint] Checking platform isolation, testable-seam allowlist, file-size ceilings, secret files, and script syntax..."
-  python3 - "$REPO_ROOT" <<'PY'
+run_static_python() {
+  local run_mode="$1"
+  python3 - "$REPO_ROOT" "$run_mode" <<'PY'
+import ast
+import contextlib
 import glob
+import io
+import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
+import textwrap
+import time
 
 repo_root = sys.argv[1]
-errors = []
+run_mode = sys.argv[2]
 
 def strip_comments(source: str, redact_strings: bool = False):
     """Yields (1-based lineno, code_without_comments) respecting Swift strings, interpolation, regex literals, and nested /* */."""
@@ -254,6 +269,309 @@ def strip_comments(source: str, redact_strings: bool = False):
     if out or (n > 0 and source[-1] != "\n"):
         yield lineno, "".join(out)
 
+IMPORT_ATTR_OR_ACCESS = r'(?:public|package|internal|fileprivate|private|@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)'
+IMPORT_KIND = r'(?:typealias|struct|class|enum|protocol|let|var|func|actor)'
+
+FORBIDDEN_IMPORT_RE = re.compile(
+    r'(?:^|[;{])[ \t]*'
+    r'(?:' + IMPORT_ATTR_OR_ACCESS + r'\s+)*'
+    r'(import)\s+(?:' + IMPORT_KIND + r'\s+)?'
+    r'(?:UIKit|AppKit)\b',
+    re.MULTILINE,
+)
+FORBIDDEN_CANIMPORT_RE = re.compile(r'canImport\(\s*(?:UIKit|AppKit)\b')
+
+TESTABLE_ALLOWLIST = {
+    "Tests/RemoteFoundationModelsTests/BridgedGenerationRequestTests.swift",
+    "Tests/RemoteFoundationModelsTests/PreparedGenerationSchemaTests.swift",
+    "Tests/RemoteFoundationModelsTests/Shared/EncodedImageCacheTests.swift",
+    "Tests/RemoteFoundationModelsTests/Shared/RemoteHTTPClientTests.swift",
+}
+
+TESTABLE_IMPORT_RE = re.compile(
+    r'(?:^|[;{])[ \t]*'
+    r'(?:' + IMPORT_ATTR_OR_ACCESS + r'\s+)*'
+    r'(@testable)\s+'
+    r'(?:' + IMPORT_ATTR_OR_ACCESS + r'\s+)*'
+    r'import\s+(?:' + IMPORT_KIND + r'\s+)?'
+    r'RemoteFoundationModels\b',
+    re.MULTILINE,
+)
+
+SWIFT_DECL_MODIFIERS = (
+    r'final|indirect|override|required|convenience|dynamic|lazy|weak|unowned(?:\((?:safe|unsafe)\))?'
+    r'|nonisolated(?:\((?:unsafe|nonsending)\))?|isolated|consuming|borrowing|mutating|nonmutating'
+    r'|static|class|distributed|open|public|internal|fileprivate|private|actor|async|inout'
+)
+SWIFT_DECL_KEYWORDS = (
+    r'import|func|var|let|struct|class|enum|protocol|actor|extension|typealias|init|subscript|operator|precedencegroup|macro'
+)
+PACKAGE_SETTER_RE = re.compile(r'(\bpackage\s*\(\s*set\s*\))')
+PACKAGE_DECL_RE = re.compile(
+    r'(?:^|[;{])[ \t]*'
+    r'(?:(?:@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?|\b(?:' + SWIFT_DECL_MODIFIERS + r'))\s+)*'
+    r'(\bpackage\b)(?=\s+(?:@[A-Za-z_]|(?:private|fileprivate|internal|public|open)\s*\(\s*set\s*\)|(?:'
+    + SWIFT_DECL_MODIFIERS + r'|' + SWIFT_DECL_KEYWORDS + r')(?![A-Za-z0-9_])))',
+    re.MULTILINE,
+)
+
+DEFAULT_LOC_CEILING = 800
+
+
+def check_platform_isolation(raw: str, rel_path: str):
+    violations = []
+    redacted_lines = list(strip_comments(raw, redact_strings=True))
+    for lineno, code in redacted_lines:
+        if FORBIDDEN_CANIMPORT_RE.search(code):
+            violations.append(
+                f"[platform-isolation] {rel_path}:{lineno}: UIKit/AppKit are forbidden in RemoteFoundationModels"
+            )
+    joined = "\n".join(code for _, code in redacted_lines)
+    for match in FORBIDDEN_IMPORT_RE.finditer(joined):
+        lineno = joined[:match.start(1)].count("\n") + 1
+        violations.append(f"[platform-isolation] {rel_path}:{lineno}: forbidden UIKit/AppKit import")
+    return violations
+
+
+def find_testable_import_lines(raw: str):
+    joined = "\n".join(code for _, code in strip_comments(raw, redact_strings=True))
+    return [joined[:match.start(1)].count("\n") + 1 for match in TESTABLE_IMPORT_RE.finditer(joined)]
+
+
+def check_testable_seam(raw: str, rel_path: str, allowlist):
+    violations = []
+    lines = find_testable_import_lines(raw)
+    for lineno in lines:
+        if rel_path not in allowlist:
+            violations.append(
+                f"[testable-seam-allowlist] {rel_path}:{lineno}: @testable import RemoteFoundationModels is restricted to the deep-module allowlist"
+            )
+    if rel_path in allowlist and not lines:
+        violations.append(
+            f"[testable-seam-allowlist] {rel_path}: listed in allowlist but does not use @testable import RemoteFoundationModels"
+        )
+    return violations
+
+
+def find_package_visibility_lines(raw: str):
+    joined = "\n".join(code for _, code in strip_comments(raw, redact_strings=True))
+    seen = set()
+    for pattern in (PACKAGE_SETTER_RE, PACKAGE_DECL_RE):
+        for match in pattern.finditer(joined):
+            seen.add(joined[:match.start(1)].count("\n") + 1)
+    return sorted(seen)
+
+
+def check_package_visibility(raw: str, rel_path: str):
+    return [
+        f"[testable-seam-allowlist] {rel_path}:{lineno}: use internal instead of package visibility in Sources/RemoteFoundationModels"
+        for lineno in find_package_visibility_lines(raw)
+    ]
+
+
+def effective_loc(raw: str) -> int:
+    return sum(1 for _, code in strip_comments(raw) if code.strip())
+
+
+def extract_pr_label_check_namespace(workflow_path: str):
+    content = open(workflow_path, encoding="utf-8").read()
+    match = re.search(
+        r"^(?P<indent>[ \t]*)python3 - <<'PY'\n(?P<body>.*?)\n(?P=indent)PY[ \t]*$",
+        content,
+        re.MULTILINE | re.DOTALL,
+    )
+    if not match:
+        raise AssertionError(f"Could not extract embedded Python script from {workflow_path}")
+    source = textwrap.dedent(match.group("body")) + "\n"
+    tree = ast.parse(source, filename=workflow_path)
+    if tree.body and isinstance(tree.body[-1], ast.Expr):
+        call = tree.body[-1].value
+        if (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Name)
+            and call.func.value.id == "sys"
+            and call.func.attr == "exit"
+        ):
+            tree.body.pop()
+    namespace = {"__name__": "pr_label_check_self_test"}
+    exec(compile(tree, workflow_path, "exec"), namespace)
+    return namespace
+
+
+def run_self_tests(root: str):
+    failures = []
+
+    def expect(condition: bool, message: str):
+        if not condition:
+            failures.append(f"[self-test] {message}")
+
+    # 1. [platform-isolation] negative + benign cases
+    iso_bad = "\n".join([
+        "import Foundation",
+        "import UIKit",
+        "#if canImport(AppKit)",
+        "let x = 1",
+        "#endif",
+        "// import UIKit",
+        "/* canImport(AppKit) */",
+        'let str = "canImport(AppKit)"',
+        'let multi = """',
+        "import UIKit",
+        "#if canImport(AppKit)",
+        '"""',
+    ])
+    iso_hits = check_platform_isolation(iso_bad, "Sample.swift")
+    expect(
+        len(iso_hits) == 2
+        and any("Sample.swift:2:" in h for h in iso_hits)
+        and any("Sample.swift:3:" in h for h in iso_hits),
+        f"platform-isolation mismatch: {iso_hits}",
+    )
+
+    # 2. [testable-seam-allowlist] @testable detection & non-false-positives
+    testable_bad = "\n".join([
+        "import RemoteFoundationModels",
+        "import struct RemoteFoundationModels.JSONObject",
+        "@testable import OtherModule",
+        "@testable import RemoteFoundationModels",
+        "@testable",
+        "import RemoteFoundationModels",
+        "@testable import struct RemoteFoundationModels.PreparedGenerationSchema",
+        "@preconcurrency @testable internal import RemoteFoundationModels",
+        "// @testable import RemoteFoundationModels",
+        'let s = "@testable import RemoteFoundationModels"',
+    ])
+    testable_lines = find_testable_import_lines(testable_bad)
+    expect(testable_lines == [4, 5, 7, 8], f"@testable lines expected [4, 5, 7, 8], got {testable_lines}")
+
+    allowlist_sample = {"Tests/Allowed.swift"}
+    expect(len(check_testable_seam(testable_bad, "Tests/Forbidden.swift", allowlist_sample)) == 4, "forbidden @testable check")
+    expect(len(check_testable_seam(testable_bad, "Tests/Allowed.swift", allowlist_sample)) == 0, "allowed @testable check")
+    expect(
+        len(check_testable_seam("import RemoteFoundationModels\n", "Tests/Allowed.swift", allowlist_sample)) == 1,
+        "stale allowlist entry check",
+    )
+
+    # 3. [testable-seam-allowlist] zero `package` visibility detection & non-false-positives
+    package_sample = "\n".join([
+        "package var topLevel = 1",
+        "struct S {",
+        "  package func indented() {}",
+        "  package private(set) var guarded = 0",
+        "  final package class Inner {}",
+        "  public package(set) var setter = 0",
+        "  nonisolated(nonsending) package func asyncA() async {}",
+        "  package nonisolated(nonsending) func asyncB() async {}",
+        "  unowned(unsafe) package var ref: AnyObject",
+        "  let package = 1",
+        "  func f(package: String) {}",
+        '  let text = "package var x"',
+        "  /// package default",
+        "  /* package struct Ignored {} */",
+        "}",
+    ])
+    pkg_lines = find_package_visibility_lines(package_sample)
+    expect(
+        pkg_lines == [1, 3, 4, 5, 6, 7, 8, 9],
+        f"package visibility lines expected [1, 3, 4, 5, 6, 7, 8, 9], got {pkg_lines}",
+    )
+
+    # 4. .github/workflows/pr-label-check.yml embedded Python script
+    workflow_path = os.path.join(root, ".github", "workflows", "pr-label-check.yml")
+    release_yml_path = os.path.join(root, ".github", "release.yml")
+    pr_ns = extract_pr_label_check_namespace(workflow_path)
+
+    allowed_by_key, _ = pr_ns["load_allowed_labels"](release_yml_path)
+    expect("*" not in allowed_by_key, "load_allowed_labels must ignore wildcard '*'")
+    expect("ci" in allowed_by_key and "ignore-for-release" in allowed_by_key, "release.yml labels loaded")
+
+    env_keys = (
+        "RELEASE_YML_PATH",
+        "GITHUB_EVENT_PATH",
+        "GITHUB_REPOSITORY",
+        "GH_TOKEN",
+        "GITHUB_ACTIONS",
+        "GITHUB_API_URL",
+    )
+
+    def invoke_label_check(tmp_dir: str, name: str, pr_obj: dict):
+        event_file = os.path.join(tmp_dir, f"{name}.json")
+        with open(event_file, "w", encoding="utf-8") as fh:
+            json.dump({"pull_request": pr_obj}, fh)
+        saved = {k: os.environ.get(k) for k in env_keys}
+        try:
+            for k in env_keys:
+                os.environ.pop(k, None)
+            os.environ["RELEASE_YML_PATH"] = release_yml_path
+            os.environ["GITHUB_EVENT_PATH"] = event_file
+            os.environ["GITHUB_REPOSITORY"] = "gaojian1123/RemoteFoundationModels"
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                rc = pr_ns["main"]()
+            return rc, stdout_buf.getvalue(), stderr_buf.getvalue()
+        finally:
+            for k, val in saved.items():
+                if val is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = val
+
+    with tempfile.TemporaryDirectory(prefix="rfm-label-selftest-") as tmp_dir:
+        rc, out, err = invoke_label_check(tmp_dir, "draft", {"number": 10, "draft": True, "labels": []})
+        expect(rc == 0 and "SKIPPED" in out, f"draft PR must pass: rc={rc} out={out!r} err={err!r}")
+
+        rc, out, err = invoke_label_check(tmp_dir, "empty", {"number": 42, "draft": False, "labels": []})
+        expect(
+            rc == 1
+            and "::error::" in err
+            and "External contributors without label permissions" in err
+            and "issues/42/labels" in err,
+            f"ready PR without labels must fail with external contributor note: rc={rc} err={err!r}",
+        )
+
+        rc, out, err = invoke_label_check(
+            tmp_dir,
+            "unrelated",
+            {"number": 43, "draft": False, "labels": [{"name": "triage"}, {"name": "needs-review"}]},
+        )
+        expect(rc == 1 and "triage" in err, f"unrelated labels must fail: rc={rc} err={err!r}")
+
+        rc, out, err = invoke_label_check(
+            tmp_dir,
+            "wildcard",
+            {"number": 44, "draft": False, "labels": [{"name": "*"}]},
+        )
+        expect(rc == 1, f"wildcard '*' label must be rejected: rc={rc} out={out!r}")
+
+        rc, out, err = invoke_label_check(
+            tmp_dir,
+            "single",
+            {"number": 45, "draft": False, "labels": [{"name": "bug"}]},
+        )
+        expect(rc == 0 and "PASSED" in out and "bug" in out, f"single valid label must pass: rc={rc} out={out!r}")
+
+        rc, out, err = invoke_label_check(
+            tmp_dir,
+            "multi",
+            {"number": 46, "draft": False, "labels": [{"name": "ci"}, {"name": "documentation"}]},
+        )
+        expect(
+            rc == 0 and "ci" in out and "documentation" in out,
+            f"multiple valid labels must pass: rc={rc} out={out!r}",
+        )
+
+        rc, out, err = invoke_label_check(
+            tmp_dir,
+            "exclude",
+            {"number": 47, "draft": False, "labels": [{"name": "ignore-for-release"}]},
+        )
+        expect(rc == 0 and "ignore-for-release" in out, f"exclude.labels entry must pass: rc={rc} out={out!r}")
+
+    return failures
+
+
 def swift_files(subdirs):
     found = []
     for sub in subdirs:
@@ -267,106 +585,54 @@ def swift_files(subdirs):
     found.sort()
     return found
 
+
 def rel(path):
     return os.path.relpath(path, repo_root)
 
+
+t0 = time.perf_counter()
+self_test_errors = run_self_tests(repo_root)
+self_test_ms = (time.perf_counter() - t0) * 1000.0
+
+if self_test_errors:
+    print(f"Static guardrail self-tests FAILED with {len(self_test_errors)} failure(s):", file=sys.stderr)
+    for err in self_test_errors:
+        print(f"  - {err}", file=sys.stderr)
+    sys.exit(1)
+
+if run_mode == "self-test":
+    print(f"Static guardrail self-tests PASSED (4 suites, {self_test_ms:.1f}ms).")
+    sys.exit(0)
+
+errors = []
 all_swift = [os.path.join(repo_root, "Package.swift")] + swift_files(["Sources", "Tests"])
 
 # 1. Zero UIKit / AppKit imports across the entire package
-import_prefix = (
-    r'^\s*(?:(?:public|package|internal|fileprivate|private'
-    r'|@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)\s+)*'
-    r'import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func|actor)\s+)?'
-)
-forbidden_import_re = re.compile(import_prefix + r'(?:UIKit|AppKit)\b')
-forbidden_canimport_re = re.compile(r'canImport\(\s*(?:UIKit|AppKit)\b')
-
 for path in all_swift:
     raw = open(path, encoding="utf-8").read()
-    for lineno, line in enumerate(raw.splitlines(), 1):
-        if forbidden_canimport_re.search(line):
-            errors.append(f"[platform-isolation] {rel(path)}:{lineno}: UIKit/AppKit are forbidden in RemoteFoundationModels")
-    for lineno, code in strip_comments(raw):
-        if forbidden_import_re.search(code):
-            errors.append(f"[platform-isolation] {rel(path)}:{lineno}: forbidden UIKit/AppKit import")
+    errors.extend(check_platform_isolation(raw, rel(path)))
 
 # 2. Testable-seam discipline: zero `package` declarations in production sources and
 #    `@testable import RemoteFoundationModels` restricted to the explicit deep-module allowlist.
-testable_allowlist = {
-    "Tests/RemoteFoundationModelsTests/BridgedGenerationRequestTests.swift",
-    "Tests/RemoteFoundationModelsTests/PreparedGenerationSchemaTests.swift",
-    "Tests/RemoteFoundationModelsTests/Shared/EncodedImageCacheTests.swift",
-    "Tests/RemoteFoundationModelsTests/Shared/RemoteHTTPClientTests.swift",
-}
-for allowed_rel in sorted(testable_allowlist):
+for allowed_rel in sorted(TESTABLE_ALLOWLIST):
     if not os.path.isfile(os.path.join(repo_root, allowed_rel)):
         errors.append(
             f"[testable-seam-allowlist] Allowlisted test file does not exist (remove stale entry): {allowed_rel}"
         )
 
-import_attr_or_access = r'(?:public|package|internal|fileprivate|private|@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)'
-import_kind = r'(?:typealias|struct|class|enum|protocol|let|var|func|actor)'
-testable_import_re = re.compile(
-    r'(?:^|[;{])[ \t]*'
-    r'(?:' + import_attr_or_access + r'\s+)*'
-    r'(@testable)\s+'
-    r'(?:' + import_attr_or_access + r'\s+)*'
-    r'import\s+(?:' + import_kind + r'\s+)?'
-    r'RemoteFoundationModels\b',
-    re.MULTILINE,
-)
 for path in swift_files(["Tests"]):
-    rel_path = rel(path)
     raw = open(path, encoding="utf-8").read()
-    joined = "\n".join(code for _, code in strip_comments(raw, redact_strings=True))
-    has_testable = False
-    for match in testable_import_re.finditer(joined):
-        has_testable = True
-        if rel_path not in testable_allowlist:
-            lineno = joined[:match.start(1)].count("\n") + 1
-            errors.append(
-                f"[testable-seam-allowlist] {rel_path}:{lineno}: @testable import RemoteFoundationModels is restricted to the deep-module allowlist"
-            )
-    if rel_path in testable_allowlist and not has_testable:
-        errors.append(
-            f"[testable-seam-allowlist] {rel_path}: listed in allowlist but does not use @testable import RemoteFoundationModels"
-        )
+    errors.extend(check_testable_seam(raw, rel(path), TESTABLE_ALLOWLIST))
 
-swift_decl_modifiers = (
-    r'final|indirect|override|required|convenience|dynamic|lazy|weak|unowned(?:\((?:safe|unsafe)\))?'
-    r'|nonisolated(?:\((?:unsafe|nonsending)\))?|isolated|consuming|borrowing|mutating|nonmutating'
-    r'|static|class|distributed|open|public|internal|fileprivate|private|actor|async|inout'
-)
-swift_decl_keywords = (
-    r'import|func|var|let|struct|class|enum|protocol|actor|extension|typealias|init|subscript|operator|precedencegroup|macro'
-)
-package_setter_re = re.compile(r'(\bpackage\s*\(\s*set\s*\))')
-package_decl_re = re.compile(
-    r'(?:^|[;{])[ \t]*'
-    r'(?:(?:@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?|\b(?:' + swift_decl_modifiers + r'))\s+)*'
-    r'(\bpackage\b)(?=\s+(?:@[A-Za-z_]|(?:private|fileprivate|internal|public|open)\s*\(\s*set\s*\)|(?:'
-    + swift_decl_modifiers + r'|' + swift_decl_keywords + r')(?![A-Za-z0-9_])))',
-    re.MULTILINE,
-)
 prod_swift = swift_files(["Sources/RemoteFoundationModels"])
 for path in prod_swift:
     raw = open(path, encoding="utf-8").read()
-    joined = "\n".join(code for _, code in strip_comments(raw, redact_strings=True))
-    seen_lines = set()
-    for pattern in (package_setter_re, package_decl_re):
-        for match in pattern.finditer(joined):
-            lineno = joined[:match.start(1)].count("\n") + 1
-            if lineno not in seen_lines:
-                seen_lines.add(lineno)
-                errors.append(
-                    f"[testable-seam-allowlist] {rel(path)}:{lineno}: use internal instead of package visibility in Sources/RemoteFoundationModels"
-                )
+    errors.extend(check_package_visibility(raw, rel(path)))
 
 # 3. 800 effective-LOC ceiling (excluding comments and blank lines) for non-test production Swift files
-DEFAULT_LOC_CEILING = 800
 for path in prod_swift:
     raw = open(path, encoding="utf-8").read()
-    loc = sum(1 for _, code in strip_comments(raw) if code.strip())
+    loc = effective_loc(raw)
     if loc > DEFAULT_LOC_CEILING:
         errors.append(
             f"[file-size-ceiling] {rel(path)}: {loc} effective lines (excluding comments and blank lines) exceeds ceiling {DEFAULT_LOC_CEILING}; split into a focused sibling file"
@@ -397,8 +663,18 @@ if errors:
         print(f"  - {err}", file=sys.stderr)
     sys.exit(1)
 
-print(f"Static lint PASSED ({len(all_swift)} Swift files checked).")
+print(f"Static lint PASSED ({len(all_swift)} Swift files checked; self-tests passed in {self_test_ms:.1f}ms).")
 PY
+}
+
+run_self_test() {
+  echo "==> [self-test] Running static guardrail and PR label check self-tests..."
+  run_static_python "self-test"
+}
+
+run_static_lint() {
+  echo "==> [lint] Running self-tests and checking platform isolation, testable-seam allowlist, file-size ceilings, secret files, and script syntax..."
+  run_static_python "lint"
 }
 
 run_format_lint() {
@@ -500,7 +776,46 @@ run_release_build() {
   echo "==> [release] PASSED with zero warnings."
 }
 
+run_docc() {
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    echo "==> [docc] Skipping DocC verification on non-macOS host ($(uname -s))."
+    return 0
+  fi
+  if ! command -v xcodebuild >/dev/null 2>&1; then
+    echo "FAILED [docc]: 'xcodebuild' is not available (requires Xcode 27+ on macOS)." >&2
+    return 1
+  fi
+
+  local docc_dir
+  docc_dir="$(mktemp -d -t rfm-docc-XXXXXX)"
+  trap 'rm -rf "$docc_dir"' RETURN
+
+  echo "==> [docc] Running xcodebuild docbuild with --warnings-as-errors..."
+  set +e
+  (
+    cd "$REPO_ROOT"
+    xcodebuild docbuild \
+      -scheme RemoteFoundationModels \
+      -destination 'platform=macOS' \
+      -derivedDataPath "$docc_dir" \
+      -quiet \
+      OTHER_DOCC_FLAGS="--warnings-as-errors"
+  )
+  local rc=$?
+  set -e
+
+  if [[ $rc -ne 0 ]]; then
+    echo "FAILED [docc] (exit $rc)." >&2
+    return $rc
+  fi
+
+  echo "==> [docc] PASSED with zero warnings."
+}
+
 case "$MODE" in
+  self-test)
+    run_self_test
+    ;;
   lint)
     run_static_lint
     run_format_lint
@@ -515,10 +830,14 @@ case "$MODE" in
     run_format_lint
     run_release_build
     ;;
+  docc)
+    run_docc
+    ;;
   all)
     run_static_lint
     run_format_lint
     run_tests
     run_release_build
+    run_docc
     ;;
 esac

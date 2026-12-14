@@ -15,7 +15,7 @@ All changes must preserve these package-level invariants (enforced automatically
 2. **Testable-seam discipline**: Keep internal production declarations `internal` (zero `package` declarations under `Sources/RemoteFoundationModels/`), and keep tests on the public interface by default; `@testable import RemoteFoundationModels` is restricted to the explicit deep-module allowlist enforced by `./scripts/check.sh` (see `docs/adr/0001-retire-directory-wire-isolation-and-guard-testable-seams.md`).
 3. **Keyless configurations**: Every `Executor.Configuration` must remain a pure `Hashable & Sendable` value with no secrets or closures.
 4. **Privacy & stateless defaults**: Never persist cookies/caches in default `URLSession` pools, never emit stateful server-storage defaults, strip all auth headers before invoking `OutboundRequestObserver`, and refuse cross-origin redirects.
-5. **Zero compiler warnings**: Both Debug (`swift test`) and Release (`swift build -c release`) builds must succeed with zero warnings.
+5. **Zero compiler warnings**: Debug (`swift test`), Release (`swift build -c release`), and DocC (`--warnings-as-errors`) builds must succeed with zero warnings.
 6. **Focused files**: Keep non-test source files at or below 800 effective lines of code (excluding comments and blank lines).
 
 ## Code Formatting & Linting
@@ -36,17 +36,19 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 
 ## Verification
 
-Run the full check suite locally before opening a pull request:
+Run the full check suite locally before opening a pull request (static guardrails + self-tests, strict `swift format lint`, offline tests, Release build, and DocC `--warnings-as-errors`):
 
 ```bash
 ./scripts/check.sh
 ```
 
-To run only the fast cross-platform static guardrails and strict `swift format lint` checks:
+To run only the fast cross-platform static guardrails (including self-tests) and strict `swift format lint` checks:
 
 ```bash
 ./scripts/check.sh --lint
 ```
+
+Individual stages can also be run with `--self-test`, `--test`, `--release`, or `--docc`.
 
 To run optional live smoke tests against real endpoints (skipped by default):
 
