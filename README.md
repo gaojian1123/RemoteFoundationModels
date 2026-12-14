@@ -39,15 +39,15 @@ Plug any supported remote model straight into `LanguageModelSession` using the s
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/gaojian1123/RemoteFoundationModels.git", from: "0.3.0"),
+  .package(url: "https://github.com/gaojian1123/RemoteFoundationModels.git", from: "0.3.0"),
 ],
 targets: [
-    .target(
-        name: "MyApp",
-        dependencies: [
-            .product(name: "RemoteFoundationModels", package: "RemoteFoundationModels"),
-        ]
-    ),
+  .target(
+    name: "MyApp",
+    dependencies: [
+      .product(name: "RemoteFoundationModels", package: "RemoteFoundationModels"),
+    ]
+  ),
 ]
 ```
 
@@ -71,9 +71,9 @@ import FoundationModels
 import RemoteFoundationModels
 
 let model = OpenAIResponsesModel(
-    baseURL: URL(string: "https://api.openai.com/v1")!,
-    modelID: "gpt-5",
-    authentication: .apiKey(apiKey)
+  baseURL: URL(string: "https://api.openai.com/v1")!,
+  modelID: "gpt-5",
+  authentication: .apiKey(apiKey)
 )
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
@@ -88,14 +88,14 @@ import FoundationModels
 import RemoteFoundationModels
 
 let model = OpenAIChatCompletionsModel(
-    baseURL: URL(string: "https://api.openai.com/v1")!,
-    modelID: "gpt-4.1",
-    authentication: .apiKey(apiKey)
+  baseURL: URL(string: "https://api.openai.com/v1")!,
+  modelID: "gpt-4.1",
+  authentication: .apiKey(apiKey)
 )
 
 let session = LanguageModelSession(model: model)
 for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about Swift.")) {
-    print(snapshot.content)
+  print(snapshot.content)
 }
 ```
 
@@ -106,14 +106,14 @@ import FoundationModels
 import RemoteFoundationModels
 
 let model = GeminiInteractionsModel(
-    modelID: "gemini-2.5-flash",
-    authentication: .apiKey(geminiKey) // Defaults to GeminiInteractionsModel.defaultBaseURL (`v1beta`)
+  modelID: "gemini-2.5-flash",
+  authentication: .apiKey(geminiKey) // Defaults to GeminiInteractionsModel.defaultBaseURL (`v1beta`)
 )
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
 let response = try await session.respond(
-    to: Prompt("Explain structured concurrency in one paragraph."),
-    contextOptions: ContextOptions(reasoningLevel: .moderate)
+  to: Prompt("Explain structured concurrency in one paragraph."),
+  contextOptions: ContextOptions(reasoningLevel: .moderate)
 )
 ```
 
@@ -145,16 +145,16 @@ Use standard `FoundationModels` `@Generable` types and `@Guide` constraints with
 ```swift
 @Generable
 struct ReceiptSummary {
-    @Guide(description: "Merchant name")
-    var merchant: String
+  @Guide(description: "Merchant name")
+  var merchant: String
 
-    @Guide(description: "Confidence score from 1 to 10", .range(1...10))
-    var confidence: Int
+  @Guide(description: "Confidence score from 1 to 10", .range(1...10))
+  var confidence: Int
 }
 
 let response = try await session.respond(
-    to: Prompt("Extract the merchant from: Blue Bottle Coffee, $6.50."),
-    generating: ReceiptSummary.self
+  to: Prompt("Extract the merchant from: Blue Bottle Coffee, $6.50."),
+  generating: ReceiptSummary.self
 )
 print(response.content.merchant, response.content.confidence)
 ```
@@ -172,18 +172,18 @@ Register any `FoundationModels.Tool` on `LanguageModelSession`:
 
 ```swift
 struct WeatherTool: Tool {
-    let name = "get_weather"
-    let description = "Return the current weather for a city."
+  let name = "get_weather"
+  let description = "Return the current weather for a city."
 
-    @Generable
-    struct Arguments {
-        @Guide(description: "City name")
-        var city: String
-    }
+  @Generable
+  struct Arguments {
+    @Guide(description: "City name")
+    var city: String
+  }
 
-    func call(arguments: Arguments) async throws -> String {
-        "Sunny, 22°C in \(arguments.city)"
-    }
+  func call(arguments: Arguments) async throws -> String {
+    "Sunny, 22°C in \(arguments.city)"
+  }
 }
 
 let session = LanguageModelSession(model: model, tools: [WeatherTool()])
@@ -198,8 +198,8 @@ Pass images using standard `FoundationModels` `Attachment(cgImage)` / `Attachmen
 
 ```swift
 let prompt = Prompt {
-    "Extract line items from this receipt."
-    Attachment(cgImage).label("Receipt photo")
+  "Extract line items from this receipt."
+  Attachment(cgImage).label("Receipt photo")
 }
 let response = try await session.respond(to: prompt)
 ```
@@ -216,21 +216,21 @@ OpenAI adapters default to `CompatibilityPolicy.strict`. When targeting local se
 ```swift
 // Local unauthenticated server (Ollama, LM Studio, vLLM)
 let localModel = OpenAIChatCompletionsModel(
-    baseURL: URL(string: "http://localhost:11434/v1")!,
-    modelID: "qwen3:8b",
-    authentication: .none,
-    options: OpenAIChatCompletionsOptions(compatibilityPolicy: .adaptive)
+  baseURL: URL(string: "http://localhost:11434/v1")!,
+  modelID: "qwen3:8b",
+  authentication: .none,
+  options: OpenAIChatCompletionsOptions(compatibilityPolicy: .adaptive)
 )
 
 // Third-party gateway with read-only compatibility event logging
 let gatewayModel = OpenAIChatCompletionsModel(
-    baseURL: URL(string: "https://openrouter.ai/api/v1")!,
-    modelID: "openai/gpt-4.1",
-    authentication: .apiKey(openRouterKey),
-    options: OpenAIChatCompletionsOptions(compatibilityPolicy: .adaptive),
-    compatibilityEventObserver: { event in
-        print("Compatibility adjustment:", event.reason)
-    }
+  baseURL: URL(string: "https://openrouter.ai/api/v1")!,
+  modelID: "openai/gpt-4.1",
+  authentication: .apiKey(openRouterKey),
+  options: OpenAIChatCompletionsOptions(compatibilityPolicy: .adaptive),
+  compatibilityEventObserver: { event in
+    print("Compatibility adjustment:", event.reason)
+  }
 )
 ```
 
@@ -242,15 +242,15 @@ let gatewayModel = OpenAIChatCompletionsModel(
 let client = ModelDiscoveryClient()
 
 let openAIModels = try await client.listModels(
-    baseURL: URL(string: "https://api.openai.com")!,
-    protocol: .openAICompatible,
-    authentication: .apiKey(openAIKey)
+  baseURL: URL(string: "https://api.openai.com")!,
+  protocol: .openAICompatible,
+  authentication: .apiKey(openAIKey)
 )
 
 let geminiModels = try await client.listModels(
-    baseURL: GeminiInteractionsModel.defaultBaseURL,
-    protocol: .geminiNative(apiVersion: "v1beta"),
-    authentication: .apiKey(geminiKey)
+  baseURL: GeminiInteractionsModel.defaultBaseURL,
+  protocol: .geminiNative(apiVersion: "v1beta"),
+  authentication: .apiKey(geminiKey)
 )
 ```
 
@@ -268,17 +268,17 @@ RemoteAuthentication.apiKey("...")
 
 // Lazy async Keychain / secret store lookup per request
 RemoteAuthentication.apiKeyProvider {
-    try await secretStore.loadAPIKey()
+  try await secretStore.loadAPIKey()
 }
 
 // Custom single header (e.g. Azure OpenAI `api-key`)
 RemoteAuthentication.header(name: "api-key") {
-    try await secretStore.loadAzureKey()
+  try await secretStore.loadAzureKey()
 }
 
 // Multi-header proxy gateway authentication
 RemoteAuthentication.headersProvider {
-    ["X-Gateway-Token": token, "X-Tenant-ID": tenant]
+  ["X-Gateway-Token": token, "X-Tenant-ID": tenant]
 }
 
 // Local unauthenticated servers (Ollama, vLLM, LM Studio)
@@ -291,19 +291,19 @@ Attach `tokenUsageObserver` to track input, output, cached input, and reasoning 
 
 ```swift
 let model = OpenAIResponsesModel(
-    baseURL: URL(string: "https://api.openai.com/v1")!,
-    modelID: "gpt-5",
-    authentication: .apiKey(apiKey),
-    outboundRequestObserver: { snapshot in
-        // All authentication headers are unconditionally stripped.
-        print(snapshot.method, snapshot.url, "hasImages:", snapshot.hasImageAttachments)
-    },
-    tokenUsageObserver: { usage in
-        print(
-            "in=\(usage.inputTokens) out=\(usage.outputTokens)",
-            "cached=\(usage.cachedInputTokens) reasoning=\(usage.reasoningTokens)"
-        )
-    }
+  baseURL: URL(string: "https://api.openai.com/v1")!,
+  modelID: "gpt-5",
+  authentication: .apiKey(apiKey),
+  outboundRequestObserver: { snapshot in
+    // All authentication headers are unconditionally stripped.
+    print(snapshot.method, snapshot.url, "hasImages:", snapshot.hasImageAttachments)
+  },
+  tokenUsageObserver: { usage in
+    print(
+      "in=\(usage.inputTokens) out=\(usage.outputTokens)",
+      "cached=\(usage.cachedInputTokens) reasoning=\(usage.reasoningTokens)"
+    )
+  }
 )
 ```
 
