@@ -45,7 +45,7 @@ public struct OutboundRequestSnapshot: Sendable, Equatable {
     from request: HTTPRequest,
     hasImageAttachments: Bool = false,
   ) -> OutboundRequestSnapshot {
-    let blocked = standardSensitiveHeaderNames.union(request.sensitiveHeaderNames)
+    let blocked = standardSensitiveHeaderNames.union(request.sensitiveHeaderNames.map { $0.lowercased() })
     var sanitizedHeaders: [String: String] = [:]
     sanitizedHeaders.reserveCapacity(request.headers.count)
     for (name, value) in request.headers where !blocked.contains(name.lowercased()) {

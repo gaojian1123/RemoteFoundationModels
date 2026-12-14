@@ -583,7 +583,7 @@ struct BridgedGenerationRequestTests {
       .prompt(Transcript.Prompt(segments: [])),
     ])
 
-    let encoding = ImageEncoding(maxLongEdge: 120, quality: 0.8)
+    let encoding = ImageEncoding(format: .jpeg(quality: 0.8), maxLongEdge: 120)
     let bridged = try BridgedGenerationRequest(request, imageEncoding: encoding, imageCache: cacheA)
 
     #expect(bridged.hasImageAttachments == true)
@@ -679,7 +679,7 @@ struct BridgedGenerationRequestTests {
 
     let cache = EncodedImageCache(maxBytes: 1_000_000, maxEntries: 8)
     let isolatedCache = EncodedImageCache(maxBytes: 1_000_000, maxEntries: 8)
-    let encoding = ImageEncoding(maxLongEdge: 512, quality: 0.9)
+    let encoding = ImageEncoding(format: .jpeg(quality: 0.9), maxLongEdge: 512)
 
     let rotatedRequest = makeRequest(entries: [
       .prompt(

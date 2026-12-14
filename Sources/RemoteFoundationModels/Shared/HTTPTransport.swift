@@ -75,7 +75,11 @@ public struct HTTPRequest: Sendable, Equatable {
   public var timeout: Duration
   /// Lowercased header names holding credentials that must be restored on same-origin redirects
   /// and stripped before outbound request observation.
-  public var sensitiveHeaderNames: Set<String>
+  public var sensitiveHeaderNames: Set<String> {
+    didSet {
+      sensitiveHeaderNames = Set(sensitiveHeaderNames.map { $0.lowercased() })
+    }
+  }
 
   /// Creates an outbound HTTP request descriptor.
   public init(

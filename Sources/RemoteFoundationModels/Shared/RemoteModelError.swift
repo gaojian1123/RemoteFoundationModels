@@ -16,8 +16,11 @@ public enum RemoteModelError: Error, LocalizedError, Sendable, Equatable {
   case incompatibleEndpoint(statusCode: Int? = nil, providerCode: String? = nil, message: String)
   /// An active streaming response terminated unexpectedly or timed out while idle.
   case streamInterrupted(message: String)
-  /// A cross-origin HTTP redirect was refused to protect credentials.
+  /// An HTTP redirect was refused by the transport's redirect policy.
   case redirectRefused(originalURL: URL, redirectedURL: URL, statusCode: Int)
+  /// A transport authentication challenge (such as TLS server trust, client certificate,
+  /// or HTTP/proxy authentication) was cancelled by the transport's challenge handler.
+  case authenticationChallengeCancelled(authenticationMethod: String, host: String)
   /// The network or remote host could not be reached.
   case networkUnavailable(message: String)
   /// The remote server returned a 5xx transient server failure.
@@ -28,7 +31,7 @@ public enum RemoteModelError: Error, LocalizedError, Sendable, Equatable {
   /// Associated HTTP status code, if the error originated from an HTTP response.
   public var statusCode: Int? {
     switch self {
-    case .missingCredentials, .streamInterrupted, .networkUnavailable:
+    case .missingCredentials, .streamInterrupted, .authenticationChallengeCancelled, .networkUnavailable:
       return nil
     case .unauthorized(let status, _, _),
       .forbidden(let status, _, _),
@@ -53,7 +56,11 @@ public enum RemoteModelError: Error, LocalizedError, Sendable, Equatable {
       .serverError(_, let code, _, _),
       .httpError(_, let code, _, _):
       return code
-    case .missingCredentials, .streamInterrupted, .redirectRefused, .networkUnavailable:
+    case .missingCredentials,
+      .streamInterrupted,
+      .redirectRefused,
+      .authenticationChallengeCancelled,
+      .networkUnavailable:
       return nil
     }
   }
@@ -82,7 +89,8 @@ public enum RemoteModelError: Error, LocalizedError, Sendable, Equatable {
       .quotaExceeded,
       .incompatibleEndpoint,
       .streamInterrupted,
-      .redirectRefused:
+      .redirectRefused,
+      .authenticationChallengeCancelled:
       return false
     }
   }
@@ -111,8 +119,11 @@ public enum RemoteModelError: Error, LocalizedError, Sendable, Equatable {
     case .streamInterrupted(let message):
       return "Stream interrupted: \(message)"
     case .redirectRefused(let originalURL, let redirectedURL, let status):
-      return
-        "Refused cross-origin redirect (HTTP \(status)) from \(originalURL.absoluteString) to \(redirectedURL.absoluteString)."
+      let redactedOriginal = EndpointURLResolver.redactedURLDescription(originalURL)
+      let redactedRedirected = EndpointURLResolver.redactedURLDescription(redirectedURL)
+      return "Refused HTTP redirect (HTTP \(status)) from \(redactedOriginal) to \(redactedRedirected)."
+    case .authenticationChallengeCancelled(let authenticationMethod, let host):
+      return "Authentication challenge (\(authenticationMethod)) cancelled for host \(host)."
     case .networkUnavailable(let message):
       return "Network unavailable: \(message)"
     case .serverError(let status, let code, _, let message):

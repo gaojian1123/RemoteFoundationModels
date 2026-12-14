@@ -93,9 +93,9 @@ enum EndpointURLResolver {
     return ResolvedInferenceEndpoint(url: resolvedURL, canonicalOrigin: origin)
   }
 
-  // MARK: - Private Resolution Helpers
+  // MARK: - Internal & Private Resolution Helpers
 
-  private static func redactedURLDescription(_ url: URL) -> String {
+  static func redactedURLDescription(_ url: URL) -> String {
     guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
       return "<invalid URL>"
     }

@@ -12,11 +12,11 @@ Swift Package providing Apple OS 27 `FoundationModels` (`LanguageModel` & `Langu
 - **Cross-platform OS 27.0+ baseline**: Targets iOS 27.0+, macOS 27.0+, visionOS 27.0+, and watchOS 27.0+ under Swift 6.2 strict concurrency (`ExistentialAny`, `InternalImportsByDefault`, `MemberImportVisibility`, `NonisolatedNonsendingByDefault`), allowing full offline `LanguageModelSession` tests to run natively on macOS.
 - **OS 27.2 conditional gating**: `Transcript.DataAttachment`, `Transcript.Entry.data`, and `supportsDataAttachmentType(_:)` are gated with `#if canImport(FoundationModels, _version: 2.1.14)` and `@available(..., 27.2, *)`.
 - **Single-target ergonomics**: Importing `RemoteFoundationModels` exposes the entire unified public surface in a single module (with clean Swift Package Index / DocC documentation and no `@_exported` shim), keeping all internal implementation modules `internal` and guarding the public test surface with an explicit `@testable` allowlist in `./scripts/check.sh`.
-- **Privacy & stateless defaults**:
+- **Privacy & stateless defaults** (with explicit opt-in configuration when needed):
   - `ServerStoragePolicy.notStored` (`"store": false`) by default on OpenAI Responses and Gemini Interactions, never emitting `previous_response_id`, `previous_interaction_id`, or `background: true`.
-  - Ephemeral `URLSession` pools (`urlCache = nil`, zero cookies/disk cache) with same-origin redirect authentication preservation and cross-origin redirect refusal (`RemoteModelError.redirectRefused`).
+  - Ephemeral `URLSession` pools (`urlCache = nil`, zero cookies/disk cache) with same-origin redirect authentication preservation and cross-origin redirect refusal (`RemoteModelError.redirectRefused`) by default, customizable via `URLSessionHTTPTransport.Configuration`.
   - `OutboundRequestObserver` unconditionally strips all authentication headers before invoking callbacks.
-  - `ImageEncoding` strips 100% of EXIF/GPS/TIFF metadata and normalizes orientation to opaque sRGB JPEG.
+  - `ImageEncoding` strips 100% of EXIF/GPS/TIFF metadata and normalizes orientation to opaque sRGB JPEG by default, with configurable PNG alpha preservation, flattening backgrounds, unscaled encoding, metadata policies, and raw-byte passthrough.
 
 ## Requirements
 
@@ -162,11 +162,11 @@ RemoteAuthentication.none
 
 All models and `ModelDiscoveryClient` accept any `HTTPTransport: Sendable` (defaulting to `URLSessionHTTPTransport.shared`):
 
-- **Ephemeral session pooling**: Pooled by timeout bucket with `URLSessionConfiguration.ephemeral`, `urlCache = nil`, and disabled cookie/credential persistence.
-- **Same-origin 30x redirect guard**: Restores stripped `Authorization`, `x-goog-api-key`, and custom authentication headers across same-origin redirects; refuses any cross-origin redirect with `RemoteModelError.redirectRefused`.
+- **Ephemeral session pooling & customization**: Pooled by timeout bucket with `URLSessionConfiguration.ephemeral`, `urlCache = nil`, and disabled cookie/credential persistence by default. Supply `URLSessionHTTPTransport.Configuration(configureSession:authenticationChallengeHandler:)` to customize proxies, `waitsForConnectivity`, TLS/mTLS pinning, or caching without re-implementing `HTTPTransport`.
+- **Configurable 30x redirect guard**: Defaults to `.sameOrigin` (restores stripped `Authorization`, `x-goog-api-key`, and custom authentication headers across same-origin redirects; refuses cross-origin redirects with `RemoteModelError.redirectRefused`). Opt into `.followCrossOriginStrippingCredentials`, `.refuseAll`, `.custom` redirect decisions, and custom `maxRedirects` via `URLSessionHTTPTransport.Configuration`.
 - **Frame-level SSE idle watchdog**: Uses `ContinuousClock` and resets only on real SSE frames (ignoring `: keep-alive` comments) to detect stalled streams promptly.
-- **Bounded error body reads**: Caps error response body reads and immediately cancels the underlying streaming task.
-- **Sanitized outbound observation**: Supply `OutboundRequestObserver` to inspect normalized URL, method, `hasImageAttachments`, and request body while guaranteeing authentication headers are stripped.
+- **Bounded error body reads**: Caps error response body reads (`maxErrorBodyBytes`, default `65_536`) and immediately cancels the underlying streaming task.
+- **Sanitized outbound observation**: Supply `OutboundRequestObserver` to inspect normalized URL, method, `hasImageAttachments`, and request body while unconditionally stripping authentication headers.
 
 ## Native Image Attachments & `ImageEncoding`
 
@@ -180,10 +180,15 @@ let prompt = Prompt {
 let response = try await session.respond(to: prompt)
 ```
 
-`ImageEncoding` uses `CoreGraphics` and `ImageIO` (zero UIKit/AppKit) to thumbnail-downscale to `maxLongEdge` (default `2048`), bake `CGImagePropertyOrientation` upright, flatten transparency onto opaque sRGB white, strip all EXIF/GPS/TIFF metadata, and encode JPEG at `quality` (default `0.85`) backed by a memory-pressure-aware LRU cache.
+`ImageEncoding` uses `CoreGraphics` and `ImageIO` (zero UIKit/AppKit) backed by a memory-pressure-aware LRU cache. By default (`ImageEncoding.default`), it downscales to `maxLongEdge: 2048`, bakes `CGImagePropertyOrientation` upright, flattens transparency onto opaque sRGB white, strips 100% of EXIF/GPS/TIFF metadata, and encodes JPEG at `quality: 0.85`. Advanced policies are configurable directly on model options:
 
-- OpenAI protocols serialize attachments as `data:image/jpeg;base64,...` URIs.
-- `GeminiInteractionsModel` serializes attachments as native inline blocks: `{"type": "image", "data": "<raw-base64>", "mime_type": "image/jpeg", "resolution": ...}` (raw Base64 with no `data:` prefix).
+- **Lossless PNG & custom backgrounds**: `ImageEncoding.losslessPNG` (`.png()` preserving alpha), `.png(backgroundColor: .black)`, or `.jpeg(quality: 0.9, backgroundColor: .black)`.
+- **Unscaled full resolution**: Pass `maxLongEdge: nil` to disable downscaling while still orienting pixels upright.
+- **Metadata retention**: Defaults to `.stripAll`; opt into `.preserveExcludingLocation` (retains EXIF/TIFF/IPTC while stripping GPS) or `.preserveAll` (retains all metadata, normalizing orientation to `.up` to prevent double-rotation).
+- **Raw-byte passthrough**: `ImageEncoding.passthrough(allowedFormats:fallback:)` forwards raw JPEG/PNG/WebP bytes untouched (bypassing re-encoding, resizing, and metadata stripping) and falls back to normalization for `CGImage` inputs or non-matching container formats.
+
+- OpenAI protocols serialize attachments as `data:<mimeType>;base64,...` URIs.
+- `GeminiInteractionsModel` serializes attachments as native inline blocks: `{"type": "image", "data": "<raw-base64>", "mime_type": "<mimeType>", "resolution": ...}` (raw Base64 with no `data:` prefix).
 
 ## Model Discovery (`ModelDiscoveryClient`)
 
@@ -224,7 +229,8 @@ Every `DiscoveredModel` uses **tri-state `Bool?` capability flags** (`supportsVi
    - `quotaExceeded` (HTTP 402, `insufficient_quota`, `RESOURCE_EXHAUSTED`, spend limits — **always classified before HTTP 429** so depleted accounts are never retried as transient throttling)
    - `incompatibleEndpoint` (404 / 405 / 501 / `model_not_found`)
    - `streamInterrupted` (premature EOF before terminal stream event)
-   - `redirectRefused` (cross-origin 30x redirect)
+   - `redirectRefused` (HTTP 30x redirect refused by transport policy)
+   - `authenticationChallengeCancelled` (transport authentication challenge cancelled by handler)
    - `networkUnavailable`, `serverError` (5xx), `httpError`
 
 `RetryPolicy` (default `maxRetries: 2`) applies only **before the first visible channel event**; once streaming output begins, errors propagate immediately without retrying.
