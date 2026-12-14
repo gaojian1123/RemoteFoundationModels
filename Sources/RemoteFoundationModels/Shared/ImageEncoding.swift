@@ -62,6 +62,12 @@ public struct EncodedImage: Sendable, Equatable {
 /// as sRGB JPEG (`quality: 0.85`). Callers may opt into lossless alpha-preserving PNG, custom
 /// flattening backgrounds, unscaled full-resolution encoding (`maxLongEdge: nil`), explicit
 /// metadata preservation, or raw-byte passthrough for already-encoded formats.
+///
+/// - Note: In `0.4.0`, the synthesized `Codable` representation changed from top-level
+///   `maxLongEdge`/`quality` keys to a single `mode` key. Callers that previously persisted
+///   `ImageEncoding` (or enclosing model options such as `OpenAIChatCompletionsOptions`,
+///   `OpenAIResponsesOptions`, or `GeminiInteractionsOptions`) must migrate or reset stored
+///   serialized values before decoding.
 public struct ImageEncoding: Sendable, Hashable, Codable {
   /// Opaque sRGB color used when flattening transparent pixels onto a solid background.
   public struct BackgroundColor: Sendable, Hashable, Codable {
@@ -396,31 +402,6 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
 
   // MARK: - Helpers
 
-  private static let excludedSourcePropertyKeys: Set<String> = [
-    kCGImagePropertyPixelWidth as String,
-    kCGImagePropertyPixelHeight as String,
-    kCGImagePropertyDepth as String,
-    kCGImagePropertyColorModel as String,
-    kCGImagePropertyProfileName as String,
-    kCGImagePropertyHasAlpha as String,
-    kCGImagePropertyOrientation as String,
-    kCGImagePropertyJFIFDictionary as String,
-    kCGImagePropertyPNGDictionary as String,
-    kCGImagePropertyGIFDictionary as String,
-    kCGImagePropertyHEICSDictionary as String,
-    kCGImagePropertyWebPDictionary as String,
-  ]
-
-  private static let iptcLocationKeys: Set<String> = [
-    kCGImagePropertyIPTCCity as String,
-    kCGImagePropertyIPTCSubLocation as String,
-    kCGImagePropertyIPTCProvinceState as String,
-    kCGImagePropertyIPTCCountryPrimaryLocationName as String,
-    kCGImagePropertyIPTCCountryPrimaryLocationCode as String,
-    kCGImagePropertyIPTCContentLocationName as String,
-    kCGImagePropertyIPTCContentLocationCode as String,
-  ]
-
   private func encode(
     source: CGImageSource,
     orientationOverride: CGImagePropertyOrientation?,
@@ -434,7 +415,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
         normalization: normalization,
       )
     case .passthrough(let allowedFormats, let fallback):
-      if let passed = tryPassthrough(
+      if let passed = try tryPassthrough(
         source: source,
         rawData: rawData,
         orientationOverride: orientationOverride,
@@ -454,8 +435,10 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     for source: CGImageSource,
     orientationOverride: CGImagePropertyOrientation?,
     allowedFormats: Set<PassthroughFormat>,
-  ) -> (format: PassthroughFormat, visualWidth: Int, visualHeight: Int)? {
-    guard CGImageSourceGetCount(source) > 0,
+  ) -> (format: PassthroughFormat, mimeType: String, visualWidth: Int, visualHeight: Int)? {
+    guard CGImageSourceGetStatus(source) == .statusComplete,
+      CGImageSourceGetCount(source) > 0,
+      CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
       let typeIdentifier = CGImageSourceGetType(source) as String?,
       let detectedFormat = PassthroughFormat(typeIdentifier: typeIdentifier),
       allowedFormats.contains(detectedFormat),
@@ -476,7 +459,8 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     let swapsAxes = Self.swapsWidthAndHeight(sourceOrientation)
     let visualWidth = swapsAxes ? rawHeight : rawWidth
     let visualHeight = swapsAxes ? rawWidth : rawHeight
-    return (detectedFormat, visualWidth, visualHeight)
+    let mimeType = UTType(typeIdentifier)?.preferredMIMEType ?? detectedFormat.mimeType
+    return (detectedFormat, mimeType, visualWidth, visualHeight)
   }
 
   private func tryPassthrough(
@@ -484,7 +468,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     rawData: Data,
     orientationOverride: CGImagePropertyOrientation?,
     allowedFormats: Set<PassthroughFormat>,
-  ) -> EncodedImage? {
+  ) throws -> EncodedImage? {
     guard !rawData.isEmpty,
       let descriptor = passthroughDescriptor(
         for: source,
@@ -495,9 +479,13 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
       return nil
     }
 
+    guard Self.isContainerComplete(rawData, format: descriptor.format) else {
+      throw ImageEncodingError.unreadableImageData
+    }
+
     return EncodedImage(
       data: rawData,
-      mimeType: descriptor.format.mimeType,
+      mimeType: descriptor.mimeType,
       pixelWidth: descriptor.visualWidth,
       pixelHeight: descriptor.visualHeight,
     )
@@ -654,6 +642,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     var destinationProps = Self.destinationMetadata(
       from: sourceProperties,
       policy: normalization.metadataPolicy,
+      outputFormat: normalization.format,
       outputWidth: width,
       outputHeight: height,
     )
@@ -672,94 +661,5 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
       pixelWidth: width,
       pixelHeight: height,
     )
-  }
-
-  private static func sourceOrientation(from properties: [String: Any]?) -> CGImagePropertyOrientation {
-    (properties?[kCGImagePropertyOrientation as String] as? NSNumber)
-      .flatMap { CGImagePropertyOrientation(rawValue: $0.uint32Value) } ?? .up
-  }
-
-  private static func destinationMetadata(
-    from sourceProperties: [String: Any]?,
-    policy: MetadataPolicy,
-    outputWidth: Int,
-    outputHeight: Int,
-  ) -> [String: Any] {
-    guard policy != .stripAll, let sourceProperties else {
-      return [:]
-    }
-
-    var filtered: [String: Any] = [:]
-    for (key, value) in sourceProperties where !excludedSourcePropertyKeys.contains(key) {
-      if policy == .preserveExcludingLocation && key == (kCGImagePropertyGPSDictionary as String) {
-        continue
-      }
-      filtered[key] = value
-    }
-
-    if policy == .preserveExcludingLocation,
-      var iptc = filtered[kCGImagePropertyIPTCDictionary as String] as? [String: Any]
-    {
-      for locationKey in iptcLocationKeys {
-        iptc.removeValue(forKey: locationKey)
-      }
-      if iptc.isEmpty {
-        filtered.removeValue(forKey: kCGImagePropertyIPTCDictionary as String)
-      } else {
-        filtered[kCGImagePropertyIPTCDictionary as String] = iptc
-      }
-    }
-
-    // Pixels are already baked upright; normalize orientation and dimensions so decoders never double-rotate.
-    filtered[kCGImagePropertyOrientation as String] = CGImagePropertyOrientation.up.rawValue
-    if var tiff = filtered[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
-      tiff[kCGImagePropertyTIFFOrientation as String] = CGImagePropertyOrientation.up.rawValue
-      filtered[kCGImagePropertyTIFFDictionary as String] = tiff
-    }
-    if var exif = filtered[kCGImagePropertyExifDictionary as String] as? [String: Any] {
-      exif[kCGImagePropertyExifPixelXDimension as String] = outputWidth
-      exif[kCGImagePropertyExifPixelYDimension as String] = outputHeight
-      filtered[kCGImagePropertyExifDictionary as String] = exif
-    }
-
-    return filtered
-  }
-
-  private static func swapsWidthAndHeight(_ orientation: CGImagePropertyOrientation) -> Bool {
-    switch orientation {
-    case .leftMirrored, .right, .rightMirrored, .left:
-      true
-    case .up, .upMirrored, .down, .downMirrored:
-      false
-    @unknown default:
-      false
-    }
-  }
-
-  private static func uprightTransform(
-    for orientation: CGImagePropertyOrientation,
-    drawWidth W: CGFloat,
-    drawHeight H: CGFloat,
-  ) -> CGAffineTransform {
-    switch orientation {
-    case .up:
-      .identity
-    case .upMirrored:
-      CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: W, ty: 0)
-    case .down:
-      CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: W, ty: H)
-    case .downMirrored:
-      CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: H)
-    case .leftMirrored:
-      CGAffineTransform(a: 0, b: -1, c: -1, d: 0, tx: H, ty: W)
-    case .right:
-      CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: W)
-    case .rightMirrored:
-      CGAffineTransform(a: 0, b: 1, c: 1, d: 0, tx: 0, ty: 0)
-    case .left:
-      CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: H, ty: 0)
-    @unknown default:
-      .identity
-    }
   }
 }

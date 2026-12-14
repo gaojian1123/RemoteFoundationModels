@@ -39,6 +39,22 @@ private final class RedirectTargetStubProtocol: URLProtocol, @unchecked Sendable
   override func stopLoading() {}
 }
 
+private struct ForwardingTransportDecorator: HTTPTransport {
+  let wrapped: any HTTPTransport
+
+  var maxErrorBodyBytes: Int {
+    wrapped.maxErrorBodyBytes
+  }
+
+  func data(for request: HTTPRequest) async throws -> HTTPResponse {
+    try await wrapped.data(for: request)
+  }
+
+  func stream(for request: HTTPRequest) async throws -> HTTPStreamResponse {
+    try await wrapped.stream(for: request)
+  }
+}
+
 @Suite("URLSessionHTTPTransport Loopback Integration")
 struct URLSessionHTTPTransportLoopbackTests {
   @Test("Same-origin 307 POST and 302 GET redirects restore Authorization, x-goog-api-key, and custom headers")
@@ -312,12 +328,16 @@ struct URLSessionHTTPTransportLoopbackTests {
     }
     defer { server.stop() }
 
-    // 1. Larger maxErrorBodyBytes (128 KiB) preserves structured provider code beyond default 64 KiB cap.
+    // 1. Larger maxErrorBodyBytes (128 KiB) preserves structured provider code beyond default 64 KiB cap,
+    // including when wrapped in an HTTPTransport decorator forwarding maxErrorBodyBytes.
     let largeTransport = URLSessionHTTPTransport(configuration: .init(maxErrorBodyBytes: 131_072))
     defer { largeTransport.invalidateAndCancel() }
-    let largeClient = ModelDiscoveryClient(transport: largeTransport, retryPolicy: .disabled)
+    let decoratedClient = ModelDiscoveryClient(
+      transport: ForwardingTransportDecorator(wrapped: largeTransport),
+      retryPolicy: .disabled,
+    )
     do {
-      _ = try await largeClient.listModels(
+      _ = try await decoratedClient.listModels(
         baseURL: server.baseURL,
         protocol: .openAICompatible,
         authentication: .none,
@@ -897,5 +917,114 @@ struct URLSessionHTTPTransportLoopbackTests {
     #expect(landed.method == "GET")
     #expect(landed.body.isEmpty)
     #expect(landed.header("Content-Type") == nil)
+  }
+
+  @Test("Cross-origin credential stripping blocks session-level httpAdditionalHeaders and cookie storage repopulation")
+  func crossOriginStrippingBlocksSessionHeadersAndCookies() async throws {
+    let serverBRequests = Mutex<[LoopbackRequest]>([])
+    let serverB = try await LoopbackHTTPServer.start { request, connection in
+      serverBRequests.withLock { $0.append(request) }
+      try? await connection.sendResponse(statusCode: 200, body: Data("ok".utf8))
+    }
+    defer { serverB.stop() }
+
+    let serverARequests = Mutex<[LoopbackRequest]>([])
+    let serverA = try await LoopbackHTTPServer.start { request, connection in
+      serverARequests.withLock { $0.append(request) }
+      try? await connection.sendResponse(
+        statusCode: 307,
+        statusText: "Temporary Redirect",
+        headers: [("Location", serverB.baseURL.appendingPathComponent("land").absoluteString)],
+      )
+    }
+    defer { serverA.stop() }
+
+    let cookieStorage = HTTPCookieStorage.sharedCookieStorage(
+      forGroupContainerIdentifier: "rfm.test.\(UUID().uuidString)"
+    )
+    if let cookie = HTTPCookie(properties: [
+      .domain: "127.0.0.1",
+      .path: "/",
+      .name: "session_id",
+      .value: "super-secret-cookie",
+    ]) {
+      cookieStorage.setCookie(cookie)
+    }
+
+    let transport = URLSessionHTTPTransport(
+      configuration: .init(
+        redirectPolicy: .followCrossOriginStrippingCredentials,
+        configureSession: { config in
+          config.httpAdditionalHeaders = [
+            "Authorization": "Bearer session-wide-secret",
+            "X-Session-Tag": "pool-header",
+          ]
+          config.httpCookieStorage = cookieStorage
+          config.httpShouldSetCookies = true
+        },
+      )
+    )
+    defer { transport.invalidateAndCancel() }
+
+    let response = try await transport.data(
+      for: HTTPRequest(url: serverA.baseURL.appendingPathComponent("start"))
+    )
+    #expect(response.statusCode == 200)
+
+    let originReq = try #require(serverARequests.withLock { $0.first })
+    #expect(originReq.header("Authorization") == "Bearer session-wide-secret")
+    #expect(originReq.header("X-Session-Tag") == "pool-header")
+    #expect(originReq.header("Cookie")?.contains("session_id=super-secret-cookie") == true)
+
+    let targetReq = try #require(serverBRequests.withLock { $0.first })
+    #expect(targetReq.header("Authorization") == nil)
+    #expect(targetReq.header("Cookie") == nil)
+    #expect(targetReq.header("X-Session-Tag") == "pool-header")
+  }
+
+  @Test("Non-2xx 3xx responses stopped by redirect policy enforce maxErrorBodyBytes in data(for:) and stream(for:)")
+  func stoppedRedirectResponseEnforcesMaxErrorBodyBytes() async throws {
+    let chunkPayload = Data(repeating: UInt8(ascii: "R"), count: 8192)
+    let server = try await LoopbackHTTPServer.start { _, connection in
+      do {
+        try await connection.startChunkedResponse(
+          statusCode: 302,
+          statusText: "Found",
+          headers: [
+            ("Location", "/somewhere"),
+            ("Content-Type", "text/html"),
+          ],
+        )
+        for _ in 0..<20 {
+          if connection.isClientDisconnected || Task.isCancelled { break }
+          try await connection.sendChunk(chunkPayload)
+          try await Task.sleep(for: .milliseconds(10))
+        }
+        try? await connection.finishChunkedResponse()
+      } catch {
+        connection.close()
+      }
+    }
+    defer { server.stop() }
+
+    let transport = URLSessionHTTPTransport(
+      configuration: .init(
+        maxErrorBodyBytes: 4096,
+        redirectPolicy: .custom { _ in .stop },
+      )
+    )
+    defer { transport.invalidateAndCancel() }
+
+    let unary = try await transport.data(for: HTTPRequest(url: server.baseURL.appendingPathComponent("big-302")))
+    #expect(unary.statusCode == 302)
+    #expect(unary.body.count == 4096)
+
+    let stream = try await transport.stream(for: HTTPRequest(url: server.baseURL.appendingPathComponent("big-302")))
+    #expect(stream.statusCode == 302)
+    var streamed = Data()
+    for try await chunk in stream.chunks {
+      streamed.append(chunk)
+    }
+    #expect(streamed.count == 4096)
   }
 }

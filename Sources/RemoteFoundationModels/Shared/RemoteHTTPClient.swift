@@ -307,7 +307,7 @@ struct RemoteHTTPClient: Sendable {
   }
 
   private var effectiveMaxErrorBodyBytes: Int {
-    (transport as? URLSessionHTTPTransport)?.maxErrorBodyBytes ?? Self.maxErrorBodyBytes
+    max(1, transport.maxErrorBodyBytes)
   }
 
   private func performBufferedAttempt<Result>(

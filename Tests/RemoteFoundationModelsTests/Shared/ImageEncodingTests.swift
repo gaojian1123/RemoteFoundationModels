@@ -55,6 +55,20 @@ struct ImageEncodingTests {
         kCGImagePropertyIPTCCity: "Cupertino",
         kCGImagePropertyIPTCCountryPrimaryLocationName: "United States",
         kCGImagePropertyIPTCCaptionAbstract: "Product prototype photo",
+        kCGImagePropertyIPTCExtLocationCreated: [
+          [
+            kCGImagePropertyIPTCExtLocationCity: "Tokyo",
+            kCGImagePropertyIPTCExtLocationCountryName: "Japan",
+            kCGImagePropertyIPTCExtLocationGPSLatitude: 35.6762,
+            kCGImagePropertyIPTCExtLocationGPSLongitude: 139.6503,
+          ]
+        ],
+        kCGImagePropertyIPTCExtLocationShown: [
+          [
+            kCGImagePropertyIPTCExtLocationCity: "Paris",
+            kCGImagePropertyIPTCExtLocationCountryName: "France",
+          ]
+        ],
       ],
     ]
     CGImageDestinationAddImage(dest, image, props as CFDictionary)
@@ -276,10 +290,12 @@ struct ImageEncodingTests {
       if let noGPSIPTC = noGPSProps[kCGImagePropertyIPTCDictionary] as? [CFString: Any] {
         #expect(noGPSIPTC[kCGImagePropertyIPTCCity] == nil)
         #expect(noGPSIPTC[kCGImagePropertyIPTCCountryPrimaryLocationName] == nil)
+        #expect(noGPSIPTC[kCGImagePropertyIPTCExtLocationCreated] == nil)
+        #expect(noGPSIPTC[kCGImagePropertyIPTCExtLocationShown] == nil)
         #expect(noGPSIPTC[kCGImagePropertyIPTCCaptionAbstract] as? String == "Product prototype photo")
       }
 
-      // 2. .preserveAll: keeps EXIF, GPS, and IPTC location fields, while still normalizing orientation to .up.
+      // 2. .preserveAll: keeps EXIF, GPS, and IPTC/IPTCExt location fields, while still normalizing orientation to .up.
       let keepAll = try ImageEncoding(
         format: format,
         maxLongEdge: 80,
@@ -295,12 +311,52 @@ struct ImageEncodingTests {
       if case .jpeg = format {
         let keepAllIPTC = try #require(keepAllProps[kCGImagePropertyIPTCDictionary] as? [CFString: Any])
         #expect(keepAllIPTC[kCGImagePropertyIPTCCity] as? String == "Cupertino")
+        #expect(keepAllIPTC[kCGImagePropertyIPTCExtLocationCreated] != nil)
+        #expect(keepAllIPTC[kCGImagePropertyIPTCExtLocationShown] != nil)
         #expect(keepAllIPTC[kCGImagePropertyIPTCCaptionAbstract] as? String == "Product prototype photo")
       }
       if let orient = (keepAllProps[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value {
         #expect(orient == CGImagePropertyOrientation.up.rawValue)
       }
     }
+  }
+
+  @Test("PNG normalization preserves descriptive PNG text metadata when metadata retention is enabled")
+  func pngNormalizationPreservesDescriptiveTextMetadata() throws {
+    let rawCG = try makeTestCGImage(width: 48, height: 24)
+    let sourceData = NSMutableData()
+    let dest = try #require(CGImageDestinationCreateWithData(sourceData, UTType.png.identifier as CFString, 1, nil))
+    let sourceProps: [CFString: Any] = [
+      kCGImagePropertyPNGDictionary: [
+        kCGImagePropertyPNGTitle: "Dashboard",
+        kCGImagePropertyPNGDescription: "Settings screen capture",
+        kCGImagePropertyPNGAuthor: "Alice",
+        kCGImagePropertyPNGCopyright: "Copyright 2026",
+      ]
+    ]
+    CGImageDestinationAddImage(dest, rawCG, sourceProps as CFDictionary)
+    #expect(CGImageDestinationFinalize(dest))
+    let sourcePNG = sourceData as Data
+
+    for policy in [ImageEncoding.MetadataPolicy.preserveExcludingLocation, .preserveAll] {
+      let encoded = try ImageEncoding(format: .png(), maxLongEdge: 32, metadataPolicy: policy)
+        .encode(imageData: sourcePNG)
+      let outSrc = try #require(CGImageSourceCreateWithData(encoded.data as CFData, nil))
+      let outProps = try #require(CGImageSourceCopyPropertiesAtIndex(outSrc, 0, nil) as? [CFString: Any])
+      let pngDict = try #require(outProps[kCGImagePropertyPNGDictionary] as? [CFString: Any])
+      #expect(pngDict[kCGImagePropertyPNGTitle] as? String == "Dashboard")
+      #expect(pngDict[kCGImagePropertyPNGDescription] as? String == "Settings screen capture")
+      #expect(pngDict[kCGImagePropertyPNGAuthor] as? String == "Alice")
+      #expect(pngDict[kCGImagePropertyPNGCopyright] as? String == "Copyright 2026")
+    }
+
+    let stripped = try ImageEncoding(format: .png(), maxLongEdge: 32, metadataPolicy: .stripAll)
+      .encode(imageData: sourcePNG)
+    let strippedSrc = try #require(CGImageSourceCreateWithData(stripped.data as CFData, nil))
+    let strippedProps = CGImageSourceCopyPropertiesAtIndex(strippedSrc, 0, nil) as? [CFString: Any]
+    let strippedPNG = strippedProps?[kCGImagePropertyPNGDictionary] as? [CFString: Any]
+    #expect(strippedPNG?[kCGImagePropertyPNGDescription] == nil)
+    #expect(strippedPNG?[kCGImagePropertyPNGAuthor] == nil)
   }
 
   @Test("Passthrough forwards allowed container bytes untouched and falls back for CGImage or disallowed formats")
@@ -359,6 +415,62 @@ struct ImageEncodingTests {
     // Corrupt bytes still throw unreadableImageData.
     #expect(throws: ImageEncodingError.unreadableImageData) {
       _ = try passthrough.encode(imageData: Data("not-an-image".utf8))
+    }
+
+    // Truncated JPEG and PNG (headers intact, missing EOI/IEND) are rejected for both data and file inputs.
+    let truncatedJPEG = dirtyJPEG.prefix(dirtyJPEG.count - 16)
+    let truncJPEGURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("rfm-trunc-\(UUID().uuidString).jpg")
+    try truncatedJPEG.write(to: truncJPEGURL)
+    defer { try? FileManager.default.removeItem(at: truncJPEGURL) }
+
+    #expect(throws: ImageEncodingError.unreadableImageData) {
+      _ = try passthrough.encode(imageData: truncatedJPEG)
+    }
+    #expect(throws: ImageEncodingError.unreadableImageData) {
+      _ = try passthrough.encode(fileURL: truncJPEGURL)
+    }
+
+    let validPNG = try ImageEncoding.losslessPNG.encode(cgImage: rawCG).data
+    let truncatedPNG = validPNG.prefix(validPNG.count - 16)
+    let truncPNGURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("rfm-trunc-\(UUID().uuidString).png")
+    try truncatedPNG.write(to: truncPNGURL)
+    defer { try? FileManager.default.removeItem(at: truncPNGURL) }
+
+    #expect(throws: ImageEncodingError.unreadableImageData) {
+      _ = try passthrough.encode(imageData: truncatedPNG)
+    }
+    #expect(throws: ImageEncodingError.unreadableImageData) {
+      _ = try passthrough.encode(fileURL: truncPNGURL)
+    }
+
+    // HEIC vs generic HEIF containers emit their exact detected MIME types ("image/heic" vs "image/heif").
+    let heicBuffer = NSMutableData()
+    if let heicDest = CGImageDestinationCreateWithData(heicBuffer, UTType.heic.identifier as CFString, 1, nil) {
+      CGImageDestinationAddImage(heicDest, rawCG, nil)
+      #expect(CGImageDestinationFinalize(heicDest))
+      let heicData = heicBuffer as Data
+
+      let heicPassthrough = ImageEncoding.passthrough(allowedFormats: [.heic])
+      let heicEncoded = try heicPassthrough.encode(imageData: heicData)
+      #expect(heicEncoded.mimeType == "image/heic")
+      #expect(heicEncoded.data == heicData)
+
+      var heifData = heicData
+      let ftypSize =
+        (Int(heifData[0]) << 24)
+        | (Int(heifData[1]) << 16)
+        | (Int(heifData[2]) << 8)
+        | Int(heifData[3])
+      for offset in stride(from: 8, to: ftypSize, by: 4) where offset + 4 <= ftypSize {
+        if heifData[offset..<(offset + 4)] == Data("heic".utf8) {
+          heifData.replaceSubrange(offset..<(offset + 4), with: Data("mif1".utf8))
+        }
+      }
+      let heifEncoded = try heicPassthrough.encode(imageData: heifData)
+      #expect(heifEncoded.mimeType == "image/heif")
+      #expect(heifEncoded.data == heifData)
     }
   }
 

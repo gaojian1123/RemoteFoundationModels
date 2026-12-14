@@ -182,8 +182,17 @@ public struct HTTPStreamResponse: Sendable {
 
 /// Concurrency-safe HTTP transport abstraction replacing global `URLProtocol` testing hooks.
 public protocol HTTPTransport: Sendable {
+  /// Maximum response body size in bytes read for non-2xx responses (default: `65_536`).
+  var maxErrorBodyBytes: Int { get }
   /// Executes an HTTP request and buffers the full response body.
   func data(for request: HTTPRequest) async throws -> HTTPResponse
   /// Executes an HTTP request and returns a streaming response body.
   func stream(for request: HTTPRequest) async throws -> HTTPStreamResponse
+}
+
+extension HTTPTransport {
+  /// Default non-2xx response body read cap (`65_536` bytes).
+  public var maxErrorBodyBytes: Int {
+    65_536
+  }
 }

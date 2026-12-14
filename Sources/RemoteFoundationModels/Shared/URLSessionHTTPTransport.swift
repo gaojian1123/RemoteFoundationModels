@@ -133,6 +133,7 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
   private struct PooledSession: Sendable {
     let session: URLSession
     let requestCachePolicy: URLRequest.CachePolicy
+    let additionalHeaders: [String: String]
   }
 
   private struct RefusedRedirect: Sendable {
@@ -331,9 +332,12 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
         let newMethod = adjusted.httpMethod?.uppercased() ?? "GET"
         let switchedToBodyless = newMethod == "GET" || newMethod == "HEAD"
 
-        if !preservingCredentials, let existingHeaders = adjusted.allHTTPHeaderFields {
-          for name in existingHeaders.keys where originalSensitiveHeaders.contains(name.lowercased()) {
-            adjusted.setValue(nil, forHTTPHeaderField: name)
+        if !preservingCredentials {
+          adjusted.httpShouldHandleCookies = false
+          if let existingHeaders = adjusted.allHTTPHeaderFields {
+            for name in existingHeaders.keys where originalSensitiveHeaders.contains(name.lowercased()) {
+              adjusted.setValue(nil, forHTTPHeaderField: name)
+            }
           }
         }
 
@@ -482,8 +486,8 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
     let (asyncBytes, httpResponse) = try await openResponse(for: request)
 
     let headers = extractHeaders(from: httpResponse)
-    let isErrorStatus = httpResponse.statusCode >= 400
-    let limit = isErrorStatus ? maxErrorBodyBytes : Int.max
+    let isNonSuccessStatus = !(200...299).contains(httpResponse.statusCode)
+    let limit = isNonSuccessStatus ? maxErrorBodyBytes : Int.max
 
     var body = Data()
     do {
@@ -518,7 +522,7 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
 
     let headers = extractHeaders(from: httpResponse)
     let taskBox = asyncBytes.task
-    let byteLimit = httpResponse.statusCode >= 400 ? maxErrorBodyBytes : Int.max
+    let byteLimit = (200...299).contains(httpResponse.statusCode) ? Int.max : maxErrorBodyBytes
 
     let (stream, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
     let controller = StreamController(
@@ -595,8 +599,9 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
   private func openResponse(for request: HTTPRequest) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
     try Task.checkCancellation()
     let pooled = pooledSession(for: request.timeout)
-    let urlRequest = buildURLRequest(from: request, cachePolicy: pooled.requestCachePolicy)
-    let delegate = RequestTaskDelegate(request: request, configuration: configuration)
+    let effectiveRequest = mergingAdditionalHeaders(pooled.additionalHeaders, into: request)
+    let urlRequest = buildURLRequest(from: effectiveRequest, cachePolicy: pooled.requestCachePolicy)
+    let delegate = RequestTaskDelegate(request: effectiveRequest, configuration: configuration)
 
     let asyncBytes: URLSession.AsyncBytes
     let urlResponse: URLResponse
@@ -661,9 +666,22 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
     sessionConfiguration.timeoutIntervalForResource = TimeInterval(bucket.resourceSeconds)
     configuration.configureSession?(sessionConfiguration)
 
+    // Move session-wide `httpAdditionalHeaders` onto each initial `HTTPRequest` instead of
+    // leaving them on `URLSessionConfiguration`, so credential-stripping cross-origin redirects
+    // cannot be undone by `URLSession` re-injecting default session headers.
+    var additionalHeaders: [String: String] = [:]
+    if let configuredHeaders = sessionConfiguration.httpAdditionalHeaders {
+      additionalHeaders.reserveCapacity(configuredHeaders.count)
+      for (rawKey, rawValue) in configuredHeaders {
+        additionalHeaders[String(describing: rawKey)] = String(describing: rawValue)
+      }
+      sessionConfiguration.httpAdditionalHeaders = nil
+    }
+
     let candidate = PooledSession(
       session: URLSession(configuration: sessionConfiguration),
       requestCachePolicy: sessionConfiguration.requestCachePolicy,
+      additionalHeaders: additionalHeaders,
     )
 
     let (winner, loser) = sessions.withLock { pool -> (PooledSession, URLSession?) in
@@ -689,6 +707,19 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
     }
     let resourceSeconds = max(bucketedRequest * 4, 300)
     return TimeoutBucket(requestSeconds: bucketedRequest, resourceSeconds: resourceSeconds)
+  }
+
+  private func mergingAdditionalHeaders(
+    _ additionalHeaders: [String: String],
+    into request: HTTPRequest,
+  ) -> HTTPRequest {
+    guard !additionalHeaders.isEmpty else { return request }
+    var merged = request
+    let existingLowercased = Set(request.headers.keys.map { $0.lowercased() })
+    for (name, value) in additionalHeaders where !existingLowercased.contains(name.lowercased()) {
+      merged.headers[name] = value
+    }
+    return merged
   }
 
   private func buildURLRequest(
