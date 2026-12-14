@@ -15,17 +15,17 @@ Plug any supported remote model straight into `LanguageModelSession` using the s
 
 - **Native `FoundationModels` ergonomics**: Single-module `import RemoteFoundationModels` exposes all adapters, model discovery, image encoding, and transport types under Swift 6 strict concurrency.
 - **Cross-platform Apple OS 27.0+**: Runs identically across iOS, macOS, visionOS, and watchOS using `CoreGraphics` and `ImageIO` (no `UIKit` / `AppKit`).
-- **Privacy & stateless defaults**: `"store": false` by default, ephemeral `URLSession` pools (no cookies or disk cache), cross-origin redirect refusal, sanitized request observers, and 100% EXIF/GPS stripping on images.
+- **Privacy-first transport & media**: Ephemeral `URLSession` pools (no cookies or disk cache), cross-origin redirect refusal, sanitized request observers, and 100% EXIF/GPS stripping on images.
 - **Resilient structured output & tool calling**: Multi-tier JSON Schema fallback with full client-side `@Guide` validation, automatic tool call/output pairing, and streaming reasoning replay.
-- **Stateless model discovery**: Built-in `ModelDiscoveryClient` for OpenAI-compatible `/models`, Google Gemini native `/{version}/models`, and custom discovery endpoints.
+- **Model discovery**: Built-in `ModelDiscoveryClient` for OpenAI-compatible `/models`, Google Gemini native `/{version}/models`, and custom discovery endpoints.
 
 ## Choosing a Protocol
 
-| Model | Endpoint | Default Auth Header | Default Server Storage | Reasoning Continuity | Adaptive Gateway Mode | Best For |
-| --- | --- | --- | --- | --- | --- | --- |
-| `OpenAIResponsesModel` | `POST .../responses` | `Authorization: Bearer` | `store: false` | Encrypted reasoning (`reasoning.encrypted_content`) | Opt-in (`.adaptive`) | Modern OpenAI models (`gpt-5`, reasoning models) |
-| `OpenAIChatCompletionsModel` | `POST .../chat/completions` | `Authorization: Bearer` | Stateless | Multi-dialect (`reasoning_content`, `reasoning`, `reasoning_details`, `<think>`) | Opt-in (`.adaptive`) | OpenAI-compatible gateways & local servers (OpenRouter, Azure, Ollama, vLLM, LM Studio) |
-| `GeminiInteractionsModel` | `POST .../{version}/interactions` | `x-goog-api-key` | `store: false` | Native `thought` steps & cryptographic signatures | Native spec | Google Gemini models via the native Interactions API |
+| Model | Endpoint | Default Auth Header | Reasoning Continuity | Adaptive Gateway Mode | Best For |
+| --- | --- | --- | --- | --- | --- |
+| `OpenAIResponsesModel` | `POST .../responses` | `Authorization: Bearer` | Encrypted reasoning (`reasoning.encrypted_content`) | Opt-in (`.adaptive`) | Modern OpenAI models (`gpt-5`, reasoning models) |
+| `OpenAIChatCompletionsModel` | `POST .../chat/completions` | `Authorization: Bearer` | Multi-dialect (`reasoning_content`, `reasoning`, `reasoning_details`, `<think>`) | Opt-in (`.adaptive`) | OpenAI-compatible gateways & local servers (OpenRouter, Azure, Ollama, vLLM, LM Studio) |
+| `GeminiInteractionsModel` | `POST .../{version}/interactions` | `x-goog-api-key` | Native `thought` steps & cryptographic signatures | Native spec | Google Gemini models via the native Interactions API |
 
 ## Requirements
 
@@ -121,7 +121,7 @@ let response = try await session.respond(
 <summary>Protocol-specific wire behavior & advanced options</summary>
 
 - **OpenAI Responses (`OpenAIResponsesOptions`)**:
-  - Defaults to `ServerStoragePolicy.notStored` (`"store": false`), never emits `previous_response_id` or `conversation`, and requests `include: ["reasoning.encrypted_content"]` for stateless reasoning continuity.
+  - Requests `include: ["reasoning.encrypted_content"]` by default for reasoning continuity across turns.
   - Suppresses intermediate `commentary` phase messages during `@Generable` guided generation.
 - **OpenAI Chat Completions (`OpenAIChatCompletionsOptions`)**:
   - Collision-safe parallel tool call assembly even when gateways reuse `index: 0`.
@@ -313,11 +313,11 @@ All models and `ModelDiscoveryClient` accept any `HTTPTransport: Sendable` (defa
 
 ### Privacy & Security by Default
 
-- **Stateless server storage**: `ServerStoragePolicy.notStored` (`"store": false`) by default on OpenAI Responses and Gemini Interactions; never emits `previous_response_id`, `previous_interaction_id`, or `background: true`.
 - **Zero-persistence `URLSession` pools**: Ephemeral configurations pooled by timeout bucket with `urlCache = nil` and disabled cookie/credential storage.
 - **Same-origin redirect guard**: Preserves authentication headers across same-origin 30x redirects and refuses any cross-origin redirect with `RemoteModelError.redirectRefused`.
 - **Sanitized diagnostics**: `OutboundRequestObserver` unconditionally strips standard and custom authentication headers; URL credentials/queries are redacted from error diagnostics and persisted transcript metadata.
 - **Metadata-free images**: `ImageEncoding` strips 100% of EXIF, GPS, and TIFF metadata before upload.
+- **No server-side history storage**: Sends `"store": false` by default (`ServerStoragePolicy.notStored`) on OpenAI Responses and Gemini Interactions.
 
 To report a security issue privately, see [SECURITY.md](SECURITY.md).
 
