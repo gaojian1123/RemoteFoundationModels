@@ -1,28 +1,37 @@
 # RemoteFoundationModels
 
-Swift Package providing Apple OS 27 `FoundationModels` (`LanguageModel` & `LanguageModelExecutor`) adapters for three remote inference protocols, stateless model discovery, and cross-platform native image attachment encoding:
+[![CI](https://github.com/gaojian1123/RemoteFoundationModels/actions/workflows/ci.yml/badge.svg)](https://github.com/gaojian1123/RemoteFoundationModels/actions/workflows/ci.yml)
+[![Swift Version Compatibility](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fgaojian1123%2FRemoteFoundationModels%2Fbadge%3Ftype%3Dswift-versions)](https://swiftpackageindex.com/gaojian1123/RemoteFoundationModels)
+[![Platform Compatibility](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fgaojian1123%2FRemoteFoundationModels%2Fbadge%3Ftype%3Dplatforms)](https://swiftpackageindex.com/gaojian1123/RemoteFoundationModels)
+[![DocC Documentation](https://img.shields.io/badge/DocC-Documentation-blue)](https://swiftpackageindex.com/gaojian1123/RemoteFoundationModels/documentation)
+[![Latest Release](https://img.shields.io/github/v/release/gaojian1123/RemoteFoundationModels)](https://github.com/gaojian1123/RemoteFoundationModels/releases)
+[![License](https://img.shields.io/github/license/gaojian1123/RemoteFoundationModels)](LICENSE)
 
-- **OpenAI Chat Completions API** (`OpenAIChatCompletionsModel`)
-- **OpenAI Responses API** (`OpenAIResponsesModel`)
-- **Google Gemini Interactions API** (`GeminiInteractionsModel`)
+Drop-in Apple OS 27 `FoundationModels` (`LanguageModel` & `LanguageModelExecutor`) adapters for remote OpenAI, Google Gemini, and OpenAI-compatible inference servers.
+
+Plug any supported remote model straight into `LanguageModelSession` using the same `Prompt`, `@Generable`, `Tool`, streaming, reasoning, and native image attachment APIs as on-device Apple Intelligence—with zero external package dependencies and zero `UIKit` / `AppKit` imports.
 
 ## Highlights
 
-- **Zero `UIKit` / `AppKit` imports**: Built on cross-platform Apple system frameworks (`Foundation`, `FoundationModels`, `CoreGraphics`, `ImageIO`, `CryptoKit`, `UniformTypeIdentifiers`, `Synchronization`, `os`) so the same code runs across iOS, macOS, visionOS, and watchOS.
-- **Cross-platform OS 27.0+ baseline**: Targets iOS 27.0+, macOS 27.0+, visionOS 27.0+, and watchOS 27.0+ under Swift 6.2 strict concurrency (`ExistentialAny`, `InternalImportsByDefault`, `MemberImportVisibility`, `NonisolatedNonsendingByDefault`), allowing full offline `LanguageModelSession` tests to run natively on macOS.
-- **OS 27.2 conditional gating**: `Transcript.DataAttachment`, `Transcript.Entry.data`, and `supportsDataAttachmentType(_:)` are gated with `#if canImport(FoundationModels, _version: 2.1.14)` and `@available(..., 27.2, *)`.
-- **Single-target ergonomics**: Importing `RemoteFoundationModels` exposes the entire unified public surface in a single module (with clean Swift Package Index / DocC documentation and no `@_exported` shim), keeping all internal implementation modules `internal` and guarding the public test surface with an explicit `@testable` allowlist in `./scripts/check.sh`.
-- **Privacy & stateless defaults**:
-  - `ServerStoragePolicy.notStored` (`"store": false`) by default on OpenAI Responses and Gemini Interactions, never emitting `previous_response_id`, `previous_interaction_id`, or `background: true`.
-  - Ephemeral `URLSession` pools (`urlCache = nil`, zero cookies/disk cache) with same-origin redirect authentication preservation and cross-origin redirect refusal (`RemoteModelError.redirectRefused`).
-  - `OutboundRequestObserver` unconditionally strips all authentication headers before invoking callbacks.
-  - `ImageEncoding` strips 100% of EXIF/GPS/TIFF metadata and normalizes orientation to opaque sRGB JPEG.
+- **Native `FoundationModels` ergonomics**: Single-module `import RemoteFoundationModels` exposes all adapters, model discovery, image encoding, and transport types under Swift 6 strict concurrency.
+- **Cross-platform Apple OS 27.0+**: Runs identically across iOS, macOS, visionOS, and watchOS using `CoreGraphics` and `ImageIO` (no `UIKit` / `AppKit`).
+- **Privacy-first defaults**: Ephemeral `URLSession` pools (no cookies or disk cache), cross-origin redirect refusal, sanitized request observers, EXIF/GPS-free image encoding, and server-side history storage disabled by default.
+- **Resilient structured output & tool calling**: Multi-tier JSON Schema fallback with full client-side `@Guide` validation, automatic tool call/output pairing, and streaming reasoning replay.
+- **Model discovery**: Built-in `ModelDiscoveryClient` for OpenAI-compatible `/models`, Google Gemini native `/{version}/models`, and custom discovery endpoints.
+
+## Choosing a Protocol
+
+| Model | Endpoint | Default Auth Header | Best For |
+| --- | --- | --- | --- |
+| `OpenAIResponsesModel` | `POST .../responses` | `Authorization: Bearer` | Modern OpenAI models (`gpt-5`, reasoning models) |
+| `OpenAIChatCompletionsModel` | `POST .../chat/completions` | `Authorization: Bearer` | OpenAI-compatible gateways & local servers (OpenRouter, Azure, Ollama, vLLM, LM Studio) |
+| `GeminiInteractionsModel` | `POST .../{version}/interactions` | `x-goog-api-key` | Google Gemini models via the native Interactions API |
 
 ## Requirements
 
-- Swift 6.2+ (`swift-tools-version: 6.2`)
+- Swift 6.4+
 - Xcode 27.0+ (Xcode 27.2+ for `Transcript.DataAttachment` support)
-- iOS 27.0+ / macOS 27.0+ / visionOS 27.0+ / watchOS 27.0+
+- iOS 27.0+ · macOS 27.0+ · visionOS 27.0+ · watchOS 27.0+
 
 ## Installation
 
@@ -30,21 +39,24 @@ Swift Package providing Apple OS 27 `FoundationModels` (`LanguageModel` & `Langu
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/gaojian1123/RemoteFoundationModels.git", from: "0.1.0"),
+  .package(url: "https://github.com/gaojian1123/RemoteFoundationModels.git", from: "0.3.0"),
 ],
 targets: [
-    .target(
-        name: "MyApp",
-        dependencies: [
-            .product(name: "RemoteFoundationModels", package: "RemoteFoundationModels"),
-        ]
-    ),
+  .target(
+    name: "MyApp",
+    dependencies: [
+      .product(name: "RemoteFoundationModels", package: "RemoteFoundationModels"),
+    ]
+  ),
 ]
 ```
 
+> [!NOTE]
+> `RemoteFoundationModels` is currently pre-`1.0` (`0.x`). Minor releases (`0.x.0`) may include breaking API changes while patch releases (`0.x.y`) remain source-compatible. Because SwiftPM's `from:` resolves up to `< 1.0.0`, use `.upToNextMinor(from: "0.3.0")` if you prefer to pin to a minor series.
+
 ### Xcode
 
-Open **File -> Add Package Dependencies...** and enter:
+Open **File → Add Package Dependencies...** and enter:
 
 ```text
 https://github.com/gaojian1123/RemoteFoundationModels.git
@@ -52,65 +64,9 @@ https://github.com/gaojian1123/RemoteFoundationModels.git
 
 ## Quick Start
 
-All three models conform to `FoundationModels.LanguageModel` and work directly with `LanguageModelSession` for text streaming, tool calling, `@Generable` structured output, reasoning, and native image attachments.
+Every adapter conforms to `FoundationModels.LanguageModel` and works directly with `LanguageModelSession`.
 
-### 1. Google Gemini Interactions (`GeminiInteractionsModel`)
-
-```swift
-import FoundationModels
-import RemoteFoundationModels
-
-let model = GeminiInteractionsModel(
-    modelID: "gemini-2.5-flash",
-    authentication: .apiKey(apiKey), // Sends `x-goog-api-key`
-    options: GeminiInteractionsOptions(
-        apiVersion: .v1beta,           // Default `.v1beta`; supports `.v1`, `.v1alpha`, `.custom(...)`
-        storagePolicy: .notStored,     // Default: emits `"store": false`
-        cacheControl: .providerDefault,// Use `.off` to emit `"cache_control": "off"`
-        thinkingSummaries: .auto,      // Default `.auto`; use `.none` to suppress summaries
-        imageResolution: .high,        // Optional inline image resolution (`.providerDefault`, `.low`, `.medium`, `.high`, `.ultraHigh`)
-        maxContinuations: 4            // Default `4`; set `0` to disable `requires_continuation` loops
-    )
-)
-
-let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
-let response = try await session.respond(
-    to: Prompt("Explain structured concurrency in one paragraph."),
-    contextOptions: ContextOptions(reasoningLevel: .moderate)
-)
-```
-
-Key Gemini Interactions wire invariants:
-- Smart URL normalization recognizes existing `v1` / `v1beta` / `v1alpha` / `/interactions` / `/openai` path suffixes without duplicating version segments.
-- Uses the native `steps` SSE protocol (`interaction.created`, `step.start`, `step.delta`, `step.stop`, `interaction.completed`, `requires_action`, `requires_continuation`), preserving pure-signature `thought` steps (even with empty `summary`) in `Transcript.Entry.reasoning` and replaying current-turn thoughts + signatures verbatim across tool rounds while pruning prior-turn reasoning by default (`replaysPriorTurnReasoning = false`).
-- Deprecated sampling parameters (`temperature`, `top_p`, `top_k`) are omitted by default unless `sendsDeprecatedSamplingParameters: true` is opted into for legacy Gemini 2.5 models.
-- Usage maps Gemini's separate thought counter to Apple's inclusive output convention: `output.totalTokenCount = total_output_tokens + total_thought_tokens` and `output.reasoningTokenCount = total_thought_tokens`. Pure tool turns (`requires_action`) attach usage to `.toolCalls` (falling back to `.reasoning`).
-- Structured output uses `response_format: { "type": "text", "mime_type": "application/json", "schema": ... }` with Tier 1 -> Tier 2 `portableSchema` fallback and client-side `GuideViolations` validation (never falling back to `json_object` or OpenAI compatibility paths).
-
-### 2. OpenAI Chat Completions (`OpenAIChatCompletionsModel`)
-
-```swift
-import Foundation
-import FoundationModels
-import RemoteFoundationModels
-
-let model = OpenAIChatCompletionsModel(
-    baseURL: URL(string: "https://api.openai.com/v1")!,
-    modelID: "gpt-4.1",
-    authentication: .apiKey(apiKey) // Sends `Authorization: Bearer <key>`
-)
-
-let session = LanguageModelSession(model: model)
-for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about Swift.")) {
-    print(snapshot.content)
-}
-```
-
-Highlights:
-- Collision-safe parallel tool call assembly, streaming `<think>...</think>` extraction when structured reasoning fields are absent, and multi-dialect reasoning replay.
-- Package default `CompatibilityPolicy.strict`, with opt-in `.adaptive` mode and read-only `CompatibilityEventObserver` for third-party OpenAI-compatible gateways.
-
-### 3. OpenAI Responses (`OpenAIResponsesModel`)
+### OpenAI Responses (`OpenAIResponsesModel`)
 
 ```swift
 import Foundation
@@ -118,22 +74,196 @@ import FoundationModels
 import RemoteFoundationModels
 
 let model = OpenAIResponsesModel(
-    baseURL: URL(string: "https://api.openai.com/v1")!,
-    modelID: "gpt-5",
-    authentication: .apiKey(apiKey)
+  baseURL: URL(string: "https://api.openai.com/v1")!,
+  modelID: "gpt-5",
+  authentication: .apiKey(apiKey)
 )
 
-let session = LanguageModelSession(model: model)
+let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
 let response = try await session.respond(to: Prompt("Summarize the latest meeting notes."))
 ```
 
-Highlights:
-- Stateless by default (`ServerStoragePolicy.notStored` -> `"store": false`, never sending `previous_response_id` or `conversation`), requesting `include: ["reasoning.encrypted_content"]` for stateless reasoning continuity.
-- Suppresses intermediate `commentary` phase messages during `@Generable` guided generation.
+### OpenAI Chat Completions (`OpenAIChatCompletionsModel`)
 
-## Authentication (`RemoteAuthentication`) & Keyless Configurations
+```swift
+import Foundation
+import FoundationModels
+import RemoteFoundationModels
 
-Every protocol's `Executor.Configuration` is a pure `Hashable & Sendable` value containing **zero secrets and zero closures**. Credentials, transport, and telemetry hooks live on the `Model`:
+let model = OpenAIChatCompletionsModel(
+  baseURL: URL(string: "https://api.openai.com/v1")!,
+  modelID: "gpt-4.1",
+  authentication: .apiKey(apiKey)
+)
+
+let session = LanguageModelSession(model: model)
+for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about Swift.")) {
+  print(snapshot.content)
+}
+```
+
+### Google Gemini Interactions (`GeminiInteractionsModel`)
+
+```swift
+import FoundationModels
+import RemoteFoundationModels
+
+let model = GeminiInteractionsModel(
+  modelID: "gemini-2.5-flash",
+  authentication: .apiKey(geminiKey) // Defaults to GeminiInteractionsModel.defaultBaseURL (`v1beta`)
+)
+
+let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
+let response = try await session.respond(
+  to: Prompt("Explain structured concurrency in one paragraph."),
+  contextOptions: ContextOptions(reasoningLevel: .moderate)
+)
+```
+
+<details>
+<summary>Protocol-specific wire behavior & advanced options</summary>
+
+- **OpenAI Responses (`OpenAIResponsesOptions`)**:
+  - Requests `include: ["reasoning.encrypted_content"]` by default for reasoning continuity across turns.
+  - Suppresses intermediate `commentary` phase messages during `@Generable` guided generation.
+- **OpenAI Chat Completions (`OpenAIChatCompletionsOptions`)**:
+  - Collision-safe parallel tool call assembly even when gateways reuse `index: 0`.
+  - Extracts streaming `<think>...</think>` blocks only when structured reasoning fields are absent, and replays same-origin reasoning across multi-dialect endpoints (`reasoning_content`, `reasoning`, `reasoning_details`, Google `thought_signature`).
+- **Google Gemini Interactions (`GeminiInteractionsOptions`)**:
+  - Smart URL normalization recognizes existing `v1` / `v1beta` / `v1alpha` / `/interactions` / `/openai` path suffixes without duplicating version segments.
+  - Uses the native `steps` SSE protocol (`interaction.created`, `step.start`, `step.delta`, `step.stop`, `interaction.completed`, `requires_action`, `requires_continuation` bounded by `maxContinuations`, default `4`).
+  - Preserves pure-signature `thought` steps (even with empty `summary`) in `Transcript.Entry.reasoning` and replays current-turn thoughts + signatures verbatim across tool rounds while pruning prior-turn reasoning by default (`replaysPriorTurnReasoning = false`).
+  - Omits deprecated sampling parameters (`temperature`, `top_p`, `top_k`) by default unless `sendsDeprecatedSamplingParameters: true` is opted into for legacy Gemini 2.5 models.
+  - Maps Gemini's separate thought counter to Apple's inclusive output convention (`output.totalTokenCount = total_output_tokens + total_thought_tokens`, `output.reasoningTokenCount = total_thought_tokens`). Pure tool turns (`requires_action`) attach usage to `.toolCalls` (falling back to `.reasoning`).
+  - Serializes structured output via `response_format: { "type": "text", "mime_type": "application/json", "schema": ... }` with Tier 1 → Tier 2 `portableSchema` fallback (never falling back to `json_object`).
+
+</details>
+
+## Usage Guides
+
+### Structured Output (`@Generable` & `@Guide`)
+
+Use standard `FoundationModels` `@Generable` types and `@Guide` constraints with either `respond(to:generating:)` or `streamResponse(to:generating:)`:
+
+```swift
+@Generable
+struct ReceiptSummary {
+  @Guide(description: "Merchant name")
+  var merchant: String
+
+  @Guide(description: "Confidence score from 1 to 10", .range(1...10))
+  var confidence: Int
+}
+
+let response = try await session.respond(
+  to: Prompt("Extract the merchant from: Blue Bottle Coffee, $6.50."),
+  generating: ReceiptSummary.self
+)
+print(response.content.merchant, response.content.confidence)
+```
+
+All adapters enforce an automatic **Structured Output Tier** ladder before the first visible output:
+1. **Tier 1 (Strict JSON Schema)**: Sends the full normalized schema.
+2. **Tier 2 (`portableSchema`)**: On HTTP 400 schema-keyword rejection, automatically strips unsupported constraint keywords into prose descriptions and retries once (enabled by default).
+3. **Tier 3 (`json_object`, OpenAI opt-in)**: Available on OpenAI adapters via `allowsJSONObjectFallback: true`.
+
+Every tier runs full **client-side `@Guide` validation** against the original schema, throwing `GeneratedContent.ParsingError` on constraint violations or truncated JSON.
+
+### Tool Calling (`Tool`)
+
+Register any `FoundationModels.Tool` on `LanguageModelSession`:
+
+```swift
+struct WeatherTool: Tool {
+  let name = "get_weather"
+  let description = "Return the current weather for a city."
+
+  @Generable
+  struct Arguments {
+    @Guide(description: "City name")
+    var city: String
+  }
+
+  func call(arguments: Arguments) async throws -> String {
+    "Sunny, 22°C in \(arguments.city)"
+  }
+}
+
+let session = LanguageModelSession(model: model, tools: [WeatherTool()])
+let response = try await session.respond(to: "What's the weather in Tokyo?")
+```
+
+Orphaned tool calls and orphaned tool outputs are pruned automatically before encoding, and current-turn reasoning is preserved across multi-round tool loops while prior-turn reasoning is pruned by default (`replaysPriorTurnReasoning = false`).
+
+### Native Image Attachments
+
+Pass images using standard `FoundationModels` `Attachment(cgImage)` / `Attachment(imageURL:)` segments:
+
+```swift
+let prompt = Prompt {
+  "Extract line items from this receipt."
+  Attachment(cgImage).label("Receipt photo")
+}
+let response = try await session.respond(to: prompt)
+```
+
+> [!NOTE]
+> On iOS / macOS / visionOS / watchOS 27.2+ (built with Xcode 27.2+), all three models also implement `supportsDataAttachmentType(_:)` and support `DataAttachmentRepresentable` / `Transcript.DataAttachment`.
+
+`ImageEncoding` uses `CoreGraphics` and `ImageIO` (zero `UIKit` / `AppKit`) to downscale to `maxLongEdge` (default `2048`), bake EXIF orientation upright, flatten alpha onto opaque sRGB white, strip 100% of EXIF/GPS/TIFF metadata, and encode JPEG at `quality` (default `0.85`) backed by a memory-pressure-aware LRU cache. OpenAI adapters serialize `data:image/jpeg;base64,...` URIs; `GeminiInteractionsModel` serializes native inline image blocks with raw Base64 and optional `GeminiImageResolution`.
+
+### Third-Party & Local Gateways (`CompatibilityPolicy.adaptive`)
+
+OpenAI adapters default to `CompatibilityPolicy.strict`. When targeting local servers or non-conformant OpenAI-compatible gateways, opt into `.adaptive` to learn and cache endpoint capability downgrades (parameter stripping, non-streaming tool fallback, unsupported tool latching) before the first visible output:
+
+```swift
+// Local unauthenticated server (Ollama, LM Studio, vLLM)
+let localModel = OpenAIChatCompletionsModel(
+  baseURL: URL(string: "http://localhost:11434/v1")!,
+  modelID: "qwen3:8b",
+  authentication: .none,
+  options: OpenAIChatCompletionsOptions(compatibilityPolicy: .adaptive)
+)
+
+// Third-party gateway with read-only compatibility event logging
+let gatewayModel = OpenAIChatCompletionsModel(
+  baseURL: URL(string: "https://openrouter.ai/api/v1")!,
+  modelID: "openai/gpt-4.1",
+  authentication: .apiKey(openRouterKey),
+  options: OpenAIChatCompletionsOptions(compatibilityPolicy: .adaptive),
+  compatibilityEventObserver: { event in
+    print("Compatibility adjustment:", event.reason)
+  }
+)
+```
+
+### Model Discovery (`ModelDiscoveryClient`)
+
+`ModelDiscoveryClient` is stateless and vendor-agnostic, supporting OpenAI-compatible `GET .../models`, Google Gemini native `GET .../{version}/models?pageSize=1000`, and custom endpoint escape hatches (`ModelDiscoveryCustomEndpoint`):
+
+```swift
+let client = ModelDiscoveryClient()
+
+let openAIModels = try await client.listModels(
+  baseURL: URL(string: "https://api.openai.com")!,
+  protocol: .openAICompatible,
+  authentication: .apiKey(openAIKey)
+)
+
+let geminiModels = try await client.listModels(
+  baseURL: GeminiInteractionsModel.defaultBaseURL,
+  protocol: .geminiNative(apiVersion: "v1beta"),
+  authentication: .apiKey(geminiKey)
+)
+```
+
+Every `DiscoveredModel` exposes **tri-state `Bool?` capability flags** (`supportsVision`, `supportsToolCalling`, `supportsStructuredOutput`, `supportsReasoning`) so missing provider metadata remains `nil` rather than guessing `false`, alongside `rawMetadata: JSONObject?` for downstream enrichment.
+
+## Authentication, Privacy & Observability
+
+### Authentication (`RemoteAuthentication`) & Keyless Configurations
+
+Every protocol's `Executor.Configuration` is a pure `Hashable & Sendable` value containing **zero secrets and zero closures**. Credentials, transport, and observers live on the `Model`:
 
 ```swift
 // Static API key (mapped automatically to `Authorization: Bearer` or `x-goog-api-key`)
@@ -141,148 +271,110 @@ RemoteAuthentication.apiKey("...")
 
 // Lazy async Keychain / secret store lookup per request
 RemoteAuthentication.apiKeyProvider {
-    try await secretStore.loadAPIKey()
+  try await secretStore.loadAPIKey()
 }
 
-// Custom single header (e.g. Azure `api-key`)
+// Custom single header (e.g. Azure OpenAI `api-key`)
 RemoteAuthentication.header(name: "api-key") {
-    try await secretStore.loadAzureKey()
+  try await secretStore.loadAzureKey()
 }
 
 // Multi-header proxy gateway authentication
 RemoteAuthentication.headersProvider {
-    ["X-Gateway-Token": token, "X-Tenant-ID": tenant]
+  ["X-Gateway-Token": token, "X-Tenant-ID": tenant]
 }
 
 // Local unauthenticated servers (Ollama, vLLM, LM Studio)
 RemoteAuthentication.none
 ```
 
-## Transport (`HTTPTransport`), Redirection Security & Observation
+### Token Usage, Request Observation & Custom Transport
 
-All models and `ModelDiscoveryClient` accept any `HTTPTransport: Sendable` (defaulting to `URLSessionHTTPTransport.shared`):
-
-- **Ephemeral session pooling**: Pooled by timeout bucket with `URLSessionConfiguration.ephemeral`, `urlCache = nil`, and disabled cookie/credential persistence.
-- **Same-origin 30x redirect guard**: Restores stripped `Authorization`, `x-goog-api-key`, and custom authentication headers across same-origin redirects; refuses any cross-origin redirect with `RemoteModelError.redirectRefused`.
-- **Frame-level SSE idle watchdog**: Uses `ContinuousClock` and resets only on real SSE frames (ignoring `: keep-alive` comments) to detect stalled streams promptly.
-- **Bounded error body reads**: Caps error response body reads and immediately cancels the underlying streaming task.
-- **Sanitized outbound observation**: Supply `OutboundRequestObserver` to inspect normalized URL, method, `hasImageAttachments`, and request body while guaranteeing authentication headers are stripped.
-
-## Native Image Attachments & `ImageEncoding`
-
-Pass images using standard `FoundationModels` `Transcript.AttachmentSegment` (`Attachment(cgImage)` / `Attachment(imageURL:)` on OS 27.0+, or `DataAttachmentRepresentable` on OS 27.2+):
+Attach `tokenUsageObserver` to track input, output, cached input, and reasoning tokens per inference attempt—including attempts whose output later fails client-side `@Guide` validation—and `outboundRequestObserver` to inspect sanitized outbound requests:
 
 ```swift
-let prompt = Prompt {
-    "Extract line items from this receipt."
-    Attachment(cgImage).label("Receipt photo")
-}
-let response = try await session.respond(to: prompt)
-```
-
-`ImageEncoding` uses `CoreGraphics` and `ImageIO` (zero UIKit/AppKit) to thumbnail-downscale to `maxLongEdge` (default `2048`), bake `CGImagePropertyOrientation` upright, flatten transparency onto opaque sRGB white, strip all EXIF/GPS/TIFF metadata, and encode JPEG at `quality` (default `0.85`) backed by a memory-pressure-aware LRU cache.
-
-- OpenAI protocols serialize attachments as `data:image/jpeg;base64,...` URIs.
-- `GeminiInteractionsModel` serializes attachments as native inline blocks: `{"type": "image", "data": "<raw-base64>", "mime_type": "image/jpeg", "resolution": ...}` (raw Base64 with no `data:` prefix).
-
-## Model Discovery (`ModelDiscoveryClient`)
-
-`ModelDiscoveryClient` is stateless and vendor-agnostic, supporting both OpenAI-compatible `GET .../models` (smart version normalization, lenient envelopes, cursor pagination) and Google Gemini native `GET .../{version}/models?pageSize=1000` (`x-goog-api-key`, `nextPageToken`, `models/` prefix stripping), plus custom endpoint escape hatches:
-
-```swift
-let client = ModelDiscoveryClient()
-
-let geminiModels = try await client.listModels(
-    baseURL: GeminiInteractionsModel.defaultBaseURL,
-    protocol: .geminiNative(apiVersion: "v1beta"),
-    authentication: .apiKey(geminiKey)
-)
-
-let openAIModels = try await client.listModels(
-    baseURL: URL(string: "https://api.openai.com")!,
-    protocol: .openAICompatible,
-    authentication: .apiKey(openAIKey)
+let model = OpenAIResponsesModel(
+  baseURL: URL(string: "https://api.openai.com/v1")!,
+  modelID: "gpt-5",
+  authentication: .apiKey(apiKey),
+  outboundRequestObserver: { snapshot in
+    // All authentication headers are unconditionally stripped.
+    print(snapshot.method, snapshot.url, "hasImages:", snapshot.hasImageAttachments)
+  },
+  tokenUsageObserver: { usage in
+    print(
+      "in=\(usage.inputTokens) out=\(usage.outputTokens)",
+      "cached=\(usage.cachedInputTokens) reasoning=\(usage.reasoningTokens)"
+    )
+  }
 )
 ```
 
-Every `DiscoveredModel` uses **tri-state `Bool?` capability flags** (`supportsVision`, `supportsToolCalling`, `supportsStructuredOutput`, `supportsReasoning`) so missing provider metadata stays `nil` rather than fabricating `false`, alongside `rawMetadata: JSONObject?` for downstream enrichment.
+All models and `ModelDiscoveryClient` accept any `HTTPTransport: Sendable` (defaulting to `URLSessionHTTPTransport.shared`), featuring:
+- **Frame-level SSE idle watchdog**: Uses `ContinuousClock` (`sseIdleTimeout`, default `60s`) and resets only on real SSE frames (ignoring `: keep-alive` comments).
+- **Bounded error body reads**: Caps error payload reads and cancels the underlying stream immediately.
 
-## Dual-Layer Error Model
+### Privacy & Security by Default
 
-1. **Apple `FoundationModels` errors**:
-   - `LanguageModelError.rateLimited` (honoring `Retry-After`, `retry-after-ms`, and `google.rpc.RetryInfo`)
-   - `LanguageModelError.timeout`
-   - `LanguageModelError.contextSizeExceeded`
-   - `LanguageModelError.guardrailViolation` / `.refusal`
-   - `LanguageModelError.unsupportedCapability` / `.unsupportedTranscriptContent` / `.unsupportedGenerationGuide`
-   - `GeneratedContent.ParsingError` (JSON parse failures, `@Guide` violations, truncated structured output)
-   - `CancellationError` (strictly propagated and never retried)
-2. **Structured `RemoteModelError`** (English developer diagnostics with `statusCode`, `providerCode`, `retryAfter`, `isRetryable`, `isQuotaExhausted`):
-   - `missingCredentials`
-   - `unauthorized` (HTTP 401 and Google RPC `API_KEY_INVALID` / `API_KEY_EXPIRED`)
-   - `forbidden` (HTTP 403 / `permission_denied`)
-   - `quotaExceeded` (HTTP 402, `insufficient_quota`, `RESOURCE_EXHAUSTED`, spend limits — **always classified before HTTP 429** so depleted accounts are never retried as transient throttling)
-   - `incompatibleEndpoint` (404 / 405 / 501 / `model_not_found`)
-   - `streamInterrupted` (premature EOF before terminal stream event)
-   - `redirectRefused` (cross-origin 30x redirect)
-   - `networkUnavailable`, `serverError` (5xx), `httpError`
+- **Zero-persistence `URLSession` pools**: Ephemeral configurations pooled by timeout bucket with `urlCache = nil` and disabled cookie/credential storage.
+- **Same-origin redirect guard**: Preserves authentication headers across same-origin 30x redirects and refuses any cross-origin redirect with `RemoteModelError.redirectRefused`.
+- **Sanitized request observation**: `OutboundRequestObserver` unconditionally strips standard and custom authentication headers before invoking callbacks.
+- **Metadata-free images**: `ImageEncoding` strips 100% of EXIF, GPS, and TIFF metadata before upload.
+- **No server-side history storage**: Sends `"store": false` by default (`ServerStoragePolicy.notStored`) on OpenAI Responses and Gemini Interactions.
 
-`RetryPolicy` (default `maxRetries: 2`) applies only **before the first visible channel event**; once streaming output begins, errors propagate immediately without retrying.
+To report a security issue privately, see [SECURITY.md](SECURITY.md).
 
-## Architecture
+## Error Handling & Retries
 
-`RemoteFoundationModels` is a single library target organized into four focused directories of deep modules (guarded by `./scripts/check.sh`):
+Errors are classified into two layers so callers can handle standard `FoundationModels` semantics first and inspect structured transport/provider diagnostics when needed:
 
-- **`Shared/` (`Sources/RemoteFoundationModels/Shared/`)**: `HTTPTransport` & ephemeral `URLSessionHTTPTransport` byte transport with redirect guard, `RemoteHTTPClient` (sanitized observation, pre-first-byte retries, frame-level SSE parsing & idle watchdog, multi-dialect HTTP/embedded error decoding), `EndpointURLResolver` (5-endpoint URL normalization & canonical origin derivation), insertion-ordered `JSONValue` / `JSONObject`, `CoreGraphics`/`ImageIO` `ImageEncoding` + `EncodedImageCache`, `ModelDiscoveryClient`, and `RemoteModelError` (preserving the dual `WireErrorClassification` seam between `ModelDiscoveryClient` and `LanguageModelExecutor`).
-- **`Bridge/` (`Sources/RemoteFoundationModels/Bridge/`)**: Three cross-protocol Apple `FoundationModels` deep modules — `BridgedGenerationRequest` (single-pass tool pairing, prior-turn reasoning pruning, option normalization, multimodal attachment encoding), `PreparedGenerationSchema` / `PreparedTurnSchemas` (single-pass schema encoding, strict/portable normalization, client-side `@Guide` validation, three-state HTTP 400 rejection classification), and `GenerationChannelSink` (automatic output-commit tracking and unified token-usage routing).
-- **`OpenAI/` (`Sources/RemoteFoundationModels/OpenAI/`)**: `OpenAIChatCompletionsModel`, `OpenAIResponsesModel`, `OpenAITurnDriver` (unified L1/L2/L3 adaptive loop behind `OpenAIProtocolDialect`), `OpenAICompatibilityPolicy`, and protocol SSE accumulators (`OpenAIChatWire`, `OpenAIResponsesWire`).
-- **`Gemini/` (`Sources/RemoteFoundationModels/Gemini/`)**: `GeminiInteractionsModel`, `GeminiInteractionsOptions`, `GeminiTranscriptEncoder`, `GeminiStreamTranslator`, and `GeminiInteractionsWireTypes`.
+| Layer | Error Types | Notes |
+| --- | --- | --- |
+| **Apple `FoundationModels`** | `LanguageModelError.rateLimited`, `.timeout`, `.contextSizeExceeded`, `.guardrailViolation`, `.refusal`, `.unsupportedCapability`, `.unsupportedTranscriptContent`, `.unsupportedGenerationGuide`, `GeneratedContent.ParsingError`, `CancellationError` | Honors `Retry-After`, `retry-after-ms`, and `google.rpc.RetryInfo`; `CancellationError` is strictly propagated and never retried. |
+| **Structured `RemoteModelError`** | `missingCredentials`, `unauthorized`, `forbidden`, `quotaExceeded`, `incompatibleEndpoint`, `streamInterrupted`, `redirectRefused`, `networkUnavailable`, `serverError`, `httpError` | Exposes `statusCode`, `providerCode`, `retryAfter`, `isRetryable`, and `isQuotaExhausted`. |
 
-> **Migration from `0.1.0`**:
-> - **Merged `RemoteFoundationModelsWire` target**: Replace any `import RemoteFoundationModelsWire` statements and module-qualified type names (for example `RemoteFoundationModelsWire.JSONValue`) with `RemoteFoundationModels`, and update `NSError` domain checks for moved error types (`RemoteModelError`, `ImageEncodingError`, `JSONParsingError`) from `RemoteFoundationModelsWire.*` to `RemoteFoundationModels.*`.
-> - **Removed `HTTPRequest.sseIdleTimeout`**: `URLSessionHTTPTransport` is now a pure byte transport; configure SSE idle timeouts on the model options (`OpenAIChatCompletionsOptions.sseIdleTimeout`, `OpenAIResponsesOptions.sseIdleTimeout`, `GeminiInteractionsOptions.sseIdleTimeout`) instead of `HTTPRequest`.
-> - **Unified OpenAI canonical origin format**: OpenAI persisted `rfm.origin` transcript metadata now hashes the resolved endpoint URL (matching Gemini); pre-existing `0.1.0` OpenAI transcripts with raw-`baseURL` origin tags fail closed and drop legacy replay metadata rather than replaying across mismatched origins.
+Key reliability guarantees:
+- **Quota before throttling**: `RemoteModelError.quotaExceeded` (HTTP 402, `insufficient_quota`, `RESOURCE_EXHAUSTED`, spend limits) is **always classified before HTTP 429** so depleted accounts fail fast instead of retrying.
+- **Pre-commit retries only**: `RetryPolicy` (default `maxRetries: 2` with exponential backoff and jitter) applies **only before the first visible channel event**; once streaming output begins, errors propagate immediately without retrying.
 
-## Testing & Verification
+## Documentation & Contributing
 
-### Full Local Verification (Static Guardrails + Offline Tests + Release Build)
+- **API Reference (DocC)**: [Swift Package Index Documentation](https://swiftpackageindex.com/gaojian1123/RemoteFoundationModels/documentation)
+- **Architecture & Invariants**: [CONTRIBUTING.md](CONTRIBUTING.md) and [Architecture Decision Records](docs/adr/)
+- **Domain Glossary**: [GLOSSARY.md](GLOSSARY.md)
+- **Security Policy**: [SECURITY.md](SECURITY.md)
+- **Code of Conduct**: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 
-```bash
-./scripts/check.sh
-```
+### Local Verification
 
-### Offline Test Suite (Default)
+Run the offline test suite (100% offline, zero network calls) or the full verification suite (static guardrails, strict `swift format`, offline tests, Release build, and DocC `--warnings-as-errors`):
 
 ```bash
 swift test
+./scripts/check.sh
 ```
 
-All wire tests, `NWListener` localhost loopback transport tests, and `LanguageModelSession` bridge tests run 100% offline with zero network calls. Live tests under `Tests/RemoteFoundationModelsTests/Live/` are tagged with `@Tag(.liveNetwork)` and gated with `.enabled(if:)`, skipping in 0 ms by default.
+<details>
+<summary>Running optional gated live smoke tests</summary>
 
-### Running Gated Live Smoke Tests
-
-Enable live tests explicitly with `RFM_LIVE_TESTS=1` and the relevant provider API key(s):
+Live tests under `Tests/RemoteFoundationModelsTests/Live/` are tagged with `@Tag(.liveNetwork)` and skipped by default. Enable them explicitly with `RFM_LIVE_TESTS=1`:
 
 ```bash
+# OpenAI Chat Completions & Responses + listModels + image attachment
+RFM_LIVE_TESTS=1 \
+RFM_LIVE_OPENAI_API_KEY="sk-..." \
+swift test --filter OpenAILiveSmokeTests
+
 # Google Gemini Interactions + native listModels + image attachment
 RFM_LIVE_TESTS=1 \
 RFM_LIVE_GEMINI_API_KEY="AIza..." \
 RFM_LIVE_GEMINI_MODEL="gemini-2.5-flash" \
 swift test --filter GeminiLiveSmokeTests
-
-# OpenAI Chat Completions & Responses + listModels + image attachment
-RFM_LIVE_TESTS=1 \
-RFM_LIVE_OPENAI_API_KEY="sk-..." \
-swift test --filter OpenAILiveSmokeTests
 ```
 
-Optional overrides:
-- `RFM_LIVE_GEMINI_BASE_URL` / `RFM_LIVE_GEMINI_MODEL`
-- `RFM_LIVE_OPENAI_BASE_URL` / `RFM_LIVE_OPENAI_MODEL`
+Optional overrides: `RFM_LIVE_OPENAI_BASE_URL`, `RFM_LIVE_OPENAI_MODEL`, `RFM_LIVE_GEMINI_BASE_URL`, `RFM_LIVE_GEMINI_MODEL`.
 
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture invariants and verification guidelines.
+</details>
 
 ## License
 

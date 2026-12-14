@@ -4,7 +4,7 @@ Thank you for your interest in contributing to `RemoteFoundationModels`!
 
 ## Requirements
 
-- **Swift 6.2+** (`swift-tools-version: 6.2`, Swift 6 language mode with `ExistentialAny`, `InternalImportsByDefault`, `MemberImportVisibility`, and `NonisolatedNonsendingByDefault`)
+- **Swift 6.4+** (`swift-tools-version: 6.4`, Swift 6 language mode with `ExistentialAny`, `InternalImportsByDefault`, `MemberImportVisibility`, and `NonisolatedNonsendingByDefault`)
 - **Xcode 27.0+ on macOS 27.0+** to build and run the offline test suite (`Xcode 27.2+` for `Transcript.DataAttachment` paths)
 
 ## Architectural Invariants
@@ -56,6 +56,14 @@ To run optional live smoke tests against real endpoints (skipped by default):
 RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_API_KEY="..." swift test --filter OpenAILiveSmokeTests
 RFM_LIVE_TESTS=1 RFM_LIVE_GEMINI_API_KEY="..." swift test --filter GeminiLiveSmokeTests
 ```
+
+## Versioning & API Stability
+
+`RemoteFoundationModels` follows [Semantic Versioning](https://semver.org/) and is currently in pre-`1.0` (`0.x`) development:
+
+- **Minor releases (`0.x.0`)** may introduce breaking public API changes as the surface is refined. Prefer clean, cohesive APIs over keeping compatibility shims or deprecated aliases, and label breaking pull requests with `breaking-change` so [.github/release.yml](.github/release.yml) groups them under **Breaking Changes** in release notes.
+- **Patch releases (`0.x.y`)** remain source-compatible (bug fixes, documentation, and internal improvements).
+- Starting with `1.0.0`, breaking public API changes will require a new major version.
 
 ## License
 
