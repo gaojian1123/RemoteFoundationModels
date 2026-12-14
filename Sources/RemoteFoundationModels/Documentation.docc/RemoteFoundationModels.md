@@ -69,7 +69,9 @@ let reply = try await session.respond(
 
 Use `.automatic()` to move the cache breakpoint as history grows, or `.systemPrefix()` to cache through system instructions only. Both default to a five-minute TTL. Cache writes may incur charges.
 
-Reasoning level controls `output_config.effort` independently of `thinking` and structured `format`. Signed and redacted thinking blocks replay only for a matching endpoint, protocol and model. Client tools request `strict: true`; `.adaptive` can omit that field after an explicit rejection. The executor checks for JSON object arguments and leaves semantic errors to the tool.
+Reasoning level controls `output_config.effort` independently of `thinking` and structured `format`. Signed and redacted thinking blocks replay only for a matching endpoint, protocol and model. Messages rejects empty or whitespace-only prompts without attachments before dispatch.
+
+Client tools request `strict: true`; `.adaptive` can omit that field after an explicit rejection. The executor checks the entire batch for enabled tool names and JSON object arguments, leaving semantic errors to the tool. Optional fields remain optional in both the initial and portable schemas.
 
 With tools enabled, guided generation buffers text until the stop reason distinguishes a tool call from the final answer. Only the final answer is validated against the original schema after reporting usage. Refusal and context overflow throw `LanguageModelError`; `pause_turn` is unsupported and returns ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)``.
 

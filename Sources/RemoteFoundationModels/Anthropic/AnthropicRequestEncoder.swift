@@ -19,12 +19,13 @@ struct AnthropicRequestEncoder {
       "model": .string(configuration.modelID), "stream": true, "max_tokens": .integer(Int64(limit)),
       "messages": .array(try messages(request.turns, origin: origin)),
     ]
-    if let instructions = request.instructions { body["system"] = .string(instructions) }
+    let instructions = request.instructions.flatMap { $0.allSatisfy(\.isWhitespace) ? nil : $0 }
+    if let instructions { body["system"] = .string(instructions) }
     switch options.promptCaching {
     case .automatic(let ttl):
       body["cache_control"] = ["type": "ephemeral", "ttl": .string(ttl.rawValue)]
     case .systemPrefix(let ttl):
-      if let instructions = request.instructions {
+      if let instructions {
         body["system"] = [
           [
             "type": "text", "text": .string(instructions),
@@ -60,7 +61,8 @@ struct AnthropicRequestEncoder {
 
   func applyingSchemas(to base: JSONObject, portable: Bool, strictTools: Bool) -> JSONObject {
     func wire(_ schema: PreparedGenerationSchema) -> JSONValue {
-      .object(portable ? schema.portableSchema : schema.anthropicSchema)
+      let projected = schema.anthropicSchema
+      return .object(portable ? PreparedGenerationSchema.makePortableNode(projected) : projected)
     }
     var body = base
     if let output = schemas.output {
@@ -83,19 +85,26 @@ struct AnthropicRequestEncoder {
 
   private func messages(_ turns: [BridgedGenerationRequest.Turn], origin: String) throws -> [JSONValue] {
     var messages: [JSONValue] = []
+    var results: [JSONValue] = []
     var userParts: [JSONValue] = []
     func flushUser() {
-      guard !userParts.isEmpty else { return }
-      messages.append(["role": "user", "content": .array(userParts)])
+      guard !results.isEmpty || !userParts.isEmpty else { return }
+      messages.append(["role": "user", "content": .array(results + userParts)])
+      results.removeAll()
       userParts.removeAll()
     }
     for turn in turns {
       switch turn {
       case .instructions: continue
       case .prompt(let content):
-        userParts += parts(content)
+        let prompt = parts(content)
+        guard !prompt.isEmpty else {
+          throw LanguageModelError.unsupportedTranscriptContent(
+            .init(unsupportedContent: [], debugDescription: "Messages requires a nonempty user prompt."))
+        }
+        userParts += prompt
       case .toolOutput(let id, _, let content):
-        userParts.append(["type": "tool_result", "tool_use_id": .string(id), "content": .array(parts(content))])
+        results.append(["type": "tool_result", "tool_use_id": .string(id), "content": .array(parts(content))])
       case .assistant(let assistant):
         let blocks = try assistantBlocks(assistant, origin: origin)
         if !blocks.isEmpty {
@@ -109,22 +118,47 @@ struct AnthropicRequestEncoder {
   }
 
   private func parts(_ content: BridgedGenerationRequest.Content) -> [JSONValue] {
-    content.mapParts(
-      emptyTextFallback: false,
-      text: { ["type": "text", "text": .string($0)] },
-      image: {
-        [
-          "type": "image",
-          "source": ["type": "base64", "media_type": .string($0.mimeType), "data": .string($0.base64String)],
-        ]
-      },
-      pdf: {
-        [
-          "type": "document",
-          "source": ["type": "base64", "media_type": "application/pdf", "data": .string($0.base64EncodedString())],
-        ]
-      },
-    )
+    normalizedTextBlocks(
+      content.mapParts(
+        emptyTextFallback: false,
+        text: { ["type": "text", "text": .string($0)] },
+        image: {
+          [
+            "type": "image",
+            "source": ["type": "base64", "media_type": .string($0.mimeType), "data": .string($0.base64String)],
+          ]
+        },
+        pdf: {
+          [
+            "type": "document",
+            "source": ["type": "base64", "media_type": "application/pdf", "data": .string($0.base64EncodedString())],
+          ]
+        },
+      ))
+  }
+
+  /// Fold standalone separators into neighboring text, never into a signed or non-text block.
+  private func normalizedTextBlocks(_ blocks: [JSONValue]) -> [JSONValue] {
+    var result: [JSONValue] = []
+    var whitespace = ""
+    for block in blocks {
+      guard block["type"] == "text", let text = block["text"]?.stringValue else {
+        whitespace = ""
+        result.append(block)
+        continue
+      }
+      if text.allSatisfy(\.isWhitespace) {
+        if let last = result.last, last["type"] == "text", let previous = last["text"]?.stringValue {
+          result[result.count - 1] = ["type": "text", "text": .string(previous + text)]
+        } else {
+          whitespace += text
+        }
+      } else {
+        result.append(["type": "text", "text": .string(whitespace + text)])
+        whitespace = ""
+      }
+    }
+    return result
   }
 
   private func assistantBlocks(
@@ -133,9 +167,17 @@ struct AnthropicRequestEncoder {
     var blocks: [JSONValue] = []
     var indexed: [(index: Int, block: JSONValue)] = []
     var lastToolBatch: Int?
+    var messageID: String?
     func flushIndexed() {
       blocks += indexed.sorted { $0.index < $1.index }.map(\.block)
       indexed.removeAll(keepingCapacity: true)
+    }
+    func startMessage(_ metadata: [String: GeneratedContent]) -> JSONObject? {
+      let record = AnthropicBlockRecord.read(metadata, origin: origin)
+      let nextID = record?["message"]?.stringValue
+      if nextID != messageID { flushIndexed() }
+      messageID = nextID
+      return record
     }
     func append(_ block: JSONValue, record: JSONObject?) {
       if let index = record?["index"]?.intValue {
@@ -155,14 +197,14 @@ struct AnthropicRequestEncoder {
     for item in assistant.items {
       switch item {
       case .reasoning(let reasoning, _, _):
-        guard let record = AnthropicBlockRecord.read(reasoning.metadata, origin: origin),
+        guard let record = startMessage(reasoning.metadata),
           let block = record["block"]?.objectValue,
           block["type"] == "thinking" || block["type"] == "redacted_thinking"
         else { continue }
         append(.object(block), record: record)
       case .response(let response, let text, _):
         if !text.isEmpty {
-          let record = AnthropicBlockRecord.read(response.metadata, origin: origin)
+          let record = startMessage(response.metadata)
           if let parts = record?["texts"]?.arrayValue, parts.compactMap({ $0["text"]?.stringValue }).joined() == text {
             appendTexts(parts)
           } else {
@@ -170,7 +212,7 @@ struct AnthropicRequestEncoder {
           }
         }
       case .toolCall(let call, let batchIndex):
-        let record = AnthropicBlockRecord.read(call.metadata, origin: origin)
+        let record = startMessage(call.metadata)
         if batchIndex != lastToolBatch {
           lastToolBatch = batchIndex
           // The first call carries the batch's text even when its own result was pruned.
@@ -188,7 +230,7 @@ struct AnthropicRequestEncoder {
       }
     }
     flushIndexed()
-    return blocks
+    return normalizedTextBlocks(blocks)
   }
 }
 
@@ -196,9 +238,11 @@ enum AnthropicBlockRecord {
   static let key = "rfm.anthropic_block"
 
   static func metadata(
-    origin: String, index: Int, reasoning: JSONObject? = nil, heldText: [Int: String] = [:],
+    origin: String, messageID: String, index: Int, reasoning: JSONObject? = nil, heldText: [Int: String] = [:],
   ) -> [String: any ConvertibleToGeneratedContent] {
-    var record: JSONObject = ["origin": .string(origin), "index": .integer(Int64(index))]
+    var record: JSONObject = [
+      "origin": .string(origin), "message": .string(messageID), "index": .integer(Int64(index)),
+    ]
     if let reasoning { record["block"] = .object(reasoning) }
     if !heldText.isEmpty {
       record["texts"] = .array(

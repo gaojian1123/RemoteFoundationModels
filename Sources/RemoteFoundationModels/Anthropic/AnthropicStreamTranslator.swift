@@ -14,6 +14,7 @@ final class AnthropicStreamTranslator {
   private let sink: GenerationChannelSink
   private let origin: String
   private let output: PreparedGenerationSchema?
+  private let enabledToolNames: Set<String>
   private let deferGuidedText: Bool
   private let usageObserver: TokenUsageObserver?
   private let turnID = UUID().uuidString
@@ -33,6 +34,7 @@ final class AnthropicStreamTranslator {
     self.sink = sink
     self.origin = origin
     self.output = schemas.output
+    self.enabledToolNames = Set(schemas.tools.map(\.name))
     self.deferGuidedText = schemas.output != nil && schemas.hasTools
     self.usageObserver = usageObserver
   }
@@ -174,7 +176,8 @@ final class AnthropicStreamTranslator {
         }
       }
       await sink.updateReasoningMetadata(
-        AnthropicBlockRecord.metadata(origin: origin, index: index, reasoning: raw), entryID: entryID,
+        AnthropicBlockRecord.metadata(origin: origin, messageID: turnID, index: index, reasoning: raw),
+        entryID: entryID,
       )
     case "tool_use":
       tools.append((index, block))
@@ -253,7 +256,7 @@ final class AnthropicStreamTranslator {
     }
     if sink.didEmitResponseText, let first = textBlocks.keys.min() {
       let metadata = AnthropicBlockRecord.metadata(
-        origin: origin, index: first, heldText: textBlocks.count > 1 ? textBlocks : [:],
+        origin: origin, messageID: turnID, index: first, heldText: textBlocks.count > 1 ? textBlocks : [:],
       )
       await sink.updateResponseMetadata(metadata, entryID: turnID)
     }
@@ -269,7 +272,7 @@ final class AnthropicStreamTranslator {
     let calls = try tools.sorted { $0.index < $1.index }.map { index, block in
       let input = block.arguments.isEmpty ? block.raw["input"]?.objectValue?.encodedString() : block.arguments
       guard let id = block.raw["id"]?.stringValue, !id.isEmpty, ids.insert(id).inserted,
-        let name = block.raw["name"]?.stringValue, !name.isEmpty, let input,
+        let name = block.raw["name"]?.stringValue, !name.isEmpty, enabledToolNames.contains(name), let input,
         JSONObject.isValidJSONObjectString(input), (try? GeneratedContent(json: input)) != nil
       else {
         throw RemoteModelError.incompatibleEndpoint(
@@ -283,7 +286,7 @@ final class AnthropicStreamTranslator {
       let held = deferGuidedText && index == calls.first?.0 ? textBlocks : [:]
       await sink.emitToolCall(
         entryID: "\(turnID)_tools", callID: id, name: name, arguments: input,
-        metadata: AnthropicBlockRecord.metadata(origin: origin, index: index, heldText: held),
+        metadata: AnthropicBlockRecord.metadata(origin: origin, messageID: turnID, index: index, heldText: held),
       )
     }
   }

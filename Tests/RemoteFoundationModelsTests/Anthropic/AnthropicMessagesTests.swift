@@ -11,6 +11,7 @@ private struct Forecast {
   var days: Int
   @Guide(description: "Places", .minimumCount(1))
   var places: [String]
+  var note: String?
 }
 
 private struct ForecastTool: Tool {
@@ -263,6 +264,97 @@ struct AnthropicMessagesTests {
     #expect(transport.recordedRequests.count == 1)
   }
 
+  @Test("Rejects disabled or unknown tools before dispatching any member of the batch", arguments: [true, false])
+  func enabledToolsOnly(disallowed: Bool) async throws {
+    let calls = Mutex(0)
+    let tool = ForecastTool(onCall: { calls.withLock { $0 += 1 } })
+    var blocks: [JSONValue] = [
+      ["type": "tool_use", "id": "f", "name": "forecast", "input": ["days": 2, "places": ["Tokyo"]]]
+    ]
+    if !disallowed {
+      blocks.append(["type": "tool_use", "id": "g", "name": "other", "input": [:]])
+    }
+    let transport = StubHTTPTransport([blockStream(blocks, reason: "tool_use"), message("unexpected")])
+    let model = AnthropicMessagesModel(modelID: "test", authentication: .none, transport: transport)
+    let session = LanguageModelSession(model: model, tools: [tool])
+    var options = GenerationOptions()
+    options.toolCallingMode = disallowed ? .disallowed : .allowed
+    do {
+      _ = try await session.respond(to: "Forecast?", options: options)
+      Issue.record("Accepted a call outside the advertised tools")
+    } catch RemoteModelError.incompatibleEndpoint {}
+    #expect(calls.withLock { $0 } == 0)
+    #expect(transport.recordedRequests.count == 1)
+  }
+
+  @Test("An empty follow-up cannot leave an assistant message as the last turn", arguments: ["", " \n "])
+  func emptyPrompt(text: String) async throws {
+    let transport = StubHTTPTransport([message("first"), message("unexpected")])
+    let model = AnthropicMessagesModel(modelID: "test", authentication: .none, transport: transport)
+    let session = LanguageModelSession(model: model)
+    _ = try await session.respond(to: "hi")
+    do {
+      _ = try await session.respond(to: Prompt(text))
+      Issue.record("Sent an empty user prompt")
+    } catch LanguageModelError.unsupportedTranscriptContent {}
+    #expect(transport.recordedRequests.count == 1)
+  }
+
+  @Test("Imported results precede user blocks and standalone whitespace never reaches Messages")
+  func importedToolResults() async throws {
+    let calls = try ["a", "b"].map { id in
+      Transcript.ToolCall(id: id, toolName: "forecast", arguments: try GeneratedContent(json: "{}"))
+    }
+    let transcript = Transcript(entries: [
+      .prompt(
+        .init(segments: [.text(.init(content: "one")), .text(.init(content: "\n")), .text(.init(content: "two"))])),
+      .response(.init(segments: [.text(.init(content: " \t"))])),
+      .toolCalls(.init(calls)),
+      .prompt(.init(segments: [.text(.init(content: "then"))])),
+      .toolOutput(.init(id: "b", toolName: "forecast", segments: [.text(.init(content: "ok"))])),
+      .toolOutput(.init(id: "a", toolName: "forecast", segments: [.text(.init(content: "ok"))])),
+    ])
+    let transport = StubHTTPTransport([message("ok")])
+    let model = AnthropicMessagesModel(modelID: "test", authentication: .none, transport: transport)
+    _ = try await LanguageModelSession(model: model, transcript: transcript).respond(to: "now")
+    let messages = try #require(bodies(transport).first?["messages"]?.arrayValue)
+    try #require(messages.count == 3)
+    #expect(messages[0]["content"]?.arrayValue?.compactMap { $0["text"]?.stringValue }.joined() == "one\ntwo")
+    for message in messages {
+      for part in message["content"]?.arrayValue ?? [] where part["type"] == "text" {
+        #expect(part["text"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+      }
+    }
+    let content = try #require(messages[2]["content"]?.arrayValue)
+    #expect(content.compactMap { $0["type"]?.stringValue } == ["tool_result", "tool_result", "text", "text"])
+    #expect(content.compactMap { $0["tool_use_id"]?.stringValue } == ["b", "a"])
+    #expect(content.compactMap { $0["text"]?.stringValue } == ["then", "now"])
+  }
+
+  @Test("Removing a whole tool result batch preserves the order of different assistant messages")
+  func prunedBatchOrder() async throws {
+    let first = blockStream(
+      [
+        ["type": "thinking", "thinking": "", "signature": "sig"],
+        ["type": "text", "text": "Checking."],
+        ["type": "tool_use", "id": "f", "name": "forecast", "input": ["days": 2, "places": ["Tokyo"]]],
+      ], reason: "tool_use",
+    )
+    let transport = StubHTTPTransport([first, message("Sunny."), message("done")])
+    let model = AnthropicMessagesModel(modelID: "test", authentication: .none, transport: transport)
+    let session = LanguageModelSession(model: model, tools: [ForecastTool()])
+    _ = try await session.respond(to: "Forecast?")
+    let history = Transcript(
+      entries: session.transcript.filter {
+        if case .toolOutput = $0 { return false }
+        return true
+      })
+    _ = try await LanguageModelSession(model: model, transcript: history).respond(to: "Continue")
+    let replay = try #require(bodies(transport).last?["messages"]?[1]?["content"]?.arrayValue)
+    #expect(replay.compactMap { $0["text"]?.stringValue } == ["Checking.", "Sunny."])
+    #expect(replay.allSatisfy { $0["type"] == "text" })
+  }
+
   @Test("Reports usage before rejecting a final @Guide violation and merges effort with output schema")
   func structuredValidation() async throws {
     let transport = StubHTTPTransport([
@@ -294,8 +386,10 @@ struct AnthropicMessagesTests {
 
   @Test("Explicit tool strict rejection and schema fallback compose in either order", arguments: [true, false])
   func compatibility(strictFirst: Bool) async throws {
+    let strictError =
+      strictFirst ? "tools.0.custom.strict: Extra inputs are not permitted" : "tools[0].strict is not supported"
     let strict = StubHTTPResponse.json(
-      statusCode: 400, body: #"{"error":{"message":"tools[0].strict is not supported"}}"#,
+      statusCode: 400, body: #"{"error":{"message":"\#(strictError)"}}"#,
     )
     let portable = StubHTTPResponse.json(
       statusCode: 400, body: #"{"error":{"message":"tools[0].input_schema: minItems is not allowed"}}"#,
@@ -320,6 +414,10 @@ struct AnthropicMessagesTests {
       let hasStrict = index == 0 || (index == 1 && !strictFirst)
       let hasCount = index == 0 || (index == 1 && strictFirst)
       #expect(tool["strict"] == (hasStrict ? .bool(true) : nil))
+      for schema in [tool["input_schema"], body["output_config"]?["format"]?["schema"]] {
+        #expect(schema?["required"] == ["days", "places"])
+        #expect(schema?["properties"]?["note"]?["type"] == "string")
+      }
       #expect((tool["input_schema"]?["properties"]?["places"]?["minItems"] == 1) == hasCount)
       #expect((body["output_config"]?["format"]?["schema"]?["properties"]?["places"]?["minItems"] == 1) == hasCount)
       #expect(body["thinking"]?["display"] == "summarized" && body["cache_control"]?["ttl"] == "5m")

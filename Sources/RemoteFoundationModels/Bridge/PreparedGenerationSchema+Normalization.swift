@@ -38,9 +38,11 @@ extension PreparedGenerationSchema {
 
   /// Normalizes a root JSON Schema document, tracking any `$defs`/`definitions` reachable from
   /// an `allOf` intersection context so referenced definitions do not gain `additionalProperties: false`.
-  static func normalizeRoot(_ root: JSONObject) -> JSONObject {
+  static func normalizeRoot(_ root: JSONObject, preserveOptionalProperties: Bool = false) -> JSONObject {
     let allOfDefs = collectAllOfReferencedDefinitions(in: root)
-    return normalizeNode(root, isRoot: true, inAllOfBranch: false, allOfReferencedDefs: allOfDefs)
+    return normalizeNode(
+      root, isRoot: true, allOfReferencedDefs: allOfDefs, preserveOptionalProperties: preserveOptionalProperties,
+    )
   }
 
   /// Normalizes a JSON Schema node for strict remote structured-output compatibility.
@@ -48,14 +50,20 @@ extension PreparedGenerationSchema {
   /// - Reorders `properties` and `required` according to `x-order`
   /// - Strips `$schema`, `x-order`, and any sibling keywords next to `$ref` (preserving root `$defs`/`definitions`)
   /// - Rewrites `oneOf` to `anyOf` and `definitions` to `$defs`
-  /// - Enforces `additionalProperties: false` and full `required` on non-intersected object nodes
-  /// - Marks originally optional properties nullable
+  /// - Closes non-intersected objects and, unless preserving optionality, makes optional properties required and nullable
   static func normalizeNode(
     _ node: JSONObject,
     isRoot: Bool = false,
     inAllOfBranch: Bool = false,
     allOfReferencedDefs: Set<String> = [],
+    preserveOptionalProperties: Bool = false,
   ) -> JSONObject {
+    func normalizeValue(_ value: JSONValue, inAllOfBranch: Bool) -> JSONValue {
+      guard let child = value.objectValue else { return value }
+      return .object(
+        normalizeNode(child, inAllOfBranch: inAllOfBranch, preserveOptionalProperties: preserveOptionalProperties))
+    }
+
     // `$ref` must have zero sibling keywords under strict remote JSON Schema (except root `$defs`/
     // `definitions`, which define the `$ref` target itself); also rewrite Draft-07 `#/definitions/...`
     // pointers because `definitions` is migrated to `$defs`.
@@ -121,8 +129,10 @@ extension PreparedGenerationSchema {
           guard let propValue = rawProps[propName] else { continue }
           let normalizedProp: JSONValue
           if case .object(let propObj) = propValue {
-            let base = normalizeNode(propObj, inAllOfBranch: childInAllOf)
-            if childInAllOf || originalRequired.contains(propName) {
+            let base = normalizeNode(
+              propObj, inAllOfBranch: childInAllOf, preserveOptionalProperties: preserveOptionalProperties,
+            )
+            if preserveOptionalProperties || childInAllOf || originalRequired.contains(propName) {
               normalizedProp = .object(base)
             } else {
               normalizedProp = .object(makeNullable(base))
@@ -171,7 +181,9 @@ extension PreparedGenerationSchema {
       }
     } else if isObjectNode {
       if hasObjectProperties {
-        result["required"] = .array(orderedPropertyNames.map { .string($0) })
+        let required =
+          preserveOptionalProperties ? orderedPropertyNames.filter(originalRequired.contains) : orderedPropertyNames
+        result["required"] = .array(required.map { .string($0) })
       } else if let req = node["required"] {
         result["required"] = req
       } else {
@@ -188,13 +200,6 @@ extension PreparedGenerationSchema {
     }
 
     return result
-  }
-
-  private static func normalizeValue(_ value: JSONValue, inAllOfBranch: Bool = false) -> JSONValue {
-    if case .object(let obj) = value {
-      return .object(normalizeNode(obj, inAllOfBranch: inAllOfBranch))
-    }
-    return value
   }
 
   /// Collects root local definition names (`$defs` / `definitions`) transitively reachable from
@@ -367,8 +372,8 @@ extension PreparedGenerationSchema {
   }
 
   /// Anthropic accepts simple patterns, formats and minItems 0/1 even in strict tools.
-  var anthropicSchema: JSONObject {
-    Self.project(strictSchema) { key, value in
+  static func makeAnthropicNode(_ node: JSONObject) -> JSONObject {
+    project(node) { key, value in
       switch key {
       case "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
         "minLength", "maxLength", "maxItems", "uniqueItems":

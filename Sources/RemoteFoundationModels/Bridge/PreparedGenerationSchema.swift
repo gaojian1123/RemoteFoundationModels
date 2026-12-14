@@ -44,6 +44,11 @@ struct PreparedGenerationSchema: Sendable, Equatable {
     Self.makePortableNode(strictSchema)
   }
 
+  /// Messages permits omitted properties and counts nullable unions against a separate limit.
+  var anthropicSchema: JSONObject {
+    Self.makeAnthropicNode(Self.normalizeRoot(rawSchema, preserveOptionalProperties: true))
+  }
+
   /// Encodes a `FoundationModels.GenerationSchema` once and prepares it for wire transmission and validation.
   init(_ schema: GenerationSchema) throws {
     let encoder = JSONEncoder()

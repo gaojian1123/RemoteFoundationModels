@@ -223,7 +223,7 @@ public struct AnthropicMessagesModel: LanguageModel, Sendable {
     private static func toolStrictRejection(_ message: String) -> RejectionScope? {
       let text = message.lowercased()
       // A rejected constraint may mention strict as a condition, not the offending field.
-      guard let field = text.firstMatch(of: /\btools(?:\[\d*\]|\.\d+)?\.strict\b/) else { return nil }
+      guard let field = text.firstMatch(of: /\btools(?:\[\d*\]|\.\d+)?(?:\.custom)?\.strict\b/) else { return nil }
       let before = text[..<field.range.lowerBound]
       let after = text[field.range.upperBound...]
       let prefix = /\b(?:unknown|unrecognized|unsupported)(?:\s+(?:parameter|field|key))?[:\s'"`]*$/

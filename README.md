@@ -154,7 +154,8 @@ Both options in the example are **opt-in**. `reasoningLevel` sets `output_config
 
 - **Anthropic Messages (`AnthropicMessagesOptions`)**:
   - Uses `anthropic-version: 2026-10-21` and omits removed sampling fields. For an older gateway, set `apiVersion: .v20230601`. Set `baseURL` to the gateway root or its `/v1` prefix. `GenerationOptions.maximumResponseTokens` overrides `defaultMaxTokens` (4096).
-  - Requests `strict: true` on client tools. Only `.adaptive` removes an explicitly rejected tool `strict` field. The executor checks that tool arguments are JSON objects; the tool handles semantic errors so the model can correct them. In guided generation with tools enabled, text is buffered until the stop reason is known. Tool-round commentary is replayed in order, not parsed as the final JSON answer.
+  - Empty or whitespace-only prompts without attachments fail locally with `LanguageModelError.unsupportedTranscriptContent`. When replaying a user message with tool results, Messages places those results before ordinary content.
+  - Requests `strict: true` on client tools. Only `.adaptive` removes an explicitly rejected tool `strict` field. Before dispatching a batch, the executor checks that every tool is enabled and its arguments are JSON objects. The tool handles semantic errors so the model can correct them. In guided generation with tools enabled, text is buffered until the stop reason is known. Tool-round commentary is replayed in order, not parsed as the final JSON answer.
   - Supports client tools, not server-tool continuation (`pause_turn` fails with `incompatibleEndpoint`). Refusals and context overflow surface as `LanguageModelError`. A token limit can return partial plain text but never a successful truncated structured answer. Completed message usage is reported once before validation; cached reads and writes count toward total input, only reads count as cache hits.
 
 - **OpenAI Responses (`OpenAIResponsesOptions`)**:
@@ -197,7 +198,7 @@ print(response.content.merchant, response.content.confidence)
 ```
 
 All adapters enforce an automatic **Structured Output Tier** ladder before the first visible output:
-1. **Tier 1 (Strict JSON Schema)**: Sends the normalized schema. Messages first moves [unsupported numeric, length, and array bounds](https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations) into descriptions for both output and tool schemas, keeping supported constraints such as `minItems: 1`.
+1. **Tier 1 (Strict JSON Schema)**: Sends the normalized schema. Messages preserves optional fields in both tiers and moves [unsupported numeric, length, and array bounds](https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations) into descriptions for output and tool schemas, keeping supported constraints such as `minItems: 1`.
 2. **Tier 2 (`portableSchema`)**: On HTTP 400 schema-keyword rejection, automatically strips unsupported constraint keywords into prose descriptions and retries once (enabled by default).
 3. **Tier 3 (`json_object`, OpenAI opt-in)**: Available on OpenAI adapters via `allowsJSONObjectFallback: true`.
 

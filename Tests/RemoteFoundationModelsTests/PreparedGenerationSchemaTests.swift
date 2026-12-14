@@ -837,14 +837,45 @@ struct PreparedGenerationSchemaTests {
     #expect(wire["properties"]?["minimum"]?["description"]?.stringValue?.contains("Minimum items: 2.") == true)
     #expect(wire["properties"]?["optional"]?["minItems"] == 0)
     #expect(wire["properties"]?["optional"]?["items"]?["minimum"] == nil)
+    #expect(wire["required"] == ["minimum"])
+    #expect(wire["properties"]?["optional"]?["type"] == "array")
     try assertSchemaInvariants(
       schema, validExamples: [#"{"minimum":["abc","def"],"optional":[]}"#],
       invalidExamples: [#"{"minimum":["abc"],"optional":[]}"#],
     )
   }
 
+  @Test("Messages keeps nested optional fields out of the union budget without changing OpenAI strict schemas")
+  func anthropicOptionalFields() throws {
+    let fields = JSONObject((0..<17).map { ("field\($0)", JSONValue.object(["type": "string"])) })
+    let prepared = PreparedGenerationSchema(rawJSONObject: [
+      "type": "object", "required": ["rows"],
+      "properties": ["rows": ["type": "array", "items": ["$ref": "#/$defs/row"]]],
+      "$defs": ["row": ["type": "object", "properties": .object(fields)]],
+    ])
+    let row = try #require(prepared.anthropicSchema["$defs"]?["row"])
+    #expect(row["required"] == [])
+    #expect(row["properties"] == .object(fields))
+    let messages = PreparedGenerationSchema(rawJSONObject: prepared.anthropicSchema)
+    try messages.validateOutput(#"{"rows":[{"field0":"one"}]}"#)
+    #expect(prepared.strictSchema["$defs"]?["row"]?["required"]?.arrayValue?.count == 17)
+    #expect(prepared.strictSchema["$defs"]?["row"]?["properties"]?["field0"]?["type"] == ["string", "null"])
+    try assertSchemaInvariants(prepared, validExamples: [#"{"rows":[]}"#], invalidExamples: ["{}"])
+  }
+
   @Test("Three-state HTTP 400 rejection classification matrix including format disambiguation")
   func classifiesRejectionsAccurately() {
+    for message in [
+      "output_config.format.schema: format is not supported",
+      "Unsupported regex feature in pattern field",
+      "Invalid regex in pattern field",
+    ] {
+      #expect(
+        PreparedGenerationSchema.classifyRejection(
+          statusCode: 400, message: message, requiresExplicitConstraint: true,
+        ) == .constraintUnsupported, "\(message)",
+      )
+    }
     for reason in ["not supported", "not permitted", "not allowed"] {
       #expect(
         PreparedGenerationSchema.classifyRejection(

@@ -100,8 +100,15 @@ extension PreparedGenerationSchema {
     // rather than a rejected schema keyword. Require a named constraint for Messages.
     let mentionsSpecificConstraint: Bool
     if requiresExplicitConstraint {
+      if lowered.contains("unsupported regex feature in pattern field")
+        || lowered.contains("invalid regex in pattern field")
+      {
+        return .constraintUnsupported
+      }
       let namesConstraint =
-        stripped.contains(/(?:\b(?:keyword|constraint)\s*:?\s*|[."'`])(?:minimum|maximum|pattern|format)\b/)
+        stripped.contains(
+          /(?:\b(?:keyword|constraint)\s*:?\s*|\b(?:schema|input_schema):\s*|[."'`])(?:minimum|maximum|pattern|format)\b/
+        )
         || containsStandaloneToken("pattern", in: stripped)
       mentionsSpecificConstraint = mentionsUnambiguousConstraint || (hasSchemaContext && namesConstraint)
     } else {
