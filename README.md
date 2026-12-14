@@ -15,7 +15,7 @@ Plug any supported remote model straight into `LanguageModelSession` using the s
 
 - **Native `FoundationModels` ergonomics**: Single-module `import RemoteFoundationModels` exposes all adapters, model discovery, image encoding, and transport types under Swift 6 strict concurrency.
 - **Cross-platform Apple OS 27.0+**: Runs identically across iOS, macOS, visionOS, and watchOS using `CoreGraphics` and `ImageIO` (no `UIKit` / `AppKit`).
-- **Privacy-first transport & media**: Ephemeral `URLSession` pools (no cookies or disk cache), cross-origin redirect refusal, sanitized request observers, and 100% EXIF/GPS stripping on images.
+- **Privacy-first defaults**: Ephemeral `URLSession` pools (no cookies or disk cache), cross-origin redirect refusal, sanitized request observers, EXIF/GPS-free image encoding, and server-side history storage disabled by default.
 - **Resilient structured output & tool calling**: Multi-tier JSON Schema fallback with full client-side `@Guide` validation, automatic tool call/output pairing, and streaming reasoning replay.
 - **Model discovery**: Built-in `ModelDiscoveryClient` for OpenAI-compatible `/models`, Google Gemini native `/{version}/models`, and custom discovery endpoints.
 
