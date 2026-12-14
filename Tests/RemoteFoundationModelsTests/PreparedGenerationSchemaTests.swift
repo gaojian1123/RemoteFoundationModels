@@ -684,6 +684,36 @@ struct PreparedGenerationSchemaTests {
       validExamples: [deepJSON, #"{"next":null}"#],
       invalidExamples: [#"{"next":123}"#],
     )
+
+    // Object-valued `const` and `enum` hold opaque JSON data, not sub-schemas.
+    let opaqueDataRaw = try JSONObject.parse(
+      #"""
+      {
+        "type": "object",
+        "properties": {
+          "literalConst": {
+            "const": { "$ref": "#/$defs/literal", "customKey": 1 }
+          },
+          "literalEnum": {
+            "enum": [
+              { "$ref": "#/$defs/literal", "customKey": 1 },
+              { "definitions": { "x": 2 } }
+            ]
+          }
+        },
+        "required": ["literalConst", "literalEnum"]
+      }
+      """#)
+    let opaqueDataSchema = PreparedGenerationSchema(rawJSONObject: opaqueDataRaw)
+    try assertSchemaInvariants(
+      opaqueDataSchema,
+      validExamples: [
+        ##"{"literalConst":{"$ref":"#/$defs/literal","customKey":1},"literalEnum":{"definitions":{"x":2}}}"##
+      ],
+      invalidExamples: [
+        ##"{"literalConst":{"$ref":"#/$defs/other","customKey":1},"literalEnum":{"definitions":{"x":2}}}"##
+      ],
+    )
   }
 
   @Test("Tier 3 fence stripping, strict/portable fence rejection, optional omission, empty and malformed outputs")
@@ -1245,22 +1275,8 @@ struct PreparedGenerationSchemaTests {
         }
       }
 
-      for (key, value) in node {
-        if key == "properties" || key == "$defs" || key == "definitions", let dict = value.objectValue {
-          for (childKey, child) in dict {
-            if let childObj = child.objectValue {
-              walk(childObj, path: "\(path).\(key).\(childKey)")
-            }
-          }
-        } else if let childObj = value.objectValue {
-          walk(childObj, path: "\(path).\(key)")
-        } else if let arr = value.arrayValue {
-          for (idx, item) in arr.enumerated() {
-            if let itemObj = item.objectValue {
-              walk(itemObj, path: "\(path).\(key)[\(idx)]")
-            }
-          }
-        }
+      forEachChildSchema(in: node, path: path) { childObj, childPath in
+        walk(childObj, path: childPath)
       }
     }
 
@@ -1272,26 +1288,55 @@ struct PreparedGenerationSchemaTests {
     sourceLocation: SourceLocation = #_sourceLocation,
   ) {
     let allowed = PreparedGenerationSchema.portableKeywords
-    for (key, value) in node {
+    for (key, _) in node {
       #expect(
         allowed.contains(key),
         "Unexpected non-portable keyword: \(key)",
         sourceLocation: sourceLocation,
       )
-      if key == "properties" || key == "$defs", let dict = value.objectValue {
-        for (_, child) in dict {
-          if let childObj = child.objectValue {
-            verifyOnlyPortableKeywords(childObj, sourceLocation: sourceLocation)
+    }
+    forEachChildSchema(in: node) { childObj, _ in
+      verifyOnlyPortableKeywords(childObj, sourceLocation: sourceLocation)
+    }
+  }
+
+  private func forEachChildSchema(
+    in node: JSONObject,
+    path: String = "$",
+    _ body: (JSONObject, String) -> Void,
+  ) {
+    for (key, value) in node {
+      switch key {
+      case "properties", "$defs", "definitions", "patternProperties", "dependentSchemas":
+        if let dict = value.objectValue {
+          for (childKey, child) in dict {
+            if let childObj = child.objectValue {
+              body(childObj, "\(path).\(key).\(childKey)")
+            }
           }
         }
-      } else if let childObj = value.objectValue {
-        verifyOnlyPortableKeywords(childObj, sourceLocation: sourceLocation)
-      } else if let arr = value.arrayValue {
-        for item in arr {
-          if let itemObj = item.objectValue {
-            verifyOnlyPortableKeywords(itemObj, sourceLocation: sourceLocation)
+      case "items", "additionalProperties", "not", "if", "then", "else", "contains",
+        "propertyNames", "unevaluatedItems", "unevaluatedProperties", "contentSchema":
+        if let childObj = value.objectValue {
+          body(childObj, "\(path).\(key)")
+        } else if key == "items", let arr = value.arrayValue {
+          for (idx, item) in arr.enumerated() {
+            if let itemObj = item.objectValue {
+              body(itemObj, "\(path).\(key)[\(idx)]")
+            }
           }
         }
+      case "allOf", "anyOf", "oneOf", "prefixItems":
+        if let arr = value.arrayValue {
+          for (idx, item) in arr.enumerated() {
+            if let itemObj = item.objectValue {
+              body(itemObj, "\(path).\(key)[\(idx)]")
+            }
+          }
+        }
+      default:
+        // Leave data-bearing keywords (such as `const`, `enum`, `default`, `examples`) opaque.
+        continue
       }
     }
   }
