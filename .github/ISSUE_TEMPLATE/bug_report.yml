@@ -41,8 +41,8 @@ body:
       label: Environment
       description: Specify package version (or commit SHA), Xcode/Swift toolchain, and OS platform/version.
       placeholder: |
-        - Package version / commit: 0.1.0
-        - Xcode / Swift: Xcode 27.2 / Swift 6.2
+        - Package version / commit: 0.3.0
+        - Xcode / Swift: Xcode 27.2 / Swift 6.4
         - OS & Platform: macOS 27.2 / iOS 27.2
     validations:
       required: true

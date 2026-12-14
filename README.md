@@ -29,7 +29,7 @@ Plug any supported remote model straight into `LanguageModelSession` using the s
 
 ## Requirements
 
-- Swift 6.2+ (`swift-tools-version: 6.2`)
+- Swift 6.4+ (`swift-tools-version: 6.4`)
 - Xcode 27.0+ (Xcode 27.2+ for `Transcript.DataAttachment` support)
 - iOS 27.0+ · macOS 27.0+ · visionOS 27.0+ · watchOS 27.0+
 

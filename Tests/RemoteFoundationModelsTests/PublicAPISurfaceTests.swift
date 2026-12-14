@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import FoundationModels
 import Testing
-// Verifies single-import public API ergonomics under Swift 6.2 MemberImportVisibility without `@testable`.
+// Verifies single-import public API ergonomics under Swift 6 MemberImportVisibility without `@testable`.
 import RemoteFoundationModels
 
 private struct DummyConsumerTransport: HTTPTransport {

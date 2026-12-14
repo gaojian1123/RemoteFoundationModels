@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`RemoteFoundationModels` — Swift 6.2+, Apple OS 27.0+ `FoundationModels` adapters.
+`RemoteFoundationModels` — Swift 6.4+, Apple OS 27.0+ `FoundationModels` adapters.
 
 ## Verification
 
