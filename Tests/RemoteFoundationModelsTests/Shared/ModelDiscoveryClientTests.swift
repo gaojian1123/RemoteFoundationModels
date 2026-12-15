@@ -606,4 +606,56 @@ struct ModelDiscoveryClientTests {
     }
     #expect(conflictTransport.recordedRequests.isEmpty)
   }
+
+  @Test("Decodes HTTP 200 JSON error envelopes in model discovery while honoring retry headers and ignoring null error")
+  func decodesHTTP200ErrorEnvelopes() async throws {
+    let baseURL = try #require(URL(string: "https://api.example.com/v1"))
+
+    // 1. HTTP 200 `{"error": ...}` with `x-should-retry: false` fails immediately instead of returning [].
+    let noRetryTransport = StubHTTPTransport([
+      .json(
+        statusCode: 200,
+        headers: ["x-should-retry": "false"],
+        body: #"{"error":{"code":"overloaded","message":"Discovery busy"}}"#,
+      ),
+      .json(statusCode: 200, body: #"{"data":[{"id":"m1"}]}"#),
+    ])
+    let noRetryClient = ModelDiscoveryClient(
+      transport: noRetryTransport,
+      retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0),
+    )
+    do {
+      _ = try await noRetryClient.listModels(
+        baseURL: baseURL,
+        protocol: .openAICompatible,
+        authentication: .apiKey("sk-test"),
+      )
+      Issue.record("Expected RemoteModelError.serverError without retry")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, let providerCode, _, _) = error {
+        #expect(statusCode == 503)
+        #expect(providerCode == "overloaded")
+      } else {
+        Issue.record("Expected serverError(503), got \(error)")
+      }
+    }
+    #expect(noRetryTransport.recordedRequests.count == 1)
+
+    // 2. Retryable HTTP 200 `{"error": ...}` retries and recovers, and `"error": null` is accepted.
+    let retryTransport = StubHTTPTransport([
+      .json(statusCode: 200, body: #"{"error":{"code":"overloaded","message":"Try again"}}"#),
+      .json(statusCode: 200, body: #"{"data":[{"id":"recovered-model"}],"error":null}"#),
+    ])
+    let retryClient = ModelDiscoveryClient(
+      transport: retryTransport,
+      retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0),
+    )
+    let models = try await retryClient.listModels(
+      baseURL: baseURL,
+      protocol: .openAICompatible,
+      authentication: .apiKey("sk-test"),
+    )
+    #expect(models.map(\.id) == ["recovered-model"])
+    #expect(retryTransport.recordedRequests.count == 2)
+  }
 }

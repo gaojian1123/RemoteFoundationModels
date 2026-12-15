@@ -143,13 +143,37 @@ final class GeminiStreamTranslator {
     _ data: Data,
     attempt: RemoteHTTPAttempt,
   ) async throws -> HopOutcome {
-    let root: JSONObject
+    let parsed: JSONValue
     do {
-      root = try JSONObject.parse(data)
+      parsed = try JSONValue.parse(data)
     } catch {
       throw RemoteModelError.streamInterrupted(
         message: "Failed to parse unary Gemini Interactions JSON response: \(error.localizedDescription)"
       )
+    }
+
+    let root: JSONObject
+    switch parsed {
+    case .object(let obj):
+      root = obj
+    case .array(let items):
+      if let firstObj = items.first?.objectValue, RemoteHTTPClient.hasExplicitEmbeddedError(in: firstObj) {
+        throw attempt.decodeEmbeddedError(from: firstObj)
+      }
+      throw RemoteModelError.streamInterrupted(
+        message: "Failed to parse unary Gemini Interactions JSON response: expected JSON object."
+      )
+    default:
+      throw RemoteModelError.streamInterrupted(
+        message: "Failed to parse unary Gemini Interactions JSON response: expected JSON object."
+      )
+    }
+
+    if RemoteHTTPClient.hasExplicitEmbeddedError(in: root)
+      || (root["interaction"] == nil && root["steps"] == nil && root["status"] == nil
+        && RemoteHTTPClient.hasFlatErrorMessage(in: root))
+    {
+      throw attempt.decodeEmbeddedError(from: root)
     }
 
     let interaction = root["interaction"]?.objectValue ?? root
@@ -574,6 +598,10 @@ final class GeminiStreamTranslator {
       throw attempt.decodeEmbeddedError(from: errorPayload)
 
     case "requires_continuation":
+      if RemoteHTTPClient.hasExplicitEmbeddedError(in: interaction) {
+        let errorPayload = extractFailurePayload(from: interaction)
+        throw attempt.decodeEmbeddedError(from: errorPayload)
+      }
       if let usage = GeminiInteractionsUsage(from: interaction["usage"]?.objectValue) {
         accumulatedUsage.formAccumulate(usage)
         hasUsage = true
@@ -582,6 +610,10 @@ final class GeminiStreamTranslator {
       return .requiresContinuation(token: token)
 
     case "incomplete":
+      if RemoteHTTPClient.hasExplicitEmbeddedError(in: interaction) {
+        let errorPayload = extractFailurePayload(from: interaction)
+        throw attempt.decodeEmbeddedError(from: errorPayload)
+      }
       if let usage = GeminiInteractionsUsage(from: interaction["usage"]?.objectValue) {
         accumulatedUsage.formAccumulate(usage)
         hasUsage = true
@@ -589,6 +621,10 @@ final class GeminiStreamTranslator {
       return .completed(status: status)
 
     default:
+      if RemoteHTTPClient.hasExplicitEmbeddedError(in: interaction) {
+        let errorPayload = extractFailurePayload(from: interaction)
+        throw attempt.decodeEmbeddedError(from: errorPayload)
+      }
       if let usage = GeminiInteractionsUsage(from: interaction["usage"]?.objectValue) {
         accumulatedUsage.formAccumulate(usage)
         hasUsage = true
@@ -601,12 +637,12 @@ final class GeminiStreamTranslator {
 
   private func extractFailurePayload(from interaction: JSONObject) -> JSONObject {
     if let errors = interaction["errors"]?.arrayValue,
-      let first = errors.first?.objectValue
+      let first = errors.first(where: { !$0.isNull })
     {
-      return JSONObject([("error", .object(first))])
+      return JSONObject([("error", first)])
     }
-    if let err = interaction["error"]?.objectValue {
-      return JSONObject([("error", .object(err))])
+    if let err = interaction["error"], !err.isNull {
+      return JSONObject([("error", err)])
     }
     return JSONObject([
       (

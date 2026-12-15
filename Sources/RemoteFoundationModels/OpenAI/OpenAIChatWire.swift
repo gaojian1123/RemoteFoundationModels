@@ -491,7 +491,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
     guard let obj = try? JSONObject.parse(trimmed) else {
       return []
     }
-    if let errorValue = obj["error"], !errorValue.isNull {
+    if RemoteHTTPClient.hasExplicitEmbeddedError(in: obj) {
       wireErrorPayload = obj
       return []
     }
@@ -519,7 +519,9 @@ struct OpenAIChatSSEAccumulator: Sendable {
   }
 
   mutating func ingestNonStreamingJSON(_ root: JSONObject) -> [Emission] {
-    if let errorValue = root["error"], !errorValue.isNull {
+    if RemoteHTTPClient.hasExplicitEmbeddedError(in: root)
+      || (root["choices"] == nil && RemoteHTTPClient.hasFlatErrorMessage(in: root))
+    {
       wireErrorPayload = root
       return []
     }

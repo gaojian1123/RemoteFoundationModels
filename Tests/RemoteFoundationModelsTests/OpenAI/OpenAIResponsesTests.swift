@@ -1209,5 +1209,139 @@ struct OpenAIResponsesTests {
       }
     }
     #expect(maxRetriesTransport.recordedRequests.count == 2)
+
+    // 5. Statusless bare `{"error": ...}` and flat `{"detail": ...}` HTTP 200 JSON envelopes,
+    //    bare `data: {"error": ...}` SSE frames, and non-JSON `event: error` frames are never silently accepted.
+    let bareErrorTransport = StubHTTPTransport([
+      .json(
+        statusCode: 200,
+        headers: ["x-should-retry": "false"],
+        body: #"{"error":{"code":"overloaded","message":"Bare envelope"}}"#,
+      ),
+      .json(statusCode: 200, body: okJSON),
+    ])
+    let bareErrorModel = OpenAIResponsesModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp"),
+      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
+      transport: bareErrorTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: bareErrorModel).respond(to: "Go")
+      Issue.record("Expected RemoteModelError.serverError for bare HTTP 200 error envelope")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, let providerCode, _, let msg) = error {
+        #expect(statusCode == 503)
+        #expect(providerCode == "overloaded")
+        #expect(msg == "Bare envelope")
+      } else {
+        Issue.record("Expected serverError(503), got \(error)")
+      }
+    }
+    #expect(bareErrorTransport.recordedRequests.count == 1)
+
+    let flatDetailTransport = StubHTTPTransport([
+      .json(
+        statusCode: 200,
+        headers: ["Retry-After": "120"],
+        body: #"{"code":"rate_limit_exceeded","detail":"Gateway throttled"}"#,
+      )
+    ])
+    let flatDetailModel = OpenAIResponsesModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp"),
+      options: .init(
+        retryPolicy: RetryPolicy(
+          maxRetries: 2,
+          initialDelay: .zero,
+          maxDelay: .zero,
+          longestServerWait: .seconds(5),
+          jitterFactor: 0,
+        )
+      ),
+      transport: flatDetailTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: flatDetailModel).respond(to: "Go")
+      Issue.record("Expected LanguageModelError.rateLimited for flat detail envelope")
+    } catch LanguageModelError.rateLimited(let details) {
+      #expect(details.resetDate != nil)
+    }
+    #expect(flatDetailTransport.recordedRequests.count == 1)
+
+    let bareSSEController = StubHTTPStreamController()
+    bareSSEController.yield(#"data: {"error":{"code":"overloaded","message":"Untyped SSE error"}}"# + "\n\n")
+    let bareSSETransport = StubHTTPTransport([
+      .controlledStream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "x-should-retry": "false"]),
+        controller: bareSSEController,
+      ),
+      .json(statusCode: 200, body: okJSON),
+    ])
+    let bareSSEModel = OpenAIResponsesModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp"),
+      options: .init(
+        sseIdleTimeout: .milliseconds(50),
+        retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0),
+      ),
+      transport: bareSSETransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: bareSSEModel).respond(to: "Go")
+      Issue.record("Expected RemoteModelError.serverError for untyped SSE error frame")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, let providerCode, _, _) = error {
+        #expect(statusCode == 503)
+        #expect(providerCode == "overloaded")
+      } else {
+        Issue.record("Expected serverError(503), got \(error)")
+      }
+    }
+    #expect(bareSSEController.isCancelled == true)
+    #expect(bareSSETransport.recordedRequests.count == 1)
+
+    let plainTextSSETransport = StubHTTPTransport([
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
+        chunks: [Data("event: error\ndata: Upstream gateway fault\n\n".utf8)],
+      )
+    ])
+    let plainTextSSEModel = OpenAIResponsesModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp"),
+      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
+      transport: plainTextSSETransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: plainTextSSEModel).respond(to: "Go")
+      Issue.record("Expected RemoteModelError.streamInterrupted for plain-text error SSE")
+    } catch let error as RemoteModelError {
+      if case .streamInterrupted(let message) = error {
+        #expect(message.contains("Upstream gateway fault"))
+      } else {
+        Issue.record("Expected streamInterrupted, got \(error)")
+      }
+    }
+    #expect(plainTextSSETransport.recordedRequests.count == 1)
+
+    // Explicit `"error": null` on a valid completed Responses payload is still accepted normally.
+    let nullErrorOK =
+      #"{"id":"resp_null_err","status":"completed","error":null,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Valid OK"}]}]}"#
+    let nullErrorTransport = StubHTTPTransport([.json(statusCode: 200, body: nullErrorOK)])
+    let nullErrorModel = OpenAIResponsesModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp"),
+      transport: nullErrorTransport,
+    )
+    let validReply = try await LanguageModelSession(model: nullErrorModel).respond(to: "Go")
+    #expect(validReply.content == "Valid OK")
   }
 }

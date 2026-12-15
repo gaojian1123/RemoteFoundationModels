@@ -398,7 +398,9 @@ struct RemoteHTTPClient: Sendable {
     attempt.recordResponseHeaders(streamResponse.headers)
 
     let contentType = streamResponse.headers["content-type"]?.lowercased() ?? ""
-    if contentType.contains("application/json") && !contentType.contains("event-stream") {
+    if (contentType.contains("application/json") || contentType.contains("+json"))
+      && !contentType.contains("event-stream")
+    {
       let body = try await collectBoundedBody(
         from: streamResponse,
         maxBytes: Self.maxJSONFallbackBodyBytes,

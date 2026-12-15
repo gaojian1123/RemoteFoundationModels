@@ -138,6 +138,9 @@ enum GeminiInteractionsWireEvent: Sendable, Equatable {
       return .done
 
     default:
+      if RemoteHTTPClient.hasExplicitEmbeddedError(in: root) {
+        return .error(payload: root)
+      }
       // Forward-compatible: unknown event types MUST be silently ignored.
       return .unknown
     }

@@ -516,5 +516,35 @@ struct OpenAIChatCompletionsTests {
       }
     }
     #expect(maxRetriesTransport.recordedRequests.count == 2)
+
+    // 5. Payload-less flat `{"detail": ...}` HTTP 200 JSON envelope is not silently accepted as empty output.
+    let flatDetailTransport = StubHTTPTransport([
+      .json(
+        statusCode: 200,
+        headers: ["x-should-retry": "false"],
+        body: #"{"code":"overloaded","detail":"Gateway overloaded"}"#,
+      ),
+      .json(statusCode: 200, body: okJSON),
+    ])
+    let flatDetailModel = OpenAIChatCompletionsModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
+      transport: flatDetailTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: flatDetailModel).respond(to: "Hello")
+      Issue.record("Expected RemoteModelError.serverError for flat detail HTTP 200 envelope")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, let providerCode, _, let msg) = error {
+        #expect(statusCode == 503)
+        #expect(providerCode == "overloaded")
+        #expect(msg == "Gateway overloaded")
+      } else {
+        Issue.record("Expected serverError(503), got \(error)")
+      }
+    }
+    #expect(flatDetailTransport.recordedRequests.count == 1)
   }
 }
