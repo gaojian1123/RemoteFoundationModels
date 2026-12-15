@@ -438,7 +438,17 @@ extension RemoteHTTPClient {
       ?? firstInteractionErrorItem?.stringValue
     payload.message = objectMessage ?? rootMessage ?? inlineErrorString
     payload.type = errorObj["type"]?.stringValue
-    payload.status = errorObj["status"]?.stringValue
+    let envelopeStatus =
+      (root["status"]?.stringValue
+      ?? root["response"]?["status"]?.stringValue
+      ?? root["interaction"]?["status"]?.stringValue)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    if envelopeStatus == "cancelled" || envelopeStatus == "canceled" {
+      payload.status = envelopeStatus
+    } else {
+      payload.status = errorObj["status"]?.stringValue
+    }
 
     if let codeInt = errorObj["code"]?.intValue, (400...599).contains(codeInt) {
       payload.numericStatus = codeInt

@@ -65,6 +65,18 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     self.suppressesCommentaryForStructuredOutput = suppressesCommentaryForStructuredOutput
   }
 
+  private static let cancelledErrorPayload = JSONObject([
+    ("status", .string("cancelled")),
+    ("message", .string("Response was cancelled.")),
+  ])
+
+  private static func isCancelledStatus(_ status: String?) -> Bool {
+    guard let normalized = status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+      return false
+    }
+    return normalized == "cancelled" || normalized == "canceled"
+  }
+
   mutating func process(event: SSEEvent) -> [Emission] {
     let trimmed = event.data.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return [] }
@@ -75,7 +87,11 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
     if event.event?.lowercased() == "error" {
       if let errObj = try? JSONObject.parse(trimmed) {
-        wireErrorPayload = errObj
+        if Self.isCancelledStatus(errObj["status"]?.stringValue ?? errObj["response"]?["status"]?.stringValue) {
+          wireErrorPayload = Self.cancelledErrorPayload
+        } else {
+          wireErrorPayload = errObj
+        }
       } else {
         wireErrorPayload = JSONObject([("message", .string(trimmed))])
       }
@@ -86,12 +102,22 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       return []
     }
 
+    let eventType = (obj["type"]?.stringValue ?? event.event ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    let responseStatus = obj["response"]?["status"]?.stringValue ?? obj["status"]?.stringValue
+    if eventType == "response.cancelled"
+      || eventType == "response.canceled"
+      || Self.isCancelledStatus(responseStatus)
+    {
+      wireErrorPayload = Self.cancelledErrorPayload
+      return []
+    }
+
     if RemoteHTTPClient.hasExplicitEmbeddedError(in: obj) {
       wireErrorPayload = obj
       return []
     }
-
-    let eventType = (obj["type"]?.stringValue ?? event.event ?? "").lowercased()
 
     switch eventType {
     case "response.created", "response.in_progress":
@@ -230,16 +256,8 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
     case "response.completed":
       if let resp = obj["response"]?.objectValue {
-        let respStatus = resp["status"]?.stringValue?.lowercased()
-        if respStatus == "failed" {
+        if resp["status"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "failed" {
           wireErrorPayload = obj
-          return []
-        }
-        if respStatus == "cancelled" || respStatus == "canceled" {
-          wireErrorPayload = JSONObject([
-            ("status", .string("cancelled")),
-            ("message", .string("Response was cancelled.")),
-          ])
           return []
         }
         seenCompleted = true
@@ -270,33 +288,25 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       wireErrorPayload = obj
       return []
 
-    case "response.cancelled", "response.canceled":
-      wireErrorPayload = JSONObject([
-        ("status", .string("cancelled")),
-        ("message", .string("Response was cancelled.")),
-      ])
-      return []
-
     default:
       return []
     }
   }
 
   mutating func ingestNonStreamingJSON(_ root: JSONObject) -> [Emission] {
+    let status = (root["status"]?.stringValue ?? root["response"]?["status"]?.stringValue)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    if Self.isCancelledStatus(status) {
+      wireErrorPayload = Self.cancelledErrorPayload
+      return []
+    }
     if RemoteHTTPClient.hasExplicitEmbeddedError(in: root) {
       wireErrorPayload = root
       return []
     }
-    let status = (root["status"]?.stringValue ?? root["response"]?["status"]?.stringValue)?.lowercased()
     if status == "failed" {
       wireErrorPayload = root
-      return []
-    }
-    if status == "cancelled" || status == "canceled" {
-      wireErrorPayload = JSONObject([
-        ("status", .string("cancelled")),
-        ("message", .string("Response was cancelled.")),
-      ])
       return []
     }
     if root["output"] == nil && root["output_text"] == nil && status == nil

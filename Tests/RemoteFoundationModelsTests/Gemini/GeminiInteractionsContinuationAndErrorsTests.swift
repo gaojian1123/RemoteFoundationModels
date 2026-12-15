@@ -632,5 +632,27 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     )
     let reply = try await LanguageModelSession(model: validUnaryModel).respond(to: Prompt("Hi"))
     #expect(reply.content == "Unary Gemini OK")
+
+    // 5. Cancelled unary Gemini JSON carrying a transient error throws CancellationError with zero retries.
+    let cancelledUnaryTransport = StubHTTPTransport([
+      .json(
+        statusCode: 200,
+        body:
+          #"{"interaction":{"id":"int_cancel","status":"cancelled","error":{"code":"service_unavailable","message":"Cancelled"}}}"#,
+      ),
+      .stream(chunks: [okSSE]),
+    ])
+    let cancelledUnaryModel = GeminiInteractionsModel(
+      modelID: "gemini-2.5-flash",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(
+        retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)
+      ),
+      transport: cancelledUnaryTransport,
+    )
+    await #expect(throws: CancellationError.self) {
+      _ = try await LanguageModelSession(model: cancelledUnaryModel).respond(to: Prompt("Hi"))
+    }
+    #expect(cancelledUnaryTransport.recordedRequests.count == 1)
   }
 }

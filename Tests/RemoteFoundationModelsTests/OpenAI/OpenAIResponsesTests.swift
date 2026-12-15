@@ -1343,5 +1343,45 @@ struct OpenAIResponsesTests {
     )
     let validReply = try await LanguageModelSession(model: nullErrorModel).respond(to: "Go")
     #expect(validReply.content == "Valid OK")
+
+    // 6. Cancelled SSE and unary Responses payloads carrying a transient error NEVER retry and throw CancellationError.
+    let cancelledSSE =
+      "event: response.cancelled\n"
+      + #"data: {"type":"response.cancelled","response":{"id":"resp_c","status":"cancelled","error":{"code":"overloaded","message":"Cancelled during overload"}}}"#
+      + "\n\n"
+    let cancelledSSETransport = StubHTTPTransport([
+      .stream(chunks: [Data(cancelledSSE.utf8)]),
+      .json(statusCode: 200, body: okJSON),
+    ])
+    let cancelledSSEModel = OpenAIResponsesModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp"),
+      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
+      transport: cancelledSSETransport,
+    )
+    await #expect(throws: CancellationError.self) {
+      _ = try await LanguageModelSession(model: cancelledSSEModel).respond(to: "Go")
+    }
+    #expect(cancelledSSETransport.recordedRequests.count == 1)
+
+    let cancelledUnaryTransport = StubHTTPTransport([
+      .json(
+        statusCode: 200,
+        body: #"{"id":"resp_cu","status":"cancelled","error":{"code":"overloaded","message":"Cancelled"}}"#,
+      ),
+      .json(statusCode: 200, body: okJSON),
+    ])
+    let cancelledUnaryModel = OpenAIResponsesModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp"),
+      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
+      transport: cancelledUnaryTransport,
+    )
+    await #expect(throws: CancellationError.self) {
+      _ = try await LanguageModelSession(model: cancelledUnaryModel).respond(to: "Go")
+    }
+    #expect(cancelledUnaryTransport.recordedRequests.count == 1)
   }
 }

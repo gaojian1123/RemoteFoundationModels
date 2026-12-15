@@ -169,6 +169,14 @@ final class GeminiStreamTranslator {
       )
     }
 
+    let interaction = root["interaction"]?.objectValue ?? root
+    let rawStatus = (interaction["status"]?.stringValue ?? root["status"]?.stringValue ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    if rawStatus == "cancelled" || rawStatus == "canceled" {
+      throw CancellationError()
+    }
+
     if RemoteHTTPClient.hasExplicitEmbeddedError(in: root)
       || (root["interaction"] == nil && root["steps"] == nil && root["status"] == nil
         && RemoteHTTPClient.hasFlatErrorMessage(in: root))
@@ -176,7 +184,6 @@ final class GeminiStreamTranslator {
       throw attempt.decodeEmbeddedError(from: root)
     }
 
-    let interaction = root["interaction"]?.objectValue ?? root
     if let steps = interaction["steps"]?.arrayValue {
       for (index, stepValue) in steps.enumerated() {
         guard let stepObj = stepValue.objectValue else { continue }
