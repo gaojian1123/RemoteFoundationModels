@@ -697,19 +697,12 @@ struct OpenAIResponsesTests {
 
   @Test("Decodes legacy OpenAIResponsesOptions JSON missing pdfAttachments or with null as nil")
   func decodesLegacyOptionsWithoutPDFAttachments() throws {
-    let encodedDefault = try JSONEncoder().encode(OpenAIResponsesOptions.default)
-    var jsonObject = try JSONObject.parse(encodedDefault)
-    jsonObject.removeValue(forKey: "pdfAttachments")
-    let missingDecoded = try JSONDecoder().decode(OpenAIResponsesOptions.self, from: jsonObject.encodedData())
-    #expect(missingDecoded.pdfAttachments == nil)
-
-    jsonObject["pdfAttachments"] = .null
-    let nullDecoded = try JSONDecoder().decode(OpenAIResponsesOptions.self, from: jsonObject.encodedData())
-    #expect(nullDecoded.pdfAttachments == nil)
-
-    let withPDF = OpenAIResponsesOptions(pdfAttachments: PDFAttachmentOptions(maxTotalBytes: 4096))
-    let roundTripped = try JSONDecoder().decode(OpenAIResponsesOptions.self, from: try JSONEncoder().encode(withPDF))
-    #expect(roundTripped.pdfAttachments == PDFAttachmentOptions(maxTotalBytes: 4096))
+    try assertLegacyPDFAttachmentsDecoding(
+      defaultOptions: OpenAIResponsesOptions.default,
+      withPDFOptions: OpenAIResponsesOptions(pdfAttachments: PDFAttachmentOptions(maxTotalBytes: 4096)),
+      extractPDF: \.pdfAttachments,
+      expectedRoundTripped: PDFAttachmentOptions(maxTotalBytes: 4096),
+    )
   }
 
   #if canImport(FoundationModels, _version: 2.1.14)
@@ -810,94 +803,17 @@ struct OpenAIResponsesTests {
       #expect(mixedParts[5]["type"] == .string("input_file"))
 
       // 3. Rejections dispatch ZERO HTTP requests: disabled, missing .vision, invalid header, over-limit, paired toolOutput.
-      let rejectTransport = StubHTTPTransport()
-      let rejectCases: [(OpenAIResponsesModel, Transcript?, Prompt)] = [
-        (
-          OpenAIResponsesModel(
-            baseURL: baseURL,
-            modelID: "gpt-5.2",
-            authentication: .apiKey("sk-resp"),
-            transport: rejectTransport,
-          ),
-          nil,
-          pdfOnlyPrompt,
-        ),
-        (
-          OpenAIResponsesModel(
-            baseURL: baseURL,
-            modelID: "gpt-5.2",
-            authentication: .apiKey("sk-resp"),
-            options: .init(pdfAttachments: .default),
-            capabilities: LanguageModelCapabilities([.toolCalling]),
-            transport: rejectTransport,
-          ),
-          nil,
-          pdfOnlyPrompt,
-        ),
-        (
-          OpenAIResponsesModel(
-            baseURL: baseURL,
-            modelID: "gpt-5.2",
-            authentication: .apiKey("sk-resp"),
-            options: .init(pdfAttachments: .default),
-            transport: rejectTransport,
-          ),
-          nil,
-          Prompt { Attachment(TestDataAttachment(contentType: .pdf, data: Data("not-a-pdf".utf8))) },
-        ),
-        (
-          OpenAIResponsesModel(
-            baseURL: baseURL,
-            modelID: "gpt-5.2",
-            authentication: .apiKey("sk-resp"),
-            options: .init(pdfAttachments: .init(maxTotalBytes: pdfBytes.count + pdfBytesB.count - 1)),
-            transport: rejectTransport,
-          ),
-          nil,
-          Prompt {
-            Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes))
-            Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytesB))
-          },
-        ),
-        (
-          OpenAIResponsesModel(
-            baseURL: baseURL,
-            modelID: "gpt-5.2",
-            authentication: .apiKey("sk-resp"),
-            options: .init(pdfAttachments: .default),
-            transport: rejectTransport,
-          ),
-          Transcript(entries: [
-            .prompt(.init(segments: [.text(.init(content: "Lookup"))])),
-            .toolCalls(
-              .init([
-                .init(id: "c_pdf", toolName: "lookup_stock", arguments: try GeneratedContent(json: #"{"sku":"A"}"#))
-              ])),
-            .toolOutput(
-              .init(
-                id: "c_pdf",
-                toolName: "lookup_stock",
-                segments: [.attachment(.init(content: .data(.init(contentType: .pdf, content: pdfBytes))))],
-              )),
-          ]),
-          Prompt("Continue"),
-        ),
-      ]
-      for (modelCase, transcriptCase, promptCase) in rejectCases {
-        let session =
-          if let transcriptCase {
-            LanguageModelSession(model: modelCase, transcript: transcriptCase)
-          } else {
-            LanguageModelSession(model: modelCase)
-          }
-        do {
-          _ = try await session.respond(to: promptCase)
-          Issue.record("Expected LanguageModelError.unsupportedTranscriptContent")
-        } catch LanguageModelError.unsupportedTranscriptContent(let details) {
-          #expect(details.unsupportedContent.count == 1)
-        }
+      try await assertPDFRejectionsDispatchZeroRequests(pdfA: pdfBytes, pdfB: pdfBytesB) {
+        pdfOptions, caps, transport in
+        OpenAIResponsesModel(
+          baseURL: baseURL,
+          modelID: "gpt-5.2",
+          authentication: .apiKey("sk-resp"),
+          options: .init(pdfAttachments: pdfOptions),
+          capabilities: caps,
+          transport: transport,
+        )
       }
-      #expect(rejectTransport.recordedRequests.isEmpty)
     }
   #endif
 

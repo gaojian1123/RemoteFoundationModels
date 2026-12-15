@@ -189,21 +189,11 @@ struct GeminiInteractionsConfigurationTests {
     #expect(decoded == modelA.executorConfiguration)
 
     // Legacy JSON missing `pdfAttachments` or encoding `null` decodes cleanly as `nil`.
-    let encodedOptions = try JSONEncoder().encode(options)
-    var optionsObj = try JSONObject.parse(encodedOptions)
-    optionsObj.removeValue(forKey: "pdfAttachments")
-    let decodedMissing = try JSONDecoder().decode(GeminiInteractionsOptions.self, from: optionsObj.encodedData())
-    #expect(decodedMissing.pdfAttachments == nil)
-
-    optionsObj["pdfAttachments"] = .null
-    let decodedNull = try JSONDecoder().decode(GeminiInteractionsOptions.self, from: optionsObj.encodedData())
-    #expect(decodedNull.pdfAttachments == nil)
-
-    let enabledOptions = GeminiInteractionsOptions(pdfAttachments: PDFAttachmentOptions(maxTotalBytes: 2048))
-    let decodedEnabled = try JSONDecoder().decode(
-      GeminiInteractionsOptions.self,
-      from: try JSONEncoder().encode(enabledOptions),
+    try assertLegacyPDFAttachmentsDecoding(
+      defaultOptions: options,
+      withPDFOptions: GeminiInteractionsOptions(pdfAttachments: PDFAttachmentOptions(maxTotalBytes: 2048)),
+      extractPDF: \.pdfAttachments,
+      expectedRoundTripped: PDFAttachmentOptions(maxTotalBytes: 2048),
     )
-    #expect(decodedEnabled.pdfAttachments == PDFAttachmentOptions(maxTotalBytes: 2048))
   }
 }

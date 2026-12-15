@@ -289,12 +289,21 @@ struct AuthenticationAndObserverTests {
       modelID: "gemini-2.5-flash",
       authentication: .apiKey("AIza-fresh"),
       transport: geminiTransport,
-      extraHeaders: ["X-Goog-Api-Key": "AIza-stale", "X-Trace": "g1"],
+      extraHeaders: [
+        "X-Goog-Api-Key": "AIza-stale",
+        "content-type": "text/plain",
+        "accept": "application/xml",
+        "X-Trace": "g1",
+      ],
     )
     _ = try await LanguageModelSession(model: geminiModel).respond(to: "Hi")
     let geminiReq = try #require(geminiTransport.recordedRequests.first)
     #expect(geminiReq.headers.filter { $0.key.lowercased() == "x-goog-api-key" }.count == 1)
     #expect(geminiReq.headers["x-goog-api-key"] == "AIza-fresh")
+    #expect(geminiReq.headers.filter { $0.key.lowercased() == "content-type" }.count == 1)
+    #expect(geminiReq.headers["Content-Type"] == "application/json")
+    #expect(geminiReq.headers.filter { $0.key.lowercased() == "accept" }.count == 1)
+    #expect(geminiReq.headers["Accept"] == "text/event-stream")
     #expect(geminiReq.headers["X-Trace"] == "g1")
   }
 }

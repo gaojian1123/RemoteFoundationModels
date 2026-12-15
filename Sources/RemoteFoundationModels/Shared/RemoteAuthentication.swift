@@ -18,14 +18,16 @@ struct ResolvedAuthenticationHeaders: Sendable, Equatable {
     self.sensitiveHeaderNames = sensitiveHeaderNames
   }
 
-  /// Merges `defaults`, `extraHeaders`, and resolved authentication headers case-insensitively.
+  /// Merges `defaults`, `extraHeaders`, `requiredHeaders`, and resolved authentication headers
+  /// case-insensitively.
   ///
-  /// Precedence from highest to lowest: resolved authentication headers, `extraHeaders`,
-  /// then `defaults`. Rejects ambiguous differing values for the same lowercased header name
-  /// within the same source dictionary.
+  /// Precedence from highest to lowest: resolved authentication headers, `requiredHeaders`,
+  /// `extraHeaders`, then `defaults`. Rejects ambiguous differing values for the same
+  /// lowercased header name within the same source dictionary.
   func mergedRequestHeaders(
     defaults: [(String, String)] = [],
     extraHeaders: [String: String] = [:],
+    requiredHeaders: [(String, String)] = [],
   ) throws -> [String: String] {
     var mergedByLowercased: [String: (name: String, value: String)] = [:]
 
@@ -38,6 +40,12 @@ struct ResolvedAuthenticationHeaders: Sendable, Equatable {
     let normalizedExtra = try Self.normalizeSingleSource(extraHeaders, sourceDescription: "extraHeaders")
     for (lowered, entry) in normalizedExtra {
       mergedByLowercased[lowered] = entry
+    }
+
+    for (rawName, value) in requiredHeaders {
+      let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { continue }
+      mergedByLowercased[trimmed.lowercased()] = (name: trimmed, value: value)
     }
 
     let normalizedAuth = try Self.normalizeSingleSource(headers, sourceDescription: "authentication headers")

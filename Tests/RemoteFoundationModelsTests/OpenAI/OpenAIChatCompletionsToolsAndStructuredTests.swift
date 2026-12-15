@@ -451,22 +451,12 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
 
   @Test("Decodes legacy OpenAIChatCompletionsOptions JSON missing pdfAttachments or with null as nil")
   func decodesLegacyOptionsWithoutPDFAttachments() throws {
-    let encodedDefault = try JSONEncoder().encode(OpenAIChatCompletionsOptions.default)
-    var jsonObject = try JSONObject.parse(encodedDefault)
-    jsonObject.removeValue(forKey: "pdfAttachments")
-    let missingDecoded = try JSONDecoder().decode(OpenAIChatCompletionsOptions.self, from: jsonObject.encodedData())
-    #expect(missingDecoded.pdfAttachments == nil)
-
-    jsonObject["pdfAttachments"] = .null
-    let nullDecoded = try JSONDecoder().decode(OpenAIChatCompletionsOptions.self, from: jsonObject.encodedData())
-    #expect(nullDecoded.pdfAttachments == nil)
-
-    let withPDF = OpenAIChatCompletionsOptions(pdfAttachments: PDFAttachmentOptions(maxTotalBytes: 8192))
-    let roundTripped = try JSONDecoder().decode(
-      OpenAIChatCompletionsOptions.self,
-      from: try JSONEncoder().encode(withPDF),
+    try assertLegacyPDFAttachmentsDecoding(
+      defaultOptions: OpenAIChatCompletionsOptions.default,
+      withPDFOptions: OpenAIChatCompletionsOptions(pdfAttachments: PDFAttachmentOptions(maxTotalBytes: 8192)),
+      extractPDF: \.pdfAttachments,
+      expectedRoundTripped: PDFAttachmentOptions(maxTotalBytes: 8192),
     )
-    #expect(roundTripped.pdfAttachments == PDFAttachmentOptions(maxTotalBytes: 8192))
   }
 
   #if canImport(FoundationModels, _version: 2.1.14)
@@ -560,94 +550,17 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       #expect(mixedParts[4]["type"] == .string("image_url"))
 
       // 3. Rejections dispatch zero HTTP requests (disabled, missing .vision, invalid header, multi-PDF over-limit, paired toolOutput).
-      let rejectTransport = StubHTTPTransport()
-      let rejectCases: [(OpenAIChatCompletionsModel, Transcript?, Prompt)] = [
-        (
-          OpenAIChatCompletionsModel(
-            baseURL: baseURL,
-            modelID: "gpt-5.2",
-            authentication: .apiKey("sk-chat"),
-            transport: rejectTransport,
-          ),
-          nil,
-          pdfOnlyPrompt,
-        ),
-        (
-          OpenAIChatCompletionsModel(
-            baseURL: baseURL,
-            modelID: "gpt-5.2",
-            authentication: .apiKey("sk-chat"),
-            options: .init(pdfAttachments: .default),
-            capabilities: LanguageModelCapabilities([.toolCalling]),
-            transport: rejectTransport,
-          ),
-          nil,
-          pdfOnlyPrompt,
-        ),
-        (
-          OpenAIChatCompletionsModel(
-            baseURL: baseURL,
-            modelID: "gpt-5.2",
-            authentication: .apiKey("sk-chat"),
-            options: .init(pdfAttachments: .default),
-            transport: rejectTransport,
-          ),
-          nil,
-          Prompt { Attachment(TestDataAttachment(contentType: .pdf, data: Data("not-pdf".utf8))) },
-        ),
-        (
-          OpenAIChatCompletionsModel(
-            baseURL: baseURL,
-            modelID: "gpt-5.2",
-            authentication: .apiKey("sk-chat"),
-            options: .init(pdfAttachments: .init(maxTotalBytes: pdfBytes.count + pdfBytesB.count - 1)),
-            transport: rejectTransport,
-          ),
-          nil,
-          Prompt {
-            Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes))
-            Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytesB))
-          },
-        ),
-        (
-          OpenAIChatCompletionsModel(
-            baseURL: baseURL,
-            modelID: "gpt-5.2",
-            authentication: .apiKey("sk-chat"),
-            options: .init(pdfAttachments: .default),
-            transport: rejectTransport,
-          ),
-          Transcript(entries: [
-            .prompt(.init(segments: [.text(.init(content: "Lookup"))])),
-            .toolCalls(
-              .init([
-                .init(id: "chat_pdf_1", toolName: "fetch", arguments: try GeneratedContent(json: #"{"q":"1"}"#))
-              ])),
-            .toolOutput(
-              .init(
-                id: "chat_pdf_1",
-                toolName: "fetch",
-                segments: [.attachment(.init(content: .data(.init(contentType: .pdf, content: pdfBytes))))],
-              )),
-          ]),
-          Prompt("Continue"),
-        ),
-      ]
-      for (modelCase, transcriptCase, promptCase) in rejectCases {
-        let session =
-          if let transcriptCase {
-            LanguageModelSession(model: modelCase, transcript: transcriptCase)
-          } else {
-            LanguageModelSession(model: modelCase)
-          }
-        do {
-          _ = try await session.respond(to: promptCase)
-          Issue.record("Expected unsupportedTranscriptContent")
-        } catch LanguageModelError.unsupportedTranscriptContent(let details) {
-          #expect(details.unsupportedContent.count == 1)
-        }
+      try await assertPDFRejectionsDispatchZeroRequests(pdfA: pdfBytes, pdfB: pdfBytesB) {
+        pdfOptions, caps, transport in
+        OpenAIChatCompletionsModel(
+          baseURL: baseURL,
+          modelID: "gpt-5.2",
+          authentication: .apiKey("sk-chat"),
+          options: .init(pdfAttachments: pdfOptions),
+          capabilities: caps,
+          transport: transport,
+        )
       }
-      #expect(rejectTransport.recordedRequests.isEmpty)
     }
   #endif
 }

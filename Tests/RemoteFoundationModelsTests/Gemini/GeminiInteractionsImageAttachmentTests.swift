@@ -349,92 +349,15 @@ struct GeminiInteractionsImageAttachmentTests {
       #expect(content2[5]["type"] == .string("document"))
 
       // 3. Rejections dispatch zero HTTP requests (disabled, missing .vision, invalid header, over-limit, paired toolOutput).
-      let rejectTransport = StubHTTPTransport()
-      let pdfPrompt = Prompt { Attachment(TestDataAttachment(contentType: .pdf, data: pdfA)) }
-      let rejectCases: [(GeminiInteractionsModel, Transcript?, Prompt)] = [
-        (
-          GeminiInteractionsModel(
-            modelID: "gemini-2.5-flash",
-            authentication: .apiKey("gm-key"),
-            transport: rejectTransport,
-          ),
-          nil,
-          pdfPrompt,
-        ),
-        (
-          GeminiInteractionsModel(
-            modelID: "gemini-2.5-flash",
-            authentication: .apiKey("gm-key"),
-            options: GeminiInteractionsOptions(pdfAttachments: .default),
-            capabilities: LanguageModelCapabilities([.guidedGeneration]),
-            transport: rejectTransport,
-          ),
-          nil,
-          pdfPrompt,
-        ),
-        (
-          GeminiInteractionsModel(
-            modelID: "gemini-2.5-flash",
-            authentication: .apiKey("gm-key"),
-            options: GeminiInteractionsOptions(pdfAttachments: .default),
-            transport: rejectTransport,
-          ),
-          nil,
-          Prompt { Attachment(TestDataAttachment(contentType: .pdf, data: Data("plain-text".utf8))) },
-        ),
-        (
-          GeminiInteractionsModel(
-            modelID: "gemini-2.5-flash",
-            authentication: .apiKey("gm-key"),
-            options: GeminiInteractionsOptions(
-              pdfAttachments: PDFAttachmentOptions(maxTotalBytes: pdfA.count + pdfB.count - 1)
-            ),
-            transport: rejectTransport,
-          ),
-          nil,
-          Prompt {
-            Attachment(TestDataAttachment(contentType: .pdf, data: pdfA))
-            Attachment(TestDataAttachment(contentType: .pdf, data: pdfB))
-          },
-        ),
-        (
-          GeminiInteractionsModel(
-            modelID: "gemini-2.5-flash",
-            authentication: .apiKey("gm-key"),
-            options: GeminiInteractionsOptions(pdfAttachments: .default),
-            transport: rejectTransport,
-          ),
-          Transcript(entries: [
-            .prompt(.init(segments: [.text(.init(content: "Fetch"))])),
-            .toolCalls(
-              .init([
-                .init(id: "g_call_1", toolName: "fetch_pdf", arguments: try GeneratedContent(json: #"{"id":"1"}"#))
-              ])),
-            .toolOutput(
-              .init(
-                id: "g_call_1",
-                toolName: "fetch_pdf",
-                segments: [.attachment(.init(content: .data(.init(contentType: .pdf, content: pdfA))))],
-              )),
-          ]),
-          Prompt("Summarize"),
-        ),
-      ]
-      for (modelCase, transcriptCase, promptCase) in rejectCases {
-        let session =
-          if let transcriptCase {
-            LanguageModelSession(model: modelCase, transcript: transcriptCase)
-          } else {
-            LanguageModelSession(model: modelCase)
-          }
-        do {
-          _ = try await session.respond(to: promptCase)
-          Issue.record("Expected unsupportedTranscriptContent")
-        } catch LanguageModelError.unsupportedTranscriptContent(let details) {
-          #expect(details.unsupportedContent.count == 1)
-        }
+      try await assertPDFRejectionsDispatchZeroRequests(pdfA: pdfA, pdfB: pdfB) { pdfOptions, caps, transport in
+        GeminiInteractionsModel(
+          modelID: "gemini-2.5-flash",
+          authentication: .apiKey("gm-key"),
+          options: GeminiInteractionsOptions(pdfAttachments: pdfOptions),
+          capabilities: caps,
+          transport: transport,
+        )
       }
-      #expect(rejectTransport.recordedRequests.isEmpty)
     }
   #endif
 }

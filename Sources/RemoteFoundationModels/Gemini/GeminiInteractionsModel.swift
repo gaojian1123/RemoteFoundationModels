@@ -150,11 +150,11 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
     )
     let authHeaders = try await model.authentication.resolvedHeaders(style: .googleAPIKey)
     let requestHeaders = try authHeaders.mergedRequestHeaders(
-      defaults: [
+      extraHeaders: model.extraHeaders,
+      requiredHeaders: [
         ("Content-Type", "application/json"),
         ("Accept", "text/event-stream"),
       ],
-      extraHeaders: model.extraHeaders,
     )
     let httpClient = RemoteHTTPClient(
       transport: model.transport,
