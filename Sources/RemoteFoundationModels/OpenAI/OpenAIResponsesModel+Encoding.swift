@@ -124,16 +124,13 @@ extension OpenAIResponsesModel {
       }
     }
 
-    var headers: [String: String] = [
-      "Content-Type": "application/json",
-      "Accept": useStreaming ? "text/event-stream" : "application/json",
-    ]
-    for (k, v) in options.extraHeaders {
-      headers[k] = v
-    }
-    for (k, v) in context.authHeaders.headers {
-      headers[k] = v
-    }
+    let headers = try context.authHeaders.mergedRequestHeaders(
+      defaults: [
+        ("Content-Type", "application/json"),
+        ("Accept", useStreaming ? "text/event-stream" : "application/json"),
+      ],
+      extraHeaders: options.extraHeaders,
+    )
 
     let httpRequest = HTTPRequest(
       method: "POST",
@@ -220,6 +217,7 @@ extension OpenAIResponsesModel {
           multimodal: { .array($0) },
           textPart: { .object(["type": .string("input_text"), "text": .string($0)]) },
           imagePart: { .object(["type": .string("input_image"), "image_url": .string($0.dataURI)]) },
+          pdfPart: { encodePDFPart($0) },
         )
         inputItems.append(
           .object([
@@ -241,7 +239,16 @@ extension OpenAIResponsesModel {
       emptyTextFallback: true,
       text: { .object(["type": .string("input_text"), "text": .string($0)]) },
       image: { .object(["type": .string("input_image"), "image_url": .string($0.dataURI)]) },
+      pdf: { encodePDFPart($0) },
     )
+  }
+
+  private func encodePDFPart(_ pdfData: Data) -> JSONValue {
+    .object([
+      "type": .string("input_file"),
+      "filename": .string("document.pdf"),
+      "file_data": .string("data:application/pdf;base64,\(pdfData.base64EncodedString())"),
+    ])
   }
 
   private func encodeAssistantTurn(

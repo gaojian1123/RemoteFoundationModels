@@ -81,7 +81,11 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
     /// Reports whether this model accepts data attachments conforming to `type`.
     @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
     public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
-      BridgedGenerationRequest.supportsDataAttachmentType(type, capabilities: capabilities)
+      BridgedGenerationRequest.supportsDataAttachmentType(
+        type,
+        capabilities: capabilities,
+        pdfAttachments: executorConfiguration.options.pdfAttachments,
+      )
     }
   #endif
 }
@@ -135,6 +139,8 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
     let bridged = try BridgedGenerationRequest(
       request,
       imageEncoding: options.imageEncoding,
+      pdfAttachments: options.pdfAttachments,
+      capabilities: model.capabilities,
       replaysPriorTurnReasoning: options.replaysPriorTurnReasoning,
       defaultReasoningEffort: options.thinkingLevel?.wireValue,
     )
@@ -143,6 +149,13 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
       tools: bridged.options.effectiveTools,
     )
     let authHeaders = try await model.authentication.resolvedHeaders(style: .googleAPIKey)
+    let requestHeaders = try authHeaders.mergedRequestHeaders(
+      extraHeaders: model.extraHeaders,
+      requiredHeaders: [
+        ("Content-Type", "application/json"),
+        ("Accept", "text/event-stream"),
+      ],
+    )
     let httpClient = RemoteHTTPClient(
       transport: model.transport,
       retryPolicy: options.retryPolicy,
@@ -178,17 +191,10 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
         continuationToken: continuationToken,
       )
 
-      var headers = model.extraHeaders
-      headers["Content-Type"] = "application/json"
-      headers["Accept"] = "text/event-stream"
-      for (name, value) in authHeaders.headers {
-        headers[name] = value
-      }
-
       let httpRequest = HTTPRequest(
         method: "POST",
         url: resolvedEndpoint.url,
-        headers: headers,
+        headers: requestHeaders,
         body: body.encodedData(),
         timeout: options.requestTimeout,
         sensitiveHeaderNames: authHeaders.sensitiveHeaderNames,
@@ -201,6 +207,7 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
           mode: .sseWithJSONFallback,
           sseIdleTimeout: options.sseIdleTimeout,
           hasImageAttachments: bridged.hasImageAttachments,
+          hasPDFAttachments: bridged.hasPDFAttachments,
           initiallyCommitted: translator.hasCommittedOutput,
         ) { delivery, attempt in
           try await translator.process(delivery, attempt: attempt)

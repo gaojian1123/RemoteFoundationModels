@@ -44,7 +44,6 @@ struct OpenAINormalizedToolCall: Sendable {
 
 /// Protocol-normalized turn snapshot produced by `OpenAITurnDecoder.finalize(isStreaming:origin:)`.
 struct OpenAINormalizedTurn: Sendable {
-  var wireError: RemoteHTTPFailure?
   var prematureEOFMessage: String?
   var usage: RemoteTokenUsage
   var reasoningItems: [OpenAINormalizedReasoningItem]
@@ -60,9 +59,9 @@ struct OpenAINormalizedTurn: Sendable {
 /// Stateful per-attempt wire decoder turning SSE events or unary JSON into `OpenAITurnDelta`s
 /// and a final `OpenAINormalizedTurn`.
 protocol OpenAITurnDecoder: Sendable {
-  mutating func ingestSSEEvent(_ event: SSEEvent) -> [OpenAITurnDelta]
+  mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta]
   mutating func finishSSE() -> [OpenAITurnDelta]
-  mutating func ingestUnaryJSON(_ root: JSONObject) -> [OpenAITurnDelta]
+  mutating func ingestUnaryJSON(_ root: JSONObject, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta]
   func finalize(isStreaming: Bool, origin: String) -> OpenAINormalizedTurn
 }
 
@@ -82,7 +81,9 @@ protocol OpenAIProtocolDialect: Sendable {
 struct OpenAITurnDriverConfiguration: Sendable {
   var baseURL: URL
   var modelID: String
+  var capabilities: LanguageModelCapabilities
   var imageEncoding: ImageEncoding
+  var pdfAttachments: PDFAttachmentOptions?
   var replaysPriorTurnReasoning: Bool
   var retryPolicy: RetryPolicy
   var compatibilityPolicy: CompatibilityPolicy
@@ -130,10 +131,12 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       modelID: configuration.modelID,
     )
 
-    // 2. Normalize transcript, tool pairing, image attachments, and options once per turn.
+    // 2. Normalize transcript, tool pairing, image/PDF attachments, and options once per turn.
     let bridged = try BridgedGenerationRequest(
       request,
       imageEncoding: configuration.imageEncoding,
+      pdfAttachments: configuration.pdfAttachments,
+      capabilities: configuration.capabilities,
       replaysPriorTurnReasoning: configuration.replaysPriorTurnReasoning,
     )
 
@@ -221,11 +224,13 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
           mode: deliveryMode,
           sseIdleTimeout: built.sseIdleTimeout,
           hasImageAttachments: bridged.hasImageAttachments,
+          hasPDFAttachments: bridged.hasPDFAttachments,
           initiallyCommitted: sink.hasCommittedOutput,
         ) { delivery, attempt in
           try await sink.withCommitObserver({ attempt.markCommitted() }) {
             try await consumeDelivery(
               delivery,
+              attempt: attempt,
               roundPrefix: roundPrefix,
               origin: resolvedEndpoint.canonicalOrigin,
               request: request,
@@ -326,6 +331,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
 
   private nonisolated(nonsending) func consumeDelivery(
     _ delivery: RemoteHTTPDelivery,
+    attempt: RemoteHTTPAttempt,
     roundPrefix: String,
     origin: String,
     request: LanguageModelExecutorGenerationRequest,
@@ -349,7 +355,8 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     case .sse(let eventStream):
       for try await event in eventStream {
         try Task.checkCancellation()
-        try await dispatchDeltas(decoder.ingestSSEEvent(event), state: &emission)
+        let deltas = try decoder.ingestSSEEvent(event, attempt: attempt)
+        try await dispatchDeltas(deltas, state: &emission)
       }
       // Mandatory post-loop cancellation check before emitting trailing/final events.
       try Task.checkCancellation()
@@ -368,7 +375,8 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       }
 
       emission.deferReasoning = false
-      try await dispatchDeltas(decoder.ingestUnaryJSON(root), state: &emission)
+      let deltas = try decoder.ingestUnaryJSON(root, attempt: attempt)
+      try await dispatchDeltas(deltas, state: &emission)
     }
 
     let turn = decoder.finalize(isStreaming: isStreaming, origin: origin)
@@ -459,23 +467,15 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
   ) async throws -> AttemptOutcome {
     try Task.checkCancellation()
 
-    // 1. Embedded wire error (pre-first-byte retryable errors rethrow `RemoteHTTPFailure` for RemoteHTTPClient).
-    if let wireError = turn.wireError {
-      if !sink.hasCommittedOutput && wireError.classification.isRetryable {
-        throw wireError
-      }
-      throw wireError.toFoundationModelsError()
-    }
-
-    // 2. Premature EOF guard for streaming responses.
+    // 1. Premature EOF guard for streaming responses.
     if isStreaming, let prematureEOF = turn.prematureEOFMessage {
       throw RemoteModelError.streamInterrupted(message: prematureEOF)
     }
 
-    // 3. Report token usage before validation so observers see usage even if schema validation fails.
+    // 2. Report token usage before validation so observers see usage even if schema validation fails.
     sink.notifyUsageObserver(turn.usage, observer: configuration.tokenUsageObserver)
 
-    // 4. Validate ALL tool calls BEFORE flushing deferred reasoning or emitting tool events
+    // 3. Validate ALL tool calls BEFORE flushing deferred reasoning or emitting tool events
     //    so `.adaptive` L2 non-streaming tool fallback triggers with zero prior channel events.
     if !turn.toolCalls.isEmpty {
       for call in turn.toolCalls {

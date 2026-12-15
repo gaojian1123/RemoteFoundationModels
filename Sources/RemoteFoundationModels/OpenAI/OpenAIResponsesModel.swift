@@ -106,7 +106,11 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     /// Reports whether this model accepts data attachments conforming to `type`.
     @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
     public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
-      BridgedGenerationRequest.supportsDataAttachmentType(type, capabilities: capabilities)
+      BridgedGenerationRequest.supportsDataAttachmentType(
+        type,
+        capabilities: capabilities,
+        pdfAttachments: configuration.options.pdfAttachments,
+      )
     }
   #endif
 
@@ -118,7 +122,9 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       configuration: OpenAITurnDriverConfiguration(
         baseURL: configuration.baseURL,
         modelID: configuration.modelID,
+        capabilities: capabilities,
         imageEncoding: options.imageEncoding,
+        pdfAttachments: options.pdfAttachments,
         replaysPriorTurnReasoning: options.replaysPriorTurnReasoning,
         retryPolicy: options.retryPolicy,
         compatibilityPolicy: options.compatibilityPolicy,
@@ -159,16 +165,24 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       )
     }
 
-    mutating func ingestSSEEvent(_ event: SSEEvent) -> [OpenAITurnDelta] {
-      Self.mapEmissions(accumulator.process(event: event))
+    mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
+      let emissions = accumulator.process(event: event)
+      if let errorPayload = accumulator.wireErrorPayload {
+        throw attempt.decodeEmbeddedError(from: errorPayload)
+      }
+      return Self.mapEmissions(emissions)
     }
 
     mutating func finishSSE() -> [OpenAITurnDelta] {
       []
     }
 
-    mutating func ingestUnaryJSON(_ root: JSONObject) -> [OpenAITurnDelta] {
-      Self.mapEmissions(accumulator.ingestNonStreamingJSON(root))
+    mutating func ingestUnaryJSON(_ root: JSONObject, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
+      let emissions = accumulator.ingestNonStreamingJSON(root)
+      if let errorPayload = accumulator.wireErrorPayload {
+        throw attempt.decodeEmbeddedError(from: errorPayload)
+      }
+      return Self.mapEmissions(emissions)
     }
 
     func finalize(isStreaming: Bool, origin: String) -> OpenAINormalizedTurn {
@@ -223,7 +237,6 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
       let refusals = accumulator.extractRefusals()
       return OpenAINormalizedTurn(
-        wireError: accumulator.wireError,
         prematureEOFMessage: prematureEOFMessage,
         usage: accumulator.usage,
         reasoningItems: reasoningItems,

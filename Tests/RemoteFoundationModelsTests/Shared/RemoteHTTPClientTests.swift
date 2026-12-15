@@ -1792,4 +1792,249 @@ struct RemoteHTTPClientTests {
       #expect(failure.providerCode == nil)
     }
   }
+
+  @Test("Threads hasPDFAttachments independently of hasImageAttachments through OutboundRequestObserver")
+  func threadsHasPDFAttachmentsIndependently() async throws {
+    let observed = Mutex<[OutboundRequestSnapshot]>([])
+    let transport = StubHTTPTransport([
+      .json(body: #"{"ok":true}"#),
+      .stream(chunks: [Data("data: ok\n\n".utf8)]),
+      .stream(chunks: [Data("data: ok\n\n".utf8)]),
+    ])
+    let client = RemoteHTTPClient(
+      transport: transport,
+      retryPolicy: .disabled,
+      outboundRequestObserver: { snap in
+        observed.withLock { $0.append(snap) }
+      },
+    )
+
+    _ = try await client.data(for: makeRequest(), hasImageAttachments: false, hasPDFAttachments: true)
+    _ = try await client.stream(makeRequest(), hasImageAttachments: true, hasPDFAttachments: true) { _, _ in () }
+    _ = try await client.stream(makeRequest(), hasImageAttachments: false, hasPDFAttachments: false) { _, _ in () }
+
+    let snapshots = observed.withLock { $0 }
+    #expect(snapshots.count == 3)
+    #expect(snapshots[0].hasImageAttachments == false)
+    #expect(snapshots[0].hasPDFAttachments == true)
+    #expect(snapshots[1].hasImageAttachments == true)
+    #expect(snapshots[1].hasPDFAttachments == true)
+    #expect(snapshots[2].hasImageAttachments == false)
+    #expect(snapshots[2].hasPDFAttachments == false)
+  }
+
+  @Test(
+    "Forwards 2xx response Retry-After into embedded errors, preserves timeout retryAfter, and guards x-should-retry")
+  func embeddedErrorRetryAfterTimeoutBackoffAndShouldRetryGuard() async throws {
+    let virtualClock = VirtualHTTPClock()
+    let policy = RetryPolicy(
+      maxRetries: 2,
+      initialDelay: .milliseconds(100),
+      maxDelay: .seconds(2),
+      longestServerWait: .seconds(5),
+      jitterFactor: 0,
+    )
+
+    // 1. Streaming 200 SSE response with Retry-After forwards delay to attempt.decodeEmbeddedError
+    //    without treating HTTP 200 as an HTTP error statusCode.
+    let tSSE = StubHTTPTransport([
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "Retry-After": "3"]),
+        chunks: [Data("data: {\"error\":{\"code\":\"overloaded\",\"message\":\"Busy\"}}\n\n".utf8)],
+      ),
+      .stream(chunks: [Data("data: {\"ok\":true}\n\n".utf8)]),
+    ])
+    let cSSE = RemoteHTTPClient(transport: tSSE, retryPolicy: policy, clock: virtualClock.clock)
+    let sseRecovered: Bool = try await cSSE.stream(makeRequest()) { delivery, attempt in
+      guard case .sse(let events) = delivery else { return false }
+      for try await event in events {
+        let obj = try JSONObject.parse(event.data)
+        if let errorValue = obj["error"], !errorValue.isNull {
+          let failure = attempt.decodeEmbeddedError(from: obj)
+          #expect(failure.statusCode == nil)
+          #expect(failure.classification.retryAfter == .seconds(3))
+          throw failure
+        }
+        attempt.markCommitted()
+        return true
+      }
+      return false
+    }
+    #expect(sseRecovered == true)
+    #expect(tSSE.recordedRequests.count == 2)
+    #expect(virtualClock.retrySleeps == [.seconds(3)])
+    virtualClock.resetRetrySleeps()
+
+    // 2. Buffered 200 response with retry-after-ms forwards delay to attempt.decodeEmbeddedError
+    //    for embedded timeout errors and honors longestServerWait.
+    let tBufferedTimeout = StubHTTPTransport([
+      .json(
+        statusCode: 200,
+        headers: ["Content-Type": "application/json", "retry-after-ms": "2500"],
+        body: #"{"error":{"code":"deadline_exceeded","message":"Timed out"}}"#,
+      ),
+      .json(statusCode: 200, body: #"{"ok":true}"#),
+    ])
+    let cBuffered = RemoteHTTPClient(transport: tBufferedTimeout, retryPolicy: policy, clock: virtualClock.clock)
+    let bufferedRecovered: Bool = try await cBuffered.stream(makeRequest(), mode: .buffered) { delivery, attempt in
+      guard case .buffered(let response) = delivery else { return false }
+      let obj = try JSONObject.parse(response.body)
+      if let errorValue = obj["error"], !errorValue.isNull {
+        let failure = attempt.decodeEmbeddedError(from: obj)
+        #expect(failure.statusCode == nil)
+        #expect(failure.classification == .timeout(retryAfter: .milliseconds(2500), message: "Timed out"))
+        #expect(failure.classification.retryAfter == .milliseconds(2500))
+        throw failure
+      }
+      return true
+    }
+    #expect(bufferedRecovered == true)
+    #expect(tBufferedTimeout.recordedRequests.count == 2)
+    #expect(virtualClock.retrySleeps == [.milliseconds(2500)])
+    virtualClock.resetRetrySleeps()
+
+    // 3. HTTP 504 timeout preserves Retry-After and fails fast when Retry-After exceeds longestServerWait.
+    let t504FastFail = StubHTTPTransport([
+      .json(
+        statusCode: 504,
+        headers: ["Retry-After": "10"],
+        body: #"{"error":{"message":"Gateway timeout"}}"#,
+      )
+    ])
+    let c504 = RemoteHTTPClient(transport: t504FastFail, retryPolicy: policy, clock: virtualClock.clock)
+    do {
+      _ = try await c504.data(for: makeRequest())
+      Issue.record("Expected HTTP 504 timeout to fail fast when Retry-After exceeds longestServerWait")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.statusCode == 504)
+      #expect(failure.classification == .timeout(retryAfter: .seconds(10), message: "Gateway timeout"))
+      #expect(failure.classification.retryAfter == .seconds(10))
+    }
+    #expect(t504FastFail.recordedRequests.count == 1)
+    #expect(virtualClock.retrySleeps.isEmpty)
+
+    // 4. HTTP 200 with x-should-retry: true MUST NOT turn a non-retryable embedded error into retryable.
+    let t200ShouldRetry = StubHTTPTransport([
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "x-should-retry": "true"]),
+        chunks: [Data("data: {\"error\":{\"code\":\"invalid_request\",\"message\":\"Bad input\"}}\n\n".utf8)],
+      ),
+      .stream(chunks: [Data("data: {\"ok\":true}\n\n".utf8)]),
+    ])
+    let c200Guard = RemoteHTTPClient(transport: t200ShouldRetry, retryPolicy: policy, clock: virtualClock.clock)
+    do {
+      _ = try await c200Guard.stream(makeRequest()) { delivery, attempt in
+        guard case .sse(let events) = delivery else { return "" }
+        for try await event in events {
+          let obj = try JSONObject.parse(event.data)
+          throw attempt.decodeEmbeddedError(from: obj)
+        }
+        return ""
+      }
+      Issue.record("Expected non-retryable embedded error without retry")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.statusCode == nil)
+      #expect(failure.shouldRetryHeader == true)
+      #expect(failure.classification == .remote(.streamInterrupted(message: "[invalid_request] Bad input")))
+    }
+    #expect(t200ShouldRetry.recordedRequests.count == 1)
+    #expect(virtualClock.retrySleeps.isEmpty)
+
+    // 5. Real non-2xx HTTP failure (statusCode != nil) with x-should-retry: true still retries,
+    //    and HTTP 200 x-should-retry: false still suppresses retries on embedded transient errors.
+    let t409Retry = StubHTTPTransport([
+      .json(
+        statusCode: 409,
+        headers: ["x-should-retry": "true"],
+        body: #"{"error":{"message":"Lock conflict"}}"#,
+      ),
+      .json(statusCode: 200, body: #"{"ok":true}"#),
+    ])
+    let c409 = RemoteHTTPClient(transport: t409Retry, retryPolicy: policy, clock: virtualClock.clock)
+    let conflictResp = try await c409.data(for: makeRequest())
+    #expect(conflictResp.statusCode == 200)
+    #expect(t409Retry.recordedRequests.count == 2)
+    virtualClock.resetRetrySleeps()
+
+    let t200NoRetry = StubHTTPTransport([
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "x-should-retry": "false"]),
+        chunks: [Data("data: {\"error\":{\"code\":\"overloaded\",\"message\":\"Busy\"}}\n\n".utf8)],
+      )
+    ])
+    let c200NoRetry = RemoteHTTPClient(transport: t200NoRetry, retryPolicy: policy, clock: virtualClock.clock)
+    do {
+      _ = try await c200NoRetry.stream(makeRequest()) { delivery, attempt in
+        guard case .sse(let events) = delivery else { return "" }
+        for try await event in events {
+          throw attempt.decodeEmbeddedError(from: try JSONObject.parse(event.data))
+        }
+        return ""
+      }
+      Issue.record("Expected embedded overloaded failure without retry when x-should-retry: false")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.statusCode == nil)
+      #expect(failure.shouldRetryHeader == false)
+    }
+    #expect(t200NoRetry.recordedRequests.count == 1)
+
+    // 6. 2xx SSE idle timeout and pre-commit stream drop honor x-should-retry: false and Retry-After.
+    let timeoutController = StubHTTPStreamController()
+    let tTimeoutNoRetry = StubHTTPTransport([
+      .controlledStream(
+        statusCode: 200,
+        headers: HTTPHeaders([
+          "Content-Type": "text/event-stream",
+          "x-should-retry": "false",
+          "Retry-After": "4",
+        ]),
+        controller: timeoutController,
+      ),
+      .stream(chunks: [Data("data: ok\n\n".utf8)]),
+    ])
+    let cTimeoutNoRetry = RemoteHTTPClient(transport: tTimeoutNoRetry, retryPolicy: policy, clock: virtualClock.clock)
+    let timeoutTask = Task {
+      try await cTimeoutNoRetry.stream(makeRequest(), sseIdleTimeout: .milliseconds(100)) { delivery, _ in
+        guard case .sse(let events) = delivery else { return "" }
+        for try await _ in events {}
+        return ""
+      }
+    }
+    try await timeoutController.waitUntilAttached()
+    await virtualClock.waitForWatchdogSleep(count: 1)
+    virtualClock.advance(by: .milliseconds(100))
+    do {
+      _ = try await timeoutTask.value
+      Issue.record("Expected idle timeout without retry when x-should-retry: false")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.shouldRetryHeader == false)
+      #expect(failure.classification.retryAfter == .seconds(4))
+    }
+    #expect(tTimeoutNoRetry.recordedRequests.count == 1)
+
+    let tDropNoRetry = StubHTTPTransport([
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "x-should-retry": "false"]),
+        chunks: [],
+        trailingError: URLError(.networkConnectionLost),
+      ),
+      .stream(chunks: [Data("data: ok\n\n".utf8)]),
+    ])
+    let cDropNoRetry = RemoteHTTPClient(transport: tDropNoRetry, retryPolicy: policy, clock: virtualClock.clock)
+    do {
+      _ = try await cDropNoRetry.stream(makeRequest()) { delivery, _ in
+        guard case .sse(let events) = delivery else { return "" }
+        for try await _ in events {}
+        return ""
+      }
+      Issue.record("Expected networkUnavailable without retry when x-should-retry: false")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.shouldRetryHeader == false)
+    }
+    #expect(tDropNoRetry.recordedRequests.count == 1)
+  }
 }

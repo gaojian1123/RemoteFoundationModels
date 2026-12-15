@@ -59,10 +59,22 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   private(set) var seenCompleted: Bool = false
   private(set) var seenDoneSentinel: Bool = false
   private(set) var incompleteReason: String?
-  private(set) var wireError: RemoteHTTPFailure?
+  private(set) var wireErrorPayload: JSONObject?
 
   init(suppressesCommentaryForStructuredOutput: Bool = false) {
     self.suppressesCommentaryForStructuredOutput = suppressesCommentaryForStructuredOutput
+  }
+
+  private static let cancelledErrorPayload = JSONObject([
+    ("status", .string("cancelled")),
+    ("message", .string("Response was cancelled.")),
+  ])
+
+  private static func isCancelledStatus(_ status: String?) -> Bool {
+    guard let normalized = status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+      return false
+    }
+    return normalized == "cancelled" || normalized == "canceled"
   }
 
   mutating func process(event: SSEEvent) -> [Emission] {
@@ -73,11 +85,50 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       return []
     }
 
+    let rawEventName = event.event?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if rawEventName == "response.cancelled" || rawEventName == "response.canceled" {
+      wireErrorPayload = Self.cancelledErrorPayload
+      return []
+    }
+
+    if rawEventName == "error" || rawEventName == "response.failed" {
+      if let errObj = try? JSONObject.parse(trimmed) {
+        if Self.isCancelledStatus(errObj["status"]?.stringValue ?? errObj["response"]?["status"]?.stringValue) {
+          wireErrorPayload = Self.cancelledErrorPayload
+        } else {
+          wireErrorPayload = errObj
+        }
+      } else {
+        wireErrorPayload = JSONObject([("message", .string(trimmed))])
+      }
+      return []
+    }
+
     guard let obj = try? JSONObject.parse(trimmed) else {
       return []
     }
 
-    let eventType = (obj["type"]?.stringValue ?? event.event ?? "").lowercased()
+    let eventType = (obj["type"]?.stringValue ?? rawEventName ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    let responseStatus = (obj["response"]?["status"]?.stringValue ?? obj["status"]?.stringValue)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    if eventType == "response.cancelled"
+      || eventType == "response.canceled"
+      || Self.isCancelledStatus(responseStatus)
+    {
+      wireErrorPayload = Self.cancelledErrorPayload
+      return []
+    }
+
+    if RemoteHTTPClient.hasExplicitEmbeddedError(in: obj)
+      || responseStatus == "failed"
+      || responseStatus == "error"
+    {
+      wireErrorPayload = obj
+      return []
+    }
 
     switch eventType {
     case "response.created", "response.in_progress":
@@ -215,8 +266,12 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       return emissions
 
     case "response.completed":
-      seenCompleted = true
       if let resp = obj["response"]?.objectValue {
+        if resp["status"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "failed" {
+          wireErrorPayload = obj
+          return []
+        }
+        seenCompleted = true
         if let usageObj = resp["usage"]?.objectValue {
           usage = OpenAITokenUsageParser.parse(from: usageObj)
         }
@@ -225,6 +280,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
         }
         return backfillOutput(from: resp)
       }
+      seenCompleted = true
       return []
 
     case "response.incomplete":
@@ -240,25 +296,47 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       return []
 
     case "response.failed", "error":
-      if let usageObj = obj["response"]?["usage"]?.objectValue {
-        usage = OpenAITokenUsageParser.parse(from: usageObj)
-      }
-      wireError = RemoteHTTPClient.decodeEmbeddedError(from: obj)
+      wireErrorPayload = obj
       return []
 
     default:
+      if eventType.isEmpty,
+        obj["response"] == nil,
+        obj["output"] == nil,
+        obj["delta"] == nil,
+        obj["item"] == nil,
+        RemoteHTTPClient.hasFlatErrorEnvelope(in: obj)
+      {
+        wireErrorPayload = obj
+      }
       return []
     }
   }
 
   mutating func ingestNonStreamingJSON(_ root: JSONObject) -> [Emission] {
+    let status = (root["status"]?.stringValue ?? root["response"]?["status"]?.stringValue)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    if Self.isCancelledStatus(status) {
+      wireErrorPayload = Self.cancelledErrorPayload
+      return []
+    }
+    if RemoteHTTPClient.hasExplicitEmbeddedError(in: root) {
+      wireErrorPayload = root
+      return []
+    }
+    if status == "failed" || status == "error" {
+      wireErrorPayload = root
+      return []
+    }
+    if root["output"] == nil && root["output_text"] == nil && status == nil
+      && RemoteHTTPClient.hasFlatErrorEnvelope(in: root)
+    {
+      wireErrorPayload = root
+      return []
+    }
     if let usageObj = root["usage"]?.objectValue {
       usage = OpenAITokenUsageParser.parse(from: usageObj)
-    }
-    let status = root["status"]?.stringValue?.lowercased()
-    if status == "failed" {
-      wireError = RemoteHTTPClient.decodeEmbeddedError(from: root)
-      return []
     }
     if status == "incomplete" {
       incompleteReason = root["incomplete_details"]?["reason"]?.stringValue ?? "unknown"

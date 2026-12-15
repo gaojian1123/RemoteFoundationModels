@@ -1,4 +1,5 @@
 import Foundation
+import FoundationModels
 import Synchronization
 import Testing
 import RemoteFoundationModels
@@ -188,6 +189,7 @@ struct AuthenticationAndObserverTests {
     #expect(snapshots[0].url == ModelDiscoveryClient.resolveOpenAIModelsURL(from: openAIBaseURL))
     #expect(snapshots[0].method == "GET")
     #expect(snapshots[0].hasImageAttachments == false)
+    #expect(snapshots[0].hasPDFAttachments == false)
     #expect(snapshots[0].bodyData == nil)
     #expect(snapshots[0].headers["Accept"] == "application/json")
     #expect(snapshots[0].headers["X-Trace-ID"] == "trace-openai")
@@ -217,5 +219,91 @@ struct AuthenticationAndObserverTests {
   func policyDefaults() {
     #expect(ServerStoragePolicy.default == .notStored)
     #expect(ImplicitCacheControl.default == .providerDefault)
+    #expect(PDFAttachmentOptions.default.maxTotalBytes == 10 * 1024 * 1024)
+  }
+
+  @Test("Rejects conflicting case-insensitive header values returned by headersProvider")
+  func rejectsConflictingHeadersProviderEntries() async throws {
+    let transport = StubHTTPTransport()
+    let client = ModelDiscoveryClient(transport: transport, retryPolicy: .disabled)
+    let baseURL = try #require(URL(string: "https://api.example.com/v1"))
+
+    do {
+      _ = try await client.listModels(
+        baseURL: baseURL,
+        protocol: .openAICompatible,
+        authentication: .headersProvider {
+          ["X-Gateway-Token": "tok-a", "x-gateway-token": "tok-b"]
+        },
+      )
+      Issue.record("Expected RemoteModelError.missingCredentials for conflicting auth headers")
+    } catch let error as RemoteModelError {
+      if case .missingCredentials = error {
+        // expected
+      } else {
+        Issue.record("Expected missingCredentials, got \(error)")
+      }
+    }
+    #expect(transport.recordedRequests.isEmpty)
+  }
+
+  @Test("Inference adapters merge extraHeaders and resolved authentication case-insensitively with auth precedence")
+  func inferenceAdaptersMergeHeadersCaseInsensitively() async throws {
+    let chatTransport = StubHTTPTransport([
+      try .sseFixture(named: "openai-chat-basic-stream.sse", chunking: .whole)
+    ])
+    let chatModel = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-chat-fresh"),
+      options: .init(extraHeaders: ["authorization": "Bearer sk-stale", "X-Trace": "c1"]),
+      transport: chatTransport,
+    )
+    _ = try await LanguageModelSession(model: chatModel).respond(to: "Hi")
+    let chatReq = try #require(chatTransport.recordedRequests.first)
+    #expect(chatReq.headers.filter { $0.key.lowercased() == "authorization" }.count == 1)
+    #expect(chatReq.headers["Authorization"] == "Bearer sk-chat-fresh")
+    #expect(chatReq.headers["X-Trace"] == "c1")
+
+    let responsesTransport = StubHTTPTransport([
+      try .sseFixture(named: "openai-responses-basic-stream.sse", chunking: .whole)
+    ])
+    let responsesModel = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp-fresh"),
+      options: .init(extraHeaders: ["AUTHORIZATION": "Bearer sk-stale", "accept": "application/json"]),
+      transport: responsesTransport,
+    )
+    _ = try await LanguageModelSession(model: responsesModel).respond(to: "Hi")
+    let respReq = try #require(responsesTransport.recordedRequests.first)
+    #expect(respReq.headers.filter { $0.key.lowercased() == "authorization" }.count == 1)
+    #expect(respReq.headers["Authorization"] == "Bearer sk-resp-fresh")
+    #expect(respReq.headers.filter { $0.key.lowercased() == "accept" }.count == 1)
+    #expect(respReq.headers["accept"] == "application/json")
+
+    let geminiTransport = StubHTTPTransport([
+      try .sseFixture(named: "gemini-text-streaming.sse", chunking: .whole)
+    ])
+    let geminiModel = GeminiInteractionsModel(
+      modelID: "gemini-2.5-flash",
+      authentication: .apiKey("AIza-fresh"),
+      transport: geminiTransport,
+      extraHeaders: [
+        "X-Goog-Api-Key": "AIza-stale",
+        "content-type": "text/plain",
+        "accept": "application/xml",
+        "X-Trace": "g1",
+      ],
+    )
+    _ = try await LanguageModelSession(model: geminiModel).respond(to: "Hi")
+    let geminiReq = try #require(geminiTransport.recordedRequests.first)
+    #expect(geminiReq.headers.filter { $0.key.lowercased() == "x-goog-api-key" }.count == 1)
+    #expect(geminiReq.headers["x-goog-api-key"] == "AIza-fresh")
+    #expect(geminiReq.headers.filter { $0.key.lowercased() == "content-type" }.count == 1)
+    #expect(geminiReq.headers["Content-Type"] == "application/json")
+    #expect(geminiReq.headers.filter { $0.key.lowercased() == "accept" }.count == 1)
+    #expect(geminiReq.headers["Accept"] == "text/event-stream")
+    #expect(geminiReq.headers["X-Trace"] == "g1")
   }
 }

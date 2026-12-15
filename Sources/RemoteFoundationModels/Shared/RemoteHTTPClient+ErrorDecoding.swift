@@ -11,11 +11,54 @@ extension RemoteHTTPClient {
     var retryDelay: Duration?
   }
 
+  /// Returns `true` when `root` carries an explicit non-null error field (`error`, `errors`,
+  /// `response.error`, or `interaction.error` / `interaction.errors`).
+  static func hasExplicitEmbeddedError(in root: JSONObject) -> Bool {
+    isNonEmptyErrorValue(root["error"])
+      || isNonEmptyErrorValue(root["errors"])
+      || isNonEmptyErrorValue(root["response"]?["error"])
+      || isNonEmptyErrorValue(root["interaction"]?["error"])
+      || isNonEmptyErrorValue(root["interaction"]?["errors"])
+  }
+
+  static func isNonEmptyErrorValue(_ value: JSONValue?) -> Bool {
+    guard let value else { return false }
+    switch value {
+    case .null, .bool(false):
+      return false
+    case .string(let text):
+      return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    case .array(let items):
+      return items.contains(where: { isNonEmptyErrorValue($0) })
+    case .object, .bool(true), .integer, .double:
+      return true
+    }
+  }
+
+  /// Returns `true` when a payload-less HTTP 200 JSON object carries a flat top-level error
+  /// indicator (`detail`, `message`, `type == "error"`, or `status == "error"`).
+  static func hasFlatErrorEnvelope(in root: JSONObject) -> Bool {
+    if let detail = root["detail"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
+      return true
+    }
+    if let message = root["message"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
+      return true
+    }
+    if root["type"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "error" {
+      return true
+    }
+    if root["status"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "error" {
+      return true
+    }
+    return false
+  }
+
   /// Decodes an embedded mid-stream JSON error payload without fabricating HTTP 500 for unknown
   /// or client-side errors that carry neither an HTTP status nor a `400...599` numeric code.
   static func decodeEmbeddedError(
     from payload: JSONObject,
     statusCode: Int? = nil,
+    headers: HTTPHeaders = HTTPHeaders(),
     now: Date = Date(),
   ) -> RemoteHTTPFailure {
     let extracted = extractFromJSON(.object(payload))
@@ -24,7 +67,7 @@ extension RemoteHTTPClient {
       extracted: extracted,
       httpStatusCode: nil,
       classificationStatus: classificationStatus,
-      headers: HTTPHeaders(),
+      headers: headers,
       rawBody: nil,
       hadCommittedOutput: false,
       now: now,
@@ -258,7 +301,7 @@ extension RemoteHTTPClient {
       || loweredCodes.contains("deadline_exceeded")
       || loweredCodes.contains("timeout")
     {
-      return .timeout(message: message)
+      return .timeout(retryAfter: retryAfter, message: message)
     }
 
     // 8. Incompatible endpoint / missing model / unsupported method
@@ -372,25 +415,46 @@ extension RemoteHTTPClient {
       return ExtractedErrorPayload()
     }
 
+    let firstErrorItem = root["errors"]?.arrayValue?.first(where: { !$0.isNull })
+    let firstInteractionErrorItem = root["interaction"]?["errors"]?.arrayValue?.first(where: { !$0.isNull })
+
     let errorObj: JSONObject
     if let nested = root["error"]?.objectValue {
       errorObj = nested
     } else if let responseError = root["response"]?["error"]?.objectValue {
       errorObj = responseError
+    } else if let interactionError = root["interaction"]?["error"]?.objectValue {
+      errorObj = interactionError
+    } else if let firstError = firstErrorItem?.objectValue {
+      errorObj = firstError
+    } else if let firstInteractionError = firstInteractionErrorItem?.objectValue {
+      errorObj = firstInteractionError
     } else {
       errorObj = root
     }
 
     var payload = ExtractedErrorPayload()
-    payload.message =
-      errorObj["message"]?.stringValue
-      ?? errorObj["detail"]?.stringValue
-      ?? root["message"]?.stringValue
-      ?? root["detail"]?.stringValue
-      ?? root["error"]?.stringValue
+    let objectMessage = errorObj["message"]?.stringValue ?? errorObj["detail"]?.stringValue
+    let rootMessage = root["message"]?.stringValue ?? root["detail"]?.stringValue
+    let inlineErrorString =
+      root["error"]?.stringValue
       ?? root["response"]?["error"]?.stringValue
+      ?? root["interaction"]?["error"]?.stringValue
+      ?? firstErrorItem?.stringValue
+      ?? firstInteractionErrorItem?.stringValue
+    payload.message = objectMessage ?? rootMessage ?? inlineErrorString
     payload.type = errorObj["type"]?.stringValue
-    payload.status = errorObj["status"]?.stringValue
+    let envelopeStatus =
+      (root["status"]?.stringValue
+      ?? root["response"]?["status"]?.stringValue
+      ?? root["interaction"]?["status"]?.stringValue)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    if envelopeStatus == "cancelled" || envelopeStatus == "canceled" {
+      payload.status = envelopeStatus
+    } else {
+      payload.status = errorObj["status"]?.stringValue
+    }
 
     if let codeInt = errorObj["code"]?.intValue, (400...599).contains(codeInt) {
       payload.numericStatus = codeInt
@@ -565,7 +629,7 @@ extension RemoteHTTPClient {
 
   // MARK: - Retry Delay Parsing
 
-  private static func extractRetryAfter(
+  static func extractRetryAfter(
     headers: HTTPHeaders,
     rpcRetryDelay: Duration?,
     now: Date,

@@ -328,4 +328,304 @@ struct OpenAIChatCompletionsTests {
     let unary = try await session.respond(to: "Second")
     #expect(unary.content == "Unary OK")
   }
+
+  @Test("Propagates embedded Chat Completions SSE errors immediately on stalled or dropped streams")
+  func propagatesEmbeddedSSEErrorsImmediatelyOnStalledOrDroppedStreams() async throws {
+    let overloadedSSE = #"data: {"error":{"code":"overloaded","message":"Backend busy"}}"# + "\n\n"
+    let rateLimitedSSE =
+      "event: error\n"
+      + #"data: {"error":{"code":"rate_limit_exceeded","message":"Slow down"}}"#
+      + "\n\n"
+
+    // 1. Stalled SSE stream after embedded error honors x-should-retry: false and cancels immediately.
+    let stalledController = StubHTTPStreamController()
+    stalledController.yield(overloadedSSE)
+    let stalledTransport = StubHTTPTransport([
+      .controlledStream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "x-should-retry": "false"]),
+        controller: stalledController,
+      ),
+      try .sseFixture(named: "openai-chat-basic-stream.sse", chunking: .whole),
+    ])
+    let stalledModel = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(
+        sseIdleTimeout: .milliseconds(50),
+        retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0),
+      ),
+      transport: stalledTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: stalledModel).respond(to: "Hello")
+      Issue.record("Expected RemoteModelError.serverError without retry")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, let providerCode, _, _) = error {
+        #expect(statusCode == 503)
+        #expect(providerCode == "overloaded")
+      } else {
+        Issue.record("Expected serverError(503), got \(error)")
+      }
+    }
+    #expect(stalledController.isCancelled == true)
+    #expect(stalledTransport.recordedRequests.count == 1)
+
+    // 2. Dropped SSE stream after embedded error honors Retry-After without retrying the trailing URLError.
+    let droppedTransport = StubHTTPTransport([
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "Retry-After": "120"]),
+        chunks: [Data(rateLimitedSSE.utf8)],
+        trailingError: URLError(.networkConnectionLost),
+      ),
+      try .sseFixture(named: "openai-chat-basic-stream.sse", chunking: .whole),
+    ])
+    let droppedModel = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(
+        retryPolicy: RetryPolicy(
+          maxRetries: 2,
+          initialDelay: .zero,
+          maxDelay: .zero,
+          longestServerWait: .seconds(5),
+          jitterFactor: 0,
+        )
+      ),
+      transport: droppedTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: droppedModel).respond(to: "Hello")
+      Issue.record("Expected LanguageModelError.rateLimited without retrying trailing network error")
+    } catch LanguageModelError.rateLimited(let details) {
+      #expect(details.resetDate != nil)
+    }
+    #expect(droppedTransport.recordedRequests.count == 1)
+
+    // 3. Untagged flat SSE frame `data: {"type":"error","code":"overloaded"}` surfaces immediately on a stalled stream
+    //    and honors x-should-retry: false instead of waiting for the idle watchdog.
+    let flatSSEController = StubHTTPStreamController()
+    flatSSEController.yield(#"data: {"type":"error","code":"overloaded"}"# + "\n\n")
+    let flatSSETransport = StubHTTPTransport([
+      .controlledStream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "x-should-retry": "false"]),
+        controller: flatSSEController,
+      ),
+      try .sseFixture(named: "openai-chat-basic-stream.sse", chunking: .whole),
+    ])
+    let flatSSEModel = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(
+        sseIdleTimeout: .milliseconds(50),
+        retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0),
+      ),
+      transport: flatSSETransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: flatSSEModel).respond(to: "Hello")
+      Issue.record("Expected RemoteModelError.serverError(503) for flat untagged SSE error")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, let providerCode, _, _) = error {
+        #expect(statusCode == 503)
+        #expect(providerCode == "overloaded")
+      } else {
+        Issue.record("Expected serverError(503), got \(error)")
+      }
+    }
+    #expect(flatSSEController.isCancelled == true)
+    #expect(flatSSETransport.recordedRequests.count == 1)
+  }
+
+  @Test("Unary HTTP 200 JSON embedded errors honor retry limits and suppression in Chat Completions")
+  func unaryJSONEmbeddedErrorsHonorRetryLimitsAndSuppression() async throws {
+    let baseURL = try #require(URL(string: "https://api.openai.com/v1"))
+    let okJSON = #"{"choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}"#
+    let overloadedJSON = #"{"error":{"code":"overloaded","message":"Backend busy"}}"#
+    let rateLimitedJSON = #"{"error":{"code":"rate_limit_exceeded","message":"Slow down"}}"#
+    let invalidRequestJSON = #"{"error":{"code":"invalid_request","message":"Bad input"}}"#
+
+    // 1. x-should-retry: false suppresses retries on a retryable embedded error.
+    let noRetryTransport = StubHTTPTransport([
+      .json(statusCode: 200, headers: ["x-should-retry": "false"], body: overloadedJSON),
+      .json(statusCode: 200, body: okJSON),
+    ])
+    let noRetryModel = OpenAIChatCompletionsModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
+      transport: noRetryTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: noRetryModel).respond(to: "Hello")
+      Issue.record("Expected RemoteModelError.serverError without retry")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, let providerCode, _, _) = error {
+        #expect(statusCode == 503)
+        #expect(providerCode == "overloaded")
+      } else {
+        Issue.record("Expected serverError(503), got \(error)")
+      }
+    }
+    #expect(noRetryTransport.recordedRequests.count == 1)
+
+    // 2. Retry-After exceeding longestServerWait fails fast with zero retries.
+    let retryAfterTransport = StubHTTPTransport([
+      .json(statusCode: 200, headers: ["Retry-After": "120"], body: rateLimitedJSON),
+      .json(statusCode: 200, body: okJSON),
+    ])
+    let retryAfterModel = OpenAIChatCompletionsModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(
+        retryPolicy: RetryPolicy(
+          maxRetries: 2,
+          initialDelay: .zero,
+          maxDelay: .zero,
+          longestServerWait: .seconds(5),
+          jitterFactor: 0,
+        )
+      ),
+      transport: retryAfterTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: retryAfterModel).respond(to: "Hello")
+      Issue.record("Expected LanguageModelError.rateLimited without retry")
+    } catch LanguageModelError.rateLimited(let details) {
+      #expect(details.resetDate != nil)
+    }
+    #expect(retryAfterTransport.recordedRequests.count == 1)
+
+    // 3. HTTP 200 x-should-retry: true does NOT force retry on a non-retryable embedded error.
+    let guardTransport = StubHTTPTransport([
+      .json(statusCode: 200, headers: ["x-should-retry": "true"], body: invalidRequestJSON),
+      .json(statusCode: 200, body: okJSON),
+    ])
+    let guardModel = OpenAIChatCompletionsModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
+      transport: guardTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: guardModel).respond(to: "Hello")
+      Issue.record("Expected RemoteModelError.streamInterrupted without retry")
+    } catch let error as RemoteModelError {
+      if case .streamInterrupted(let message) = error {
+        #expect(message.contains("[invalid_request]"))
+      } else {
+        Issue.record("Expected streamInterrupted, got \(error)")
+      }
+    }
+    #expect(guardTransport.recordedRequests.count == 1)
+
+    // 4. Retryable embedded error stops once maxRetries is exhausted (1 initial + 1 retry = 2 requests).
+    let maxRetriesTransport = StubHTTPTransport([
+      .json(statusCode: 200, body: overloadedJSON),
+      .json(statusCode: 200, body: overloadedJSON),
+      .json(statusCode: 200, body: okJSON),
+    ])
+    let maxRetriesModel = OpenAIChatCompletionsModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(retryPolicy: RetryPolicy(maxRetries: 1, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
+      transport: maxRetriesTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: maxRetriesModel).respond(to: "Hello")
+      Issue.record("Expected RemoteModelError.serverError after exhausting maxRetries")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, let providerCode, _, _) = error {
+        #expect(statusCode == 503)
+        #expect(providerCode == "overloaded")
+      } else {
+        Issue.record("Expected serverError(503), got \(error)")
+      }
+    }
+    #expect(maxRetriesTransport.recordedRequests.count == 2)
+
+    // 5. Payload-less flat `{"detail": ...}` HTTP 200 JSON envelope is not silently accepted as empty output.
+    let flatDetailTransport = StubHTTPTransport([
+      .json(
+        statusCode: 200,
+        headers: ["x-should-retry": "false"],
+        body: #"{"code":"overloaded","detail":"Gateway overloaded"}"#,
+      ),
+      .json(statusCode: 200, body: okJSON),
+    ])
+    let flatDetailModel = OpenAIChatCompletionsModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
+      transport: flatDetailTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: flatDetailModel).respond(to: "Hello")
+      Issue.record("Expected RemoteModelError.serverError for flat detail HTTP 200 envelope")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, let providerCode, _, let msg) = error {
+        #expect(statusCode == 503)
+        #expect(providerCode == "overloaded")
+        #expect(msg == "Gateway overloaded")
+      } else {
+        Issue.record("Expected serverError(503), got \(error)")
+      }
+    }
+    #expect(flatDetailTransport.recordedRequests.count == 1)
+
+    // 6. Choice-level `choices[0].error` and message-less `{"type":"error","code":"overloaded"}` are rejected.
+    let choiceErrorTransport = StubHTTPTransport([
+      .json(
+        statusCode: 200,
+        headers: ["x-should-retry": "false"],
+        body:
+          #"{"choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"error","error":{"code":502,"message":"Upstream failed"}}]}"#,
+      ),
+      .json(
+        statusCode: 200,
+        headers: ["x-should-retry": "false"],
+        body: #"{"type":"error","code":"overloaded"}"#,
+      ),
+    ])
+    let choiceErrorModel = OpenAIChatCompletionsModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
+      transport: choiceErrorTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: choiceErrorModel).respond(to: "Hello")
+      Issue.record("Expected serverError(502) for choice-level error")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, _, _, let msg) = error {
+        #expect(statusCode == 502)
+        #expect(msg == "Upstream failed")
+      } else {
+        Issue.record("Expected serverError(502), got \(error)")
+      }
+    }
+    do {
+      _ = try await LanguageModelSession(model: choiceErrorModel).respond(to: "Hello")
+      Issue.record("Expected serverError(503) for message-less type=error envelope")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, let providerCode, _, _) = error {
+        #expect(statusCode == 503)
+        #expect(providerCode == "overloaded")
+      } else {
+        Issue.record("Expected serverError(503), got \(error)")
+      }
+    }
+    #expect(choiceErrorTransport.recordedRequests.count == 2)
+  }
 }

@@ -108,6 +108,10 @@ public struct ModelDiscoveryClient: Sendable {
     customParser: (@Sendable (Data) throws -> ModelDiscoveryPage)?,
   ) async throws -> [DiscoveredModel] {
     let authHeaders = try await authentication.resolvedHeaders(style: authStyle)
+    let requestHeaders = try authHeaders.mergedRequestHeaders(
+      defaults: [("Accept", "application/json")],
+      extraHeaders: extraHeaders,
+    )
     let httpClient = RemoteHTTPClient(
       transport: transport,
       retryPolicy: retryPolicy,
@@ -127,35 +131,32 @@ public struct ModelDiscoveryClient: Sendable {
       }
       pageCount += 1
 
-      var headers: [String: String] = ["Accept": "application/json"]
-      for (k, v) in extraHeaders {
-        headers[k] = v
-      }
-      for (k, v) in authHeaders.headers {
-        headers[k] = v
-      }
-
       let request = HTTPRequest(
         method: "GET",
         url: url,
-        headers: headers,
+        headers: requestHeaders,
         body: nil,
         timeout: timeout,
         sensitiveHeaderNames: authHeaders.sensitiveHeaderNames,
       )
 
-      let response: HTTPResponse
+      let page: ModelDiscoveryPage
       do {
-        response = try await httpClient.data(for: request)
+        page = try await httpClient.stream(request, mode: .buffered) { delivery, attempt in
+          guard case .buffered(let response) = delivery else {
+            preconditionFailure("Buffered delivery mode must always yield `.buffered`.")
+          }
+          if let customParser {
+            return try customParser(response.body)
+          }
+          return try Self.parseLenientPage(
+            from: response.body,
+            isGeminiNative: isGeminiNative,
+            decodeEmbeddedError: { attempt.decodeEmbeddedError(from: $0) },
+          )
+        }
       } catch let failure as RemoteHTTPFailure {
         throw failure.toRemoteError()
-      }
-
-      let page: ModelDiscoveryPage
-      if let customParser {
-        page = try customParser(response.body)
-      } else {
-        page = try Self.parseLenientPage(from: response.body, isGeminiNative: isGeminiNative)
       }
 
       for model in page.models where seenModelIDs.insert(model.id).inserted {
@@ -213,6 +214,7 @@ public struct ModelDiscoveryClient: Sendable {
   static func parseLenientPage(
     from data: Data,
     isGeminiNative: Bool,
+    decodeEmbeddedError: (JSONObject) -> RemoteHTTPFailure = { RemoteHTTPClient.decodeEmbeddedError(from: $0) },
   ) throws -> ModelDiscoveryPage {
     let root: JSONValue
     do {
@@ -230,15 +232,30 @@ public struct ModelDiscoveryClient: Sendable {
 
     switch root {
     case .array(let array):
+      if array.count == 1,
+        let firstObj = array[0].objectValue,
+        RemoteHTTPClient.hasExplicitEmbeddedError(in: firstObj),
+        firstObj["id"] == nil,
+        firstObj["slug"] == nil,
+        firstObj["model"] == nil,
+        firstObj["name"] == nil
+      {
+        throw decodeEmbeddedError(firstObj)
+      }
       rawItems = array
 
     case .object(let obj):
+      if RemoteHTTPClient.hasExplicitEmbeddedError(in: obj) {
+        throw decodeEmbeddedError(obj)
+      }
       if let dataArr = obj["data"]?.arrayValue {
         rawItems = dataArr
       } else if let modelsArr = obj["models"]?.arrayValue {
         rawItems = modelsArr
       } else if let outputModels = obj["output"]?["models"]?.arrayValue {
         rawItems = outputModels
+      } else if RemoteHTTPClient.hasFlatErrorEnvelope(in: obj) {
+        throw decodeEmbeddedError(obj)
       } else {
         rawItems = []
       }

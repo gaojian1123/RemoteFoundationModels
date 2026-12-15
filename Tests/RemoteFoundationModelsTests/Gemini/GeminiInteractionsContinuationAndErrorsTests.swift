@@ -512,4 +512,269 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     #expect(session.usage.output.totalTokenCount == 8)
     #expect(session.usage.output.reasoningTokenCount == 3)
   }
+
+  @Test("Rejects HTTP 200 Gemini unary and untyped SSE error envelopes while honoring Retry-After and x-should-retry")
+  func rejectsHTTP200ErrorEnvelopesHonoringRetryHeaders() async throws {
+    let okSSE = try Fixtures.loadData(named: "gemini-text-streaming.sse")
+
+    // 1. Bare unary HTTP 200 `{"error": ...}` with `x-should-retry: false` is never silently completed.
+    let unaryErrorTransport = StubHTTPTransport([
+      .json(
+        statusCode: 200,
+        headers: ["x-should-retry": "false"],
+        body: #"{"error":{"code":503,"status":"UNAVAILABLE","message":"Gemini overloaded"}}"#,
+      ),
+      .stream(chunks: [okSSE]),
+    ])
+    let unaryErrorModel = GeminiInteractionsModel(
+      modelID: "gemini-2.5-flash",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(
+        retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)
+      ),
+      transport: unaryErrorTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: unaryErrorModel).respond(to: Prompt("Hi"))
+      Issue.record("Expected RemoteModelError.serverError without retry")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, _, _, let message) = error {
+        #expect(statusCode == 503)
+        #expect(message == "Gemini overloaded")
+      } else {
+        Issue.record("Expected serverError(503), got \(error)")
+      }
+    }
+    #expect(unaryErrorTransport.recordedRequests.count == 1)
+
+    // 2. Google RPC 1-element array error on HTTP 200 JSON honors Retry-After > longestServerWait.
+    let rpcArrayTransport = StubHTTPTransport([
+      .json(
+        statusCode: 200,
+        headers: ["Retry-After": "120"],
+        body: #"[{"error":{"code":429,"status":"TOO_MANY_REQUESTS","message":"Rate limited"}}]"#,
+      )
+    ])
+    let rpcArrayModel = GeminiInteractionsModel(
+      modelID: "gemini-2.5-flash",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(
+        retryPolicy: RetryPolicy(
+          maxRetries: 2,
+          initialDelay: .zero,
+          maxDelay: .zero,
+          longestServerWait: .seconds(5),
+          jitterFactor: 0,
+        )
+      ),
+      transport: rpcArrayTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: rpcArrayModel).respond(to: Prompt("Hi"))
+      Issue.record("Expected LanguageModelError.rateLimited without retry")
+    } catch LanguageModelError.rateLimited(let details) {
+      #expect(details.resetDate != nil)
+    }
+    #expect(rpcArrayTransport.recordedRequests.count == 1)
+
+    // 3. Untyped SSE frame `data: {"error": ...}` cancels stalled stream immediately and honors x-should-retry: false.
+    let bareSSEController = StubHTTPStreamController()
+    bareSSEController.yield(#"data: {"error":{"code":"overloaded","message":"Untyped Gemini error"}}"# + "\n\n")
+    let bareSSETransport = StubHTTPTransport([
+      .controlledStream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "x-should-retry": "false"]),
+        controller: bareSSEController,
+      ),
+      .stream(chunks: [okSSE]),
+    ])
+    let bareSSEModel = GeminiInteractionsModel(
+      modelID: "gemini-2.5-flash",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(
+        retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0),
+        sseIdleTimeout: .milliseconds(50),
+      ),
+      transport: bareSSETransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: bareSSEModel).respond(to: Prompt("Hi"))
+      Issue.record("Expected RemoteModelError.serverError for untyped SSE error")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, let providerCode, _, _) = error {
+        #expect(statusCode == 503)
+        #expect(providerCode == "overloaded")
+      } else {
+        Issue.record("Expected serverError(503), got \(error)")
+      }
+    }
+    #expect(bareSSEController.isCancelled == true)
+    #expect(bareSSETransport.recordedRequests.count == 1)
+
+    // 4. Unary JSON with explicit `"error": null` succeeds normally.
+    let validUnaryJSON = """
+      {
+        "interaction": {
+          "id": "int_ok",
+          "status": "completed",
+          "error": null,
+          "steps": [
+            {"type": "model_output", "content": [{"type": "text", "text": "Unary Gemini OK"}]}
+          ]
+        }
+      }
+      """
+    let validUnaryTransport = StubHTTPTransport([.json(statusCode: 200, body: validUnaryJSON)])
+    let validUnaryModel = GeminiInteractionsModel(
+      modelID: "gemini-2.5-flash",
+      authentication: .apiKey("gm-key"),
+      transport: validUnaryTransport,
+    )
+    let reply = try await LanguageModelSession(model: validUnaryModel).respond(to: Prompt("Hi"))
+    #expect(reply.content == "Unary Gemini OK")
+
+    // 5. Cancelled unary Gemini JSON carrying a transient error throws CancellationError with zero retries.
+    let cancelledUnaryTransport = StubHTTPTransport([
+      .json(
+        statusCode: 200,
+        body:
+          #"{"interaction":{"id":"int_cancel","status":"cancelled","error":{"code":"service_unavailable","message":"Cancelled"}}}"#,
+      ),
+      .stream(chunks: [okSSE]),
+    ])
+    let cancelledUnaryModel = GeminiInteractionsModel(
+      modelID: "gemini-2.5-flash",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(
+        retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)
+      ),
+      transport: cancelledUnaryTransport,
+    )
+    await #expect(throws: CancellationError.self) {
+      _ = try await LanguageModelSession(model: cancelledUnaryModel).respond(to: Prompt("Hi"))
+    }
+    #expect(cancelledUnaryTransport.recordedRequests.count == 1)
+
+    // 6. Unary `status: "failed"` carrying partial `steps` (without `error` key) MUST NOT commit
+    //    partial output before failing, so pre-commit retry succeeds with clean output.
+    let failedWithStepsJSON = """
+      {
+        "interaction": {
+          "id": "int_fail_steps",
+          "status": "failed",
+          "steps": [
+            {"type": "model_output", "content": [{"type": "text", "text": "LEAKED_PARTIAL"}]}
+          ]
+        }
+      }
+      """
+    let retryCleanTransport = StubHTTPTransport([
+      .json(statusCode: 200, body: failedWithStepsJSON),
+      .stream(chunks: [okSSE]),
+    ])
+    let retryCleanModel = GeminiInteractionsModel(
+      modelID: "gemini-2.5-flash",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(
+        retryPolicy: RetryPolicy(maxRetries: 1, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)
+      ),
+      transport: retryCleanTransport,
+    )
+    let cleanReply = try await LanguageModelSession(model: retryCleanModel).respond(to: Prompt("Hi"))
+    #expect(cleanReply.content == "你好，世界！")
+    #expect(!cleanReply.content.contains("LEAKED_PARTIAL"))
+    #expect(retryCleanTransport.recordedRequests.count == 2)
+
+    // 7. Outer top-level `error` alongside an `interaction` object (both non-failed and failed)
+    //    preserves the outer classification and Retry-After instead of falling back to synthetic api_error.
+    let outerWithInteractionTransport = StubHTTPTransport([
+      .json(
+        statusCode: 200,
+        headers: ["Retry-After": "120"],
+        body:
+          #"{"interaction":{"id":"int_outer","status":"failed"},"error":{"code":429,"message":"Outer rate limit"}}"#,
+      ),
+      .json(
+        statusCode: 200,
+        headers: ["x-should-retry": "false"],
+        body:
+          #"{"interaction":{"id":"int_outer_2","status":"completed"},"error":{"code":"overloaded","message":"Outer overload"}}"#,
+      ),
+    ])
+    let outerWithInteractionModel = GeminiInteractionsModel(
+      modelID: "gemini-2.5-flash",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(
+        retryPolicy: RetryPolicy(
+          maxRetries: 2,
+          initialDelay: .zero,
+          maxDelay: .zero,
+          longestServerWait: .seconds(5),
+          jitterFactor: 0,
+        )
+      ),
+      transport: outerWithInteractionTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: outerWithInteractionModel).respond(to: Prompt("Hi"))
+      Issue.record("Expected LanguageModelError.rateLimited from outer error alongside failed interaction")
+    } catch LanguageModelError.rateLimited(let details) {
+      #expect(details.resetDate != nil)
+    }
+    do {
+      _ = try await LanguageModelSession(model: outerWithInteractionModel).respond(to: Prompt("Hi"))
+      Issue.record("Expected RemoteModelError.serverError(503) from outer error alongside completed interaction")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, let providerCode, _, let msg) = error {
+        #expect(statusCode == 503)
+        #expect(providerCode == "overloaded")
+        #expect(msg == "Outer overload")
+      } else {
+        Issue.record("Expected serverError(503), got \(error)")
+      }
+    }
+    #expect(outerWithInteractionTransport.recordedRequests.count == 2)
+
+    // 8. Flat failure with `status: "error"` preserves `code: 429` and `message` as rateLimited
+    //    (both unary JSON and `interaction.completed` SSE) instead of synthesizing `api_error`.
+    let flatStatusErrorSSE =
+      "event: interaction.completed\n"
+      + #"data: {"event_type":"interaction.completed","interaction":{"id":"int_flat_sse","status":"error","code":429,"message":"Flat SSE rate limit"}}"#
+      + "\n\n"
+    let flatStatusTransport = StubHTTPTransport([
+      .json(
+        statusCode: 200,
+        headers: ["Retry-After": "120"],
+        body: #"{"status":"error","code":429,"message":"Flat unary rate limit"}"#,
+      ),
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "Retry-After": "120"]),
+        chunks: [Data(flatStatusErrorSSE.utf8)],
+      ),
+    ])
+    let flatStatusModel = GeminiInteractionsModel(
+      modelID: "gemini-2.5-flash",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(
+        retryPolicy: RetryPolicy(
+          maxRetries: 2,
+          initialDelay: .zero,
+          maxDelay: .zero,
+          longestServerWait: .seconds(5),
+          jitterFactor: 0,
+        )
+      ),
+      transport: flatStatusTransport,
+    )
+    for _ in 0..<2 {
+      do {
+        _ = try await LanguageModelSession(model: flatStatusModel).respond(to: Prompt("Hi"))
+        Issue.record("Expected LanguageModelError.rateLimited for flat status=error payload")
+      } catch LanguageModelError.rateLimited(let details) {
+        #expect(details.resetDate != nil)
+      }
+    }
+    #expect(flatStatusTransport.recordedRequests.count == 2)
+  }
 }

@@ -465,7 +465,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
   private(set) var seenDoneSentinel: Bool = false
   private(set) var usage: RemoteTokenUsage?
   private(set) var toolCallAssembler = OpenAIChatToolCallAssembler()
-  private(set) var wireError: RemoteHTTPFailure?
+  private(set) var wireErrorPayload: JSONObject?
 
   init(extractsTaggedReasoning: Bool = true) {
     self.extractsTaggedReasoning = extractsTaggedReasoning
@@ -481,11 +481,9 @@ struct OpenAIChatSSEAccumulator: Sendable {
 
     if event.event?.lowercased() == "error" {
       if let errObj = try? JSONObject.parse(trimmed) {
-        wireError = RemoteHTTPClient.decodeEmbeddedError(from: errObj)
+        wireErrorPayload = errObj
       } else {
-        wireError = RemoteHTTPClient.decodeEmbeddedError(
-          from: JSONObject([("message", .string(trimmed))])
-        )
+        wireErrorPayload = JSONObject([("message", .string(trimmed))])
       }
       return []
     }
@@ -493,9 +491,10 @@ struct OpenAIChatSSEAccumulator: Sendable {
     guard let obj = try? JSONObject.parse(trimmed) else {
       return []
     }
-
-    if let errorValue = obj["error"], !errorValue.isNull {
-      wireError = RemoteHTTPClient.decodeEmbeddedError(from: obj)
+    if RemoteHTTPClient.hasExplicitEmbeddedError(in: obj)
+      || (obj["choices"] == nil && obj["usage"] == nil && RemoteHTTPClient.hasFlatErrorEnvelope(in: obj))
+    {
+      wireErrorPayload = obj
       return []
     }
 
@@ -506,6 +505,11 @@ struct OpenAIChatSSEAccumulator: Sendable {
     guard let choices = obj["choices"]?.arrayValue,
       let firstChoice = choices.first?.objectValue
     else {
+      return []
+    }
+
+    if RemoteHTTPClient.isNonEmptyErrorValue(firstChoice["error"]) {
+      wireErrorPayload = firstChoice
       return []
     }
 
@@ -522,8 +526,10 @@ struct OpenAIChatSSEAccumulator: Sendable {
   }
 
   mutating func ingestNonStreamingJSON(_ root: JSONObject) -> [Emission] {
-    if let errorValue = root["error"], !errorValue.isNull {
-      wireError = RemoteHTTPClient.decodeEmbeddedError(from: root)
+    if RemoteHTTPClient.hasExplicitEmbeddedError(in: root)
+      || (root["choices"] == nil && RemoteHTTPClient.hasFlatErrorEnvelope(in: root))
+    {
+      wireErrorPayload = root
       return []
     }
     if let usageObj = root["usage"]?.objectValue {
@@ -532,6 +538,10 @@ struct OpenAIChatSSEAccumulator: Sendable {
     guard let choices = root["choices"]?.arrayValue,
       let firstChoice = choices.first?.objectValue
     else {
+      return []
+    }
+    if RemoteHTTPClient.isNonEmptyErrorValue(firstChoice["error"]) {
+      wireErrorPayload = firstChoice
       return []
     }
     if let reason = firstChoice["finish_reason"]?.stringValue, !reason.isEmpty {
