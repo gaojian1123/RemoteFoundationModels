@@ -208,23 +208,6 @@ struct GeminiInteractionsImageAttachmentTests {
   }
 
   #if canImport(FoundationModels, _version: 2.1.14)
-    @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
-    private struct PNGDataAttachment: DataAttachmentRepresentable {
-      let data: Data
-
-      init(data: Data) {
-        self.data = data
-      }
-
-      init(_ attachment: Transcript.DataAttachment) throws {
-        self.data = attachment.content
-      }
-
-      var transcriptRepresentation: Transcript.DataAttachment {
-        Transcript.DataAttachment(contentType: .png, content: data)
-      }
-    }
-
     @Test("Supports OS 27.2 image DataAttachment encoding and reports supportsDataAttachmentType accurately")
     func supports27_2DataAttachment() async throws {
       guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
@@ -261,7 +244,7 @@ struct GeminiInteractionsImageAttachmentTests {
       let session = LanguageModelSession(model: visionModel)
       let prompt = Prompt {
         "Extract amount"
-        Attachment(PNGDataAttachment(data: pngData as Data)).label("PNG invoice")
+        Attachment(TestDataAttachment(contentType: .png, data: pngData as Data)).label("PNG invoice")
       }
       _ = try await session.respond(to: prompt)
 
@@ -274,23 +257,6 @@ struct GeminiInteractionsImageAttachmentTests {
       #expect(content[2]["resolution"] == .string("ultra_high"))
       let encodedB64 = try #require(content[2]["data"]?.stringValue)
       #expect(!encodedB64.hasPrefix("data:"))
-    }
-
-    @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
-    private struct PDFDataAttachment: DataAttachmentRepresentable {
-      let data: Data
-
-      init(data: Data) {
-        self.data = data
-      }
-
-      init(_ attachment: Transcript.DataAttachment) throws {
-        self.data = attachment.content
-      }
-
-      var transcriptRepresentation: Transcript.DataAttachment {
-        Transcript.DataAttachment(contentType: .pdf, content: data)
-      }
     }
 
     @Test(
@@ -340,7 +306,7 @@ struct GeminiInteractionsImageAttachmentTests {
       // 1. PDF-only prompt emits document block with raw base64 and no resolution field.
       _ = try await LanguageModelSession(model: model).respond(
         to: Prompt {
-          Attachment(PDFDataAttachment(data: pdfA))
+          Attachment(TestDataAttachment(contentType: .pdf, data: pdfA))
         })
 
       // 2. Mixed prompt preserves text, label, PDF (without resolution), and image (with resolution).
@@ -348,9 +314,9 @@ struct GeminiInteractionsImageAttachmentTests {
       _ = try await LanguageModelSession(model: model).respond(
         to: Prompt {
           "Summarize documents."
-          Attachment(PDFDataAttachment(data: pdfA)).label("Report A")
+          Attachment(TestDataAttachment(contentType: .pdf, data: pdfA)).label("Report A")
           Attachment(cg).label("Figure 1")
-          Attachment(PDFDataAttachment(data: pdfB))
+          Attachment(TestDataAttachment(contentType: .pdf, data: pdfB))
         })
 
       let snapshots = observed.withLock { $0 }
@@ -382,66 +348,91 @@ struct GeminiInteractionsImageAttachmentTests {
       #expect(content2[4]["resolution"] == .string("high"))
       #expect(content2[5]["type"] == .string("document"))
 
-      // 3. Rejections dispatch zero HTTP requests (disabled, non-vision, invalid header, over-limit, paired toolOutput).
+      // 3. Rejections dispatch zero HTTP requests (disabled, missing .vision, invalid header, over-limit, paired toolOutput).
       let rejectTransport = StubHTTPTransport()
-      let disabledModel = GeminiInteractionsModel(
-        modelID: "gemini-2.5-flash",
-        authentication: .apiKey("gm-key"),
-        transport: rejectTransport,
-      )
-      do {
-        _ = try await LanguageModelSession(model: disabledModel).respond(
-          to: Prompt { Attachment(PDFDataAttachment(data: pdfA)) })
-        Issue.record("Expected unsupportedTranscriptContent when pdfAttachments is nil")
-      } catch LanguageModelError.unsupportedTranscriptContent(let details) {
-        #expect(details.unsupportedContent.count == 1)
-      }
-
-      let overLimitModel = GeminiInteractionsModel(
-        modelID: "gemini-2.5-flash",
-        authentication: .apiKey("gm-key"),
-        options: GeminiInteractionsOptions(
-          pdfAttachments: PDFAttachmentOptions(maxTotalBytes: pdfA.count + pdfB.count - 1)
+      let pdfPrompt = Prompt { Attachment(TestDataAttachment(contentType: .pdf, data: pdfA)) }
+      let rejectCases: [(GeminiInteractionsModel, Transcript?, Prompt)] = [
+        (
+          GeminiInteractionsModel(
+            modelID: "gemini-2.5-flash",
+            authentication: .apiKey("gm-key"),
+            transport: rejectTransport,
+          ),
+          nil,
+          pdfPrompt,
         ),
-        transport: rejectTransport,
-      )
-      do {
-        _ = try await LanguageModelSession(model: overLimitModel).respond(
-          to: Prompt {
-            Attachment(PDFDataAttachment(data: pdfA))
-            Attachment(PDFDataAttachment(data: pdfB))
-          })
-        Issue.record("Expected unsupportedTranscriptContent when aggregate PDF bytes exceed limit")
-      } catch LanguageModelError.unsupportedTranscriptContent(let details) {
-        #expect(details.unsupportedContent.count == 1)
-      }
-
-      let pairedToolTranscript = Transcript(entries: [
-        .prompt(.init(segments: [.text(.init(content: "Fetch"))])),
-        .toolCalls(
-          .init([
-            .init(id: "g_call_1", toolName: "fetch_pdf", arguments: try GeneratedContent(json: #"{"id":"1"}"#))
-          ])),
-        .toolOutput(
-          .init(
-            id: "g_call_1",
-            toolName: "fetch_pdf",
-            segments: [.attachment(.init(content: .data(.init(contentType: .pdf, content: pdfA))))],
-          )),
-      ])
-      let enabledRejectModel = GeminiInteractionsModel(
-        modelID: "gemini-2.5-flash",
-        authentication: .apiKey("gm-key"),
-        options: GeminiInteractionsOptions(pdfAttachments: .default),
-        transport: rejectTransport,
-      )
-      do {
-        _ = try await LanguageModelSession(model: enabledRejectModel, transcript: pairedToolTranscript).respond(
-          to: Prompt("Summarize")
-        )
-        Issue.record("Expected unsupportedTranscriptContent for PDF in paired toolOutput")
-      } catch LanguageModelError.unsupportedTranscriptContent(let details) {
-        #expect(details.unsupportedContent.count == 1)
+        (
+          GeminiInteractionsModel(
+            modelID: "gemini-2.5-flash",
+            authentication: .apiKey("gm-key"),
+            options: GeminiInteractionsOptions(pdfAttachments: .default),
+            capabilities: LanguageModelCapabilities([.guidedGeneration]),
+            transport: rejectTransport,
+          ),
+          nil,
+          pdfPrompt,
+        ),
+        (
+          GeminiInteractionsModel(
+            modelID: "gemini-2.5-flash",
+            authentication: .apiKey("gm-key"),
+            options: GeminiInteractionsOptions(pdfAttachments: .default),
+            transport: rejectTransport,
+          ),
+          nil,
+          Prompt { Attachment(TestDataAttachment(contentType: .pdf, data: Data("plain-text".utf8))) },
+        ),
+        (
+          GeminiInteractionsModel(
+            modelID: "gemini-2.5-flash",
+            authentication: .apiKey("gm-key"),
+            options: GeminiInteractionsOptions(
+              pdfAttachments: PDFAttachmentOptions(maxTotalBytes: pdfA.count + pdfB.count - 1)
+            ),
+            transport: rejectTransport,
+          ),
+          nil,
+          Prompt {
+            Attachment(TestDataAttachment(contentType: .pdf, data: pdfA))
+            Attachment(TestDataAttachment(contentType: .pdf, data: pdfB))
+          },
+        ),
+        (
+          GeminiInteractionsModel(
+            modelID: "gemini-2.5-flash",
+            authentication: .apiKey("gm-key"),
+            options: GeminiInteractionsOptions(pdfAttachments: .default),
+            transport: rejectTransport,
+          ),
+          Transcript(entries: [
+            .prompt(.init(segments: [.text(.init(content: "Fetch"))])),
+            .toolCalls(
+              .init([
+                .init(id: "g_call_1", toolName: "fetch_pdf", arguments: try GeneratedContent(json: #"{"id":"1"}"#))
+              ])),
+            .toolOutput(
+              .init(
+                id: "g_call_1",
+                toolName: "fetch_pdf",
+                segments: [.attachment(.init(content: .data(.init(contentType: .pdf, content: pdfA))))],
+              )),
+          ]),
+          Prompt("Summarize"),
+        ),
+      ]
+      for (modelCase, transcriptCase, promptCase) in rejectCases {
+        let session =
+          if let transcriptCase {
+            LanguageModelSession(model: modelCase, transcript: transcriptCase)
+          } else {
+            LanguageModelSession(model: modelCase)
+          }
+        do {
+          _ = try await session.respond(to: promptCase)
+          Issue.record("Expected unsupportedTranscriptContent")
+        } catch LanguageModelError.unsupportedTranscriptContent(let details) {
+          #expect(details.unsupportedContent.count == 1)
+        }
       }
       #expect(rejectTransport.recordedRequests.isEmpty)
     }

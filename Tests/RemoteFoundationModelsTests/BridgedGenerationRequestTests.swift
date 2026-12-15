@@ -124,8 +124,19 @@ struct BridgedGenerationRequestTests {
 
     let bridged = try BridgedGenerationRequest(request, imageCache: cache)
     #expect(bridged.hasImageAttachments == false)
+    #expect(bridged.hasPDFAttachments == false)
     #expect(cache.entryCount == 0)
     #expect(bridged.turns.count == 3)
+
+    // Orphaned toolOutput PDF is also skipped cleanly when opt-in pdfAttachments is enabled.
+    let bridgedWithPDFEnabled = try BridgedGenerationRequest(
+      request,
+      pdfAttachments: .default,
+      imageCache: cache,
+    )
+    #expect(bridgedWithPDFEnabled.hasImageAttachments == false)
+    #expect(bridgedWithPDFEnabled.hasPDFAttachments == false)
+    #expect(bridgedWithPDFEnabled.turns.count == 3)
 
     guard case .prompt(let promptContent) = bridged.turns[0] else {
       Issue.record("Expected prompt turn at index 0")

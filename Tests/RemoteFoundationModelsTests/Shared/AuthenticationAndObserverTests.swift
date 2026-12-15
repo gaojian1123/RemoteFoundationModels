@@ -1,4 +1,5 @@
 import Foundation
+import FoundationModels
 import Synchronization
 import Testing
 import RemoteFoundationModels
@@ -244,5 +245,56 @@ struct AuthenticationAndObserverTests {
       }
     }
     #expect(transport.recordedRequests.isEmpty)
+  }
+
+  @Test("Inference adapters merge extraHeaders and resolved authentication case-insensitively with auth precedence")
+  func inferenceAdaptersMergeHeadersCaseInsensitively() async throws {
+    let chatTransport = StubHTTPTransport([
+      try .sseFixture(named: "openai-chat-basic-stream.sse", chunking: .whole)
+    ])
+    let chatModel = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-chat-fresh"),
+      options: .init(extraHeaders: ["authorization": "Bearer sk-stale", "X-Trace": "c1"]),
+      transport: chatTransport,
+    )
+    _ = try await LanguageModelSession(model: chatModel).respond(to: "Hi")
+    let chatReq = try #require(chatTransport.recordedRequests.first)
+    #expect(chatReq.headers.filter { $0.key.lowercased() == "authorization" }.count == 1)
+    #expect(chatReq.headers["Authorization"] == "Bearer sk-chat-fresh")
+    #expect(chatReq.headers["X-Trace"] == "c1")
+
+    let responsesTransport = StubHTTPTransport([
+      try .sseFixture(named: "openai-responses-basic-stream.sse", chunking: .whole)
+    ])
+    let responsesModel = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp-fresh"),
+      options: .init(extraHeaders: ["AUTHORIZATION": "Bearer sk-stale", "accept": "application/json"]),
+      transport: responsesTransport,
+    )
+    _ = try await LanguageModelSession(model: responsesModel).respond(to: "Hi")
+    let respReq = try #require(responsesTransport.recordedRequests.first)
+    #expect(respReq.headers.filter { $0.key.lowercased() == "authorization" }.count == 1)
+    #expect(respReq.headers["Authorization"] == "Bearer sk-resp-fresh")
+    #expect(respReq.headers.filter { $0.key.lowercased() == "accept" }.count == 1)
+    #expect(respReq.headers["accept"] == "application/json")
+
+    let geminiTransport = StubHTTPTransport([
+      try .sseFixture(named: "gemini-text-streaming.sse", chunking: .whole)
+    ])
+    let geminiModel = GeminiInteractionsModel(
+      modelID: "gemini-2.5-flash",
+      authentication: .apiKey("AIza-fresh"),
+      transport: geminiTransport,
+      extraHeaders: ["X-Goog-Api-Key": "AIza-stale", "X-Trace": "g1"],
+    )
+    _ = try await LanguageModelSession(model: geminiModel).respond(to: "Hi")
+    let geminiReq = try #require(geminiTransport.recordedRequests.first)
+    #expect(geminiReq.headers.filter { $0.key.lowercased() == "x-goog-api-key" }.count == 1)
+    #expect(geminiReq.headers["x-goog-api-key"] == "AIza-fresh")
+    #expect(geminiReq.headers["X-Trace"] == "g1")
   }
 }

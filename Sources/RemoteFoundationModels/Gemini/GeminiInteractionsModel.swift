@@ -149,6 +149,13 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
       tools: bridged.options.effectiveTools,
     )
     let authHeaders = try await model.authentication.resolvedHeaders(style: .googleAPIKey)
+    let requestHeaders = try authHeaders.mergedRequestHeaders(
+      defaults: [
+        ("Content-Type", "application/json"),
+        ("Accept", "text/event-stream"),
+      ],
+      extraHeaders: model.extraHeaders,
+    )
     let httpClient = RemoteHTTPClient(
       transport: model.transport,
       retryPolicy: options.retryPolicy,
@@ -184,17 +191,10 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
         continuationToken: continuationToken,
       )
 
-      var headers = model.extraHeaders
-      headers["Content-Type"] = "application/json"
-      headers["Accept"] = "text/event-stream"
-      for (name, value) in authHeaders.headers {
-        headers[name] = value
-      }
-
       let httpRequest = HTTPRequest(
         method: "POST",
         url: resolvedEndpoint.url,
-        headers: headers,
+        headers: requestHeaders,
         body: body.encodedData(),
         timeout: options.requestTimeout,
         sensitiveHeaderNames: authHeaders.sensitiveHeaderNames,

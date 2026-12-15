@@ -124,16 +124,13 @@ extension OpenAIResponsesModel {
       }
     }
 
-    var headers: [String: String] = [
-      "Content-Type": "application/json",
-      "Accept": useStreaming ? "text/event-stream" : "application/json",
-    ]
-    for (k, v) in options.extraHeaders {
-      headers[k] = v
-    }
-    for (k, v) in context.authHeaders.headers {
-      headers[k] = v
-    }
+    let headers = try context.authHeaders.mergedRequestHeaders(
+      defaults: [
+        ("Content-Type", "application/json"),
+        ("Accept", useStreaming ? "text/event-stream" : "application/json"),
+      ],
+      extraHeaders: options.extraHeaders,
+    )
 
     let httpRequest = HTTPRequest(
       method: "POST",

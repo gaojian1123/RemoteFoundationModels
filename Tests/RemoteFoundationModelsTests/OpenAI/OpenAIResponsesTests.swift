@@ -713,23 +713,6 @@ struct OpenAIResponsesTests {
   }
 
   #if canImport(FoundationModels, _version: 2.1.14)
-    @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
-    private struct ResponsesPDFDataAttachment: DataAttachmentRepresentable {
-      let data: Data
-
-      init(data: Data) {
-        self.data = data
-      }
-
-      init(_ attachment: Transcript.DataAttachment) throws {
-        self.data = attachment.content
-      }
-
-      var transcriptRepresentation: Transcript.DataAttachment {
-        Transcript.DataAttachment(contentType: .pdf, content: data)
-      }
-    }
-
     @Test("Encodes opt-in OS 27.2 PDF prompts as Responses input_file, tracks observer flags, and enforces rejections")
     func supportsOptInPDFAttachments() async throws {
       guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
@@ -782,16 +765,16 @@ struct OpenAIResponsesTests {
       #expect(try await pdfModel.supportsDataAttachmentType(.pdf) == true)
 
       let pdfOnlyPrompt = Prompt {
-        Attachment(ResponsesPDFDataAttachment(data: pdfBytes))
+        Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes))
       }
       _ = try await LanguageModelSession(model: pdfModel).respond(to: pdfOnlyPrompt)
 
       let cgImage = try makeResponsesTestImage()
       let mixedPrompt = Prompt {
         "Compare the PDF and scan."
-        Attachment(ResponsesPDFDataAttachment(data: pdfBytes)).label("Invoice PDF")
+        Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes)).label("Invoice PDF")
         Attachment(cgImage).label("Receipt scan")
-        Attachment(ResponsesPDFDataAttachment(data: pdfBytesB))
+        Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytesB))
       }
       _ = try await LanguageModelSession(model: pdfModel).respond(to: mixedPrompt)
       _ = try await LanguageModelSession(model: pdfModel).respond(to: "Plain text only")
@@ -860,7 +843,7 @@ struct OpenAIResponsesTests {
             transport: rejectTransport,
           ),
           nil,
-          Prompt { Attachment(ResponsesPDFDataAttachment(data: Data("not-a-pdf".utf8))) },
+          Prompt { Attachment(TestDataAttachment(contentType: .pdf, data: Data("not-a-pdf".utf8))) },
         ),
         (
           OpenAIResponsesModel(
@@ -872,8 +855,8 @@ struct OpenAIResponsesTests {
           ),
           nil,
           Prompt {
-            Attachment(ResponsesPDFDataAttachment(data: pdfBytes))
-            Attachment(ResponsesPDFDataAttachment(data: pdfBytesB))
+            Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes))
+            Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytesB))
           },
         ),
         (
@@ -1083,5 +1066,78 @@ struct OpenAIResponsesTests {
     let rejectedBody = try JSONObject.parse(try #require(rejectStoreTransport.recordedRequests[0].body))
     #expect(rejectedBody["store"] == .bool(false))
     #expect(rejectStoreEvents.withLock { $0.isEmpty })
+  }
+
+  @Test("OpenAI Responses embedded SSE errors honor 2xx Retry-After and x-should-retry headers")
+  func embeddedSSEErrorsHonorResponseHeaders() async throws {
+    let rateLimitedSSE = """
+      event: response.failed
+      data: {"type":"response.failed","response":{"id":"resp_rl","status":"failed","error":{"code":"rate_limit_exceeded","message":"Slow down"}}}
+
+      """
+    let overloadedSSE = """
+      event: response.failed
+      data: {"type":"response.failed","response":{"id":"resp_ov","status":"failed","error":{"code":"overloaded","message":"Busy"}}}
+
+      """
+
+    // 1. Retry-After > longestServerWait fails fast with resetDate populated and zero retries.
+    let rateTransport = StubHTTPTransport([
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "Retry-After": "120"]),
+        chunks: [Data(rateLimitedSSE.utf8)],
+      )
+    ])
+    let rateModel = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp"),
+      options: .init(
+        retryPolicy: RetryPolicy(
+          maxRetries: 2,
+          initialDelay: .zero,
+          maxDelay: .zero,
+          longestServerWait: .seconds(5),
+          jitterFactor: 0,
+        )
+      ),
+      transport: rateTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: rateModel).respond(to: "Go")
+      Issue.record("Expected LanguageModelError.rateLimited")
+    } catch LanguageModelError.rateLimited(let details) {
+      #expect(details.resetDate != nil)
+    }
+    #expect(rateTransport.recordedRequests.count == 1)
+
+    // 2. x-should-retry: false on HTTP 200 suppresses retries on an embedded transient overloaded error.
+    let noRetryTransport = StubHTTPTransport([
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "x-should-retry": "false"]),
+        chunks: [Data(overloadedSSE.utf8)],
+      )
+    ])
+    let noRetryModel = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp"),
+      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
+      transport: noRetryTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: noRetryModel).respond(to: "Go")
+      Issue.record("Expected RemoteModelError.serverError without retry")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, let providerCode, _, _) = error {
+        #expect(statusCode == 503)
+        #expect(providerCode == "overloaded")
+      } else {
+        Issue.record("Expected serverError(503), got \(error)")
+      }
+    }
+    #expect(noRetryTransport.recordedRequests.count == 1)
   }
 }

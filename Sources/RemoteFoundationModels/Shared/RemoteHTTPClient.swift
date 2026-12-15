@@ -71,10 +71,6 @@ final class RemoteHTTPAttempt: Sendable {
     state.withLock(\.isCommitted)
   }
 
-  var responseHeaders: HTTPHeaders {
-    state.withLock(\.responseHeaders)
-  }
-
   /// Irreversibly marks that caller-visible output has been committed, disabling further retries.
   func markCommitted() {
     state.withLock { $0.isCommitted = true }

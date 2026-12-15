@@ -1850,7 +1850,7 @@ struct RemoteHTTPClientTests {
       guard case .sse(let events) = delivery else { return false }
       for try await event in events {
         let obj = try JSONObject.parse(event.data)
-        if obj["error"] != nil {
+        if let errorValue = obj["error"], !errorValue.isNull {
           let failure = attempt.decodeEmbeddedError(from: obj)
           #expect(failure.statusCode == nil)
           #expect(failure.classification.retryAfter == .seconds(3))
@@ -1880,7 +1880,7 @@ struct RemoteHTTPClientTests {
     let bufferedRecovered: Bool = try await cBuffered.stream(makeRequest(), mode: .buffered) { delivery, attempt in
       guard case .buffered(let response) = delivery else { return false }
       let obj = try JSONObject.parse(response.body)
-      if obj["error"] != nil {
+      if let errorValue = obj["error"], !errorValue.isNull {
         let failure = attempt.decodeEmbeddedError(from: obj)
         #expect(failure.statusCode == nil)
         #expect(failure.classification == .timeout(retryAfter: .milliseconds(2500), message: "Timed out"))
