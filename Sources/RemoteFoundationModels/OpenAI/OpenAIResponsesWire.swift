@@ -85,7 +85,13 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       return []
     }
 
-    if event.event?.lowercased() == "error" {
+    let rawEventName = event.event?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if rawEventName == "response.cancelled" || rawEventName == "response.canceled" {
+      wireErrorPayload = Self.cancelledErrorPayload
+      return []
+    }
+
+    if rawEventName == "error" || rawEventName == "response.failed" {
       if let errObj = try? JSONObject.parse(trimmed) {
         if Self.isCancelledStatus(errObj["status"]?.stringValue ?? errObj["response"]?["status"]?.stringValue) {
           wireErrorPayload = Self.cancelledErrorPayload
@@ -102,10 +108,12 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       return []
     }
 
-    let eventType = (obj["type"]?.stringValue ?? event.event ?? "")
+    let eventType = (obj["type"]?.stringValue ?? rawEventName ?? "")
       .trimmingCharacters(in: .whitespacesAndNewlines)
       .lowercased()
-    let responseStatus = obj["response"]?["status"]?.stringValue ?? obj["status"]?.stringValue
+    let responseStatus = (obj["response"]?["status"]?.stringValue ?? obj["status"]?.stringValue)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
     if eventType == "response.cancelled"
       || eventType == "response.canceled"
       || Self.isCancelledStatus(responseStatus)
@@ -114,7 +122,10 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       return []
     }
 
-    if RemoteHTTPClient.hasExplicitEmbeddedError(in: obj) {
+    if RemoteHTTPClient.hasExplicitEmbeddedError(in: obj)
+      || responseStatus == "failed"
+      || responseStatus == "error"
+    {
       wireErrorPayload = obj
       return []
     }
@@ -305,12 +316,12 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       wireErrorPayload = root
       return []
     }
-    if status == "failed" {
+    if status == "failed" || status == "error" {
       wireErrorPayload = root
       return []
     }
     if root["output"] == nil && root["output_text"] == nil && status == nil
-      && RemoteHTTPClient.hasFlatErrorMessage(in: root)
+      && RemoteHTTPClient.hasFlatErrorEnvelope(in: root)
     {
       wireErrorPayload = root
       return []

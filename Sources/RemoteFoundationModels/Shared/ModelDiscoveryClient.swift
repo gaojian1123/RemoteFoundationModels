@@ -254,7 +254,7 @@ public struct ModelDiscoveryClient: Sendable {
         rawItems = modelsArr
       } else if let outputModels = obj["output"]?["models"]?.arrayValue {
         rawItems = outputModels
-      } else if RemoteHTTPClient.hasFlatErrorMessage(in: obj) {
+      } else if RemoteHTTPClient.hasFlatErrorEnvelope(in: obj) {
         throw decodeEmbeddedError(obj)
       } else {
         rawItems = []

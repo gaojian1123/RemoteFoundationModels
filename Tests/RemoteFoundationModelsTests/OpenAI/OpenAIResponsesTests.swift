@@ -1383,5 +1383,32 @@ struct OpenAIResponsesTests {
       _ = try await LanguageModelSession(model: cancelledUnaryModel).respond(to: "Go")
     }
     #expect(cancelledUnaryTransport.recordedRequests.count == 1)
+
+    // 7. Message-less `{"type":"error","code":"overloaded"}` and `{"status":"error","code":"overloaded"}` are rejected.
+    let minimalErrorTransport = StubHTTPTransport([
+      .json(statusCode: 200, headers: ["x-should-retry": "false"], body: #"{"type":"error","code":"overloaded"}"#),
+      .json(statusCode: 200, headers: ["x-should-retry": "false"], body: #"{"status":"error","code":"overloaded"}"#),
+    ])
+    let minimalErrorModel = OpenAIResponsesModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp"),
+      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
+      transport: minimalErrorTransport,
+    )
+    for _ in 0..<2 {
+      do {
+        _ = try await LanguageModelSession(model: minimalErrorModel).respond(to: "Go")
+        Issue.record("Expected serverError(503) for minimal HTTP 200 error envelope")
+      } catch let error as RemoteModelError {
+        if case .serverError(let statusCode, let providerCode, _, _) = error {
+          #expect(statusCode == 503)
+          #expect(providerCode == "overloaded")
+        } else {
+          Issue.record("Expected serverError(503), got \(error)")
+        }
+      }
+    }
+    #expect(minimalErrorTransport.recordedRequests.count == 2)
   }
 }

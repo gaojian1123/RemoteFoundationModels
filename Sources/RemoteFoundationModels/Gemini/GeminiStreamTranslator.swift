@@ -176,12 +176,18 @@ final class GeminiStreamTranslator {
     if rawStatus == "cancelled" || rawStatus == "canceled" {
       throw CancellationError()
     }
+    if rawStatus == "failed" || rawStatus == "error" {
+      let errorPayload = extractFailurePayload(from: interaction)
+      throw attempt.decodeEmbeddedError(from: errorPayload)
+    }
 
     if RemoteHTTPClient.hasExplicitEmbeddedError(in: root)
       || (root["interaction"] == nil && root["steps"] == nil && root["status"] == nil
-        && RemoteHTTPClient.hasFlatErrorMessage(in: root))
+        && RemoteHTTPClient.hasFlatErrorEnvelope(in: root))
+      || (interaction["steps"] == nil && interaction["status"] == nil
+        && RemoteHTTPClient.hasFlatErrorEnvelope(in: interaction))
     {
-      throw attempt.decodeEmbeddedError(from: root)
+      throw attempt.decodeEmbeddedError(from: root["interaction"] != nil ? interaction : root)
     }
 
     if let steps = interaction["steps"]?.arrayValue {
@@ -586,29 +592,26 @@ final class GeminiStreamTranslator {
     _ interaction: JSONObject,
     attempt: RemoteHTTPAttempt,
   ) async throws -> HopOutcome {
+    let status = (interaction["status"]?.stringValue ?? "completed")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+
+    if status == "cancelled" || status == "canceled" {
+      throw CancellationError()
+    }
+    if status == "failed" || status == "error" || RemoteHTTPClient.hasExplicitEmbeddedError(in: interaction) {
+      let errorPayload = extractFailurePayload(from: interaction)
+      throw attempt.decodeEmbeddedError(from: errorPayload)
+    }
+
     // Flush any open steps in index order if `step.stop` was omitted by the server.
     let openIndices = activeSteps.keys.sorted()
     for index in openIndices {
       try await handleStepStop(index: index)
     }
 
-    let status = (interaction["status"]?.stringValue ?? "completed")
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-      .lowercased()
-
     switch status {
-    case "cancelled", "canceled":
-      throw CancellationError()
-
-    case "failed":
-      let errorPayload = extractFailurePayload(from: interaction)
-      throw attempt.decodeEmbeddedError(from: errorPayload)
-
     case "requires_continuation":
-      if RemoteHTTPClient.hasExplicitEmbeddedError(in: interaction) {
-        let errorPayload = extractFailurePayload(from: interaction)
-        throw attempt.decodeEmbeddedError(from: errorPayload)
-      }
       if let usage = GeminiInteractionsUsage(from: interaction["usage"]?.objectValue) {
         accumulatedUsage.formAccumulate(usage)
         hasUsage = true
@@ -617,10 +620,6 @@ final class GeminiStreamTranslator {
       return .requiresContinuation(token: token)
 
     case "incomplete":
-      if RemoteHTTPClient.hasExplicitEmbeddedError(in: interaction) {
-        let errorPayload = extractFailurePayload(from: interaction)
-        throw attempt.decodeEmbeddedError(from: errorPayload)
-      }
       if let usage = GeminiInteractionsUsage(from: interaction["usage"]?.objectValue) {
         accumulatedUsage.formAccumulate(usage)
         hasUsage = true
@@ -628,10 +627,6 @@ final class GeminiStreamTranslator {
       return .completed(status: status)
 
     default:
-      if RemoteHTTPClient.hasExplicitEmbeddedError(in: interaction) {
-        let errorPayload = extractFailurePayload(from: interaction)
-        throw attempt.decodeEmbeddedError(from: errorPayload)
-      }
       if let usage = GeminiInteractionsUsage(from: interaction["usage"]?.objectValue) {
         accumulatedUsage.formAccumulate(usage)
         hasUsage = true

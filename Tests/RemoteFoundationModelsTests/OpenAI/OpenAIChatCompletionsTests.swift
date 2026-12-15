@@ -546,5 +546,50 @@ struct OpenAIChatCompletionsTests {
       }
     }
     #expect(flatDetailTransport.recordedRequests.count == 1)
+
+    // 6. Choice-level `choices[0].error` and message-less `{"type":"error","code":"overloaded"}` are rejected.
+    let choiceErrorTransport = StubHTTPTransport([
+      .json(
+        statusCode: 200,
+        headers: ["x-should-retry": "false"],
+        body:
+          #"{"choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"error","error":{"code":502,"message":"Upstream failed"}}]}"#,
+      ),
+      .json(
+        statusCode: 200,
+        headers: ["x-should-retry": "false"],
+        body: #"{"type":"error","code":"overloaded"}"#,
+      ),
+    ])
+    let choiceErrorModel = OpenAIChatCompletionsModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
+      transport: choiceErrorTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: choiceErrorModel).respond(to: "Hello")
+      Issue.record("Expected serverError(502) for choice-level error")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, _, _, let msg) = error {
+        #expect(statusCode == 502)
+        #expect(msg == "Upstream failed")
+      } else {
+        Issue.record("Expected serverError(502), got \(error)")
+      }
+    }
+    do {
+      _ = try await LanguageModelSession(model: choiceErrorModel).respond(to: "Hello")
+      Issue.record("Expected serverError(503) for message-less type=error envelope")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, let providerCode, _, _) = error {
+        #expect(statusCode == 503)
+        #expect(providerCode == "overloaded")
+      } else {
+        Issue.record("Expected serverError(503), got \(error)")
+      }
+    }
+    #expect(choiceErrorTransport.recordedRequests.count == 2)
   }
 }

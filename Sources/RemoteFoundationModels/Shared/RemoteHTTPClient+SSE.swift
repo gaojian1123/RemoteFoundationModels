@@ -385,7 +385,8 @@ extension RemoteHTTPClient {
         } else if let urlError = error as? URLError, urlError.code == .cancelled {
           controller.finishWithError(CancellationError())
         } else {
-          let failure = Self.classifyTransportFailure(error, hadCommittedOutput: false)
+          var failure = Self.classifyTransportFailure(error, hadCommittedOutput: false)
+          failure.shouldRetryHeader = Self.parseShouldRetryHeader(streamResponse.headers)
           controller.finishWithError(failure)
         }
       }
@@ -439,6 +440,16 @@ extension RemoteHTTPClient {
       }
       if controller.didTimeOut, var failure = error as? RemoteHTTPFailure {
         failure.hadCommittedOutput = attempt.isCommitted
+        failure.shouldRetryHeader = Self.parseShouldRetryHeader(streamResponse.headers)
+        if case .timeout(_, let message) = failure.classification,
+          let retryAfter = Self.extractRetryAfter(
+            headers: streamResponse.headers,
+            rpcRetryDelay: nil,
+            now: clock.now(),
+          )
+        {
+          failure.classification = .timeout(retryAfter: retryAfter, message: message)
+        }
         throw failure
       }
       throw error

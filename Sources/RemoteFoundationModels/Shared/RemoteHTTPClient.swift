@@ -437,7 +437,12 @@ struct RemoteHTTPClient: Sendable {
       try Task.checkCancellation()
       return body
     } catch {
-      throw Self.mapTransportError(error, hadCommittedOutput: hadCommittedOutput)
+      let mapped = Self.mapTransportError(error, hadCommittedOutput: hadCommittedOutput)
+      if var failure = mapped as? RemoteHTTPFailure, failure.shouldRetryHeader == nil {
+        failure.shouldRetryHeader = Self.parseShouldRetryHeader(streamResponse.headers)
+        throw failure
+      }
+      throw mapped
     }
   }
 

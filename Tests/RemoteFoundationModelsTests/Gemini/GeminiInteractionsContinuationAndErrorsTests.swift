@@ -654,5 +654,35 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       _ = try await LanguageModelSession(model: cancelledUnaryModel).respond(to: Prompt("Hi"))
     }
     #expect(cancelledUnaryTransport.recordedRequests.count == 1)
+
+    // 6. Unary `status: "failed"` carrying partial `steps` (without `error` key) MUST NOT commit
+    //    partial output before failing, so pre-commit retry succeeds with clean output.
+    let failedWithStepsJSON = """
+      {
+        "interaction": {
+          "id": "int_fail_steps",
+          "status": "failed",
+          "steps": [
+            {"type": "model_output", "content": [{"type": "text", "text": "LEAKED_PARTIAL"}]}
+          ]
+        }
+      }
+      """
+    let retryCleanTransport = StubHTTPTransport([
+      .json(statusCode: 200, body: failedWithStepsJSON),
+      .stream(chunks: [okSSE]),
+    ])
+    let retryCleanModel = GeminiInteractionsModel(
+      modelID: "gemini-2.5-flash",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(
+        retryPolicy: RetryPolicy(maxRetries: 1, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)
+      ),
+      transport: retryCleanTransport,
+    )
+    let cleanReply = try await LanguageModelSession(model: retryCleanModel).respond(to: Prompt("Hi"))
+    #expect(cleanReply.content == "你好，世界！")
+    #expect(!cleanReply.content.contains("LEAKED_PARTIAL"))
+    #expect(retryCleanTransport.recordedRequests.count == 2)
   }
 }

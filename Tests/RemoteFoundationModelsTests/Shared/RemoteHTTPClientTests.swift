@@ -1980,5 +1980,61 @@ struct RemoteHTTPClientTests {
       #expect(failure.shouldRetryHeader == false)
     }
     #expect(t200NoRetry.recordedRequests.count == 1)
+
+    // 6. 2xx SSE idle timeout and pre-commit stream drop honor x-should-retry: false and Retry-After.
+    let timeoutController = StubHTTPStreamController()
+    let tTimeoutNoRetry = StubHTTPTransport([
+      .controlledStream(
+        statusCode: 200,
+        headers: HTTPHeaders([
+          "Content-Type": "text/event-stream",
+          "x-should-retry": "false",
+          "Retry-After": "4",
+        ]),
+        controller: timeoutController,
+      ),
+      .stream(chunks: [Data("data: ok\n\n".utf8)]),
+    ])
+    let cTimeoutNoRetry = RemoteHTTPClient(transport: tTimeoutNoRetry, retryPolicy: policy, clock: virtualClock.clock)
+    let timeoutTask = Task {
+      try await cTimeoutNoRetry.stream(makeRequest(), sseIdleTimeout: .milliseconds(100)) { delivery, _ in
+        guard case .sse(let events) = delivery else { return "" }
+        for try await _ in events {}
+        return ""
+      }
+    }
+    try await timeoutController.waitUntilAttached()
+    await virtualClock.waitForWatchdogSleep(count: 1)
+    virtualClock.advance(by: .milliseconds(100))
+    do {
+      _ = try await timeoutTask.value
+      Issue.record("Expected idle timeout without retry when x-should-retry: false")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.shouldRetryHeader == false)
+      #expect(failure.classification.retryAfter == .seconds(4))
+    }
+    #expect(tTimeoutNoRetry.recordedRequests.count == 1)
+
+    let tDropNoRetry = StubHTTPTransport([
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "x-should-retry": "false"]),
+        chunks: [],
+        trailingError: URLError(.networkConnectionLost),
+      ),
+      .stream(chunks: [Data("data: ok\n\n".utf8)]),
+    ])
+    let cDropNoRetry = RemoteHTTPClient(transport: tDropNoRetry, retryPolicy: policy, clock: virtualClock.clock)
+    do {
+      _ = try await cDropNoRetry.stream(makeRequest()) { delivery, _ in
+        guard case .sse(let events) = delivery else { return "" }
+        for try await _ in events {}
+        return ""
+      }
+      Issue.record("Expected networkUnavailable without retry when x-should-retry: false")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.shouldRetryHeader == false)
+    }
+    #expect(tDropNoRetry.recordedRequests.count == 1)
   }
 }

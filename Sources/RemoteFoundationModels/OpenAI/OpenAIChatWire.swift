@@ -506,6 +506,11 @@ struct OpenAIChatSSEAccumulator: Sendable {
       return []
     }
 
+    if RemoteHTTPClient.isNonEmptyErrorValue(firstChoice["error"]) {
+      wireErrorPayload = firstChoice
+      return []
+    }
+
     if let reason = firstChoice["finish_reason"]?.stringValue, !reason.isEmpty {
       finishReason = reason
     }
@@ -520,7 +525,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
 
   mutating func ingestNonStreamingJSON(_ root: JSONObject) -> [Emission] {
     if RemoteHTTPClient.hasExplicitEmbeddedError(in: root)
-      || (root["choices"] == nil && RemoteHTTPClient.hasFlatErrorMessage(in: root))
+      || (root["choices"] == nil && RemoteHTTPClient.hasFlatErrorEnvelope(in: root))
     {
       wireErrorPayload = root
       return []
@@ -531,6 +536,10 @@ struct OpenAIChatSSEAccumulator: Sendable {
     guard let choices = root["choices"]?.arrayValue,
       let firstChoice = choices.first?.objectValue
     else {
+      return []
+    }
+    if RemoteHTTPClient.isNonEmptyErrorValue(firstChoice["error"]) {
+      wireErrorPayload = firstChoice
       return []
     }
     if let reason = firstChoice["finish_reason"]?.stringValue, !reason.isEmpty {

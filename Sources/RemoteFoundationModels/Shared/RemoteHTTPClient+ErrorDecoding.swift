@@ -21,7 +21,7 @@ extension RemoteHTTPClient {
       || isNonEmptyErrorValue(root["interaction"]?["errors"])
   }
 
-  private static func isNonEmptyErrorValue(_ value: JSONValue?) -> Bool {
+  static func isNonEmptyErrorValue(_ value: JSONValue?) -> Bool {
     guard let value else { return false }
     switch value {
     case .null, .bool(false):
@@ -36,12 +36,18 @@ extension RemoteHTTPClient {
   }
 
   /// Returns `true` when a payload-less HTTP 200 JSON object carries a flat top-level error
-  /// message (`detail` or `message`).
-  static func hasFlatErrorMessage(in root: JSONObject) -> Bool {
+  /// indicator (`detail`, `message`, `type == "error"`, or `status == "error"`).
+  static func hasFlatErrorEnvelope(in root: JSONObject) -> Bool {
     if let detail = root["detail"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
       return true
     }
     if let message = root["message"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
+      return true
+    }
+    if root["type"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "error" {
+      return true
+    }
+    if root["status"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "error" {
       return true
     }
     return false
@@ -623,7 +629,7 @@ extension RemoteHTTPClient {
 
   // MARK: - Retry Delay Parsing
 
-  private static func extractRetryAfter(
+  static func extractRetryAfter(
     headers: HTTPHeaders,
     rpcRetryDelay: Duration?,
     now: Date,
