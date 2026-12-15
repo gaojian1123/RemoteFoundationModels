@@ -404,6 +404,42 @@ struct OpenAIChatCompletionsTests {
       #expect(details.resetDate != nil)
     }
     #expect(droppedTransport.recordedRequests.count == 1)
+
+    // 3. Untagged flat SSE frame `data: {"type":"error","code":"overloaded"}` surfaces immediately on a stalled stream
+    //    and honors x-should-retry: false instead of waiting for the idle watchdog.
+    let flatSSEController = StubHTTPStreamController()
+    flatSSEController.yield(#"data: {"type":"error","code":"overloaded"}"# + "\n\n")
+    let flatSSETransport = StubHTTPTransport([
+      .controlledStream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "x-should-retry": "false"]),
+        controller: flatSSEController,
+      ),
+      try .sseFixture(named: "openai-chat-basic-stream.sse", chunking: .whole),
+    ])
+    let flatSSEModel = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(
+        sseIdleTimeout: .milliseconds(50),
+        retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0),
+      ),
+      transport: flatSSETransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: flatSSEModel).respond(to: "Hello")
+      Issue.record("Expected RemoteModelError.serverError(503) for flat untagged SSE error")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, let providerCode, _, _) = error {
+        #expect(statusCode == 503)
+        #expect(providerCode == "overloaded")
+      } else {
+        Issue.record("Expected serverError(503), got \(error)")
+      }
+    }
+    #expect(flatSSEController.isCancelled == true)
+    #expect(flatSSETransport.recordedRequests.count == 1)
   }
 
   @Test("Unary HTTP 200 JSON embedded errors honor retry limits and suppression in Chat Completions")

@@ -300,6 +300,15 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       return []
 
     default:
+      if eventType.isEmpty,
+        obj["response"] == nil,
+        obj["output"] == nil,
+        obj["delta"] == nil,
+        obj["item"] == nil,
+        RemoteHTTPClient.hasFlatErrorEnvelope(in: obj)
+      {
+        wireErrorPayload = obj
+      }
       return []
     }
   }

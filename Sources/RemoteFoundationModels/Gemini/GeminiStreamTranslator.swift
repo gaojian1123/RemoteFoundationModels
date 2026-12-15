@@ -176,18 +176,23 @@ final class GeminiStreamTranslator {
     if rawStatus == "cancelled" || rawStatus == "canceled" {
       throw CancellationError()
     }
+    if RemoteHTTPClient.hasExplicitEmbeddedError(in: root) {
+      throw attempt.decodeEmbeddedError(from: root)
+    }
     if rawStatus == "failed" || rawStatus == "error" {
-      let errorPayload = extractFailurePayload(from: interaction)
+      let errorPayload = extractFailurePayload(from: interaction, outerRoot: root)
       throw attempt.decodeEmbeddedError(from: errorPayload)
     }
 
-    if RemoteHTTPClient.hasExplicitEmbeddedError(in: root)
-      || (root["interaction"] == nil && root["steps"] == nil && root["status"] == nil
-        && RemoteHTTPClient.hasFlatErrorEnvelope(in: root))
-      || (interaction["steps"] == nil && interaction["status"] == nil
-        && RemoteHTTPClient.hasFlatErrorEnvelope(in: interaction))
+    if root["interaction"] == nil && root["steps"] == nil && root["status"] == nil
+      && RemoteHTTPClient.hasFlatErrorEnvelope(in: root)
     {
-      throw attempt.decodeEmbeddedError(from: root["interaction"] != nil ? interaction : root)
+      throw attempt.decodeEmbeddedError(from: root)
+    }
+    if interaction["steps"] == nil && interaction["status"] == nil
+      && RemoteHTTPClient.hasFlatErrorEnvelope(in: interaction)
+    {
+      throw attempt.decodeEmbeddedError(from: interaction)
     }
 
     if let steps = interaction["steps"]?.arrayValue {
@@ -637,14 +642,23 @@ final class GeminiStreamTranslator {
 
   // MARK: - Helpers
 
-  private func extractFailurePayload(from interaction: JSONObject) -> JSONObject {
+  private func extractFailurePayload(
+    from interaction: JSONObject,
+    outerRoot: JSONObject? = nil,
+  ) -> JSONObject {
     if let errors = interaction["errors"]?.arrayValue,
-      let first = errors.first(where: { !$0.isNull })
+      let first = errors.first(where: { RemoteHTTPClient.isNonEmptyErrorValue($0) })
     {
       return JSONObject([("error", first)])
     }
-    if let err = interaction["error"], !err.isNull {
+    if let err = interaction["error"], RemoteHTTPClient.isNonEmptyErrorValue(err) {
       return JSONObject([("error", err)])
+    }
+    if Self.hasFlatFailureDetails(in: interaction) {
+      return interaction
+    }
+    if let outerRoot, Self.hasFlatFailureDetails(in: outerRoot) {
+      return outerRoot
     }
     return JSONObject([
       (
@@ -656,6 +670,26 @@ final class GeminiStreamTranslator {
           ])),
       )
     ])
+  }
+
+  private static func hasFlatFailureDetails(in object: JSONObject) -> Bool {
+    if let code = object["code"], !code.isNull {
+      return true
+    }
+    if let statusCode = object["status_code"], !statusCode.isNull {
+      return true
+    }
+    if let message = object["message"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !message.isEmpty
+    {
+      return true
+    }
+    if let detail = object["detail"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !detail.isEmpty
+    {
+      return true
+    }
+    return false
   }
 
   private func makeStepRecordContent(steps: [(at: Int, step: JSONObject)]) -> GeneratedContent? {

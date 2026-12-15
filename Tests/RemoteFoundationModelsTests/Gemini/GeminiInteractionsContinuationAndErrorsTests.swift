@@ -684,5 +684,97 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     #expect(cleanReply.content == "你好，世界！")
     #expect(!cleanReply.content.contains("LEAKED_PARTIAL"))
     #expect(retryCleanTransport.recordedRequests.count == 2)
+
+    // 7. Outer top-level `error` alongside an `interaction` object (both non-failed and failed)
+    //    preserves the outer classification and Retry-After instead of falling back to synthetic api_error.
+    let outerWithInteractionTransport = StubHTTPTransport([
+      .json(
+        statusCode: 200,
+        headers: ["Retry-After": "120"],
+        body:
+          #"{"interaction":{"id":"int_outer","status":"failed"},"error":{"code":429,"message":"Outer rate limit"}}"#,
+      ),
+      .json(
+        statusCode: 200,
+        headers: ["x-should-retry": "false"],
+        body:
+          #"{"interaction":{"id":"int_outer_2","status":"completed"},"error":{"code":"overloaded","message":"Outer overload"}}"#,
+      ),
+    ])
+    let outerWithInteractionModel = GeminiInteractionsModel(
+      modelID: "gemini-2.5-flash",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(
+        retryPolicy: RetryPolicy(
+          maxRetries: 2,
+          initialDelay: .zero,
+          maxDelay: .zero,
+          longestServerWait: .seconds(5),
+          jitterFactor: 0,
+        )
+      ),
+      transport: outerWithInteractionTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: outerWithInteractionModel).respond(to: Prompt("Hi"))
+      Issue.record("Expected LanguageModelError.rateLimited from outer error alongside failed interaction")
+    } catch LanguageModelError.rateLimited(let details) {
+      #expect(details.resetDate != nil)
+    }
+    do {
+      _ = try await LanguageModelSession(model: outerWithInteractionModel).respond(to: Prompt("Hi"))
+      Issue.record("Expected RemoteModelError.serverError(503) from outer error alongside completed interaction")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, let providerCode, _, let msg) = error {
+        #expect(statusCode == 503)
+        #expect(providerCode == "overloaded")
+        #expect(msg == "Outer overload")
+      } else {
+        Issue.record("Expected serverError(503), got \(error)")
+      }
+    }
+    #expect(outerWithInteractionTransport.recordedRequests.count == 2)
+
+    // 8. Flat failure with `status: "error"` preserves `code: 429` and `message` as rateLimited
+    //    (both unary JSON and `interaction.completed` SSE) instead of synthesizing `api_error`.
+    let flatStatusErrorSSE =
+      "event: interaction.completed\n"
+      + #"data: {"event_type":"interaction.completed","interaction":{"id":"int_flat_sse","status":"error","code":429,"message":"Flat SSE rate limit"}}"#
+      + "\n\n"
+    let flatStatusTransport = StubHTTPTransport([
+      .json(
+        statusCode: 200,
+        headers: ["Retry-After": "120"],
+        body: #"{"status":"error","code":429,"message":"Flat unary rate limit"}"#,
+      ),
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "Retry-After": "120"]),
+        chunks: [Data(flatStatusErrorSSE.utf8)],
+      ),
+    ])
+    let flatStatusModel = GeminiInteractionsModel(
+      modelID: "gemini-2.5-flash",
+      authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(
+        retryPolicy: RetryPolicy(
+          maxRetries: 2,
+          initialDelay: .zero,
+          maxDelay: .zero,
+          longestServerWait: .seconds(5),
+          jitterFactor: 0,
+        )
+      ),
+      transport: flatStatusTransport,
+    )
+    for _ in 0..<2 {
+      do {
+        _ = try await LanguageModelSession(model: flatStatusModel).respond(to: Prompt("Hi"))
+        Issue.record("Expected LanguageModelError.rateLimited for flat status=error payload")
+      } catch LanguageModelError.rateLimited(let details) {
+        #expect(details.resetDate != nil)
+      }
+    }
+    #expect(flatStatusTransport.recordedRequests.count == 2)
   }
 }

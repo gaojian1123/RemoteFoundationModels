@@ -491,7 +491,9 @@ struct OpenAIChatSSEAccumulator: Sendable {
     guard let obj = try? JSONObject.parse(trimmed) else {
       return []
     }
-    if RemoteHTTPClient.hasExplicitEmbeddedError(in: obj) {
+    if RemoteHTTPClient.hasExplicitEmbeddedError(in: obj)
+      || (obj["choices"] == nil && obj["usage"] == nil && RemoteHTTPClient.hasFlatErrorEnvelope(in: obj))
+    {
       wireErrorPayload = obj
       return []
     }

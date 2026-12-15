@@ -129,6 +129,14 @@ enum GeminiInteractionsWireEvent: Sendable, Equatable {
 
     case "interaction.completed":
       let interaction = root["interaction"]?.objectValue ?? root
+      let status = (interaction["status"]?.stringValue ?? root["status"]?.stringValue ?? "")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .lowercased()
+      if status != "cancelled", status != "canceled",
+        RemoteHTTPClient.isNonEmptyErrorValue(root["error"]) || RemoteHTTPClient.isNonEmptyErrorValue(root["errors"])
+      {
+        return .error(payload: root)
+      }
       return .interactionCompleted(interaction: interaction)
 
     case "error":
@@ -139,6 +147,15 @@ enum GeminiInteractionsWireEvent: Sendable, Equatable {
 
     default:
       if RemoteHTTPClient.hasExplicitEmbeddedError(in: root) {
+        return .error(payload: root)
+      }
+      if eventType.isEmpty,
+        root["interaction"] == nil,
+        root["steps"] == nil,
+        root["step"] == nil,
+        root["delta"] == nil,
+        RemoteHTTPClient.hasFlatErrorEnvelope(in: root)
+      {
         return .error(payload: root)
       }
       // Forward-compatible: unknown event types MUST be silently ignored.
