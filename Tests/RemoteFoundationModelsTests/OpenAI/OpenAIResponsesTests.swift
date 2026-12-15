@@ -986,16 +986,14 @@ struct OpenAIResponsesTests {
 
   @Test("OpenAI Responses embedded SSE errors honor 2xx Retry-After and x-should-retry headers")
   func embeddedSSEErrorsHonorResponseHeaders() async throws {
-    let rateLimitedSSE = """
-      event: response.failed
-      data: {"type":"response.failed","response":{"id":"resp_rl","status":"failed","error":{"code":"rate_limit_exceeded","message":"Slow down"}}}
-
-      """
-    let overloadedSSE = """
-      event: response.failed
-      data: {"type":"response.failed","response":{"id":"resp_ov","status":"failed","error":{"code":"overloaded","message":"Busy"}}}
-
-      """
+    let rateLimitedSSE =
+      "event: response.failed\n"
+      + #"data: {"type":"response.failed","response":{"id":"resp_rl","status":"failed","error":{"code":"rate_limit_exceeded","message":"Slow down"}}}"#
+      + "\n\n"
+    let overloadedSSE =
+      "event: response.failed\n"
+      + #"data: {"type":"response.failed","response":{"id":"resp_ov","status":"failed","error":{"code":"overloaded","message":"Busy"}}}"#
+      + "\n\n"
 
     // 1. Retry-After > longestServerWait fails fast with resetDate populated and zero retries.
     let rateTransport = StubHTTPTransport([
@@ -1028,19 +1026,25 @@ struct OpenAIResponsesTests {
     }
     #expect(rateTransport.recordedRequests.count == 1)
 
-    // 2. x-should-retry: false on HTTP 200 suppresses retries on an embedded transient overloaded error.
+    // 2. x-should-retry: false on HTTP 200 suppresses retries even when the SSE stream stalls after the error event.
+    let stalledController = StubHTTPStreamController()
+    stalledController.yield(overloadedSSE)
     let noRetryTransport = StubHTTPTransport([
-      .stream(
+      .controlledStream(
         statusCode: 200,
         headers: HTTPHeaders(["Content-Type": "text/event-stream", "x-should-retry": "false"]),
-        chunks: [Data(overloadedSSE.utf8)],
-      )
+        controller: stalledController,
+      ),
+      try .sseFixture(named: "openai-responses-basic-stream.sse", chunking: .whole),
     ])
     let noRetryModel = OpenAIResponsesModel(
       baseURL: try #require(URL(string: "https://api.openai.com/v1")),
       modelID: "gpt-5.2",
       authentication: .apiKey("sk-resp"),
-      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
+      options: .init(
+        sseIdleTimeout: .milliseconds(50),
+        retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0),
+      ),
       transport: noRetryTransport,
     )
     do {
@@ -1054,6 +1058,41 @@ struct OpenAIResponsesTests {
         Issue.record("Expected serverError(503), got \(error)")
       }
     }
+    #expect(stalledController.isCancelled == true)
     #expect(noRetryTransport.recordedRequests.count == 1)
+
+    // 3. Embedded error followed by a trailing transport drop propagates the embedded error (honoring Retry-After)
+    //    instead of retrying the subsequent network error.
+    let droppedTransport = StubHTTPTransport([
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "Retry-After": "120"]),
+        chunks: [Data(rateLimitedSSE.utf8)],
+        trailingError: URLError(.networkConnectionLost),
+      ),
+      try .sseFixture(named: "openai-responses-basic-stream.sse", chunking: .whole),
+    ])
+    let droppedModel = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp"),
+      options: .init(
+        retryPolicy: RetryPolicy(
+          maxRetries: 2,
+          initialDelay: .zero,
+          maxDelay: .zero,
+          longestServerWait: .seconds(5),
+          jitterFactor: 0,
+        )
+      ),
+      transport: droppedTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: droppedModel).respond(to: "Go")
+      Issue.record("Expected LanguageModelError.rateLimited before trailing transport error")
+    } catch LanguageModelError.rateLimited(let details) {
+      #expect(details.resetDate != nil)
+    }
+    #expect(droppedTransport.recordedRequests.count == 1)
   }
 }

@@ -328,4 +328,81 @@ struct OpenAIChatCompletionsTests {
     let unary = try await session.respond(to: "Second")
     #expect(unary.content == "Unary OK")
   }
+
+  @Test("Propagates embedded Chat Completions SSE errors immediately on stalled or dropped streams")
+  func propagatesEmbeddedSSEErrorsImmediatelyOnStalledOrDroppedStreams() async throws {
+    let overloadedSSE = #"data: {"error":{"code":"overloaded","message":"Backend busy"}}"# + "\n\n"
+    let rateLimitedSSE =
+      "event: error\n"
+      + #"data: {"error":{"code":"rate_limit_exceeded","message":"Slow down"}}"#
+      + "\n\n"
+
+    // 1. Stalled SSE stream after embedded error honors x-should-retry: false and cancels immediately.
+    let stalledController = StubHTTPStreamController()
+    stalledController.yield(overloadedSSE)
+    let stalledTransport = StubHTTPTransport([
+      .controlledStream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "x-should-retry": "false"]),
+        controller: stalledController,
+      ),
+      try .sseFixture(named: "openai-chat-basic-stream.sse", chunking: .whole),
+    ])
+    let stalledModel = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(
+        sseIdleTimeout: .milliseconds(50),
+        retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0),
+      ),
+      transport: stalledTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: stalledModel).respond(to: "Hello")
+      Issue.record("Expected RemoteModelError.serverError without retry")
+    } catch let error as RemoteModelError {
+      if case .serverError(let statusCode, let providerCode, _, _) = error {
+        #expect(statusCode == 503)
+        #expect(providerCode == "overloaded")
+      } else {
+        Issue.record("Expected serverError(503), got \(error)")
+      }
+    }
+    #expect(stalledController.isCancelled == true)
+    #expect(stalledTransport.recordedRequests.count == 1)
+
+    // 2. Dropped SSE stream after embedded error honors Retry-After without retrying the trailing URLError.
+    let droppedTransport = StubHTTPTransport([
+      .stream(
+        statusCode: 200,
+        headers: HTTPHeaders(["Content-Type": "text/event-stream", "Retry-After": "120"]),
+        chunks: [Data(rateLimitedSSE.utf8)],
+        trailingError: URLError(.networkConnectionLost),
+      ),
+      try .sseFixture(named: "openai-chat-basic-stream.sse", chunking: .whole),
+    ])
+    let droppedModel = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(
+        retryPolicy: RetryPolicy(
+          maxRetries: 2,
+          initialDelay: .zero,
+          maxDelay: .zero,
+          longestServerWait: .seconds(5),
+          jitterFactor: 0,
+        )
+      ),
+      transport: droppedTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: droppedModel).respond(to: "Hello")
+      Issue.record("Expected LanguageModelError.rateLimited without retrying trailing network error")
+    } catch LanguageModelError.rateLimited(let details) {
+      #expect(details.resetDate != nil)
+    }
+    #expect(droppedTransport.recordedRequests.count == 1)
+  }
 }

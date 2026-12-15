@@ -163,19 +163,27 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       self.accumulator = OpenAIChatSSEAccumulator(extractsTaggedReasoning: extractsTaggedReasoning)
     }
 
-    mutating func ingestSSEEvent(_ event: SSEEvent) -> [OpenAITurnDelta] {
-      Self.mapEmissions(accumulator.process(event: event))
+    mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
+      let emissions = accumulator.process(event: event)
+      if let errorPayload = accumulator.wireErrorPayload {
+        throw attempt.decodeEmbeddedError(from: errorPayload)
+      }
+      return Self.mapEmissions(emissions)
     }
 
     mutating func finishSSE() -> [OpenAITurnDelta] {
       Self.mapEmissions(accumulator.finish())
     }
 
-    mutating func ingestUnaryJSON(_ root: JSONObject) -> [OpenAITurnDelta] {
-      Self.mapEmissions(accumulator.ingestNonStreamingJSON(root))
+    mutating func ingestUnaryJSON(_ root: JSONObject, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
+      let emissions = accumulator.ingestNonStreamingJSON(root)
+      if let errorPayload = accumulator.wireErrorPayload {
+        throw attempt.decodeEmbeddedError(from: errorPayload)
+      }
+      return Self.mapEmissions(emissions)
     }
 
-    func finalize(isStreaming: Bool, origin: String, attempt: RemoteHTTPAttempt) -> OpenAINormalizedTurn {
+    func finalize(isStreaming: Bool, origin: String) -> OpenAINormalizedTurn {
       let prematureEOFMessage: String? =
         (isStreaming && !accumulator.seenDoneSentinel && accumulator.finishReason == nil)
         ? "Chat Completions stream ended unexpectedly without [DONE] or finish_reason."
@@ -214,7 +222,6 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       }
 
       return OpenAINormalizedTurn(
-        wireError: accumulator.wireErrorPayload.map { attempt.decodeEmbeddedError(from: $0) },
         prematureEOFMessage: prematureEOFMessage,
         usage: accumulator.usage ?? .zero,
         reasoningItems: reasoningItems,
