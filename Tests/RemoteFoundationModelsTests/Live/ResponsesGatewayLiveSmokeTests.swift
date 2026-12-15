@@ -69,7 +69,7 @@ struct ResponsesGatewayLiveSmokeTests {
     let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
     let response = try await session.respond(
       to: "Reply with the single word OK.",
-      options: GenerationOptions(maximumResponseTokens: 16),
+      options: GenerationOptions(maximumResponseTokens: 1024),
     )
     #expect(!response.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 

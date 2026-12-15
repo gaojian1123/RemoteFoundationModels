@@ -103,7 +103,7 @@ Offline tests verify endpoint resolution, stateless `store: false` requests (nev
 
 ### Short-Lived Backend Proxy Authentication
 
-For distributed and mobile apps, keep long-lived upstream API keys on your backend rather than inside the app binary. Point `baseURL` at your backend proxy and provide short-lived tokens per request with ``RemoteAuthentication/apiKeyProvider(_:)`` (standard `Authorization: Bearer` / `x-goog-api-key` headers) or ``RemoteAuthentication/headersProvider(_:)`` (custom proxy headers such as `X-Gateway-Token` and `X-Tenant-ID`). ``OutboundRequestObserver`` strips standard and custom authentication headers from ``OutboundRequestSnapshot/headers``, but does not redact ``OutboundRequestSnapshot/url`` or ``OutboundRequestSnapshot/bodyData``.
+For distributed and mobile apps, keep long-lived upstream API keys on your backend rather than inside the app binary. Point `baseURL` at your backend proxy and provide short-lived tokens per request with ``RemoteAuthentication/apiKeyProvider(_:)`` (standard `Authorization: Bearer` / `x-goog-api-key` headers) or ``RemoteAuthentication/headersProvider(_:)`` (custom proxy headers such as `X-Gateway-Token` and `X-Tenant-ID`). Supply custom credentials through ``RemoteAuthentication`` rather than `extraHeaders`: ``OutboundRequestObserver`` strips standard sensitive headers and headers provided via ``RemoteAuthentication`` from ``OutboundRequestSnapshot/headers``, but does not strip non-standard headers in `extraHeaders` or redact ``OutboundRequestSnapshot/url`` or ``OutboundRequestSnapshot/bodyData``.
 
 ## Topics
 

@@ -354,7 +354,7 @@ For shipped iOS, macOS, visionOS, or watchOS apps, keep long-lived upstream prov
 - Use `.headersProvider` when your proxy expects custom headers (for example `X-Gateway-Token`, `X-Tenant-ID`, or a custom bearer scheme alongside correlation metadata).
 
 > [!IMPORTANT]
-> `OutboundRequestObserver` unconditionally strips standard and custom authentication headers from `OutboundRequestSnapshot.headers`, but it preserves `snapshot.url` and `snapshot.bodyData` verbatim for request inspection. Never put credentials in URL query parameters or request bodies if your observer logs `url` or `bodyData`.
+> `OutboundRequestObserver` strips standard sensitive headers (`Authorization`, `x-goog-api-key`, `x-api-key`, `api-key`, `Cookie`, etc.) and custom headers supplied through `RemoteAuthentication` (such as `.header` or `.headersProvider`) from `OutboundRequestSnapshot.headers`. Always supply custom proxy credentials via `RemoteAuthentication` rather than `extraHeaders`—non-standard headers in `extraHeaders` remain visible to the observer, and `snapshot.url` and `snapshot.bodyData` are preserved verbatim for request inspection. Never put credentials in `extraHeaders`, URL query parameters, or request bodies if your observer logs them.
 
 ### Token Usage, Request Observation & Custom Transport
 
@@ -366,7 +366,7 @@ let model = OpenAIResponsesModel(
   modelID: "gpt-5",
   authentication: .apiKey(apiKey),
   outboundRequestObserver: { snapshot in
-    // All authentication headers are unconditionally stripped (url and bodyData remain intact).
+    // Standard sensitive headers and RemoteAuthentication headers are stripped (url and bodyData remain intact).
     print(
       snapshot.method,
       snapshot.url,
@@ -392,7 +392,7 @@ All models and `ModelDiscoveryClient` accept any `HTTPTransport: Sendable` (defa
 
 - **Zero-persistence `URLSession` pools**: Ephemeral configurations pooled by timeout bucket with `urlCache = nil` and disabled cookie/credential storage by default (customizable via `URLSessionHTTPTransport.Configuration.configureSession`).
 - **Same-origin redirect guard**: Preserves authentication headers across same-origin 30x redirects and refuses cross-origin redirects with `RemoteModelError.redirectRefused` by default (configurable via `URLSessionHTTPTransport.RedirectPolicy`).
-- **Sanitized request observation**: `OutboundRequestObserver` unconditionally strips standard and custom authentication headers before invoking callbacks (leaving `url` and `bodyData` intact for inspection).
+- **Sanitized request observation**: `OutboundRequestObserver` strips standard sensitive headers and custom headers supplied via `RemoteAuthentication` before invoking callbacks (leaving non-standard `extraHeaders`, `url`, and `bodyData` intact for inspection—pass custom credentials through `RemoteAuthentication` rather than `extraHeaders`).
 - **Metadata-free images (opt-in raw PDFs)**: `ImageEncoding` strips 100% of EXIF, GPS, and TIFF metadata by default before upload (opt-in retention or raw passthrough available via `ImageEncoding`); opt-in inline PDFs (`PDFAttachmentOptions`) are transmitted verbatim without stripping original PDF document metadata.
 - **No server-side history storage**: Sends `"store": false` by default (`ServerStoragePolicy.notStored`) on OpenAI Responses and Gemini Interactions.
 
