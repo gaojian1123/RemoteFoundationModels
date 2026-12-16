@@ -7,31 +7,17 @@ import FoundationModels
 /// private for full client-side `@Guide` / JSON Schema validation while eagerly precomputing the
 /// sanitized schema name and strict normalized wire schema.
 struct PreparedGenerationSchema: Sendable, Equatable {
-  /// Structured-output degradation tier for remote providers.
-  enum Tier: Sendable, Equatable {
+  /// Wire schema encoding strategy for remote providers.
+  enum Encoding: Sendable, Equatable {
     case strict
     case portable
     case jsonObject
   }
 
-  /// Provider-ready wire format derived for a specific `Tier`.
+  /// Provider-ready wire format derived for a specific `Encoding`.
   enum WireFormat: Sendable, Equatable {
     case jsonSchema(name: String, schema: JSONObject)
-    case jsonObject(schema: JSONObject, promptInstruction: String)
-
-    var schema: JSONObject {
-      switch self {
-      case .jsonSchema(_, let schema), .jsonObject(let schema, _):
-        schema
-      }
-    }
-  }
-
-  /// Three-way HTTP 400 structured-output rejection classification.
-  enum Rejection: Sendable, Equatable {
-    case constraintUnsupported
-    case wholeFormatUnsupported
-    case unrelated
+    case jsonObject(promptInstruction: String)
   }
 
   private let rawSchema: JSONObject
@@ -60,9 +46,19 @@ struct PreparedGenerationSchema: Sendable, Equatable {
     self.strictSchema = Self.normalizeRoot(rawJSONObject)
   }
 
-  /// Produces the wire payload format for `tier`.
-  func wireFormat(for tier: Tier = .strict) -> WireFormat {
-    switch tier {
+  /// Returns the wire JSON Schema object for `encoding` without building prompt instructions.
+  func wireSchema(for encoding: Encoding = .strict) -> JSONObject {
+    switch encoding {
+    case .strict:
+      strictSchema
+    case .portable, .jsonObject:
+      portableSchema
+    }
+  }
+
+  /// Produces the wire payload format for `encoding`.
+  func wireFormat(for encoding: Encoding = .strict) -> WireFormat {
+    switch encoding {
     case .strict:
       .jsonSchema(name: sanitizedName, schema: strictSchema)
     case .portable:
@@ -72,21 +68,20 @@ struct PreparedGenerationSchema: Sendable, Equatable {
     }
   }
 
-  /// Cleans (unwrapping an outer Markdown fence in `.jsonObject` tier), parses, and validates `rawText`
+  /// Cleans (unwrapping an outer Markdown fence in `.jsonObject` encoding), parses, and validates `rawText`
   /// against the original un-downgraded `rawSchema`.
   @discardableResult
   func validateOutput(
     _ rawText: String,
-    for tier: Tier = .strict,
+    for encoding: Encoding = .strict,
   ) throws(GeneratedContent.ParsingError) -> String {
-    try Self.validateOutput(rawText, for: tier, against: rawSchema)
+    try Self.validateOutput(rawText, for: encoding, against: rawSchema)
   }
 
   private func makeJSONObjectWireFormat() -> WireFormat {
-    let portable = portableSchema
     let promptInstruction =
-      "Respond with a single valid JSON object matching this schema:\n\(portable.encodedString())"
-    return .jsonObject(schema: portable, promptInstruction: promptInstruction)
+      "Respond with a single valid JSON object matching this schema:\n\(portableSchema.encodedString())"
+    return .jsonObject(promptInstruction: promptInstruction)
   }
 }
 
@@ -101,12 +96,17 @@ struct PreparedTurnSchemas: Sendable, Equatable {
 
   let output: PreparedGenerationSchema?
   let tools: [Tool]
+  private let toolSchemasByName: [String: PreparedGenerationSchema]
 
   var hasTools: Bool { !tools.isEmpty }
 
   init(output: PreparedGenerationSchema? = nil, tools: [Tool] = []) {
     self.output = output
     self.tools = tools
+    self.toolSchemasByName = Dictionary(
+      tools.map { ($0.name, $0.parameters) },
+      uniquingKeysWith: { first, _ in first },
+    )
   }
 
   init(schema: GenerationSchema?, tools: [Transcript.ToolDefinition]) throws {
@@ -119,5 +119,14 @@ struct PreparedTurnSchemas: Sendable, Equatable {
       )
     }
     self.init(output: preparedOutput, tools: preparedTools)
+  }
+
+  /// Validates raw JSON arguments for `toolName` against the original tool `GenerationSchema`, if registered.
+  func validateToolArguments(
+    _ arguments: String,
+    forToolNamed toolName: String,
+  ) throws(GeneratedContent.ParsingError) {
+    guard let toolSchema = toolSchemasByName[toolName] else { return }
+    try toolSchema.validateOutput(arguments, for: .strict)
   }
 }

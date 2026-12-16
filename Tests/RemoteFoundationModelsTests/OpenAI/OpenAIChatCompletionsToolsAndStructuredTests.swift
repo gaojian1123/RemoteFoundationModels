@@ -141,64 +141,91 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     #expect(outputs[0]["tool_call_id"] == .string("call_ok"))
   }
 
-  @Test(
-    "Streams structured output Tier 1 -> automatic Tier 2 portableSchema retry and enforces client-side GuideViolations"
-  )
-  func streamsStructuredOutputTier1Tier2AndGuideCheck() async throws {
-    let compatEvents = Mutex<[CompatibilityEvent]>([])
-    let transport = StubHTTPTransport([
-      .json(
-        statusCode: 400,
-        body: #"{"error":{"message":"Unsupported json_schema keyword: minimum is not supported"}}"#,
-      ),
-      try .sseFixture(named: "openai-chat-structured-stream.sse", chunking: .splitUTF8AndCRLF),
+  @Test("Streams structured output with strict & portable schemaEncoding and enforces client-side GuideViolations")
+  func streamsStructuredOutputStrictPortableAndGuideCheck() async throws {
+    let strictTransport = StubHTTPTransport([
+      try .sseFixture(named: "openai-chat-structured-stream.sse", chunking: .splitUTF8AndCRLF)
     ])
-
-    // Note: Tier 1 -> Tier 2 works under default `.strict` policy!
-    let model = OpenAIChatCompletionsModel(
+    let strictModel = OpenAIChatCompletionsModel(
       baseURL: try #require(URL(string: "https://api.openai.com/v1")),
       modelID: "gpt-5.2",
       authentication: .apiKey("sk-test"),
-      options: .init(compatibilityPolicy: .strict),
-      transport: transport,
-      compatibilityEventObserver: { event in
-        compatEvents.withLock { $0.append(event) }
-      },
+      transport: strictTransport,
     )
 
-    let session = LanguageModelSession(model: model)
+    let strictSession = LanguageModelSession(model: strictModel)
     var partialMerchants: [String] = []
-    var finalSummary: ChatReceiptSummary?
-    let stream = session.streamResponse(to: "Parse receipt", generating: ChatReceiptSummary.self)
+    let stream = strictSession.streamResponse(to: "Parse receipt", generating: ChatReceiptSummary.self)
     for try await partial in stream {
       if let m = partial.content.merchant {
         partialMerchants.append(m)
       }
     }
-    finalSummary = try await stream.collect().content
+    let finalSummary = try await stream.collect().content
 
-    #expect(finalSummary?.merchant == "Blue Bottle")
-    #expect(finalSummary?.score == 9)
-    #expect(finalSummary?.note == nil)
+    #expect(finalSummary.merchant == "Blue Bottle")
+    #expect(finalSummary.score == 9)
+    #expect(finalSummary.note == nil)
     #expect(!partialMerchants.isEmpty)
+    #expect(strictTransport.recordedRequests.count == 1)
 
-    // Verify Request 1 sent strict schema with `minimum`, Request 2 sent portableSchema without `minimum`
-    #expect(transport.recordedRequests.count == 2)
-    let req1 = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
-    let req2 = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
-    #expect(req1["stream"] == .bool(true))
-    #expect(req1["response_format"]?["json_schema"]?["schema"]?["properties"]?["score"]?["minimum"] != nil)
-    #expect(req2["response_format"]?["json_schema"]?["schema"]?["properties"]?["score"]?["minimum"] == nil)
+    let strictBody = try JSONObject.parse(try #require(strictTransport.recordedRequests[0].body))
+    #expect(strictBody["stream"] == .bool(true))
+    #expect(strictBody["response_format"]?["json_schema"]?["schema"]?["properties"]?["score"]?["minimum"] != nil)
 
-    let events = compatEvents.withLock { $0 }
-    #expect(events.count == 1)
-    if case .downgradedStructuredOutputToPortableSchema = events[0] {
-      // expected
-    } else {
-      Issue.record("Expected downgradedStructuredOutputToPortableSchema, got \(events[0])")
+    // Explicit `.portable` schemaEncoding strips constraint keywords into `description` on first request
+    let portableTransport = StubHTTPTransport([
+      try .sseFixture(named: "openai-chat-structured-stream.sse", chunking: .whole)
+    ])
+    let portableModel = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(schemaEncoding: .portable),
+      transport: portableTransport,
+    )
+    let portableResult = try await LanguageModelSession(model: portableModel).respond(
+      to: "Parse receipt",
+      generating: ChatReceiptSummary.self,
+    )
+    #expect(portableResult.content.merchant == "Blue Bottle")
+    #expect(portableResult.content.score == 9)
+    #expect(portableTransport.recordedRequests.count == 1)
+
+    let portableBody = try JSONObject.parse(try #require(portableTransport.recordedRequests[0].body))
+    #expect(portableBody["response_format"]?["type"] == .string("json_schema"))
+    #expect(portableBody["response_format"]?["json_schema"]?["schema"]?["properties"]?["score"]?["minimum"] == nil)
+    let scoreDesc = try #require(
+      portableBody["response_format"]?["json_schema"]?["schema"]?["properties"]?["score"]?["description"]?.stringValue
+    )
+    #expect(scoreDesc.contains("1"))
+    #expect(scoreDesc.contains("10"))
+
+    // HTTP 400 schema rejection propagates directly without automatic retry
+    let errorTransport = StubHTTPTransport([
+      .json(
+        statusCode: 400,
+        body: #"{"error":{"message":"Unsupported json_schema keyword: minimum is not supported"}}"#,
+      )
+    ])
+    let errorModel = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      transport: errorTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: errorModel).respond(
+        to: "Parse receipt",
+        generating: ChatReceiptSummary.self,
+      )
+      Issue.record("Expected HTTP 400 RemoteModelError without automatic fallback")
+    } catch let error as RemoteModelError {
+      #expect(error.statusCode == 400)
+      #expect(errorTransport.recordedRequests.count == 1)
     }
 
-    // Now verify GuideViolations throws GeneratedContent.ParsingError without any implicit repair call!
+    // Verify client-side GuideViolations throws GeneratedContent.ParsingError even under `.portable`
     let invalidRangeSSE = """
       data: {"choices":[{"index":0,"delta":{"content":"{\\"merchant\\":\\"Cafe\\",\\"score\\":42,\\"note\\":null}"},"finish_reason":"stop"}]}
 
@@ -210,6 +237,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       baseURL: try #require(URL(string: "https://api.openai.com/v1")),
       modelID: "gpt-5.2",
       authentication: .apiKey("sk-test"),
+      options: .init(schemaEncoding: .portable),
       transport: violationTransport,
     )
     let violationSession = LanguageModelSession(model: violationModel)
@@ -222,71 +250,65 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     }
   }
 
-  @Test("Tier 3 json_object with Markdown fence stripping is opt-in only")
-  func tier3JSONObjectIsOptInAndStripsFences() async throws {
+  @Test("Explicit schemaEncoding .jsonObject strips Markdown fences and does not suppress free-text streaming")
+  func explicitJSONObjectStripsFencesAndStreamsFreeText() async throws {
     let fencedSSE = """
       data: {"choices":[{"index":0,"delta":{"content":"```json\\n{\\"merchant\\":\\"Roastery\\",\\"score\\":7,\\"note\\":\\"ok\\"}\\n```"},"finish_reason":"stop"}]}
 
       data: [DONE]
 
       """
-    let optInTransport = StubHTTPTransport([
-      .json(statusCode: 400, body: #"{"error":{"message":"response_format json_schema is not supported"}}"#),
+    let freeTextSSE = """
+      data: {"choices":[{"index":0,"delta":{"content":"Hello "},"finish_reason":null}]}
+
+      data: {"choices":[{"index":0,"delta":{"content":"world"},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let transport = StubHTTPTransport([
       .stream(chunks: [Data(fencedSSE.utf8)]),
+      .stream(chunks: [Data(freeTextSSE.utf8)]),
     ])
-    let optInModel = OpenAIChatCompletionsModel(
+    let model = OpenAIChatCompletionsModel(
       baseURL: try #require(URL(string: "https://api.example.com/v1")),
       modelID: "legacy-model",
       authentication: .apiKey("sk-test"),
-      options: .init(allowsJSONObjectFallback: true),
-      transport: optInTransport,
+      options: .init(schemaEncoding: .jsonObject),
+      transport: transport,
     )
-    let session = LanguageModelSession(model: optInModel)
+    let session = LanguageModelSession(model: model)
     let parsed = try await session.respond(to: "Extract", generating: ChatReceiptSummary.self)
     #expect(parsed.content.merchant == "Roastery")
     #expect(parsed.content.score == 7)
-    #expect(optInTransport.recordedRequests.count == 2)
+    #expect(transport.recordedRequests.count == 1)
 
-    let req2 = try JSONObject.parse(try #require(optInTransport.recordedRequests[1].body))
-    #expect(req2["response_format"]?["type"] == .string("json_object"))
+    let req1 = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    #expect(req1["response_format"]?["type"] == .string("json_object"))
 
-    // Default (`allowsJSONObjectFallback: false`) MUST NOT fall back to json_object!
-    let defaultTransport = StubHTTPTransport([
-      .json(statusCode: 400, body: #"{"error":{"message":"response_format json_schema is not supported"}}"#)
-    ])
-    let defaultModel = OpenAIChatCompletionsModel(
-      baseURL: try #require(URL(string: "https://api.example.com/v1")),
-      modelID: "legacy-model",
-      authentication: .apiKey("sk-test"),
-      transport: defaultTransport,
-    )
-    let defaultSession = LanguageModelSession(model: defaultModel)
-    do {
-      _ = try await defaultSession.respond(to: "Extract", generating: ChatReceiptSummary.self)
-      Issue.record("Expected failure when Tier 3 json_object fallback is disabled by default")
-    } catch is RemoteModelError {
-      #expect(defaultTransport.recordedRequests.count == 1)
+    // Free-text turn on the same `.jsonObject` model MUST still stream text deltas normally.
+    var partials: [String] = []
+    for try await partial in session.streamResponse(to: "Say hello") {
+      partials.append(partial.content)
     }
+    #expect(partials.last == "Hello world")
+    #expect(partials.count >= 2)
   }
 
-  @Test("Tier 3 json_object allows omitting optional @Generable properties while still enforcing @Guide constraints")
-  func tier3JSONObjectAllowsOmittedOptionalAndEnforcesGuides() async throws {
-    // Optional `note` is legitimately omitted in Tier 3 json_object output.
+  @Test("Explicit schemaEncoding .jsonObject allows omitting optional properties while enforcing @Guide constraints")
+  func explicitJSONObjectAllowsOmittedOptionalAndEnforcesGuides() async throws {
     let omittedOptionalSSE = """
       data: {"choices":[{"index":0,"delta":{"content":"{\\"merchant\\":\\"Roastery\\",\\"score\\":7}"},"finish_reason":"stop"}]}
 
       data: [DONE]
 
       """
-    let passTransport = StubHTTPTransport([
-      .json(statusCode: 400, body: #"{"error":{"message":"response_format json_schema is not supported"}}"#),
-      .stream(chunks: [Data(omittedOptionalSSE.utf8)]),
-    ])
+    let passTransport = StubHTTPTransport([.stream(chunks: [Data(omittedOptionalSSE.utf8)])])
     let passModel = OpenAIChatCompletionsModel(
       baseURL: try #require(URL(string: "https://api.example.com/v1")),
       modelID: "legacy-model",
       authentication: .apiKey("sk-test"),
-      options: .init(allowsJSONObjectFallback: true),
+      options: .init(schemaEncoding: .jsonObject),
       transport: passTransport,
     )
     let passSession = LanguageModelSession(model: passModel)
@@ -302,15 +324,12 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       data: [DONE]
 
       """
-    let failTransport = StubHTTPTransport([
-      .json(statusCode: 400, body: #"{"error":{"message":"response_format json_schema is not supported"}}"#),
-      .stream(chunks: [Data(invalidGuideSSE.utf8)]),
-    ])
+    let failTransport = StubHTTPTransport([.stream(chunks: [Data(invalidGuideSSE.utf8)])])
     let failModel = OpenAIChatCompletionsModel(
       baseURL: try #require(URL(string: "https://api.example.com/v1")),
       modelID: "legacy-model",
       authentication: .apiKey("sk-test"),
-      options: .init(allowsJSONObjectFallback: true),
+      options: .init(schemaEncoding: .jsonObject),
       transport: failTransport,
     )
     let failSession = LanguageModelSession(model: failModel)
@@ -563,4 +582,107 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       }
     }
   #endif
+
+  @Test(
+    "Handles Chat Completions refusal, content_filter guardrail, quota 429 vs rate-limit, and Place(index, order) args-before-name"
+  )
+  func errorMappingsAndToolAssemblerEdgeCases() async throws {
+    // 1. Refusal -> LanguageModelError.refusal
+    let refusalSSE = """
+      data: {"choices":[{"index":0,"delta":{"refusal":"Cannot assist with that."},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let refusalModel = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      transport: StubHTTPTransport([.stream(chunks: [Data(refusalSSE.utf8)])]),
+    )
+    do {
+      _ = try await LanguageModelSession(model: refusalModel).respond(to: "Blocked")
+      Issue.record("Expected LanguageModelError.refusal")
+    } catch LanguageModelError.refusal(let details) {
+      #expect(details.debugDescription.contains("Cannot assist with that."))
+    }
+
+    // 2. content_filter -> LanguageModelError.guardrailViolation
+    let filterSSE = """
+      data: {"choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}]}
+
+      data: [DONE]
+
+      """
+    let filterModel = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      transport: StubHTTPTransport([.stream(chunks: [Data(filterSSE.utf8)])]),
+    )
+    do {
+      _ = try await LanguageModelSession(model: filterModel).respond(to: "Filtered")
+      Issue.record("Expected LanguageModelError.guardrailViolation")
+    } catch LanguageModelError.guardrailViolation {
+      // expected
+    }
+
+    // 3. HTTP 429 insufficient_quota -> non-retryable RemoteModelError.quotaExceeded (NEVER retried!)
+    let quotaTransport = StubHTTPTransport([
+      .json(
+        statusCode: 429,
+        body: #"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#,
+      ),
+      .json(statusCode: 200, body: #"{}"#),
+    ])
+    let quotaModel = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
+      transport: quotaTransport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: quotaModel).respond(to: "Quota check")
+      Issue.record("Expected RemoteModelError.quotaExceeded")
+    } catch let error as RemoteModelError {
+      #expect(error.isQuotaExhausted == true)
+      #expect(quotaTransport.recordedRequests.count == 1)
+    }
+
+    // 4. Place(index, order): args arriving BEFORE name, missing id synthesized, colliding index: 0 without id
+    let trickyToolSSE = """
+      data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\\"item\\":\\"one\\"}"}}]},"finish_reason":null}]}
+
+      data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"lookup_price"}}]},"finish_reason":null}]}
+
+      data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"lookup_price","arguments":"{\\"item\\":\\"two\\"}"}}]},"finish_reason":"tool_calls"}]}
+
+      data: [DONE]
+
+      """
+    let doneSSE = """
+      data: {"choices":[{"index":0,"delta":{"content":"Both priced."},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let trickyTransport = StubHTTPTransport([
+      .stream(chunks: [Data(trickyToolSSE.utf8)]),
+      .stream(chunks: [Data(doneSSE.utf8)]),
+    ])
+    let trickyModel = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      transport: trickyTransport,
+    )
+    let priceTool = ParallelPriceTool()
+    let trickySession = LanguageModelSession(model: trickyModel, tools: [priceTool])
+    let trickyReply = try await trickySession.respond(to: "Price both")
+    #expect(trickyReply.content == "Both priced.")
+    let req2 = try JSONObject.parse(try #require(trickyTransport.recordedRequests[1].body))
+    let toolMsgs = (req2["messages"]?.arrayValue ?? []).filter { $0["role"] == .string("tool") }
+    #expect(toolMsgs.count == 2)
+  }
 }

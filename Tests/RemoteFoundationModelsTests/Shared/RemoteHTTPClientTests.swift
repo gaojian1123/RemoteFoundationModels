@@ -2037,4 +2037,55 @@ struct RemoteHTTPClientTests {
     }
     #expect(tDropNoRetry.recordedRequests.count == 1)
   }
+
+  @Test("Decodes FastAPI/Pydantic HTTP 422 array-valued detail[] into readable messages and providerCode")
+  func decodesFastAPI422ValidationDetailArray() async throws {
+    let pydantic422 = #"""
+      {
+        "detail": [
+          {
+            "type": "extra_forbidden",
+            "loc": ["body", "stream_options"],
+            "msg": "Extra inputs are not permitted",
+            "input": { "include_usage": true }
+          },
+          {
+            "type": "missing",
+            "loc": ["body", "messages", 0, "role"],
+            "msg": "Field required"
+          }
+        ]
+      }
+      """#
+    let transport = StubHTTPTransport([.json(statusCode: 422, body: pydantic422)])
+    let client = RemoteHTTPClient(transport: transport, retryPolicy: .disabled)
+    do {
+      _ = try await client.data(for: makeRequest())
+      Issue.record("Expected HTTP 422 RemoteHTTPFailure")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.statusCode == 422)
+      #expect(failure.providerCode == "extra_forbidden")
+      #expect(
+        failure.message
+          == "body.stream_options: Extra inputs are not permitted; body.messages.0.role: Field required"
+      )
+      if case .remote(.httpError(let status, let code, _, let msg)) = failure.classification {
+        #expect(status == 422)
+        #expect(code == "extra_forbidden")
+        #expect(msg.contains("body.stream_options: Extra inputs are not permitted"))
+      } else {
+        Issue.record("Expected RemoteModelError.httpError(422), got \(failure.classification)")
+      }
+    }
+
+    // Flat 200 envelope detection recognizes validation detail[] arrays without misclassifying non-error detail metadata.
+    let flatEnvelope = try JSONObject.parse(pydantic422)
+    #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: flatEnvelope) == true)
+    let emptyDetail = try JSONObject.parse(#"{"detail":[]}"#)
+    #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: emptyDetail) == false)
+    let nonErrorObjectDetail = try JSONObject.parse(#"{"detail":{"type":"heartbeat"}}"#)
+    #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: nonErrorObjectDetail) == false)
+    let nonErrorArrayDetail = try JSONObject.parse(#"{"detail":[{"type":"info"}]}"#)
+    #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: nonErrorArrayDetail) == false)
+  }
 }

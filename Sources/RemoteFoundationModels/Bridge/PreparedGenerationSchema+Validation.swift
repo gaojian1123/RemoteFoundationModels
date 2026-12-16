@@ -15,11 +15,11 @@ extension PreparedGenerationSchema {
 
   static func validateOutput(
     _ rawText: String,
-    for tier: Tier,
+    for encoding: Encoding,
     against rawSchema: JSONObject,
   ) throws(GeneratedContent.ParsingError) -> String {
     let finalJSON: String
-    if tier == .jsonObject {
+    if encoding == .jsonObject {
       finalJSON = stripMarkdownCodeFence(rawText)
     } else {
       finalJSON = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -64,7 +64,7 @@ extension PreparedGenerationSchema {
     return finalJSON
   }
 
-  /// Strips a single outer Markdown code fence (such as ```json ... ```) for Tier 3 `json_object` mode.
+  /// Strips a single outer Markdown code fence (such as ```json ... ```) for `json_object` schema encoding.
   private static func stripMarkdownCodeFence(_ raw: String) -> String {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard trimmed.hasPrefix("```") else {

@@ -59,9 +59,10 @@ struct OpenAIResponsesTests {
     #expect(a.hashValue == b.hashValue)
     #expect(a.options.storagePolicy == .notStored)
     #expect(a.options.includesEncryptedReasoning == true)
-    #expect(a.options.compatibilityPolicy == .strict)
     #expect(a.options.replaysPriorTurnReasoning == false)
-    #expect(a.options.allowsJSONObjectFallback == false)
+    #expect(a.options.replaysItemIDs == true)
+    #expect(a.options.schemaEncoding == .strict)
+    #expect(a.options.usesStrictToolSchemas == true)
   }
 
   @Test("Streams Responses with store: false, include encrypted_content, zero server-state IDs, and sanitized observer")
@@ -256,9 +257,9 @@ struct OpenAIResponsesTests {
   }
 
   @Test(
-    "Tier 1 -> Tier 2 portableSchema, client GuideViolations, opt-in Tier 3 json_object, and explicit strict: false on non-strict tools"
+    "Explicit schemaEncoding (.portable, .jsonObject), client GuideViolations, and explicit strict: false on non-strict tools"
   )
-  func structuredTiersAndExplicitNonStrictTools() async throws {
+  func explicitSchemaEncodingsAndNonStrictTools() async throws {
     let validStructuredSSE = """
       event: response.output_text.delta
       data: {"type":"response.output_text.delta","output_index":0,"item_id":"msg_1","delta":"{\\"title\\":\\"Latte\\",\\"rating\\":4}"}
@@ -269,35 +270,31 @@ struct OpenAIResponsesTests {
       data: [DONE]
 
       """
-    let transport = StubHTTPTransport([
-      .json(statusCode: 400, body: #"{"error":{"message":"Invalid schema: minimum is not supported"}}"#),
-      .stream(chunks: [Data(validStructuredSSE.utf8)]),
-    ])
-    let model = OpenAIResponsesModel(
+    let portableTransport = StubHTTPTransport([.stream(chunks: [Data(validStructuredSSE.utf8)])])
+    let portableModel = OpenAIResponsesModel(
       baseURL: try #require(URL(string: "https://api.openai.com/v1")),
       modelID: "gpt-5.2",
       authentication: .apiKey("sk-resp"),
       options: .init(
-        initialCapabilities: OpenAICompatibilityCapabilities(toolCalling: .nativeNonStrict)
+        schemaEncoding: .portable,
+        usesStrictToolSchemas: false,
       ),
-      transport: transport,
+      transport: portableTransport,
     )
-    let session = LanguageModelSession(model: model, tools: [StockLookupTool()])
+    let session = LanguageModelSession(model: portableModel, tools: [StockLookupTool()])
     let result = try await session.respond(to: "Rate latte", generating: ResponsesReview.self)
     #expect(result.content.title == "Latte")
     #expect(result.content.rating == 4)
-    #expect(transport.recordedRequests.count == 2)
+    #expect(portableTransport.recordedRequests.count == 1)
 
-    // Verify explicit `strict: false` on non-strict Responses tool definition
-    let req1 = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    // Verify explicit `strict: false` on non-strict Responses tool definition and portable output schema
+    let req1 = try JSONObject.parse(try #require(portableTransport.recordedRequests[0].body))
     let req1Tools = try #require(req1["tools"]?.arrayValue)
     #expect(req1Tools[0]["strict"] == .bool(false))
-    #expect(req1["text"]?["format"]?["schema"]?["properties"]?["rating"]?["minimum"] != nil)
+    #expect(req1["text"]?["format"]?["type"] == .string("json_schema"))
+    #expect(req1["text"]?["format"]?["schema"]?["properties"]?["rating"]?["minimum"] == nil)
 
-    let req2 = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
-    #expect(req2["text"]?["format"]?["schema"]?["properties"]?["rating"]?["minimum"] == nil)
-
-    // Opt-in Tier 3 json_object with fence stripping
+    // Explicit `.jsonObject` schemaEncoding with fence stripping
     let fencedSSE = """
       event: response.output_text.delta
       data: {"type":"response.output_text.delta","output_index":0,"item_id":"msg_f","delta":"```json\\n{\\"title\\":\\"Matcha\\",\\"rating\\":5}\\n```"}
@@ -308,23 +305,21 @@ struct OpenAIResponsesTests {
       data: [DONE]
 
       """
-    let t3Transport = StubHTTPTransport([
-      .json(statusCode: 400, body: #"{"error":{"message":"text.format json_schema is not supported"}}"#),
-      .stream(chunks: [Data(fencedSSE.utf8)]),
-    ])
-    let t3Model = OpenAIResponsesModel(
+    let jsonObjTransport = StubHTTPTransport([.stream(chunks: [Data(fencedSSE.utf8)])])
+    let jsonObjModel = OpenAIResponsesModel(
       baseURL: try #require(URL(string: "https://api.example.com/v1")),
       modelID: "proxy-model",
       authentication: .apiKey("sk-resp"),
-      options: .init(allowsJSONObjectFallback: true),
-      transport: t3Transport,
+      options: .init(schemaEncoding: .jsonObject),
+      transport: jsonObjTransport,
     )
-    let t3Session = LanguageModelSession(model: t3Model)
-    let t3Res = try await t3Session.respond(to: "Rate matcha", generating: ResponsesReview.self)
-    #expect(t3Res.content.title == "Matcha")
-    #expect(t3Res.content.rating == 5)
-    let t3Req2 = try JSONObject.parse(try #require(t3Transport.recordedRequests[1].body))
-    #expect(t3Req2["text"]?["format"]?["type"] == .string("json_object"))
+    let jsonObjSession = LanguageModelSession(model: jsonObjModel)
+    let jsonObjRes = try await jsonObjSession.respond(to: "Rate matcha", generating: ResponsesReview.self)
+    #expect(jsonObjRes.content.title == "Matcha")
+    #expect(jsonObjRes.content.rating == 5)
+    #expect(jsonObjTransport.recordedRequests.count == 1)
+    let jsonObjReq = try JSONObject.parse(try #require(jsonObjTransport.recordedRequests[0].body))
+    #expect(jsonObjReq["text"]?["format"]?["type"] == .string("json_object"))
   }
 
   @Test("Encodes native image attachments into Responses input_image data URIs and supports OS 27.2 data attachments")
@@ -846,7 +841,6 @@ struct OpenAIResponsesTests {
       let modelID: String
       let authentication: RemoteAuthentication
       let expectedAuthHeader: String?
-      let includeRejectionBody: String
     }
 
     let gateways: [GatewaySpec] = [
@@ -856,7 +850,6 @@ struct OpenAIResponsesTests {
         modelID: "openai/gpt-5-mini",
         authentication: .apiKey("sk-or-gateway-test"),
         expectedAuthHeader: "Bearer sk-or-gateway-test",
-        includeRejectionBody: #"{"error":{"message":"Unsupported parameter: include reasoning.encrypted_content"}}"#,
       ),
       GatewaySpec(
         baseURL: "http://localhost:11434/v1",
@@ -864,7 +857,6 @@ struct OpenAIResponsesTests {
         modelID: "qwen3:8b",
         authentication: .none,
         expectedAuthHeader: nil,
-        includeRejectionBody: #"{"error":{"message":"Unknown parameter: 'include'"}}"#,
       ),
       GatewaySpec(
         baseURL: "http://localhost:8000/v1",
@@ -872,18 +864,15 @@ struct OpenAIResponsesTests {
         modelID: "Qwen/Qwen3-8B",
         authentication: .none,
         expectedAuthHeader: nil,
-        includeRejectionBody: #"{"error":{"message":"Invalid field reasoning.encrypted_content in include"}}"#,
       ),
     ]
 
     for gateway in gateways {
       let transport = StubHTTPTransport([
-        .json(statusCode: 400, body: gateway.includeRejectionBody),
         .stream(chunks: [Data(toolCallSSE.utf8)]),
         .stream(chunks: [Data(finalAnswerSSE.utf8)]),
       ])
       let observedSnapshots = Mutex<[OutboundRequestSnapshot]>([])
-      let compatEvents = Mutex<[CompatibilityEvent]>([])
 
       let model = OpenAIResponsesModel(
         baseURL: try #require(URL(string: gateway.baseURL)),
@@ -891,15 +880,13 @@ struct OpenAIResponsesTests {
         authentication: gateway.authentication,
         options: OpenAIResponsesOptions(
           storagePolicy: .notStored,
+          includesEncryptedReasoning: false,
+          replaysItemIDs: false,
           retryPolicy: .disabled,
-          compatibilityPolicy: .adaptive,
         ),
         transport: transport,
         outboundRequestObserver: { snap in
           observedSnapshots.withLock { $0.append(snap) }
-        },
-        compatibilityEventObserver: { event in
-          compatEvents.withLock { $0.append(event) }
         },
       )
       #expect(model.endpointURL.absoluteString == gateway.expectedEndpoint)
@@ -908,52 +895,38 @@ struct OpenAIResponsesTests {
       let reply = try await session.respond(to: "Check stock for GW-9")
       #expect(reply.content == "12 units ready.")
 
-      // 3 requests: initial rejected include -> retry without include -> tool output round-trip (still without include)
-      #expect(transport.recordedRequests.count == 3)
+      // 2 requests: tool call turn -> tool output round-trip (zero probing retries)
+      #expect(transport.recordedRequests.count == 2)
       for request in transport.recordedRequests {
         #expect(request.url.absoluteString == gateway.expectedEndpoint)
         #expect(request.headers["Authorization"] == gateway.expectedAuthHeader)
         let body = try JSONObject.parse(try #require(request.body))
         #expect(body["store"] == .bool(false))
+        #expect(body["include"] == nil)
         #expect(body["previous_response_id"] == nil)
         #expect(body["conversation"] == nil)
       }
 
-      let req1Body = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
-      #expect(req1Body["include"] == .array([.string("reasoning.encrypted_content")]))
-
       let req2Body = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
-      #expect(req2Body["include"] == nil)
-
-      let req3Body = try JSONObject.parse(try #require(transport.recordedRequests[2].body))
-      #expect(req3Body["include"] == nil)
-      let req3Input = try #require(req3Body["input"]?.arrayValue)
-      let callItems = req3Input.filter { $0["type"] == .string("function_call") }
-      let outputItems = req3Input.filter { $0["type"] == .string("function_call_output") }
+      let req2Input = try #require(req2Body["input"]?.arrayValue)
+      let callItems = req2Input.filter { $0["type"] == .string("function_call") }
+      let outputItems = req2Input.filter { $0["type"] == .string("function_call_output") }
       #expect(callItems.count == 1)
+      #expect(callItems[0]["id"] == nil)
       #expect(callItems[0]["call_id"] == .string("call_gw_1"))
       #expect(outputItems.count == 1)
       #expect(outputItems[0]["call_id"] == .string("call_gw_1"))
       #expect(outputItems[0]["output"]?.stringValue?.contains("GW-9") == true)
-
-      let events = compatEvents.withLock { $0 }
-      #expect(events.count == 1)
-      if case .omittedEncryptedReasoningInclude = events[0] {
-        // expected
-      } else {
-        Issue.record("Expected omittedEncryptedReasoningInclude, got \(events[0])")
-      }
 
       for snapshot in observedSnapshots.withLock({ $0 }) {
         #expect(snapshot.headers["Authorization"] == nil)
       }
     }
 
-    // Confirm `.adaptive` NEVER strips `store: false` when a gateway rejects the `store` parameter.
+    // Confirm HTTP 400 on `store: false` propagates immediately in 1 request.
     let rejectStoreTransport = StubHTTPTransport([
       .json(statusCode: 400, body: #"{"error":{"message":"Unknown parameter: 'store'"}}"#)
     ])
-    let rejectStoreEvents = Mutex<[CompatibilityEvent]>([])
     let strictPrivacyModel = OpenAIResponsesModel(
       baseURL: try #require(URL(string: "http://localhost:8000/v1")),
       modelID: "Qwen/Qwen3-8B",
@@ -961,12 +934,8 @@ struct OpenAIResponsesTests {
       options: OpenAIResponsesOptions(
         storagePolicy: .notStored,
         retryPolicy: .disabled,
-        compatibilityPolicy: .adaptive,
       ),
       transport: rejectStoreTransport,
-      compatibilityEventObserver: { event in
-        rejectStoreEvents.withLock { $0.append(event) }
-      },
     )
     do {
       _ = try await LanguageModelSession(model: strictPrivacyModel).respond(to: "Hello")
@@ -981,7 +950,6 @@ struct OpenAIResponsesTests {
     #expect(rejectStoreTransport.recordedRequests.count == 1)
     let rejectedBody = try JSONObject.parse(try #require(rejectStoreTransport.recordedRequests[0].body))
     #expect(rejectedBody["store"] == .bool(false))
-    #expect(rejectStoreEvents.withLock { $0.isEmpty })
   }
 
   @Test("OpenAI Responses embedded SSE errors honor 2xx Retry-After and x-should-retry headers")
@@ -1410,5 +1378,57 @@ struct OpenAIResponsesTests {
       }
     }
     #expect(minimalErrorTransport.recordedRequests.count == 2)
+  }
+
+  @Test("Responses drops unencrypted reasoning under .notStored and strips trailing dangling reasoning items")
+  func responsesDropsUnencryptedAndDanglingReasoning() async throws {
+    let unencryptedReasoningSSE = """
+      event: response.output_item.added
+      data: {"type":"response.output_item.added","output_index":0,"item":{"id":"rs_no_enc","type":"reasoning","summary":[]}}
+
+      event: response.reasoning_summary_text.delta
+      data: {"type":"response.reasoning_summary_text.delta","output_index":0,"item_id":"rs_no_enc","delta":"Summary without encrypted content"}
+
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs_no_enc","type":"reasoning","summary":[{"type":"summary_text","text":"Summary without encrypted content"}]}}
+
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":1,"item":{"id":"fc_u1","type":"function_call","call_id":"call_u1","name":"lookup_stock","arguments":"{\\"sku\\":\\"PLUTO-1\\"}"}}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_u1","status":"completed"}}
+
+      data: [DONE]
+
+      """
+    let finalSSE = """
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":0,"item":{"id":"msg_u2","type":"message","role":"assistant","content":[{"type":"output_text","text":"Pluto in stock."}]}}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_u2","status":"completed"}}
+
+      data: [DONE]
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(unencryptedReasoningSSE.utf8)]),
+      .stream(chunks: [Data(finalSSE.utf8)]),
+    ])
+    let model = OpenAIResponsesModel(
+      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-test"),
+      options: .init(storagePolicy: .notStored),
+      transport: transport,
+    )
+    let session = LanguageModelSession(model: model, tools: [StockLookupTool()])
+    let reply = try await session.respond(to: "Check PLUTO-1")
+    #expect(reply.content == "Pluto in stock.")
+
+    // Request 2 MUST NOT replay `rs_no_enc` because it lacks `encrypted_content` under `store: false`!
+    let req2 = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+    let req2Input = try #require(req2["input"]?.arrayValue)
+    #expect(!req2Input.contains(where: { $0["type"] == .string("reasoning") }))
   }
 }

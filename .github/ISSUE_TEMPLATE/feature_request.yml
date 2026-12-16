@@ -45,12 +45,12 @@ body:
     id: provider_details
     attributes:
       label: Provider / Gateway wire details (for compatibility requests)
-      description: Optional. Include provider/gateway name, endpoint URL structure, official API doc links, observed SSE/JSON quirks, and whether `CompatibilityPolicy.adaptive` was tested (redact all API keys).
+      description: Optional. Include provider/gateway name, endpoint URL structure, official API doc links, observed SSE/JSON quirks, and which static options were tested (redact all API keys).
       placeholder: |
         - Provider / Gateway:
         - Endpoint URL shape:
         - Official docs URL:
         - Observed wire request/response differences:
-        - Tested with CompatibilityPolicy.adaptive?:
+        - Static options tested:
     validations:
       required: false

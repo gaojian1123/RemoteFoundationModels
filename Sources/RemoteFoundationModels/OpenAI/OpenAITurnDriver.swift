@@ -1,20 +1,11 @@
 import Foundation
 import FoundationModels
 
-/// Outbound OpenAI HTTP request paired with feature flags used by adaptive compatibility downgrade rules.
-struct OpenAIBuiltRequest: Sendable {
-  var httpRequest: HTTPRequest
-  var sseIdleTimeout: Duration?
-  var features: OpenAISentRequestFeatures
-}
-
-/// Immutable per-attempt context passed into `OpenAIProtocolDialect.buildRequest(context:)`.
+/// Immutable per-turn context passed into `OpenAIProtocolDialect.buildRequest(context:)`.
 struct OpenAIRequestBuildContext: Sendable {
   var endpointURL: URL
   var origin: String
   var authHeaders: ResolvedAuthenticationHeaders
-  var capabilities: OpenAICompatibilityCapabilities
-  var structuredTier: PreparedGenerationSchema.Tier?
   var bridged: BridgedGenerationRequest
   var preparedSchemas: PreparedTurnSchemas
 }
@@ -73,7 +64,7 @@ protocol OpenAIProtocolDialect: Sendable {
   var endpointTarget: InferenceEndpointTarget { get }
   var roundPrefixTag: String { get }
 
-  func buildRequest(context: OpenAIRequestBuildContext) throws -> OpenAIBuiltRequest
+  func buildRequest(context: OpenAIRequestBuildContext) throws -> HTTPRequest
   func makeTurnDecoder(request: LanguageModelExecutorGenerationRequest) -> Decoder
 }
 
@@ -85,36 +76,20 @@ struct OpenAITurnDriverConfiguration: Sendable {
   var imageEncoding: ImageEncoding
   var pdfAttachments: PDFAttachmentOptions?
   var replaysPriorTurnReasoning: Bool
+  var sseIdleTimeout: Duration
   var retryPolicy: RetryPolicy
-  var compatibilityPolicy: CompatibilityPolicy
-  var allowsPortableSchemaFallback: Bool
-  var allowsJSONObjectFallback: Bool
+  var schemaEncoding: OpenAISchemaEncoding
   var authentication: RemoteAuthentication
   var transport: any HTTPTransport
   var outboundRequestObserver: OutboundRequestObserver?
-  var compatibilityEventObserver: CompatibilityEventObserver?
   var tokenUsageObserver: TokenUsageObserver?
-  var adaptiveState: OpenAIAdaptiveStateBox
 }
 
 /// Deep shared execution driver for OpenAI Chat Completions and Responses protocols.
 ///
-/// Prepares endpoint resolution, `BridgedGenerationRequest`, L3 capability pre-gating, and
-/// `PreparedTurnSchemas` once per turn, then drives `RemoteHTTPClient`, `GenerationChannelSink`,
-/// unified L2 deferred reasoning, adaptive L1/L2/L3 & Tier 1/2/3 retries, and turn finalization.
+/// Prepares endpoint resolution, `BridgedGenerationRequest`, and `PreparedTurnSchemas` once per turn,
+/// then drives `RemoteHTTPClient`, `GenerationChannelSink`, and turn finalization.
 struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
-  private enum AttemptOutcome: Sendable {
-    case completed
-    case corruptedStreamingToolCall(reason: String)
-  }
-
-  private struct DeferredReasoningChunk: Sendable {
-    var entryKey: String
-    var text: String
-  }
-
-  private static var maxAdaptiveAttempts: Int { 8 }
-
   let configuration: OpenAITurnDriverConfiguration
   let dialect: Dialect
 
@@ -140,17 +115,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       replaysPriorTurnReasoning: configuration.replaysPriorTurnReasoning,
     )
 
-    // 3. L3 pre-gate: zero HTTP calls when tool calling is pre-configured or latched `.unsupported`.
-    if bridged.options.hasActiveTools && configuration.adaptiveState.snapshot().toolCalling == .unsupported {
-      throw LanguageModelError.unsupportedCapability(
-        .init(
-          capability: .toolCalling,
-          debugDescription: "Tool calling is marked unsupported for this endpoint.",
-        )
-      )
-    }
-
-    // 4. Prepare output and tool JSON Schemas once per turn for zero-repeat reuse across attempts.
+    // 3. Prepare output and tool JSON Schemas once per turn.
     let preparedSchemas = try PreparedTurnSchemas(
       schema: bridged.schema,
       tools: bridged.options.effectiveTools,
@@ -164,168 +129,50 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     )
     let sink = GenerationChannelSink(channel: channel)
 
-    let maxAttempts: Int
-    if configuration.compatibilityPolicy == .adaptive {
-      maxAttempts = Self.maxAdaptiveAttempts
-    } else {
-      maxAttempts =
-        1
-        + (configuration.allowsPortableSchemaFallback ? 1 : 0)
-        + (configuration.allowsJSONObjectFallback ? 1 : 0)
-    }
-
-    var usedPortableSchemaFallback = false
-
-    for _ in 0..<maxAttempts {
-      try Task.checkCancellation()
-
-      let caps = configuration.adaptiveState.snapshot()
-      // Re-check L3 on every retry in case a concurrent session latched `.unsupported` mid-flight.
-      if bridged.options.hasActiveTools && caps.toolCalling == .unsupported {
-        throw LanguageModelError.unsupportedCapability(
-          .init(
-            capability: .toolCalling,
-            debugDescription: "Tool calling is marked unsupported for this endpoint.",
-          )
-        )
-      }
-      let structuredTier: PreparedGenerationSchema.Tier?
-      if preparedSchemas.output != nil {
-        if caps.usesJSONObjectStructuredOutput {
-          structuredTier = .jsonObject
-        } else if usedPortableSchemaFallback {
-          structuredTier = .portable
-        } else {
-          structuredTier = .strict
-        }
-      } else {
-        structuredTier = nil
-      }
-
-      let buildContext = OpenAIRequestBuildContext(
-        endpointURL: resolvedEndpoint.url,
-        origin: resolvedEndpoint.canonicalOrigin,
-        authHeaders: authHeaders,
-        capabilities: caps,
-        structuredTier: structuredTier,
-        bridged: bridged,
-        preparedSchemas: preparedSchemas,
-      )
-      let built = try dialect.buildRequest(context: buildContext)
-      let roundPrefix =
-        "\(request.id.uuidString)_\(dialect.roundPrefixTag)\(request.transcript.count)_\(UUID().uuidString.prefix(8))"
-
-      let outcome: AttemptOutcome
-      do {
-        let deliveryMode: RemoteHTTPClient.DeliveryMode =
-          built.features.streaming ? .sseWithJSONFallback : .buffered
-        outcome = try await httpClient.stream(
-          built.httpRequest,
-          mode: deliveryMode,
-          sseIdleTimeout: built.sseIdleTimeout,
-          hasImageAttachments: bridged.hasImageAttachments,
-          hasPDFAttachments: bridged.hasPDFAttachments,
-          initiallyCommitted: sink.hasCommittedOutput,
-        ) { delivery, attempt in
-          try await sink.withCommitObserver({ attempt.markCommitted() }) {
-            try await consumeDelivery(
-              delivery,
-              attempt: attempt,
-              roundPrefix: roundPrefix,
-              origin: resolvedEndpoint.canonicalOrigin,
-              request: request,
-              bridged: bridged,
-              preparedSchemas: preparedSchemas,
-              structuredTier: structuredTier,
-              sink: sink,
-            )
-          }
-        }
-      } catch is CancellationError {
-        throw CancellationError()
-      } catch let failure as RemoteHTTPFailure {
-        guard !failure.hadCommittedOutput, let statusCode = failure.statusCode else {
-          throw failure.toFoundationModelsError()
-        }
-        let action = OpenAICompatibilityClassifier.evaluateHTTPFailure(
-          statusCode: statusCode,
-          providerCode: failure.providerCode,
-          message: failure.message,
-          sent: built.features,
-          policy: configuration.compatibilityPolicy,
-          stateBox: configuration.adaptiveState,
-        )
-        switch action {
-        case .retryWithPortableSchema(let reason):
-          guard configuration.allowsPortableSchemaFallback, !usedPortableSchemaFallback else {
-            throw failure.toFoundationModelsError()
-          }
-          usedPortableSchemaFallback = true
-          configuration.compatibilityEventObserver?(.downgradedStructuredOutputToPortableSchema(reason: reason))
-          continue
-
-        case .retryWithAdaptiveMutation(let event):
-          if let event {
-            configuration.compatibilityEventObserver?(event)
-          }
-          continue
-
-        case .latchToolCallingUnsupported(let reason, let shouldNotify):
-          if shouldNotify {
-            configuration.compatibilityEventObserver?(.latchedToolCallingUnsupported(reason: reason))
-          }
-          throw LanguageModelError.unsupportedCapability(
-            .init(
-              capability: .toolCalling,
-              debugDescription: "Endpoint does not support native tool calling: \(reason)",
-            )
-          )
-
-        case .none:
-          throw failure.toFoundationModelsError()
-        }
-      }
-
-      switch outcome {
-      case .completed:
-        return
-
-      case .corruptedStreamingToolCall(let reason):
-        if configuration.compatibilityPolicy == .adaptive,
-          built.features.streaming,
-          built.features.tools,
-          !sink.hasCommittedOutput
-        {
-          let changed = configuration.adaptiveState.update { state in
-            guard state.toolStreaming != .nonStreamingTools else { return false }
-            state.toolStreaming = .nonStreamingTools
-            return true
-          }
-          if changed {
-            configuration.compatibilityEventObserver?(.switchedToNonStreamingTools(reason: reason))
-          }
-          continue
-        }
-        throw RemoteModelError.incompatibleEndpoint(statusCode: 200, message: reason)
-      }
-    }
-
-    throw RemoteModelError.incompatibleEndpoint(
-      statusCode: nil,
-      message:
-        "Exceeded maximum adaptive compatibility attempts (\(Self.maxAdaptiveAttempts)) without achieving a compatible request.",
+    let buildContext = OpenAIRequestBuildContext(
+      endpointURL: resolvedEndpoint.url,
+      origin: resolvedEndpoint.canonicalOrigin,
+      authHeaders: authHeaders,
+      bridged: bridged,
+      preparedSchemas: preparedSchemas,
     )
+    let httpRequest = try dialect.buildRequest(context: buildContext)
+    let roundPrefix =
+      "\(request.id.uuidString)_\(dialect.roundPrefixTag)\(request.transcript.count)_\(UUID().uuidString.prefix(8))"
+
+    do {
+      try await httpClient.stream(
+        httpRequest,
+        mode: .sseWithJSONFallback,
+        sseIdleTimeout: configuration.sseIdleTimeout,
+        hasImageAttachments: bridged.hasImageAttachments,
+        hasPDFAttachments: bridged.hasPDFAttachments,
+      ) { delivery, attempt in
+        try await sink.withCommitObserver({ attempt.markCommitted() }) {
+          try await consumeDelivery(
+            delivery,
+            attempt: attempt,
+            roundPrefix: roundPrefix,
+            origin: resolvedEndpoint.canonicalOrigin,
+            request: request,
+            preparedSchemas: preparedSchemas,
+            sink: sink,
+          )
+        }
+      }
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch let failure as RemoteHTTPFailure {
+      throw failure.toFoundationModelsError()
+    }
   }
 
-  // MARK: - Delivery Consumption & Unified L2 Deferred Reasoning
+  // MARK: - Delivery Consumption
 
   private struct DeliveryEmissionState {
     let roundPrefix: String
     let suppressDirectTextStream: Bool
-    var deferReasoning: Bool
-    var deferredReasoning: [DeferredReasoningChunk] = []
     var streamedReasoningKeys: Set<String> = []
-    var hasVisibleText = false
     let sink: GenerationChannelSink
   }
 
@@ -335,19 +182,14 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     roundPrefix: String,
     origin: String,
     request: LanguageModelExecutorGenerationRequest,
-    bridged: BridgedGenerationRequest,
     preparedSchemas: PreparedTurnSchemas,
-    structuredTier: PreparedGenerationSchema.Tier?,
     sink: GenerationChannelSink,
-  ) async throws -> AttemptOutcome {
+  ) async throws {
     var decoder = dialect.makeTurnDecoder(request: request)
     let isStreaming = delivery.isSSE
     var emission = DeliveryEmissionState(
       roundPrefix: roundPrefix,
-      suppressDirectTextStream: structuredTier == .jsonObject,
-      deferReasoning: isStreaming
-        && configuration.compatibilityPolicy == .adaptive
-        && bridged.options.hasActiveTools,
+      suppressDirectTextStream: preparedSchemas.output != nil && configuration.schemaEncoding == .jsonObject,
       sink: sink,
     )
 
@@ -374,19 +216,16 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
         )
       }
 
-      emission.deferReasoning = false
       let deltas = try decoder.ingestUnaryJSON(root, attempt: attempt)
       try await dispatchDeltas(deltas, state: &emission)
     }
 
     let turn = decoder.finalize(isStreaming: isStreaming, origin: origin)
-    return try await finalizeTurn(
+    try await finalizeTurn(
       turn,
       isStreaming: isStreaming,
       roundPrefix: roundPrefix,
       preparedSchemas: preparedSchemas,
-      structuredTier: structuredTier,
-      deferredReasoning: emission.deferredReasoning,
       streamedReasoningKeys: emission.streamedReasoningKeys,
       sink: sink,
     )
@@ -401,56 +240,14 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       switch delta {
       case .reasoning(let entryKey, let text):
         guard !text.isEmpty else { continue }
-        if state.deferReasoning && !state.hasVisibleText {
-          state.deferredReasoning.append(DeferredReasoningChunk(entryKey: entryKey, text: text))
-        } else {
-          state.streamedReasoningKeys.insert(entryKey)
-          await state.sink.appendReasoningText(text, entryID: "\(state.roundPrefix)_\(entryKey)")
-        }
+        state.streamedReasoningKeys.insert(entryKey)
+        await state.sink.appendReasoningText(text, entryID: "\(state.roundPrefix)_\(entryKey)")
 
       case .text(let entryKey, let text):
         guard !state.suppressDirectTextStream, !text.isEmpty else { continue }
-        if !state.deferredReasoning.isEmpty {
-          await flushDeferredReasoning(
-            state.deferredReasoning,
-            roundPrefix: state.roundPrefix,
-            streamedReasoningKeys: &state.streamedReasoningKeys,
-            sink: state.sink,
-          )
-          state.deferredReasoning.removeAll(keepingCapacity: false)
-        }
-        state.hasVisibleText = true
         await state.sink.appendResponseText(text, entryID: "\(state.roundPrefix)_\(entryKey)")
       }
     }
-  }
-
-  private nonisolated(nonsending) func flushDeferredReasoning(
-    _ chunks: [DeferredReasoningChunk],
-    roundPrefix: String,
-    streamedReasoningKeys: inout Set<String>,
-    sink: GenerationChannelSink,
-  ) async {
-    var currentKey: String?
-    var currentText = ""
-
-    func emitCurrent() async {
-      guard let key = currentKey, !currentText.isEmpty else { return }
-      streamedReasoningKeys.insert(key)
-      await sink.appendReasoningText(currentText, entryID: "\(roundPrefix)_\(key)")
-      currentText.removeAll(keepingCapacity: true)
-    }
-
-    for chunk in chunks where !chunk.text.isEmpty {
-      if currentKey == chunk.entryKey {
-        currentText += chunk.text
-      } else {
-        await emitCurrent()
-        currentKey = chunk.entryKey
-        currentText = chunk.text
-      }
-    }
-    await emitCurrent()
   }
 
   // MARK: - Unified Turn Finalization
@@ -460,11 +257,9 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     isStreaming: Bool,
     roundPrefix: String,
     preparedSchemas: PreparedTurnSchemas,
-    structuredTier: PreparedGenerationSchema.Tier?,
-    deferredReasoning: [DeferredReasoningChunk],
     streamedReasoningKeys: Set<String>,
     sink: GenerationChannelSink,
-  ) async throws -> AttemptOutcome {
+  ) async throws {
     try Task.checkCancellation()
 
     // 1. Premature EOF guard for streaming responses.
@@ -475,8 +270,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     // 2. Report token usage before validation so observers see usage even if schema validation fails.
     sink.notifyUsageObserver(turn.usage, observer: configuration.tokenUsageObserver)
 
-    // 3. Validate ALL tool calls BEFORE flushing deferred reasoning or emitting tool events
-    //    so `.adaptive` L2 non-streaming tool fallback triggers with zero prior channel events.
+    // 3. Validate all assembled tool calls (syntax + client-side `@Guide` constraints) before emitting events.
     if !turn.toolCalls.isEmpty {
       for call in turn.toolCalls {
         let isValid =
@@ -489,25 +283,14 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
           let detail = call.corruptionDetail.map { " (\($0))" } ?? ""
           let reason =
             "Tool call '\(call.name)' (call_id='\(call.callID)') has invalid JSON object arguments\(detail)."
-          if isStreaming {
-            return .corruptedStreamingToolCall(reason: reason)
-          }
           throw RemoteModelError.incompatibleEndpoint(statusCode: 200, message: reason)
         }
+        try preparedSchemas.validateToolArguments(call.arguments, forToolNamed: call.name)
       }
     }
 
-    // 5. Flush remaining deferred reasoning and backfill unstreamed reasoning text, signatures, and metadata.
+    // 4. Backfill unstreamed reasoning text, signatures, and metadata.
     var emittedReasoningKeys = streamedReasoningKeys
-    if !deferredReasoning.isEmpty {
-      await flushDeferredReasoning(
-        deferredReasoning,
-        roundPrefix: roundPrefix,
-        streamedReasoningKeys: &emittedReasoningKeys,
-        sink: sink,
-      )
-    }
-
     for item in turn.reasoningItems {
       let entryID = "\(roundPrefix)_\(item.entryKey)"
       if !emittedReasoningKeys.contains(item.entryKey) && !item.visibleText.isEmpty {
@@ -522,7 +305,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       }
     }
 
-    // 6. Tool-call round takes precedence whenever tool calls were assembled.
+    // 5. Tool-call round takes precedence whenever tool calls were assembled.
     if !turn.toolCalls.isEmpty {
       let toolCallsEntryID = "\(roundPrefix)_tool_calls"
       for call in turn.toolCalls {
@@ -535,10 +318,10 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
         )
       }
       await sink.attachUsage(turn.usage, preferToolCalls: true)
-      return .completed
+      return
     }
 
-    // 7. Refusal, content_filter, and incomplete guards.
+    // 6. Refusal, content_filter, and incomplete guards.
     let rawText = turn.responseText
     let trimmedText = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -571,11 +354,13 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       }
     }
 
-    // 8. Structured output validation (including Tier 3 fence stripping and empty check) + emission.
+    // 7. Structured output validation (including `jsonObject` fence stripping and empty check) + emission.
     let tokenCount = max(1, turn.usage.outputTokens)
     if let preparedOutput = preparedSchemas.output {
-      let tier = structuredTier ?? .strict
-      let finalJSON = try preparedOutput.validateOutput(rawText, for: tier)
+      let finalJSON = try preparedOutput.validateOutput(
+        rawText,
+        for: configuration.schemaEncoding.preparedEncoding,
+      )
       let targetEntryID = sink.lastResponseEntryID ?? "\(roundPrefix)_\(turn.defaultResponseEntryKey)"
       if !sink.didEmitResponseText {
         await sink.appendResponseText(finalJSON, entryID: targetEntryID, tokenCount: tokenCount)
@@ -587,12 +372,11 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       await sink.appendResponseText(rawText, entryID: targetEntryID, tokenCount: tokenCount)
     }
 
-    // 9. Response replay metadata & final usage attachment.
+    // 8. Response replay metadata & final usage attachment.
     if let responseEntryID = sink.lastResponseEntryID, !turn.responseMetadata.isEmpty {
       await sink.updateResponseMetadata(Self.erasedMetadata(turn.responseMetadata), entryID: responseEntryID)
     }
     await sink.attachUsage(turn.usage, preferToolCalls: false)
-    return .completed
   }
 
   private static func erasedMetadata(

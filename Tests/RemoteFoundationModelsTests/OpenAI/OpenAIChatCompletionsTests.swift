@@ -21,9 +21,11 @@ struct OpenAIChatCompletionsTests {
     )
     #expect(configA == configB)
     #expect(configA.hashValue == configB.hashValue)
-    #expect(configA.options.compatibilityPolicy == .strict)
+    #expect(configA.options.schemaEncoding == .strict)
+    #expect(configA.options.usesStrictToolSchemas == true)
+    #expect(configA.options.usesLegacyMaxTokens == false)
+    #expect(configA.options.includesStreamUsage == true)
     #expect(configA.options.replaysPriorTurnReasoning == false)
-    #expect(configA.options.allowsJSONObjectFallback == false)
     #expect(configA.options.extractsTaggedReasoning == true)
     #expect(configA.options.reasoningDialect == .auto)
   }

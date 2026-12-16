@@ -59,12 +59,8 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
   public let transport: any HTTPTransport
   /// Optional sanitized observer invoked immediately before dispatching each request.
   public let outboundRequestObserver: OutboundRequestObserver?
-  /// Optional read-only observer notified of adaptive compatibility downgrades.
-  public let compatibilityEventObserver: CompatibilityEventObserver?
   /// Optional observer invoked whenever an inference attempt reports token usage.
   public let tokenUsageObserver: TokenUsageObserver?
-
-  let adaptiveState: OpenAIAdaptiveStateBox
 
   /// Pure-value executor configuration required by `LanguageModel`.
   public var executorConfiguration: Executor.Configuration { configuration }
@@ -85,7 +81,6 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     ]),
     transport: any HTTPTransport = URLSessionHTTPTransport.shared,
     outboundRequestObserver: OutboundRequestObserver? = nil,
-    compatibilityEventObserver: CompatibilityEventObserver? = nil,
     tokenUsageObserver: TokenUsageObserver? = nil,
   ) {
     self.configuration = Executor.Configuration(
@@ -97,9 +92,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     self.authentication = authentication
     self.transport = transport
     self.outboundRequestObserver = outboundRequestObserver
-    self.compatibilityEventObserver = compatibilityEventObserver
     self.tokenUsageObserver = tokenUsageObserver
-    self.adaptiveState = OpenAIAdaptiveStateBox(initial: options.initialCapabilities)
   }
 
   #if canImport(FoundationModels, _version: 2.1.14)
@@ -126,16 +119,13 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         imageEncoding: options.imageEncoding,
         pdfAttachments: options.pdfAttachments,
         replaysPriorTurnReasoning: options.replaysPriorTurnReasoning,
+        sseIdleTimeout: options.sseIdleTimeout,
         retryPolicy: options.retryPolicy,
-        compatibilityPolicy: options.compatibilityPolicy,
-        allowsPortableSchemaFallback: options.allowsPortableSchemaFallback,
-        allowsJSONObjectFallback: options.allowsJSONObjectFallback,
+        schemaEncoding: options.schemaEncoding,
         authentication: authentication,
         transport: transport,
         outboundRequestObserver: outboundRequestObserver,
-        compatibilityEventObserver: compatibilityEventObserver,
         tokenUsageObserver: tokenUsageObserver,
-        adaptiveState: adaptiveState,
       ),
       dialect: Dialect(model: self),
     )
@@ -147,7 +137,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     var endpointTarget: InferenceEndpointTarget { .openAIResponses }
     var roundPrefixTag: String { "r" }
 
-    func buildRequest(context: OpenAIRequestBuildContext) throws -> OpenAIBuiltRequest {
+    func buildRequest(context: OpenAIRequestBuildContext) throws -> HTTPRequest {
       try model.buildRequest(context: context)
     }
 

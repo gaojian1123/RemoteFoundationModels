@@ -16,7 +16,7 @@ Plug any supported remote model straight into `LanguageModelSession` using the s
 - **Native `FoundationModels` ergonomics**: Single-module `import RemoteFoundationModels` exposes all adapters, model discovery, image encoding, and transport types under Swift 6 strict concurrency.
 - **Cross-platform Apple OS 27.0+**: Runs identically across iOS, macOS, visionOS, and watchOS using `CoreGraphics` and `ImageIO` (no `UIKit` / `AppKit`).
 - **Privacy-first defaults (configurable when needed)**: Ephemeral `URLSession` pools (no cookies or disk cache), cross-origin redirect refusal, sanitized request observers, EXIF/GPS-free image encoding, and server-side history storage disabled by default.
-- **Resilient structured output & tool calling**: Multi-tier JSON Schema fallback with full client-side `@Guide` validation, automatic tool call/output pairing, and streaming reasoning replay.
+- **Deterministic structured output & tool calling**: Explicit `schemaEncoding` (`.strict`, `.portable`, and OpenAI `.jsonObject`) with full client-side `@Guide` validation, automatic tool call/output pairing, and streaming reasoning replay.
 - **Model discovery**: Built-in `ModelDiscoveryClient` for OpenAI-compatible `/models`, Google Gemini native `/{version}/models`, and custom discovery endpoints.
 
 ## Choosing a Protocol
@@ -140,7 +140,7 @@ let response = try await session.respond(
   - Preserves pure-signature `thought` steps (even with empty `summary`) in `Transcript.Entry.reasoning` and replays current-turn thoughts + signatures verbatim across tool rounds while pruning prior-turn reasoning by default (`replaysPriorTurnReasoning = false`).
   - Omits deprecated sampling parameters (`temperature`, `top_p`, `top_k`) by default unless `sendsDeprecatedSamplingParameters: true` is opted into for legacy Gemini 2.5 models.
   - Maps Gemini's separate thought counter to Apple's inclusive output convention (`output.totalTokenCount = total_output_tokens + total_thought_tokens`, `output.reasoningTokenCount = total_thought_tokens`). Pure tool turns (`requires_action`) attach usage to `.toolCalls` (falling back to `.reasoning`).
-  - Serializes structured output via `response_format: { "type": "text", "mime_type": "application/json", "schema": ... }` with Tier 1 → Tier 2 `portableSchema` fallback (never falling back to `json_object`).
+  - Serializes structured output via `response_format: { "type": "text", "mime_type": "application/json", "schema": ... }` using the configured `schemaEncoding` (`.strict` by default, or `.portable`).
 
 </details>
 
@@ -167,12 +167,12 @@ let response = try await session.respond(
 print(response.content.merchant, response.content.confidence)
 ```
 
-All adapters enforce an automatic **Structured Output Tier** ladder before the first visible output:
-1. **Tier 1 (Strict JSON Schema)**: Sends the full normalized schema.
-2. **Tier 2 (`portableSchema`)**: On HTTP 400 schema-keyword rejection, automatically strips unsupported constraint keywords into prose descriptions and retries once (enabled by default).
-3. **Tier 3 (`json_object`, OpenAI opt-in)**: Available on OpenAI adapters via `allowsJSONObjectFallback: true`.
+Configure wire **Schema Encoding** explicitly via `schemaEncoding` on model options (applied consistently to both structured output and tool parameter schemas, without runtime HTTP 400 guessing):
+- **`.strict` (default)**: Sends the full normalized JSON Schema.
+- **`.portable`**: Sends a 13-keyword universal JSON Schema subset with unsupported `@Guide` constraints folded into `description` prose.
+- **`.jsonObject` (OpenAI only)**: Uses `json_object` wire format with prompt-guided schema instructions and Markdown code fence stripping for structured outputs, and the 13-keyword portable schema for tool parameters.
 
-Every tier runs full **client-side `@Guide` validation** against the original schema, throwing `GeneratedContent.ParsingError` on constraint violations or truncated JSON.
+Every `schemaEncoding` mode runs full **client-side `@Guide` validation** against the original schema, throwing `GeneratedContent.ParsingError` on constraint violations or truncated JSON.
 
 ### Tool Calling (`Tool`)
 
@@ -238,9 +238,9 @@ Key validation and privacy characteristics:
 - **Privacy caveats**: Unlike `ImageEncoding`, original PDF bytes are sent verbatim without stripping PDF document metadata or embedded objects. Because adapters operate statelessly (`store: false` by default), PDFs kept in a `LanguageModelSession`'s transcript history are replayed inline on subsequent turns within that session and continue counting toward `maxTotalBytes`.
 - **Observability**: `OutboundRequestSnapshot.hasPDFAttachments` flags requests containing inline PDFs independently of `hasImageAttachments`.
 
-### Third-Party & Local Gateways (`CompatibilityPolicy.adaptive`)
+### Third-Party & Local OpenAI-Compatible Endpoints
 
-OpenAI adapters default to `CompatibilityPolicy.strict`. When targeting local servers or non-conformant OpenAI-compatible gateways, opt into `.adaptive` to learn and cache endpoint capability downgrades (parameter stripping, non-streaming tool fallback, unsupported tool latching) before the first visible output:
+Adapters default strictly to the official OpenAI protocol specifications without automatic runtime parameter stripping or error-message probing. When targeting local servers or OpenAI-compatible gateways that differ on specific wire parameters, configure those differences explicitly via static options:
 
 ```swift
 // Local unauthenticated Chat Completions server (Ollama, LM Studio, vLLM)
@@ -248,24 +248,18 @@ let localModel = OpenAIChatCompletionsModel(
   baseURL: URL(string: "http://localhost:11434/v1")!,
   modelID: "qwen3:8b",
   authentication: .none,
-  options: OpenAIChatCompletionsOptions(compatibilityPolicy: .adaptive)
-)
-
-// Third-party Chat Completions gateway with read-only compatibility event logging
-let gatewayModel = OpenAIChatCompletionsModel(
-  baseURL: URL(string: "https://openrouter.ai/api/v1")!,
-  modelID: "openai/gpt-4.1",
-  authentication: .apiKey(openRouterKey),
-  options: OpenAIChatCompletionsOptions(compatibilityPolicy: .adaptive),
-  compatibilityEventObserver: { event in
-    print("Compatibility adjustment:", event.reason)
-  }
+  options: OpenAIChatCompletionsOptions(
+    schemaEncoding: .portable,
+    usesStrictToolSchemas: false,
+    usesLegacyMaxTokens: true,
+    includesStreamUsage: false
+  )
 )
 ```
 
 #### Stateless Responses Gateways (OpenRouter, Ollama, vLLM)
 
-`OpenAIResponsesModel` can also target Responses-capable third-party and local gateways with `storagePolicy: .notStored` (`store: false`, never emitting `previous_response_id` or `conversation`) and `compatibilityPolicy: .adaptive` (which strips optional parameters such as `include: ["reasoning.encrypted_content"]` if rejected, while **never** stripping `store: false`):
+`OpenAIResponsesModel` can target Responses-capable third-party and local gateways with `storagePolicy: .notStored` (`store: false`, never emitting `previous_response_id` or `conversation`) and explicit static switches such as `includesEncryptedReasoning`, `replaysItemIDs`, `usesStrictToolSchemas`, and `schemaEncoding`:
 
 ```swift
 // OpenRouter Responses gateway (authenticated)
@@ -273,7 +267,10 @@ let openRouterResponses = OpenAIResponsesModel(
   baseURL: URL(string: "https://openrouter.ai/api/v1")!,
   modelID: "openai/gpt-5-mini",
   authentication: .apiKey(openRouterKey),
-  options: OpenAIResponsesOptions(compatibilityPolicy: .adaptive)
+  options: OpenAIResponsesOptions(
+    includesEncryptedReasoning: false,
+    replaysItemIDs: false
+  )
 )
 
 // Local Ollama Responses endpoint (unauthenticated)
@@ -281,7 +278,11 @@ let ollamaResponses = OpenAIResponsesModel(
   baseURL: URL(string: "http://localhost:11434/v1")!,
   modelID: "qwen3:8b",
   authentication: .none,
-  options: OpenAIResponsesOptions(compatibilityPolicy: .adaptive)
+  options: OpenAIResponsesOptions(
+    includesEncryptedReasoning: false,
+    replaysItemIDs: false,
+    usesStrictToolSchemas: false
+  )
 )
 
 // Local vLLM Responses endpoint (unauthenticated)
@@ -289,12 +290,15 @@ let vllmResponses = OpenAIResponsesModel(
   baseURL: URL(string: "http://localhost:8000/v1")!,
   modelID: "Qwen/Qwen3-8B",
   authentication: .none,
-  options: OpenAIResponsesOptions(compatibilityPolicy: .adaptive)
+  options: OpenAIResponsesOptions(
+    includesEncryptedReasoning: false,
+    replaysItemIDs: false
+  )
 )
 ```
 
 > [!NOTE]
-> The examples and offline tests cover endpoint resolution, stateless `store: false` payloads, optional-field downgrade under `.adaptive`, and tool `call_id` round-trips, but do **not** certify live third-party gateway behavior or full Open Responses specification conformance. Verify against your target server with the gated `ResponsesGatewayLiveSmokeTests` command below.
+> The examples and offline tests cover endpoint resolution, stateless `store: false` payloads, explicit static wire options, and tool `call_id` round-trips, but do **not** certify live third-party gateway behavior or full Open Responses specification conformance. Verify against your target server with the gated `ResponsesGatewayLiveSmokeTests` command below.
 
 ### Model Discovery (`ModelDiscoveryClient`)
 

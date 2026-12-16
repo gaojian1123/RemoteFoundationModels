@@ -4,20 +4,18 @@ import FoundationModels
 extension OpenAIChatCompletionsModel {
   // MARK: - Request Builder
 
-  func buildRequest(context: OpenAIRequestBuildContext) throws -> OpenAIBuiltRequest {
+  func buildRequest(context: OpenAIRequestBuildContext) throws -> HTTPRequest {
     let options = configuration.options
-    let caps = context.capabilities
     let bridged = context.bridged
-    let sendTools = bridged.options.hasActiveTools
-    let useStreaming = !(sendTools && caps.toolStreaming == .nonStreamingTools)
+    let schemaEncoding = options.schemaEncoding.preparedEncoding
 
     var body = JSONObject()
     body["model"] = .string(configuration.modelID)
 
     // Structured output wire format (reusing pre-encoded `PreparedGenerationSchema`).
-    var tier3Instruction: String?
-    if let preparedOutput = context.preparedSchemas.output, let tier = context.structuredTier {
-      switch preparedOutput.wireFormat(for: tier) {
+    var jsonObjectInstruction: String?
+    if let preparedOutput = context.preparedSchemas.output {
+      switch preparedOutput.wireFormat(for: schemaEncoding) {
       case .jsonSchema(let name, let schema):
         body["response_format"] = .object([
           "type": .string("json_schema"),
@@ -27,44 +25,38 @@ extension OpenAIChatCompletionsModel {
             "schema": .object(schema),
           ]),
         ])
-      case .jsonObject(_, let promptInstruction):
+      case .jsonObject(let promptInstruction):
         body["response_format"] = .object([
           "type": .string("json_object")
         ])
-        tier3Instruction = promptInstruction
+        jsonObjectInstruction = promptInstruction
       }
     }
 
     let messages = encodeMessages(
       from: bridged,
       origin: context.origin,
-      tier3Instruction: tier3Instruction,
+      jsonObjectInstruction: jsonObjectInstruction,
     )
     body["messages"] = .array(messages)
-    body["stream"] = .bool(useStreaming)
+    body["stream"] = .bool(true)
 
-    var sentStreamOptions = false
-    if useStreaming && caps.streamUsage == .includeUsage {
+    if options.includesStreamUsage {
       body["stream_options"] = .object(["include_usage": .bool(true)])
-      sentStreamOptions = true
     }
 
     // Token limit
-    var sentMaxCompletionTokens = false
     if let maxTokens = bridged.options.maximumResponseTokens {
-      if caps.usesLegacyMaxTokens {
+      if options.usesLegacyMaxTokens {
         body["max_tokens"] = .integer(Int64(maxTokens))
       } else {
         body["max_completion_tokens"] = .integer(Int64(maxTokens))
-        sentMaxCompletionTokens = true
       }
     }
 
     // Temperature & sampling
-    var sentTemperature = false
-    if !caps.omitsTemperature, let temperature = bridged.options.sampling.temperature {
+    if let temperature = bridged.options.sampling.temperature {
       body["temperature"] = .double(temperature)
-      sentTemperature = true
     }
     if let topP = bridged.options.sampling.topP {
       body["top_p"] = .double(topP)
@@ -79,23 +71,16 @@ extension OpenAIChatCompletionsModel {
     }
 
     // Tools (reusing pre-encoded `PreparedTurnSchemas.tools`)
-    var sentStrictTools = false
-    var sentParallelToolCalls = false
-    var sentNonAutoToolChoice = false
-    var sentToolStream = false
-
     if let activeTools = bridged.options.activeTools {
-      let useStrict = caps.toolCalling == .nativeStrict
       var wireTools: [JSONValue] = []
       wireTools.reserveCapacity(context.preparedSchemas.tools.count)
       for tool in context.preparedSchemas.tools {
         var fnObj = JSONObject()
         fnObj["name"] = .string(tool.name)
         fnObj["description"] = .string(tool.description)
-        fnObj["parameters"] = .object(tool.parameters.strictSchema)
-        if useStrict {
+        fnObj["parameters"] = .object(tool.parameters.wireSchema(for: schemaEncoding))
+        if options.usesStrictToolSchemas {
           fnObj["strict"] = .bool(true)
-          sentStrictTools = true
         }
         wireTools.append(
           .object([
@@ -107,66 +92,31 @@ extension OpenAIChatCompletionsModel {
 
       switch activeTools.choice {
       case .required:
-        if caps.avoidsNonAutoToolChoice {
-          body["tool_choice"] = .string("auto")
-        } else {
-          body["tool_choice"] = .string("required")
-          sentNonAutoToolChoice = true
-        }
+        body["tool_choice"] = .string("required")
       case .allowed:
         body["tool_choice"] = .string("auto")
       }
 
-      if let parallel = options.parallelToolCalls, caps.supportsParallelToolCalls {
+      if let parallel = options.parallelToolCalls {
         body["parallel_tool_calls"] = .bool(parallel)
-        sentParallelToolCalls = true
-      }
-
-      if options.sendsToolStreamParameter && !caps.omitsToolStreamParameter && useStreaming {
-        body["tool_stream"] = .bool(true)
-        sentToolStream = true
       }
     }
 
     let headers = try context.authHeaders.mergedRequestHeaders(
       defaults: [
         ("Content-Type", "application/json"),
-        ("Accept", useStreaming ? "text/event-stream" : "application/json"),
+        ("Accept", "text/event-stream"),
       ],
       extraHeaders: options.extraHeaders,
     )
 
-    let httpRequest = HTTPRequest(
+    return HTTPRequest(
       method: "POST",
       url: context.endpointURL,
       headers: headers,
       body: body.encodedData(),
       timeout: options.requestTimeout,
       sensitiveHeaderNames: context.authHeaders.sensitiveHeaderNames,
-    )
-
-    let features = OpenAISentRequestFeatures(
-      isChatCompletions: true,
-      streaming: useStreaming,
-      tools: sendTools,
-      strictTools: sentStrictTools,
-      parallelToolCalls: sentParallelToolCalls,
-      nonAutoToolChoice: sentNonAutoToolChoice,
-      streamOptions: sentStreamOptions,
-      includeEncryptedReasoning: false,
-      toolStream: sentToolStream,
-      temperature: sentTemperature,
-      maxCompletionTokens: sentMaxCompletionTokens,
-      replayItemIDs: false,
-      structuredTier: context.structuredTier,
-      allowsPortableSchemaFallback: options.allowsPortableSchemaFallback,
-      allowsJSONObjectFallback: options.allowsJSONObjectFallback,
-    )
-
-    return OpenAIBuiltRequest(
-      httpRequest: httpRequest,
-      sseIdleTimeout: useStreaming ? options.sseIdleTimeout : nil,
-      features: features,
     )
   }
 
@@ -175,10 +125,10 @@ extension OpenAIChatCompletionsModel {
   private func encodeMessages(
     from bridged: BridgedGenerationRequest,
     origin: String,
-    tier3Instruction: String?,
+    jsonObjectInstruction: String?,
   ) -> [JSONValue] {
     var messages: [JSONValue] = []
-    messages.reserveCapacity(bridged.turns.count + (tier3Instruction == nil ? 0 : 1))
+    messages.reserveCapacity(bridged.turns.count + (jsonObjectInstruction == nil ? 0 : 1))
 
     for turn in bridged.turns {
       switch turn {
@@ -211,12 +161,12 @@ extension OpenAIChatCompletionsModel {
       }
     }
 
-    // Ensure OpenAI's `json_object` requirement ("messages must contain the word 'json'") is satisfied in Tier 3.
-    if let tier3Instruction {
+    // Ensure OpenAI's `json_object` requirement ("messages must contain the word 'json'") is satisfied.
+    if let jsonObjectInstruction {
       messages.insert(
         .object([
           "role": .string("system"),
-          "content": .string(tier3Instruction),
+          "content": .string(jsonObjectInstruction),
         ]),
         at: 0,
       )

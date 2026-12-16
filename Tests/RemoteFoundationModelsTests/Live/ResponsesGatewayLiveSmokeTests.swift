@@ -59,7 +59,8 @@ struct ResponsesGatewayLiveSmokeTests {
       authentication: ResponsesGatewayLiveSmokeEnvironment.authentication,
       options: OpenAIResponsesOptions(
         storagePolicy: .notStored,
-        compatibilityPolicy: .adaptive,
+        includesEncryptedReasoning: false,
+        replaysItemIDs: false,
       ),
       outboundRequestObserver: { snapshot in
         observed.withLock { $0.append(snapshot) }

@@ -162,18 +162,12 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
       outboundRequestObserver: model.outboundRequestObserver,
     )
     let sink = GenerationChannelSink(channel: channel)
-    let toolSchemasByName = Dictionary(
-      preparedSchemas.tools.map { ($0.name, $0.parameters) },
-      uniquingKeysWith: { first, _ in first },
-    )
     let translator = GeminiStreamTranslator(
       canonicalOrigin: resolvedEndpoint.canonicalOrigin,
-      isStructuredOutput: preparedSchemas.output != nil,
-      toolSchemasByName: toolSchemasByName,
+      schemas: preparedSchemas,
       sink: sink,
     )
 
-    var tier: PreparedGenerationSchema.Tier = .strict
     var continuationToken: String? = nil
     var continuationsUsed = 0
     var finalStatus = "completed"
@@ -187,7 +181,6 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
         modelID: model.modelID,
         options: options,
         expectedOrigin: resolvedEndpoint.canonicalOrigin,
-        schemaTier: tier,
         continuationToken: continuationToken,
       )
 
@@ -213,21 +206,6 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
           try await translator.process(delivery, attempt: attempt)
         }
       } catch let failure as RemoteHTTPFailure {
-        if (preparedSchemas.output != nil || preparedSchemas.hasTools),
-          tier == .strict,
-          options.allowsPortableSchemaFallback,
-          !translator.hasCommittedOutput,
-          !failure.hadCommittedOutput,
-          let statusCode = failure.statusCode,
-          PreparedGenerationSchema.classifyRejection(
-            statusCode: statusCode,
-            message: failure.message,
-            providerCode: failure.providerCode,
-          ) == .constraintUnsupported
-        {
-          tier = .portable
-          continue
-        }
         throw failure.toFoundationModelsError()
       }
 
@@ -279,7 +257,7 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
       !translator.didEmitToolCalls
     {
       let finalText = translator.finalStructuredText ?? ""
-      _ = try outputSchema.validateOutput(finalText, for: tier)
+      _ = try outputSchema.validateOutput(finalText, for: options.schemaEncoding.preparedEncoding)
     }
   }
 

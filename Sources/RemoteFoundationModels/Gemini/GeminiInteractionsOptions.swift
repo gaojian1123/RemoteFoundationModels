@@ -113,6 +113,28 @@ public enum GeminiImageResolution: String, Sendable, Hashable, Codable {
   }
 }
 
+/// Wire encoding strategy used to serialize structured output and tool parameter schemas
+/// for Gemini Interactions requests.
+public enum GeminiSchemaEncoding: String, Sendable, Hashable, Codable {
+  /// Full normalized JSON Schema for both `response_format.schema` and tool parameters.
+  case strict
+  /// 13-keyword universal JSON Schema subset folding unsupported `@Guide` constraints into
+  /// `description` prose for both `response_format.schema` and tool parameters.
+  case portable
+
+  /// Default schema encoding (`.strict`).
+  public static let `default`: GeminiSchemaEncoding = .strict
+
+  var preparedEncoding: PreparedGenerationSchema.Encoding {
+    switch self {
+    case .strict:
+      .strict
+    case .portable:
+      .portable
+    }
+  }
+}
+
 /// Pure-value protocol options for `GeminiInteractionsModel` (zero credentials or closures).
 public struct GeminiInteractionsOptions: Sendable, Hashable, Codable {
   /// API version segment appended when the base URL omits one (default: `.v1beta`).
@@ -138,8 +160,8 @@ public struct GeminiInteractionsOptions: Sendable, Hashable, Codable {
   public var sendsDeprecatedSamplingParameters: Bool
   /// Opt-in flag to emit `v1beta`-only `stream_function_call_arguments: true` (default: `false`, omitted).
   public var streamFunctionCallArguments: Bool
-  /// Opt-in Tier 2 portable-schema fallback on HTTP 400 schema rejection (default: `true`).
-  public var allowsPortableSchemaFallback: Bool
+  /// Wire encoding strategy for structured output and tool parameter schemas (default: `.strict`).
+  public var schemaEncoding: GeminiSchemaEncoding
   /// Pre-first-byte retry policy for transient network / 429 / 5xx errors.
   public var retryPolicy: RetryPolicy
   /// HTTP request timeout passed to `HTTPTransport`.
@@ -162,7 +184,7 @@ public struct GeminiInteractionsOptions: Sendable, Hashable, Codable {
     replaysPriorTurnReasoning: Bool = false,
     sendsDeprecatedSamplingParameters: Bool = false,
     streamFunctionCallArguments: Bool = false,
-    allowsPortableSchemaFallback: Bool = true,
+    schemaEncoding: GeminiSchemaEncoding = .strict,
     retryPolicy: RetryPolicy = .default,
     requestTimeout: Duration = .seconds(120),
     sseIdleTimeout: Duration = .seconds(60),
@@ -179,7 +201,7 @@ public struct GeminiInteractionsOptions: Sendable, Hashable, Codable {
     self.replaysPriorTurnReasoning = replaysPriorTurnReasoning
     self.sendsDeprecatedSamplingParameters = sendsDeprecatedSamplingParameters
     self.streamFunctionCallArguments = streamFunctionCallArguments
-    self.allowsPortableSchemaFallback = allowsPortableSchemaFallback
+    self.schemaEncoding = schemaEncoding
     self.retryPolicy = retryPolicy
     self.requestTimeout = requestTimeout
     self.sseIdleTimeout = sseIdleTimeout

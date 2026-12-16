@@ -166,6 +166,7 @@ struct GeminiInteractionsConfigurationTests {
     #expect(options.replaysPriorTurnReasoning == false)
     #expect(options.sendsDeprecatedSamplingParameters == false)
     #expect(options.streamFunctionCallArguments == false)
+    #expect(options.schemaEncoding == .strict)
     #expect(options.pdfAttachments == nil)
 
     let modelA = GeminiInteractionsModel(
