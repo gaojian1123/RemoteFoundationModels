@@ -2078,7 +2078,7 @@ struct RemoteHTTPClientTests {
       }
     }
 
-    // Flat 200 envelope detection recognizes validation detail[] arrays without misclassifying non-error detail metadata.
+    // Flat 200 envelope detection requires Pydantic's (loc, msg, type) shape so non-error metadata is ignored.
     let flatEnvelope = try JSONObject.parse(pydantic422)
     #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: flatEnvelope) == true)
     let emptyDetail = try JSONObject.parse(#"{"detail":[]}"#)
@@ -2087,5 +2087,21 @@ struct RemoteHTTPClientTests {
     #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: nonErrorObjectDetail) == false)
     let nonErrorArrayDetail = try JSONObject.parse(#"{"detail":[{"type":"info"}]}"#)
     #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: nonErrorArrayDetail) == false)
+    let nonErrorMetadataWithMessage = try JSONObject.parse(#"{"detail":[{"type":"info","message":"heartbeat"}]}"#)
+    #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: nonErrorMetadataWithMessage) == false)
+
+    // Actual HTTP 422 failures still extract messages permissively even without `loc`.
+    let permissiveTransport = StubHTTPTransport([
+      .json(statusCode: 422, body: #"{"detail":[{"type":"value_error","message":"Bad payload"}]}"#)
+    ])
+    let permissiveClient = RemoteHTTPClient(transport: permissiveTransport, retryPolicy: .disabled)
+    do {
+      _ = try await permissiveClient.data(for: makeRequest())
+      Issue.record("Expected HTTP 422 RemoteHTTPFailure")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.statusCode == 422)
+      #expect(failure.providerCode == "value_error")
+      #expect(failure.message == "Bad payload")
+    }
   }
 }

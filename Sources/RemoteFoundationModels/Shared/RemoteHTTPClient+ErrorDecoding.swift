@@ -41,7 +41,7 @@ extension RemoteHTTPClient {
     if let detail = root["detail"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
       return true
     }
-    if extractValidationDetail(from: root["detail"]) != nil {
+    if extractValidationDetail(from: root["detail"], requirePydanticShape: true) != nil {
       return true
     }
     if let message = root["message"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
@@ -514,7 +514,13 @@ extension RemoteHTTPClient {
 
   /// Extracts a human-readable summary and optional first error type from FastAPI / Pydantic
   /// validation `detail` arrays (such as `[{"loc": ["body", "stream_options"], "msg": "...", "type": "extra_forbidden"}]`).
-  private static func extractValidationDetail(from value: JSONValue?) -> (code: String?, message: String)? {
+  ///
+  /// When `requirePydanticShape` is `true` (used for HTTP 200 flat-envelope detection), entries must
+  /// carry Pydantic's required `loc`, `msg`, and `type` fields so non-error metadata frames are ignored.
+  private static func extractValidationDetail(
+    from value: JSONValue?,
+    requirePydanticShape: Bool = false,
+  ) -> (code: String?, message: String)? {
     guard case .array(let items) = value, !items.isEmpty else { return nil }
 
     var parts: [String] = []
@@ -525,11 +531,21 @@ extension RemoteHTTPClient {
       let typeStr = obj["type"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
       let nonEmptyType = (typeStr?.isEmpty == false) ? typeStr : nil
 
-      let rawMsg = (obj["msg"]?.stringValue ?? obj["message"]?.stringValue)?
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      let msg = (rawMsg?.isEmpty == false) ? rawMsg : nil
+      let rawPydanticMsg = obj["msg"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let pydanticMsg = (rawPydanticMsg?.isEmpty == false) ? rawPydanticMsg : nil
+      let rawFallbackMsg = obj["message"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let msg = pydanticMsg ?? ((rawFallbackMsg?.isEmpty == false) ? rawFallbackMsg : nil)
 
       let locPath = formatValidationLocation(obj["loc"])
+      if requirePydanticShape {
+        guard let locPath, let pydanticMsg, let nonEmptyType else { continue }
+        parts.append("\(locPath): \(pydanticMsg)")
+        if firstCode == nil {
+          firstCode = nonEmptyType
+        }
+        continue
+      }
+
       if let locPath, let msg {
         parts.append("\(locPath): \(msg)")
       } else if let msg {
