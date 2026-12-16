@@ -310,7 +310,7 @@ public final class LoopbackHTTPServer: Sendable {
       switch newState {
       case .failed, .cancelled:
         wrapper?.markDisconnected()
-        self?.state.withLock { state in
+        _ = self?.state.withLock { state in
           state.connections.removeValue(forKey: id)
         }
       default:
