@@ -74,32 +74,42 @@ PDFs are accepted only in user `.prompt` entries, validated for non-empty conten
 
 ### Stateless Responses Gateways (OpenRouter, Ollama, vLLM)
 
-``OpenAIResponsesModel`` can target Responses-capable gateways with ``ServerStoragePolicy/notStored`` (`store: false`) and ``CompatibilityPolicy/adaptive``:
+``OpenAIResponsesModel`` can target Responses-capable gateways with ``ServerStoragePolicy/notStored`` (`store: false`) and explicit static options such as `includesEncryptedReasoning`, `replaysItemIDs`, `usesStrictToolSchemas`, and `schemaEncoding`:
 
 ```swift
 let openRouter = OpenAIResponsesModel(
   baseURL: URL(string: "https://openrouter.ai/api/v1")!,
   modelID: "openai/gpt-5-mini",
   authentication: .apiKey(openRouterKey),
-  options: OpenAIResponsesOptions(compatibilityPolicy: .adaptive)
+  options: OpenAIResponsesOptions(
+    includesEncryptedReasoning: false,
+    replaysItemIDs: false
+  )
 )
 
 let ollama = OpenAIResponsesModel(
   baseURL: URL(string: "http://localhost:11434/v1")!,
   modelID: "qwen3:8b",
   authentication: .none,
-  options: OpenAIResponsesOptions(compatibilityPolicy: .adaptive)
+  options: OpenAIResponsesOptions(
+    includesEncryptedReasoning: false,
+    replaysItemIDs: false,
+    usesStrictToolSchemas: false
+  )
 )
 
 let vllm = OpenAIResponsesModel(
   baseURL: URL(string: "http://localhost:8000/v1")!,
   modelID: "Qwen/Qwen3-8B",
   authentication: .none,
-  options: OpenAIResponsesOptions(compatibilityPolicy: .adaptive)
+  options: OpenAIResponsesOptions(
+    includesEncryptedReasoning: false,
+    replaysItemIDs: false
+  )
 )
 ```
 
-Offline tests verify endpoint resolution, stateless `store: false` requests (never stripped by `.adaptive`), optional `include` parameter downgrades, and tool `call_id` round-trips, but do not certify live third-party gateways or full Open Responses conformance. Run the gated `ResponsesGatewayLiveSmokeTests` suite (`RFM_LIVE_TESTS=1`, `RFM_LIVE_RESPONSES_BASE_URL`, `RFM_LIVE_RESPONSES_MODEL`, optional `RFM_LIVE_RESPONSES_API_KEY`) to validate a live server.
+Offline tests verify endpoint resolution, stateless `store: false` requests, explicit static wire options, and tool `call_id` round-trips, but do not certify live third-party gateways or full Open Responses conformance. Run the gated `ResponsesGatewayLiveSmokeTests` suite (`RFM_LIVE_TESTS=1`, `RFM_LIVE_RESPONSES_BASE_URL`, `RFM_LIVE_RESPONSES_MODEL`, optional `RFM_LIVE_RESPONSES_API_KEY`) to validate a live server.
 
 ### Short-Lived Backend Proxy Authentication
 
@@ -114,19 +124,17 @@ For distributed and mobile apps, keep long-lived upstream API keys on your backe
 - ``GeminiInteractionsModel``
 - ``GeminiInteractionsExecutor``
 
-### OpenAI Options and Compatibility
+### OpenAI Options
 
 - ``OpenAIChatCompletionsOptions``
 - ``OpenAIResponsesOptions``
+- ``OpenAISchemaEncoding``
 - ``OpenAIChatReasoningDialect``
-- ``CompatibilityPolicy``
-- ``OpenAICompatibilityCapabilities``
-- ``CompatibilityEvent``
-- ``CompatibilityEventObserver``
 
 ### Gemini Options
 
 - ``GeminiInteractionsOptions``
+- ``GeminiSchemaEncoding``
 - ``GeminiInteractionsAPIVersion``
 - ``GeminiThinkingSummaries``
 - ``GeminiThinkingLevel``

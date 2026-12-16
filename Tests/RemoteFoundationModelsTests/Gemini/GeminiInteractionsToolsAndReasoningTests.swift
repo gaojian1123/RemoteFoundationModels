@@ -380,8 +380,8 @@ struct GeminiInteractionsToolsAndReasoningTests {
     #expect(calls[0].unit == "celsius")
   }
 
-  @Test("Falls back to portable tool parameter schema on HTTP 400 constraint rejection without output schema")
-  func fallsBackToPortableToolSchemaOnConstraintRejection() async throws {
+  @Test("Explicit schemaEncoding .portable encodes tool parameter schemas and still validates out-of-range arguments")
+  func explicitPortableToolSchemaAndClientValidation() async throws {
     let toolCallSSE = """
       event: interaction.created
       data: {"event_type":"interaction.created","interaction":{"id":"int_tool_port","status":"in_progress"}}
@@ -400,10 +400,6 @@ struct GeminiInteractionsToolsAndReasoningTests {
       """
 
     let transport = StubHTTPTransport([
-      .json(
-        statusCode: 400,
-        body: #"{"error":{"code":"invalid_request","message":"Unsupported schema keyword: minimum is not supported"}}"#,
-      ),
       .stream(
         statusCode: 200,
         headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
@@ -415,20 +411,22 @@ struct GeminiInteractionsToolsAndReasoningTests {
     let model = GeminiInteractionsModel(
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(schemaEncoding: .portable),
       transport: transport,
     )
     let session = LanguageModelSession(model: model, tools: [ForecastTool()])
     let response = try await session.respond(to: Prompt("3 day forecast"))
     #expect(response.content == "Tokyo is 22C and sunny.")
-    #expect(transport.recordedRequests.count == 3)
+    #expect(transport.recordedRequests.count == 2)
 
     let req1 = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
-    let req2 = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
-    #expect(req1["tools"]?[0]?["parameters"]?["properties"]?["days"]?["minimum"] == .integer(1))
-    #expect(req2["tools"]?[0]?["parameters"]?["properties"]?["days"]?["minimum"] == nil)
-    #expect(req2["tools"]?[0]?["parameters"]?["properties"]?["days"]?["maximum"] == nil)
+    #expect(req1["tools"]?[0]?["parameters"]?["properties"]?["days"]?["minimum"] == nil)
+    #expect(req1["tools"]?[0]?["parameters"]?["properties"]?["days"]?["maximum"] == nil)
+    let daysDesc = try #require(req1["tools"]?[0]?["parameters"]?["properties"]?["days"]?["description"]?.stringValue)
+    #expect(daysDesc.contains("1"))
+    #expect(daysDesc.contains("7"))
 
-    // Out-of-range tool arguments returned after portable fallback must be rejected before invoking the tool.
+    // Out-of-range tool arguments returned under `.portable` must still be rejected before invoking the tool.
     let outOfRangeToolSSE = """
       event: interaction.created
       data: {"event_type":"interaction.created","interaction":{"id":"int_tool_oob","status":"in_progress"}}
@@ -447,19 +445,16 @@ struct GeminiInteractionsToolsAndReasoningTests {
       """
     let oobCounter = ForecastCallCounter()
     let oobTransport = StubHTTPTransport([
-      .json(
-        statusCode: 400,
-        body: #"{"error":{"code":"invalid_request","message":"Unsupported schema keyword: minimum is not supported"}}"#,
-      ),
       .stream(
         statusCode: 200,
         headers: HTTPHeaders(["Content-Type": "text/event-stream"]),
         chunks: [Data(outOfRangeToolSSE.utf8)],
-      ),
+      )
     ])
     let oobModel = GeminiInteractionsModel(
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
+      options: GeminiInteractionsOptions(schemaEncoding: .portable),
       transport: oobTransport,
     )
     let oobSession = LanguageModelSession(model: oobModel, tools: [ForecastTool(counter: oobCounter)])

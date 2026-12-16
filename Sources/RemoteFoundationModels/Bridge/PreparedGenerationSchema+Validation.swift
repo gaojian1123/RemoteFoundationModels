@@ -15,11 +15,11 @@ extension PreparedGenerationSchema {
 
   static func validateOutput(
     _ rawText: String,
-    for tier: Tier,
+    for encoding: Encoding,
     against rawSchema: JSONObject,
   ) throws(GeneratedContent.ParsingError) -> String {
     let finalJSON: String
-    if tier == .jsonObject {
+    if encoding == .jsonObject {
       finalJSON = stripMarkdownCodeFence(rawText)
     } else {
       finalJSON = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -64,7 +64,7 @@ extension PreparedGenerationSchema {
     return finalJSON
   }
 
-  /// Strips a single outer Markdown code fence (such as ```json ... ```) for Tier 3 `json_object` mode.
+  /// Strips a single outer Markdown code fence (such as ```json ... ```) for `json_object` schema encoding.
   private static func stripMarkdownCodeFence(_ raw: String) -> String {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard trimmed.hasPrefix("```") else {
@@ -193,9 +193,7 @@ extension PreparedGenerationSchema {
 
     switch value {
     case .integer, .double:
-      if let numeric = value.doubleValue {
-        validateNumber(numeric, schema: schema, path: path, into: &violations)
-      }
+      validateNumber(value, schema: schema, path: path, into: &violations)
     case .string(let str):
       validateString(str, schema: schema, path: path, into: &violations)
     case .array(let items):
@@ -232,29 +230,100 @@ extension PreparedGenerationSchema {
   }
 
   private static func validateNumber(
-    _ value: Double,
+    _ value: JSONValue,
     schema: JSONObject,
     path: String,
     into violations: inout [GuideViolation],
   ) {
-    if let min = schema["minimum"]?.doubleValue, value < min {
-      violations.append(GuideViolation(path: path, reason: "Value \(value) is less than minimum \(min)."))
+    if let min = schema["minimum"], compareNumeric(value, min) == .orderedAscending {
+      violations.append(
+        GuideViolation(
+          path: path,
+          reason: "Value \(value.encodedString()) is less than minimum \(min.encodedString()).",
+        ))
     }
-    if let max = schema["maximum"]?.doubleValue, value > max {
-      violations.append(GuideViolation(path: path, reason: "Value \(value) exceeds maximum \(max)."))
+    if let max = schema["maximum"], compareNumeric(value, max) == .orderedDescending {
+      violations.append(
+        GuideViolation(
+          path: path,
+          reason: "Value \(value.encodedString()) exceeds maximum \(max.encodedString()).",
+        ))
     }
-    if let exMin = schema["exclusiveMinimum"]?.doubleValue, value <= exMin {
-      violations.append(GuideViolation(path: path, reason: "Value \(value) must be greater than \(exMin)."))
+    if let exMin = schema["exclusiveMinimum"],
+      let cmp = compareNumeric(value, exMin),
+      cmp != .orderedDescending
+    {
+      violations.append(
+        GuideViolation(
+          path: path,
+          reason: "Value \(value.encodedString()) must be greater than \(exMin.encodedString()).",
+        ))
     }
-    if let exMax = schema["exclusiveMaximum"]?.doubleValue, value >= exMax {
-      violations.append(GuideViolation(path: path, reason: "Value \(value) must be less than \(exMax)."))
+    if let exMax = schema["exclusiveMaximum"],
+      let cmp = compareNumeric(value, exMax),
+      cmp != .orderedAscending
+    {
+      violations.append(
+        GuideViolation(
+          path: path,
+          reason: "Value \(value.encodedString()) must be less than \(exMax.encodedString()).",
+        ))
     }
-    if let divisor = schema["multipleOf"]?.doubleValue, divisor > 0 {
-      let quotient = value / divisor
-      if abs(quotient - quotient.rounded()) > 1e-9 {
-        violations.append(GuideViolation(path: path, reason: "Value \(value) is not a multiple of \(divisor)."))
+    if let divisorValue = schema["multipleOf"] {
+      if case .integer(let intVal) = value, case .integer(let intDivisor) = divisorValue, intDivisor > 0 {
+        if intVal % intDivisor != 0 {
+          violations.append(
+            GuideViolation(path: path, reason: "Value \(intVal) is not a multiple of \(intDivisor)."))
+        }
+      } else if let numeric = value.doubleValue, let divisor = divisorValue.doubleValue, divisor > 0 {
+        let quotient = numeric / divisor
+        if abs(quotient - quotient.rounded()) > 1e-9 {
+          violations.append(
+            GuideViolation(
+              path: path,
+              reason: "Value \(value.encodedString()) is not a multiple of \(divisorValue.encodedString()).",
+            ))
+        }
       }
     }
+  }
+
+  /// Compares two numeric `JSONValue`s without losing `Int64` precision above `2^53`.
+  private static func compareNumeric(_ lhs: JSONValue, _ rhs: JSONValue) -> ComparisonResult? {
+    switch (lhs, rhs) {
+    case (.integer(let a), .integer(let b)):
+      if a < b { return .orderedAscending }
+      if a > b { return .orderedDescending }
+      return .orderedSame
+    case (.integer(let a), .double(let b)):
+      return compareInt64AndDouble(a, b)
+    case (.double(let a), .integer(let b)):
+      switch compareInt64AndDouble(b, a) {
+      case .orderedAscending: return .orderedDescending
+      case .orderedDescending: return .orderedAscending
+      case .orderedSame: return .orderedSame
+      case nil: return nil
+      }
+    case (.double(let a), .double(let b)):
+      guard !a.isNaN, !b.isNaN else { return nil }
+      if a < b { return .orderedAscending }
+      if a > b { return .orderedDescending }
+      return .orderedSame
+    default:
+      return nil
+    }
+  }
+
+  private static func compareInt64AndDouble(_ lhs: Int64, _ rhs: Double) -> ComparisonResult? {
+    guard !rhs.isNaN else { return nil }
+    // Both -2^63 and +2^63 are exact in IEEE 754 Double; Int64 covers [-2^63, 2^63 - 1].
+    if rhs < -9_223_372_036_854_775_808.0 { return .orderedDescending }
+    if rhs >= 9_223_372_036_854_775_808.0 { return .orderedAscending }
+    let floored = rhs.rounded(.down)
+    let intFloor = Int64(floored)
+    if lhs < intFloor { return .orderedAscending }
+    if lhs > intFloor { return .orderedDescending }
+    return floored < rhs ? .orderedAscending : .orderedSame
   }
 
   private static func validateString(

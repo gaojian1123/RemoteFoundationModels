@@ -4,12 +4,10 @@ import FoundationModels
 extension OpenAIResponsesModel {
   // MARK: - Request Builder
 
-  func buildRequest(context: OpenAIRequestBuildContext) throws -> OpenAIBuiltRequest {
+  func buildRequest(context: OpenAIRequestBuildContext) throws -> HTTPRequest {
     let options = configuration.options
-    let caps = context.capabilities
     let bridged = context.bridged
-    let sendTools = bridged.options.hasActiveTools
-    let useStreaming = !(sendTools && caps.toolStreaming == .nonStreamingTools)
+    let schemaEncoding = options.schemaEncoding.preparedEncoding
 
     var body = JSONObject()
     body["model"] = .string(configuration.modelID)
@@ -25,19 +23,14 @@ extension OpenAIResponsesModel {
       break
     }
 
-    var sentIncludeEncryptedReasoning = false
-    if options.storagePolicy == .notStored
-      && options.includesEncryptedReasoning
-      && !caps.omitsEncryptedReasoningInclude
-    {
+    if options.storagePolicy == .notStored && options.includesEncryptedReasoning {
       body["include"] = .array([.string("reasoning.encrypted_content")])
-      sentIncludeEncryptedReasoning = true
     }
 
     // Structured output wire format (reusing pre-encoded `PreparedGenerationSchema`).
-    var tier3Instruction: String?
-    if let preparedOutput = context.preparedSchemas.output, let tier = context.structuredTier {
-      switch preparedOutput.wireFormat(for: tier) {
+    var jsonObjectInstruction: String?
+    if let preparedOutput = context.preparedSchemas.output {
+      switch preparedOutput.wireFormat(for: schemaEncoding) {
       case .jsonSchema(let name, let schema):
         body["text"] = .object([
           "format": .object([
@@ -47,31 +40,29 @@ extension OpenAIResponsesModel {
             "schema": .object(schema),
           ])
         ])
-      case .jsonObject(_, let promptInstruction):
+      case .jsonObject(let promptInstruction):
         body["text"] = .object([
           "format": .object([
             "type": .string("json_object")
           ])
         ])
-        tier3Instruction = promptInstruction
+        jsonObjectInstruction = promptInstruction
       }
     }
 
-    let encoded = encodeInput(from: bridged, origin: context.origin, caps: caps)
-    if let instructions = bridged.joinedInstructions(appending: tier3Instruction), !instructions.isEmpty {
+    let inputItems = encodeInput(from: bridged, origin: context.origin)
+    if let instructions = bridged.joinedInstructions(appending: jsonObjectInstruction), !instructions.isEmpty {
       body["instructions"] = .string(instructions)
     }
-    body["input"] = .array(encoded.input)
-    body["stream"] = .bool(useStreaming)
+    body["input"] = .array(inputItems)
+    body["stream"] = .bool(true)
 
     if let maxTokens = bridged.options.maximumResponseTokens {
       body["max_output_tokens"] = .integer(Int64(maxTokens))
     }
 
-    var sentTemperature = false
-    if !caps.omitsTemperature, let temperature = bridged.options.sampling.temperature {
+    if let temperature = bridged.options.sampling.temperature {
       body["temperature"] = .double(temperature)
-      sentTemperature = true
     }
     if let topP = bridged.options.sampling.topP {
       body["top_p"] = .double(topP)
@@ -82,12 +73,7 @@ extension OpenAIResponsesModel {
       body["reasoning"] = .object(["effort": .string(effort)])
     }
 
-    var sentStrictTools = false
-    var sentParallelToolCalls = false
-    var sentNonAutoToolChoice = false
-
     if let activeTools = bridged.options.activeTools {
-      let useStrict = caps.toolCalling == .nativeStrict
       var wireTools: [JSONValue] = []
       wireTools.reserveCapacity(context.preparedSchemas.tools.count)
       for tool in context.preparedSchemas.tools {
@@ -95,44 +81,35 @@ extension OpenAIResponsesModel {
         toolObj["type"] = .string("function")
         toolObj["name"] = .string(tool.name)
         toolObj["description"] = .string(tool.description)
-        toolObj["parameters"] = .object(tool.parameters.strictSchema)
+        toolObj["parameters"] = .object(tool.parameters.wireSchema(for: schemaEncoding))
         // CRITICAL: OpenAI Responses defaults omitted `strict` to `true`, so explicitly pass `false`
         // when operating in non-strict mode!
-        toolObj["strict"] = .bool(useStrict)
-        if useStrict {
-          sentStrictTools = true
-        }
+        toolObj["strict"] = .bool(options.usesStrictToolSchemas)
         wireTools.append(.object(toolObj))
       }
       body["tools"] = .array(wireTools)
 
       switch activeTools.choice {
       case .required:
-        if caps.avoidsNonAutoToolChoice {
-          body["tool_choice"] = .string("auto")
-        } else {
-          body["tool_choice"] = .string("required")
-          sentNonAutoToolChoice = true
-        }
+        body["tool_choice"] = .string("required")
       case .allowed:
         body["tool_choice"] = .string("auto")
       }
 
-      if let parallel = options.parallelToolCalls, caps.supportsParallelToolCalls {
+      if let parallel = options.parallelToolCalls {
         body["parallel_tool_calls"] = .bool(parallel)
-        sentParallelToolCalls = true
       }
     }
 
     let headers = try context.authHeaders.mergedRequestHeaders(
       defaults: [
         ("Content-Type", "application/json"),
-        ("Accept", useStreaming ? "text/event-stream" : "application/json"),
+        ("Accept", "text/event-stream"),
       ],
       extraHeaders: options.extraHeaders,
     )
 
-    let httpRequest = HTTPRequest(
+    return HTTPRequest(
       method: "POST",
       url: context.endpointURL,
       headers: headers,
@@ -140,38 +117,9 @@ extension OpenAIResponsesModel {
       timeout: options.requestTimeout,
       sensitiveHeaderNames: context.authHeaders.sensitiveHeaderNames,
     )
-
-    let features = OpenAISentRequestFeatures(
-      isChatCompletions: false,
-      streaming: useStreaming,
-      tools: sendTools,
-      strictTools: sentStrictTools,
-      parallelToolCalls: sentParallelToolCalls,
-      nonAutoToolChoice: sentNonAutoToolChoice,
-      streamOptions: false,
-      includeEncryptedReasoning: sentIncludeEncryptedReasoning,
-      toolStream: false,
-      temperature: sentTemperature,
-      maxCompletionTokens: false,
-      replayItemIDs: encoded.sentReplayItemIDs,
-      structuredTier: context.structuredTier,
-      allowsPortableSchemaFallback: options.allowsPortableSchemaFallback,
-      allowsJSONObjectFallback: options.allowsJSONObjectFallback,
-    )
-
-    return OpenAIBuiltRequest(
-      httpRequest: httpRequest,
-      sseIdleTimeout: useStreaming ? options.sseIdleTimeout : nil,
-      features: features,
-    )
   }
 
   // MARK: - Transcript Encoding & Ordered Replay
-
-  private struct EncodedInput {
-    var input: [JSONValue]
-    var sentReplayItemIDs: Bool
-  }
 
   private struct OrderedOutputRecord {
     var sequenceIndex: Int
@@ -183,10 +131,8 @@ extension OpenAIResponsesModel {
   private func encodeInput(
     from bridged: BridgedGenerationRequest,
     origin: String,
-    caps: OpenAICompatibilityCapabilities,
-  ) -> EncodedInput {
+  ) -> [JSONValue] {
     var inputItems: [JSONValue] = []
-    var sentReplayItemIDs = false
 
     for turn in bridged.turns {
       switch turn {
@@ -203,12 +149,7 @@ extension OpenAIResponsesModel {
           ]))
 
       case .assistant(let assistantTurn):
-        let encodedItems = encodeAssistantTurn(
-          assistantTurn,
-          origin: origin,
-          caps: caps,
-          sentReplayItemIDs: &sentReplayItemIDs,
-        )
+        let encodedItems = encodeAssistantTurn(assistantTurn, origin: origin)
         inputItems.append(contentsOf: encodedItems)
 
       case .toolOutput(let id, _, let content):
@@ -228,10 +169,7 @@ extension OpenAIResponsesModel {
       }
     }
 
-    return EncodedInput(
-      input: inputItems,
-      sentReplayItemIDs: sentReplayItemIDs,
-    )
+    return inputItems
   }
 
   private func encodeInputContentParts(_ content: BridgedGenerationRequest.Content) -> [JSONValue] {
@@ -254,8 +192,6 @@ extension OpenAIResponsesModel {
   private func encodeAssistantTurn(
     _ assistantTurn: BridgedGenerationRequest.AssistantTurn,
     origin: String,
-    caps: OpenAICompatibilityCapabilities,
-    sentReplayItemIDs: inout Bool,
   ) -> [JSONValue] {
     let options = configuration.options
     var records: [OrderedOutputRecord] = []
@@ -411,10 +347,8 @@ extension OpenAIResponsesModel {
 
     return trimmed.map { record in
       var item = record.item
-      if caps.stripsReplayItemIDs {
+      if !options.replaysItemIDs {
         item.removeValue(forKey: "id")
-      } else if item["id"] != nil {
-        sentReplayItemIDs = true
       }
       return .object(item)
     }

@@ -59,7 +59,8 @@ done
 
 run_static_python() {
   local run_mode="$1"
-  python3 - "$REPO_ROOT" "$run_mode" <<'PY'
+  local extra_arg="${2:-}"
+  python3 - "$REPO_ROOT" "$run_mode" "$extra_arg" <<'PY'
 import ast
 import contextlib
 import glob
@@ -75,6 +76,35 @@ import time
 
 repo_root = sys.argv[1]
 run_mode = sys.argv[2]
+extra_arg = sys.argv[3] if len(sys.argv) > 3 else ""
+
+ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
+
+
+def extract_build_warnings(log_text: str, repo_root: str):
+    """Returns deduplicated ANSI-stripped compiler, SwiftPM manifest, and linker warnings."""
+    real_root = os.path.realpath(repo_root)
+    seen = set()
+    matches = []
+    for raw_line in log_text.splitlines():
+        clean = ANSI_ESCAPE_RE.sub("", raw_line)
+        stripped = clean.strip()
+        is_compiler_warn = ": warning:" in clean and (
+            repo_root in clean or real_root in clean or "RemoteFoundationModels" in clean
+        )
+        is_manifest_warn = stripped.startswith("warning:")
+        is_linker_warn = stripped.startswith("ld: warning:")
+        if (is_compiler_warn or is_manifest_warn or is_linker_warn) and stripped not in seen:
+            seen.add(stripped)
+            matches.append(stripped)
+    return matches
+
+
+if run_mode == "check-warnings":
+    with open(extra_arg, encoding="utf-8", errors="replace") as f:
+        for warning_line in extract_build_warnings(f.read(), repo_root):
+            print(warning_line)
+    sys.exit(0)
 
 def strip_comments(source: str, redact_strings: bool = False):
     """Yields (1-based lineno, code_without_comments) respecting Swift strings, interpolation, regex literals, and nested /* */."""
@@ -569,6 +599,34 @@ def run_self_tests(root: str):
         )
         expect(rc == 0 and "ignore-for-release" in out, f"exclude.labels entry must pass: rc={rc} out={out!r}")
 
+    # Suite 5: ANSI-stripped build warning detection (Swift compiler, SwiftPM manifest, linker)
+    sample_log = "\n".join([
+        f"{repo_root}/Sources/RemoteFoundationModelsTestSupport/LoopbackHTTPServer.swift:313:21: "
+        "\x1b[1;33mwarning: \x1b[1;39mresult of call to 'withLock' is unused\x1b[0;0m "
+        "[#\x1b]8;;https://docs.swift.org/compiler/documentation/diagnostics/no-usage\x1b\\NoUsage\x1b]8;;\x1b\\]",
+        "\x1b[1;33mwarning:\x1b[0m found 1 file(s) which are unhandled; explicitly declare them as resources or exclude",
+        "ld: warning: ignoring duplicate libraries: '-lc++'",
+        "/External/OtherPkg/Foo.swift:10:1: \x1b[1;33mwarning:\x1b[0m third-party noise",
+        "Build complete! (1.23s)",
+    ])
+    found_warnings = extract_build_warnings(sample_log, repo_root)
+    expect(
+        len(found_warnings) == 3,
+        f"extract_build_warnings should detect compiler+manifest+linker warnings and ignore third-party: {found_warnings!r}",
+    )
+    expect(
+        any("LoopbackHTTPServer.swift:313:21: warning: result of call to 'withLock' is unused [#NoUsage]" in w for w in found_warnings),
+        f"extract_build_warnings should strip CSI and OSC-8 escapes cleanly: {found_warnings!r}",
+    )
+    expect(
+        any(w.startswith("warning: found 1 file(s)") for w in found_warnings),
+        f"extract_build_warnings should catch ANSI-colored SwiftPM manifest warnings: {found_warnings!r}",
+    )
+    expect(
+        any(w.startswith("ld: warning:") for w in found_warnings),
+        f"extract_build_warnings should catch linker warnings: {found_warnings!r}",
+    )
+
     return failures
 
 
@@ -601,7 +659,7 @@ if self_test_errors:
     sys.exit(1)
 
 if run_mode == "self-test":
-    print(f"Static guardrail self-tests PASSED (4 suites, {self_test_ms:.1f}ms).")
+    print(f"Static guardrail self-tests PASSED (5 suites, {self_test_ms:.1f}ms).")
     sys.exit(0)
 
 errors = []
@@ -694,28 +752,9 @@ check_warnings() {
   local label="$1"
   local log_file="$2"
   local warnings
-  warnings="$(python3 - "$REPO_ROOT" "$log_file" <<'PY'
-import os, sys
-repo_root, log_path = sys.argv[1:3]
-real_root = os.path.realpath(repo_root)
-seen = set()
-matches = []
-with open(log_path, encoding="utf-8", errors="replace") as f:
-    for line in f:
-        stripped = line.strip()
-        is_compiler_warn = ": warning:" in line and (
-            repo_root in line or real_root in line or "RemoteFoundationModels" in line
-        )
-        is_manifest_warn = stripped.startswith("warning:")
-        if (is_compiler_warn or is_manifest_warn) and stripped not in seen:
-            seen.add(stripped)
-            matches.append(stripped)
-for m in matches:
-    print(m)
-PY
-)"
+  warnings="$(run_static_python "check-warnings" "$log_file")"
   if [[ -n "$warnings" ]]; then
-    echo "FAILED [$label]: compiler warning(s) emitted (full log: $log_file):" >&2
+    echo "FAILED [$label]: build warning(s) emitted (full log: $log_file):" >&2
     echo "$warnings" >&2
     return 1
   fi
@@ -726,7 +765,7 @@ run_tests() {
   log_file="$(mktemp -t rfm-test-XXXXXX.log)"
   trap 'rm -f "$log_file"' RETURN
 
-  local args=(test --package-path "$REPO_ROOT")
+  local args=(test --package-path "$REPO_ROOT" -Xswiftc -warnings-as-errors)
   if [[ -n "$SCRATCH_PATH" ]]; then
     args+=(--scratch-path "$SCRATCH_PATH")
   fi
@@ -755,7 +794,7 @@ run_release_build() {
   log_file="$(mktemp -t rfm-release-XXXXXX.log)"
   trap 'rm -f "$log_file"' RETURN
 
-  local args=(build -c release --package-path "$REPO_ROOT")
+  local args=(build -c release --package-path "$REPO_ROOT" -Xswiftc -warnings-as-errors)
   if [[ -n "$SCRATCH_PATH" ]]; then
     args+=(--scratch-path "$SCRATCH_PATH")
   fi

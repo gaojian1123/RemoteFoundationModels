@@ -41,7 +41,7 @@ struct GeminiInteractionsStreamingTests {
     let stream = session.streamResponse(
       to: Prompt("Say hello"),
       options: GenerationOptions(
-        sampling: .random(top: 40),
+        samplingMode: .random(top: 40),
         temperature: 0.7,
         maximumResponseTokens: 1024,
       ),
@@ -131,12 +131,12 @@ struct GeminiInteractionsStreamingTests {
     // Request 1: falls back to options.thinkingLevel (.low) and emits temperature + top_k
     _ = try await session.respond(
       to: Prompt("First"),
-      options: GenerationOptions(sampling: .random(top: 32), temperature: 0.4),
+      options: GenerationOptions(samplingMode: .random(top: 32), temperature: 0.4),
     )
     // Request 2: overrides thinking_level via ContextOptions.reasoningLevel (.deep -> high) and emits top_p
     _ = try await session.respond(
       to: Prompt("Second"),
-      options: GenerationOptions(sampling: .random(probabilityThreshold: 0.9)),
+      options: GenerationOptions(samplingMode: .random(probabilityThreshold: 0.9)),
       contextOptions: ContextOptions(reasoningLevel: .deep),
     )
 

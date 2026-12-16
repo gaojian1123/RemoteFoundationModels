@@ -131,34 +131,33 @@ struct PreparedGenerationSchemaTests {
       ],
     )
 
-    // WireFormat for all 3 tiers
+    // WireFormat and wireSchema for all 3 encodings
     let strictWire = prepared.wireFormat()
     if case .jsonSchema(let name, let schema) = strictWire {
       #expect(name == prepared.sanitizedName)
       #expect(schema == strict)
     } else {
-      Issue.record("Expected .jsonSchema for .strict tier")
+      Issue.record("Expected .jsonSchema for .strict encoding")
     }
-    #expect(strictWire.schema == strict)
+    #expect(prepared.wireSchema(for: .strict) == strict)
 
     let portableWire = prepared.wireFormat(for: .portable)
     if case .jsonSchema(let name, let schema) = portableWire {
       #expect(name == prepared.sanitizedName)
       #expect(schema == portable)
     } else {
-      Issue.record("Expected .jsonSchema for .portable tier")
+      Issue.record("Expected .jsonSchema for .portable encoding")
     }
-    #expect(portableWire.schema == portable)
+    #expect(prepared.wireSchema(for: .portable) == portable)
 
     let jsonObjectWire = prepared.wireFormat(for: .jsonObject)
-    if case .jsonObject(let schema, let instruction) = jsonObjectWire {
-      #expect(schema == portable)
+    if case .jsonObject(let instruction) = jsonObjectWire {
       #expect(instruction.lowercased().contains("json"))
       #expect(instruction.contains(portable.encodedString()))
     } else {
-      Issue.record("Expected .jsonObject for .jsonObject tier")
+      Issue.record("Expected .jsonObject for .jsonObject encoding")
     }
-    #expect(jsonObjectWire.schema == portable)
+    #expect(prepared.wireSchema(for: .jsonObject) == portable)
 
     // Validation across tiers
     let validStrict = try prepared.validateOutput(#"  {"merchant":"Cafe","score":8,"note":null}  "#)
@@ -170,18 +169,18 @@ struct PreparedGenerationSchemaTests {
     )
     #expect(validPortable == #"{"merchant":"Cafe","score":1,"note":"fresh"}"#)
 
-    // Tier 3 omits optional property and unwraps Markdown fence
-    let validTier3 = try prepared.validateOutput(
+    // `.jsonObject` omits optional property and unwraps Markdown fence
+    let validJSONObject = try prepared.validateOutput(
       "```json\n{\"merchant\":\"Roastery\",\"score\":7}\n```",
       for: .jsonObject,
     )
-    #expect(validTier3 == #"{"merchant":"Roastery","score":7}"#)
+    #expect(validJSONObject == #"{"merchant":"Roastery","score":7}"#)
 
-    // Violating @Guide(.range(1...10)) fails in ALL tiers against original rawSchema
-    for tier in [PreparedGenerationSchema.Tier.strict, .portable, .jsonObject] {
+    // Violating @Guide(.range(1...10)) fails in ALL encodings against original rawSchema
+    for encoding in [PreparedGenerationSchema.Encoding.strict, .portable, .jsonObject] {
       do {
-        _ = try prepared.validateOutput(#"{"merchant":"Cafe","score":99,"note":null}"#, for: tier)
-        Issue.record("Expected GeneratedContent.ParsingError for tier \(tier)")
+        _ = try prepared.validateOutput(#"{"merchant":"Cafe","score":99,"note":null}"#, for: encoding)
+        Issue.record("Expected GeneratedContent.ParsingError for encoding \(encoding)")
       } catch {
         #expect(error.rawContent.contains("99"))
         #expect(error.debugDescription.contains("$.score"))
@@ -738,8 +737,8 @@ struct PreparedGenerationSchemaTests {
     )
   }
 
-  @Test("Tier 3 fence stripping, strict/portable fence rejection, optional omission, empty and malformed outputs")
-  func tier3FencesEmptyAndMalformedOutputs() throws {
+  @Test("jsonObject fence stripping, strict/portable fence rejection, optional omission, empty and malformed outputs")
+  func jsonObjectFencesEmptyAndMalformedOutputs() throws {
     let raw = try JSONObject.parse(
       #"""
       {
@@ -765,7 +764,7 @@ struct PreparedGenerationSchemaTests {
       ],
     )
 
-    // Tier 3 strips outer fence (LF and CRLF) and preserves inner backticks inside JSON string
+    // `.jsonObject` strips outer fence (LF and CRLF) and preserves inner backticks inside JSON string
     let lfFenced = "```json\n{\"title\":\"Snippet\",\"code\":\"```swift\\nlet x = 1\\n```\",\"count\":2}\n```"
     let lfResult = try prepared.validateOutput(lfFenced, for: .jsonObject)
     #expect(lfResult == #"{"title":"Snippet","code":"```swift\nlet x = 1\n```","count":2}"#)
@@ -774,7 +773,7 @@ struct PreparedGenerationSchemaTests {
     let crlfResult = try prepared.validateOutput(crlfFenced, for: .jsonObject)
     #expect(crlfResult == #"{"title":"CRLF","count":3}"#)
 
-    // Tier 3 allows omitting optional `code`, while still enforcing `minimum: 1` on `count`
+    // `.jsonObject` allows omitting optional `code`, while still enforcing `minimum: 1` on `count`
     do {
       _ = try prepared.validateOutput("```\n{\"title\":\"Bad\",\"count\":0}\n```", for: .jsonObject)
       Issue.record("Expected GeneratedContent.ParsingError")
@@ -782,10 +781,10 @@ struct PreparedGenerationSchemaTests {
       #expect(error.debugDescription.contains("$.count"))
     }
 
-    // Strict and portable tiers MUST NOT strip Markdown fences
-    for tier in [PreparedGenerationSchema.Tier.strict, .portable] {
+    // Strict and portable encodings MUST NOT strip Markdown fences
+    for encoding in [PreparedGenerationSchema.Encoding.strict, .portable] {
       #expect(throws: GeneratedContent.ParsingError.self) {
-        _ = try prepared.validateOutput("```json\n{\"title\":\"Ok\",\"count\":1}\n```", for: tier)
+        _ = try prepared.validateOutput("```json\n{\"title\":\"Ok\",\"count\":1}\n```", for: encoding)
       }
     }
 
@@ -815,136 +814,6 @@ struct PreparedGenerationSchemaTests {
     } catch {
       #expect(error.rawContent == "{not valid json")
     }
-  }
-
-  @Test("Three-state HTTP 400 rejection classification matrix including format disambiguation")
-  func classifiesRejectionsAccurately() {
-    // 1. Specific constraint unsupported -> .constraintUnsupported
-    let constraintCases: [(String, String?)] = [
-      ("Invalid schema for response_format: 'minimum' is not supported in strict mode.", "invalid_request_error"),
-      ("Unsupported json_schema keyword: minimum is not supported", nil),
-      ("Unsupported schema keyword: minimum is not supported in response_format", "invalid_request"),
-      ("Invalid schema: minimum is not supported", nil),
-      // Real `"format"` constraint inside `response_format` / `text.format` survives stripping
-      ("response_format error: string 'format' is not supported", nil),
-      ("text.format schema validation: format 'email' is not valid", nil),
-      ("Unrecognized keyword: pattern in json_schema", nil),
-      ("Unknown keyword 'x-order' in response_format", nil),
-      ("oneOf is not permitted in strict mode", nil),
-      ("exclusiveMinimum is unsupported", nil),
-      ("exclusiveMaximum does not support float", nil),
-      ("minItems cannot use non-zero bound", nil),
-      ("maxItems is not allowed", nil),
-      ("minLength is not supported", nil),
-      ("maxLength is not supported", nil),
-      ("multipleOf is not supported", nil),
-      ("uniqueItems is not supported", nil),
-      ("additionalProperties is not supported", nil),
-      // Generic schema rejection without whole-format markers
-      ("Invalid schema: schema is not supported", "invalid_request"),
-      ("Validation rule is not supported", "invalid_schema_error"),
-    ]
-    for (message, code) in constraintCases {
-      #expect(
-        PreparedGenerationSchema.classifyRejection(statusCode: 400, message: message, providerCode: code)
-          == .constraintUnsupported,
-        "Expected .constraintUnsupported for: \(message)",
-      )
-    }
-
-    // 2. Whole format unsupported -> .wholeFormatUnsupported
-    let wholeFormatCases: [String] = [
-      // Disambiguation: `"format"` inside `response_format` / `text.format` MUST NOT be misclassified as constraintUnsupported
-      "response_format json_schema is not supported",
-      "text.format json_schema is not supported",
-      "Invalid response_format parameter",
-      "Invalid text.format type: json_schema",
-      "Structured output is unavailable on this model",
-      "Structured outputs are not supported by this model",
-      "This model only supports json_object for response_format",
-      "text.format is unavailable for this deployment",
-      "json_schema is not allowed for this endpoint",
-      "Invalid schema for response_format",
-    ]
-    for message in wholeFormatCases {
-      #expect(
-        PreparedGenerationSchema.classifyRejection(statusCode: 400, message: message) == .wholeFormatUnsupported,
-        "Expected .wholeFormatUnsupported for: \(message)",
-      )
-    }
-
-    // 3. Non-400 status codes -> always .unrelated
-    for status in [200, 401, 403, 404, 422, 429, 500, 503] {
-      #expect(
-        PreparedGenerationSchema.classifyRejection(
-          statusCode: status,
-          message: "minimum is not supported",
-        ) == .unrelated)
-      #expect(
-        PreparedGenerationSchema.classifyRejection(
-          statusCode: status,
-          message: "response_format json_schema is not supported",
-        ) == .unrelated)
-    }
-
-    // 4. Unrelated HTTP 400 errors -> .unrelated (including prose containing "information", image format, and token limits)
-    let unrelatedCases: [(String, String?)] = [
-      ("Invalid API key provided.", "invalid_api_key"),
-      ("Unsupported parameter: max_completion_tokens", nil),
-      ("Invalid parameter 'max_completion_tokens': maximum allowed is 4096, value is not valid", nil),
-      ("Unsupported image format", nil),
-      ("Unsupported value: temperature is not supported", nil),
-      ("Unsupported parameter 'temperature'. For more information, see the documentation.", nil),
-      ("Invalid tools parameter: strict is not supported", nil),
-      ("response_format json_schema accepted", nil),
-      ("minimum value configured to 1", nil),
-    ]
-    for (message, code) in unrelatedCases {
-      #expect(
-        PreparedGenerationSchema.classifyRejection(statusCode: 400, message: message, providerCode: code) == .unrelated,
-        "Expected .unrelated for: \(message)",
-      )
-    }
-
-    // Whole-format rejections mentioning "information", "output format", or "json_schema" + "format"
-    // must NOT false-match standalone "format" or "schema"
-    #expect(
-      PreparedGenerationSchema.classifyRejection(
-        statusCode: 400,
-        message: "response_format json_schema is not supported. For more information, see docs.",
-      ) == .wholeFormatUnsupported)
-    #expect(
-      PreparedGenerationSchema.classifyRejection(
-        statusCode: 400,
-        message: "The output format 'json_schema' is not supported",
-      ) == .wholeFormatUnsupported)
-    #expect(
-      PreparedGenerationSchema.classifyRejection(
-        statusCode: 400,
-        message: "This model does not support the json_schema format",
-      ) == .wholeFormatUnsupported)
-    #expect(
-      PreparedGenerationSchema.classifyRejection(
-        statusCode: 400,
-        message: "Unsupported format: json_schema",
-      ) == .wholeFormatUnsupported)
-
-    // Standalone "format" keyword rejection & explicit "unknown/unrecognized keyword" signals map to .constraintUnsupported
-    #expect(
-      PreparedGenerationSchema.classifyRejection(
-        statusCode: 400,
-        message: "Schema constraint 'format' is not supported for this model.",
-      ) == .constraintUnsupported)
-    #expect(
-      PreparedGenerationSchema.classifyRejection(
-        statusCode: 400,
-        message: "Unknown keyword 'minimum'",
-      ) == .constraintUnsupported)
-    #expect(
-      PreparedGenerationSchema.classifyRejection(
-        statusCode: 400,
-        message: "Unrecognized keyword: pattern",
-      ) == .constraintUnsupported)
   }
 
   @Test(
@@ -1294,6 +1163,49 @@ struct PreparedGenerationSchemaTests {
     }
 
     walk(root, path: "$")
+  }
+
+  @Test("Preserves exact Int64 bounds above 2^53 during numeric validation")
+  func preservesExactInt64BoundsAboveDoublePrecision() throws {
+    let raw: JSONObject = [
+      "type": .string("object"),
+      "properties": .object([
+        "id": .object([
+          "type": .string("integer"),
+          "minimum": .integer(9_007_199_254_740_993),
+          "maximum": .integer(9_007_199_254_740_995),
+        ]),
+        "strictID": .object([
+          "type": .string("integer"),
+          "exclusiveMinimum": .integer(9_007_199_254_740_992),
+          "exclusiveMaximum": .integer(9_007_199_254_740_996),
+          "multipleOf": .integer(3),
+        ]),
+        "mixedBound": .object([
+          "type": .string("integer"),
+          "minimum": .double(9_007_199_254_740_992.0),
+          "exclusiveMinimum": .double(9_007_199_254_740_992.0),
+        ]),
+      ]),
+      "required": .array([.string("id"), .string("strictID"), .string("mixedBound")]),
+    ]
+
+    let prepared = PreparedGenerationSchema(rawJSONObject: raw, name: "LargeIntBounds")
+    try assertSchemaInvariants(
+      prepared,
+      validExamples: [
+        #"{"id":9007199254740993,"strictID":9007199254740993,"mixedBound":9007199254740993}"#,
+        #"{"id":9007199254740995,"strictID":9007199254740993,"mixedBound":9007199254740995}"#,
+      ],
+      invalidExamples: [
+        // 9007199254740992 rounds to the exact same Double as 9007199254740993!
+        #"{"id":9007199254740992,"strictID":9007199254740993,"mixedBound":9007199254740993}"#,
+        #"{"id":9007199254740996,"strictID":9007199254740993,"mixedBound":9007199254740993}"#,
+        #"{"id":9007199254740993,"strictID":9007199254740992,"mixedBound":9007199254740993}"#,
+        #"{"id":9007199254740993,"strictID":9007199254740995,"mixedBound":9007199254740993}"#,
+        #"{"id":9007199254740993,"strictID":9007199254740993,"mixedBound":9007199254740992}"#,
+      ],
+    )
   }
 
   private func verifyOnlyPortableKeywords(

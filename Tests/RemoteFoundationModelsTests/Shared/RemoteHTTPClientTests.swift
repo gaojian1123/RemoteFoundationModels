@@ -2037,4 +2037,120 @@ struct RemoteHTTPClientTests {
     }
     #expect(tDropNoRetry.recordedRequests.count == 1)
   }
+
+  @Test("Decodes FastAPI/Pydantic HTTP 422 array-valued detail[] into readable messages and providerCode")
+  func decodesFastAPI422ValidationDetailArray() async throws {
+    let pydantic422 = #"""
+      {
+        "detail": [
+          {
+            "type": "extra_forbidden",
+            "loc": ["body", "stream_options"],
+            "msg": "Extra inputs are not permitted",
+            "input": { "include_usage": true }
+          },
+          {
+            "type": "missing",
+            "loc": ["body", "messages", 0, "role"],
+            "msg": "Field required"
+          }
+        ]
+      }
+      """#
+    let transport = StubHTTPTransport([.json(statusCode: 422, body: pydantic422)])
+    let client = RemoteHTTPClient(transport: transport, retryPolicy: .disabled)
+    do {
+      _ = try await client.data(for: makeRequest())
+      Issue.record("Expected HTTP 422 RemoteHTTPFailure")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.statusCode == 422)
+      #expect(failure.providerCode == "extra_forbidden")
+      #expect(
+        failure.message
+          == "body.stream_options: Extra inputs are not permitted; body.messages.0.role: Field required"
+      )
+      if case .remote(.httpError(let status, let code, _, let msg)) = failure.classification {
+        #expect(status == 422)
+        #expect(code == "extra_forbidden")
+        #expect(msg.contains("body.stream_options: Extra inputs are not permitted"))
+      } else {
+        Issue.record("Expected RemoteModelError.httpError(422), got \(failure.classification)")
+      }
+    }
+
+    // Flat 200 envelope detection requires Pydantic's (loc, msg, type) shape so non-error metadata is ignored.
+    let flatEnvelope = try JSONObject.parse(pydantic422)
+    #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: flatEnvelope) == true)
+    let emptyDetail = try JSONObject.parse(#"{"detail":[]}"#)
+    #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: emptyDetail) == false)
+    let nonErrorObjectDetail = try JSONObject.parse(#"{"detail":{"type":"heartbeat"}}"#)
+    #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: nonErrorObjectDetail) == false)
+    let nonErrorArrayDetail = try JSONObject.parse(#"{"detail":[{"type":"info"}]}"#)
+    #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: nonErrorArrayDetail) == false)
+    let nonErrorMetadataWithMessage = try JSONObject.parse(#"{"detail":[{"type":"info","message":"heartbeat"}]}"#)
+    #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: nonErrorMetadataWithMessage) == false)
+
+    // Actual HTTP 422 failures still extract messages permissively even without `loc`.
+    let permissiveTransport = StubHTTPTransport([
+      .json(statusCode: 422, body: #"{"detail":[{"type":"value_error","message":"Bad payload"}]}"#)
+    ])
+    let permissiveClient = RemoteHTTPClient(transport: permissiveTransport, retryPolicy: .disabled)
+    do {
+      _ = try await permissiveClient.data(for: makeRequest())
+      Issue.record("Expected HTTP 422 RemoteHTTPFailure")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.statusCode == 422)
+      #expect(failure.providerCode == "value_error")
+      #expect(failure.message == "Bad payload")
+    }
+
+    // Custom Pydantic validation types like `"timeout"` MUST stay diagnostic-only and NEVER hijack provider classification or trigger retries.
+    let virtualClock = VirtualHTTPClock()
+    let timeoutTyped422 = #"{"detail":[{"loc":["body","timeout"],"msg":"Must be positive","type":"timeout"}]}"#
+    let noRetryTransport = StubHTTPTransport([
+      .json(statusCode: 422, body: timeoutTyped422),
+      .json(statusCode: 200, body: #"{"ok":true}"#),
+    ])
+    let noRetryClient = RemoteHTTPClient(
+      transport: noRetryTransport,
+      retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0),
+      clock: virtualClock.clock,
+    )
+    do {
+      _ = try await noRetryClient.data(for: makeRequest())
+      Issue.record("Expected non-retryable HTTP 422 RemoteHTTPFailure")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.statusCode == 422)
+      #expect(failure.providerCode == "timeout")
+      #expect(failure.message == "body.timeout: Must be positive")
+      #expect(failure.classification.isRetryable == false)
+      if case .remote(.httpError(let status, let code, _, let msg)) = failure.classification {
+        #expect(status == 422)
+        #expect(code == "timeout")
+        #expect(msg == "body.timeout: Must be positive")
+      } else {
+        Issue.record("Expected RemoteModelError.httpError(422), got \(failure.classification)")
+      }
+    }
+    #expect(noRetryTransport.recordedRequests.count == 1)
+
+    // Root-level Pydantic validation errors with empty `loc: []` are recognized by flat-envelope detection
+    // and format cleanly without a leading path separator (including in ModelDiscoveryClient).
+    let rootValidationBody = #"{"detail":[{"loc":[],"msg":"Invalid input","type":"value_error"}]}"#
+    let rootEnvelope = try JSONObject.parse(rootValidationBody)
+    #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: rootEnvelope) == true)
+    let rootFailure = RemoteHTTPClient.decodeEmbeddedError(from: rootEnvelope)
+    #expect(rootFailure.providerCode == "value_error")
+    #expect(rootFailure.message == "Invalid input")
+    do {
+      _ = try ModelDiscoveryClient.parseLenientPage(
+        from: Data(rootValidationBody.utf8),
+        isGeminiNative: false,
+      )
+      Issue.record("Expected ModelDiscoveryClient.parseLenientPage to throw for root-level Pydantic error")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.providerCode == "value_error")
+      #expect(failure.message == "Invalid input")
+    }
+  }
 }

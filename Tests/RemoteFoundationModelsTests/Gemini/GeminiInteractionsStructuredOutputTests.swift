@@ -83,52 +83,48 @@ struct GeminiInteractionsStructuredOutputTests {
     #expect(schema["properties"]?["rating"]?["maximum"] == .integer(10))
   }
 
-  @Test("Retries once with Tier 2 portableSchema on HTTP 400 schema constraint rejection and never uses json_object")
-  func fallsBackFromTier1ToTier2PortableSchema() async throws {
-    let schemaErrorJSON =
-      #"{"error":{"code":"invalid_request","message":"Unsupported schema keyword: minimum is not supported in response_format"}}"#
+  @Test("Explicit schemaEncoding .portable emits 13-keyword portableSchema for output and tools without HTTP 400 retry")
+  func explicitPortableSchemaEncodingForOutputAndTools() async throws {
     let transport = StubHTTPTransport([
-      StubHTTPResponse.json(statusCode: 400, body: schemaErrorJSON),
-      try StubHTTPResponse.sseFixture(named: "gemini-structured-output.sse", chunking: .whole),
+      try StubHTTPResponse.sseFixture(named: "gemini-structured-output.sse", chunking: .whole)
     ])
 
     let model = GeminiInteractionsModel(
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
-      options: GeminiInteractionsOptions(retryPolicy: .disabled),
+      options: GeminiInteractionsOptions(schemaEncoding: .portable, retryPolicy: .disabled),
       transport: transport,
     )
-    let session = LanguageModelSession(model: model)
+    let session = LanguageModelSession(model: model, tools: [ReceiptLookupTool()])
     let response = try await session.respond(
       to: Prompt("Extract receipt"),
       generating: StructuredReceipt.self,
     )
     #expect(response.content.merchant == "Blue Bottle")
     #expect(response.content.rating == 9)
+    #expect(transport.recordedRequests.count == 1)
 
-    #expect(transport.recordedRequests.count == 2)
-
-    let req1Body = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
-    let req1Schema = try #require(req1Body["response_format"]?["schema"]?.objectValue)
-    #expect(req1Schema["properties"]?["rating"]?["minimum"] == .integer(1))
-
-    let req2Body = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
-    let req2Format = try #require(req2Body["response_format"]?.objectValue)
-    #expect(req2Format["type"] == .string("text"))
-    #expect(req2Format["mime_type"] == .string("application/json"))
-    let req2Schema = try #require(req2Format["schema"]?.objectValue)
-    #expect(req2Schema["properties"]?["rating"]?["minimum"] == nil)
-    #expect(req2Schema["properties"]?["rating"]?["maximum"] == nil)
-    let ratingDesc = try #require(req2Schema["properties"]?["rating"]?["description"]?.stringValue)
+    let reqBody = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    let reqFormat = try #require(reqBody["response_format"]?.objectValue)
+    #expect(reqFormat["type"] == .string("text"))
+    #expect(reqFormat["mime_type"] == .string("application/json"))
+    let reqSchema = try #require(reqFormat["schema"]?.objectValue)
+    #expect(reqSchema["properties"]?["rating"]?["minimum"] == nil)
+    #expect(reqSchema["properties"]?["rating"]?["maximum"] == nil)
+    let ratingDesc = try #require(reqSchema["properties"]?["rating"]?["description"]?.stringValue)
     #expect(ratingDesc.contains("1"))
     #expect(ratingDesc.contains("10"))
+
+    let toolsArr = try #require(reqBody["tools"]?.arrayValue)
+    #expect(toolsArr.count == 1)
+    #expect(toolsArr[0]["parameters"]?["additionalProperties"] == .bool(false))
   }
 
-  @Test("Stops at Tier 2 without attempting Tier 3 json_object if portableSchema also receives HTTP 400")
-  func neverFallsBackToTier3JsonObject() async throws {
-    let schemaErrorJSON = #"{"error":{"code":"invalid_request","message":"Invalid schema: schema is not supported"}}"#
+  @Test("HTTP 400 schema rejection propagates immediately in 1 request without automatic fallback")
+  func failsImmediatelyOnHTTP400WithoutAutomaticFallback() async throws {
+    let schemaErrorJSON =
+      #"{"error":{"code":"invalid_request","message":"Unsupported schema keyword: minimum is not supported in response_format"}}"#
     let transport = StubHTTPTransport([
-      StubHTTPResponse.json(statusCode: 400, body: schemaErrorJSON),
       StubHTTPResponse.json(statusCode: 400, body: schemaErrorJSON),
       try StubHTTPResponse.sseFixture(named: "gemini-structured-output.sse", chunking: .whole),
     ])
@@ -136,37 +132,6 @@ struct GeminiInteractionsStructuredOutputTests {
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(retryPolicy: .disabled),
-      transport: transport,
-    )
-    let session = LanguageModelSession(model: model)
-
-    do {
-      _ = try await session.respond(to: Prompt("Extract"), generating: StructuredReceipt.self)
-      Issue.record("Expected RemoteModelError.httpError(statusCode: 400)")
-    } catch let error as RemoteModelError {
-      #expect(error.statusCode == 400)
-    } catch {
-      Issue.record("Expected RemoteModelError, got \(error)")
-    }
-    // Strictly Tier 1 + Tier 2 only (2 requests, never a 3rd request)
-    #expect(transport.recordedRequests.count == 2)
-  }
-
-  @Test("Fails immediately after 1 request without Tier 2 fallback when whole json_schema format is unsupported")
-  func failsImmediatelyWithoutTier2OnWholeFormatUnsupported() async throws {
-    let wholeFormatErrorJSON =
-      #"{"error":{"code":"invalid_request","message":"response_format json_schema is not supported"}}"#
-    let transport = StubHTTPTransport([
-      StubHTTPResponse.json(statusCode: 400, body: wholeFormatErrorJSON),
-      try StubHTTPResponse.sseFixture(named: "gemini-structured-output.sse", chunking: .whole),
-    ])
-    let model = GeminiInteractionsModel(
-      modelID: "gemini-4-hydrogen",
-      authentication: .apiKey("gm-key"),
-      options: GeminiInteractionsOptions(
-        allowsPortableSchemaFallback: true,
-        retryPolicy: .disabled,
-      ),
       transport: transport,
     )
     let session = LanguageModelSession(model: model)

@@ -22,9 +22,9 @@ enum GeminiTranscriptEncoder {
     modelID: String,
     options: GeminiInteractionsOptions,
     expectedOrigin: String,
-    schemaTier: PreparedGenerationSchema.Tier = .strict,
     continuationToken: String? = nil,
   ) -> JSONObject {
+    let schemaEncoding = options.schemaEncoding.preparedEncoding
     var steps: [JSONObject] = []
 
     for turn in bridged.turns {
@@ -102,7 +102,7 @@ enum GeminiTranscriptEncoder {
 
     if schemas.hasTools {
       let encodedTools = schemas.tools.map { tool -> JSONValue in
-        let paramsSchema = tool.parameters.wireFormat(for: schemaTier).schema
+        let paramsSchema = tool.parameters.wireSchema(for: schemaEncoding)
         // Never emit `strict` or `parallel_tool_calls` for Gemini Interactions.
         return .object(
           JSONObject([
@@ -124,7 +124,7 @@ enum GeminiTranscriptEncoder {
     }
 
     if let outputSchema = schemas.output {
-      let schemaObject = outputSchema.wireFormat(for: schemaTier).schema
+      let schemaObject = outputSchema.wireSchema(for: schemaEncoding)
       body["response_format"] = .object(
         JSONObject([
           ("type", .string("text")),

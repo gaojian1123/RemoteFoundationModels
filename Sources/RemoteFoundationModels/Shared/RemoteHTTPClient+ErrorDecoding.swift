@@ -5,6 +5,7 @@ extension RemoteHTTPClient {
     var code: String?
     var numericStatus: Int?
     var type: String?
+    var validationCode: String?
     var status: String?
     var reason: String?
     var message: String?
@@ -39,6 +40,9 @@ extension RemoteHTTPClient {
   /// indicator (`detail`, `message`, `type == "error"`, or `status == "error"`).
   static func hasFlatErrorEnvelope(in root: JSONObject) -> Bool {
     if let detail = root["detail"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
+      return true
+    }
+    if extractValidationDetail(from: root["detail"], requirePydanticShape: true) != nil {
       return true
     }
     if let message = root["message"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
@@ -182,7 +186,8 @@ extension RemoteHTTPClient {
   ) -> RemoteHTTPFailure {
     let retryAfter = extractRetryAfter(headers: headers, rpcRetryDelay: extracted.retryDelay, now: now)
     let shouldRetryHeader = parseShouldRetryHeader(headers)
-    let effectiveCode = extracted.reason ?? extracted.code ?? extracted.status ?? extracted.type
+    let effectiveCode =
+      extracted.reason ?? extracted.code ?? extracted.status ?? extracted.type ?? extracted.validationCode
 
     let rawMessage = extracted.message?.trimmingCharacters(in: .whitespacesAndNewlines)
     let message: String
@@ -419,18 +424,25 @@ extension RemoteHTTPClient {
     let firstInteractionErrorItem = root["interaction"]?["errors"]?.arrayValue?.first(where: { !$0.isNull })
 
     let errorObj: JSONObject
+    let hasNestedErrorObject: Bool
     if let nested = root["error"]?.objectValue {
       errorObj = nested
+      hasNestedErrorObject = true
     } else if let responseError = root["response"]?["error"]?.objectValue {
       errorObj = responseError
+      hasNestedErrorObject = true
     } else if let interactionError = root["interaction"]?["error"]?.objectValue {
       errorObj = interactionError
+      hasNestedErrorObject = true
     } else if let firstError = firstErrorItem?.objectValue {
       errorObj = firstError
+      hasNestedErrorObject = true
     } else if let firstInteractionError = firstInteractionErrorItem?.objectValue {
       errorObj = firstInteractionError
+      hasNestedErrorObject = true
     } else {
       errorObj = root
+      hasNestedErrorObject = false
     }
 
     var payload = ExtractedErrorPayload()
@@ -442,8 +454,16 @@ extension RemoteHTTPClient {
       ?? root["interaction"]?["error"]?.stringValue
       ?? firstErrorItem?.stringValue
       ?? firstInteractionErrorItem?.stringValue
-    payload.message = objectMessage ?? rootMessage ?? inlineErrorString
-    payload.type = errorObj["type"]?.stringValue
+    let directMessage = objectMessage ?? rootMessage ?? inlineErrorString
+    let directType = errorObj["type"]?.stringValue
+    let validationDetail: (code: String?, message: String)? =
+      (directMessage == nil || directType == nil)
+      ? (extractValidationDetail(from: errorObj["detail"])
+        ?? (hasNestedErrorObject ? extractValidationDetail(from: root["detail"]) : nil))
+      : nil
+    payload.message = directMessage ?? validationDetail?.message
+    payload.type = directType
+    payload.validationCode = validationDetail?.code
     let envelopeStatus =
       (root["status"]?.stringValue
       ?? root["response"]?["status"]?.stringValue
@@ -493,6 +513,83 @@ extension RemoteHTTPClient {
     }
 
     return payload
+  }
+
+  /// Extracts a human-readable summary and optional first error type from FastAPI / Pydantic
+  /// validation `detail` arrays (such as `[{"loc": ["body", "stream_options"], "msg": "...", "type": "extra_forbidden"}]`).
+  ///
+  /// When `requirePydanticShape` is `true` (used for HTTP 200 flat-envelope detection), entries must
+  /// carry Pydantic's required `loc`, `msg`, and `type` fields so non-error metadata frames are ignored.
+  private static func extractValidationDetail(
+    from value: JSONValue?,
+    requirePydanticShape: Bool = false,
+  ) -> (code: String?, message: String)? {
+    guard case .array(let items) = value, !items.isEmpty else { return nil }
+
+    var parts: [String] = []
+    var firstCode: String?
+
+    for item in items {
+      guard case .object(let obj) = item else { continue }
+      let typeStr = obj["type"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let nonEmptyType = (typeStr?.isEmpty == false) ? typeStr : nil
+
+      let rawPydanticMsg = obj["msg"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let pydanticMsg = (rawPydanticMsg?.isEmpty == false) ? rawPydanticMsg : nil
+      let rawFallbackMsg = obj["message"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let msg = pydanticMsg ?? ((rawFallbackMsg?.isEmpty == false) ? rawFallbackMsg : nil)
+
+      let locPath = parseValidationLocation(obj["loc"])
+      let nonEmptyLoc = (locPath?.isEmpty == false) ? locPath : nil
+      if requirePydanticShape {
+        guard locPath != nil, let pydanticMsg, let nonEmptyType else { continue }
+        parts.append(nonEmptyLoc.map { "\($0): \(pydanticMsg)" } ?? pydanticMsg)
+        if firstCode == nil {
+          firstCode = nonEmptyType
+        }
+        continue
+      }
+
+      if let nonEmptyLoc, let msg {
+        parts.append("\(nonEmptyLoc): \(msg)")
+      } else if let msg {
+        parts.append(msg)
+      } else if let nonEmptyLoc, let nonEmptyType {
+        parts.append("\(nonEmptyLoc): \(nonEmptyType)")
+      } else {
+        continue
+      }
+
+      if firstCode == nil, let nonEmptyType {
+        firstCode = nonEmptyType
+      }
+    }
+
+    guard !parts.isEmpty else { return nil }
+    return (firstCode, parts.joined(separator: "; "))
+  }
+
+  /// Parses a Pydantic `loc` array into a dotted path.
+  ///
+  /// Returns `""` for a valid root-level empty `loc: []`, and `nil` when `value` is missing,
+  /// not an array, or contains unsupported segment types.
+  private static func parseValidationLocation(_ value: JSONValue?) -> String? {
+    guard let segments = value?.arrayValue else { return nil }
+    var rendered: [String] = []
+    rendered.reserveCapacity(segments.count)
+    for segment in segments {
+      switch segment {
+      case .string(let text):
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        rendered.append(trimmed)
+      case .integer(let number):
+        rendered.append(String(number))
+      default:
+        return nil
+      }
+    }
+    return rendered.joined(separator: ".")
   }
 
   // MARK: - Classification Rules
