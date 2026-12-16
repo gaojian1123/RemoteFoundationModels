@@ -2103,5 +2103,54 @@ struct RemoteHTTPClientTests {
       #expect(failure.providerCode == "value_error")
       #expect(failure.message == "Bad payload")
     }
+
+    // Custom Pydantic validation types like `"timeout"` MUST stay diagnostic-only and NEVER hijack provider classification or trigger retries.
+    let virtualClock = VirtualHTTPClock()
+    let timeoutTyped422 = #"{"detail":[{"loc":["body","timeout"],"msg":"Must be positive","type":"timeout"}]}"#
+    let noRetryTransport = StubHTTPTransport([
+      .json(statusCode: 422, body: timeoutTyped422),
+      .json(statusCode: 200, body: #"{"ok":true}"#),
+    ])
+    let noRetryClient = RemoteHTTPClient(
+      transport: noRetryTransport,
+      retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0),
+      clock: virtualClock.clock,
+    )
+    do {
+      _ = try await noRetryClient.data(for: makeRequest())
+      Issue.record("Expected non-retryable HTTP 422 RemoteHTTPFailure")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.statusCode == 422)
+      #expect(failure.providerCode == "timeout")
+      #expect(failure.message == "body.timeout: Must be positive")
+      #expect(failure.classification.isRetryable == false)
+      if case .remote(.httpError(let status, let code, _, let msg)) = failure.classification {
+        #expect(status == 422)
+        #expect(code == "timeout")
+        #expect(msg == "body.timeout: Must be positive")
+      } else {
+        Issue.record("Expected RemoteModelError.httpError(422), got \(failure.classification)")
+      }
+    }
+    #expect(noRetryTransport.recordedRequests.count == 1)
+
+    // Root-level Pydantic validation errors with empty `loc: []` are recognized by flat-envelope detection
+    // and format cleanly without a leading path separator (including in ModelDiscoveryClient).
+    let rootValidationBody = #"{"detail":[{"loc":[],"msg":"Invalid input","type":"value_error"}]}"#
+    let rootEnvelope = try JSONObject.parse(rootValidationBody)
+    #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: rootEnvelope) == true)
+    let rootFailure = RemoteHTTPClient.decodeEmbeddedError(from: rootEnvelope)
+    #expect(rootFailure.providerCode == "value_error")
+    #expect(rootFailure.message == "Invalid input")
+    do {
+      _ = try ModelDiscoveryClient.parseLenientPage(
+        from: Data(rootValidationBody.utf8),
+        isGeminiNative: false,
+      )
+      Issue.record("Expected ModelDiscoveryClient.parseLenientPage to throw for root-level Pydantic error")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.providerCode == "value_error")
+      #expect(failure.message == "Invalid input")
+    }
   }
 }

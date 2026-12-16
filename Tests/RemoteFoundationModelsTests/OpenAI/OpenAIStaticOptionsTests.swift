@@ -30,6 +30,24 @@ private final class StaticProbeTool: Tool, Sendable {
   }
 }
 
+private final class LargeIntTool: Tool, Sendable {
+  let name = "large_int_tool"
+  let description = "Accepts a large bounded integer."
+  private let count = Mutex<Int>(0)
+  var callCount: Int { count.withLock { $0 } }
+
+  @Generable
+  struct Arguments {
+    @Guide(description: "Bounded ID", .range(9_007_199_254_740_993...9_007_199_254_740_995))
+    var id: Int
+  }
+
+  func call(arguments: Arguments) async throws -> String {
+    count.withLock { $0 += 1 }
+    return "\(arguments.id)"
+  }
+}
+
 @Generable
 private struct StaticGuidedOutput {
   @Guide(description: "Label")
@@ -369,5 +387,32 @@ struct OpenAIStaticOptionsTests {
       #expect(respToolParams["properties"]?["retries"]?["minimum"] == nil)
       #expect(respToolParams["properties"]?["retries"]?["description"]?.stringValue?.contains("1") == true)
     }
+  }
+
+  @Test("OpenAI portable tool validation rejects large integer below 2^53+1 bound without invoking tool")
+  func openAIPortableToolValidationPreservesLargeIntegerPrecision() async throws {
+    let badLargeIntSSE = """
+      data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_big","type":"function","function":{"name":"large_int_tool","arguments":"{\\"id\\":9007199254740992}"}}]},"finish_reason":"tool_calls"}]}
+
+      data: [DONE]
+
+      """
+    let tool = LargeIntTool()
+    let transport = StubHTTPTransport([.stream(chunks: [Data(badLargeIntSSE.utf8)])])
+    let model = OpenAIChatCompletionsModel(
+      baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
+      modelID: "compat-chat",
+      authentication: .apiKey("sk-test"),
+      options: .init(schemaEncoding: .portable),
+      transport: transport,
+    )
+    do {
+      _ = try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Run tool")
+      Issue.record("Expected GeneratedContent.ParsingError for 9007199254740992 < 9007199254740993")
+    } catch let error as GeneratedContent.ParsingError {
+      #expect(error.rawContent.contains("9007199254740992"))
+      #expect(error.debugDescription.contains("id"))
+    }
+    #expect(tool.callCount == 0)
   }
 }

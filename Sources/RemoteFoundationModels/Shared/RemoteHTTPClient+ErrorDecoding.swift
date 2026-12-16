@@ -5,6 +5,7 @@ extension RemoteHTTPClient {
     var code: String?
     var numericStatus: Int?
     var type: String?
+    var validationCode: String?
     var status: String?
     var reason: String?
     var message: String?
@@ -185,7 +186,8 @@ extension RemoteHTTPClient {
   ) -> RemoteHTTPFailure {
     let retryAfter = extractRetryAfter(headers: headers, rpcRetryDelay: extracted.retryDelay, now: now)
     let shouldRetryHeader = parseShouldRetryHeader(headers)
-    let effectiveCode = extracted.reason ?? extracted.code ?? extracted.status ?? extracted.type
+    let effectiveCode =
+      extracted.reason ?? extracted.code ?? extracted.status ?? extracted.type ?? extracted.validationCode
 
     let rawMessage = extracted.message?.trimmingCharacters(in: .whitespacesAndNewlines)
     let message: String
@@ -460,7 +462,8 @@ extension RemoteHTTPClient {
         ?? (hasNestedErrorObject ? extractValidationDetail(from: root["detail"]) : nil))
       : nil
     payload.message = directMessage ?? validationDetail?.message
-    payload.type = directType ?? validationDetail?.code
+    payload.type = directType
+    payload.validationCode = validationDetail?.code
     let envelopeStatus =
       (root["status"]?.stringValue
       ?? root["response"]?["status"]?.stringValue
@@ -536,22 +539,23 @@ extension RemoteHTTPClient {
       let rawFallbackMsg = obj["message"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
       let msg = pydanticMsg ?? ((rawFallbackMsg?.isEmpty == false) ? rawFallbackMsg : nil)
 
-      let locPath = formatValidationLocation(obj["loc"])
+      let locPath = parseValidationLocation(obj["loc"])
+      let nonEmptyLoc = (locPath?.isEmpty == false) ? locPath : nil
       if requirePydanticShape {
-        guard let locPath, let pydanticMsg, let nonEmptyType else { continue }
-        parts.append("\(locPath): \(pydanticMsg)")
+        guard locPath != nil, let pydanticMsg, let nonEmptyType else { continue }
+        parts.append(nonEmptyLoc.map { "\($0): \(pydanticMsg)" } ?? pydanticMsg)
         if firstCode == nil {
           firstCode = nonEmptyType
         }
         continue
       }
 
-      if let locPath, let msg {
-        parts.append("\(locPath): \(msg)")
+      if let nonEmptyLoc, let msg {
+        parts.append("\(nonEmptyLoc): \(msg)")
       } else if let msg {
         parts.append(msg)
-      } else if let locPath, let nonEmptyType {
-        parts.append("\(locPath): \(nonEmptyType)")
+      } else if let nonEmptyLoc, let nonEmptyType {
+        parts.append("\(nonEmptyLoc): \(nonEmptyType)")
       } else {
         continue
       }
@@ -565,20 +569,26 @@ extension RemoteHTTPClient {
     return (firstCode, parts.joined(separator: "; "))
   }
 
-  private static func formatValidationLocation(_ value: JSONValue?) -> String? {
-    guard let segments = value?.arrayValue, !segments.isEmpty else { return nil }
-    let rendered = segments.compactMap { segment -> String? in
+  /// Parses a Pydantic `loc` array into a dotted path.
+  ///
+  /// Returns `""` for a valid root-level empty `loc: []`, and `nil` when `value` is missing,
+  /// not an array, or contains unsupported segment types.
+  private static func parseValidationLocation(_ value: JSONValue?) -> String? {
+    guard let segments = value?.arrayValue else { return nil }
+    var rendered: [String] = []
+    rendered.reserveCapacity(segments.count)
+    for segment in segments {
       switch segment {
       case .string(let text):
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        guard !trimmed.isEmpty else { return nil }
+        rendered.append(trimmed)
       case .integer(let number):
-        return String(number)
+        rendered.append(String(number))
       default:
         return nil
       }
     }
-    guard !rendered.isEmpty else { return nil }
     return rendered.joined(separator: ".")
   }
 

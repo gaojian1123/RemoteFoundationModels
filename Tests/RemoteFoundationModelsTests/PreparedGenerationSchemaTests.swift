@@ -1165,6 +1165,49 @@ struct PreparedGenerationSchemaTests {
     walk(root, path: "$")
   }
 
+  @Test("Preserves exact Int64 bounds above 2^53 during numeric validation")
+  func preservesExactInt64BoundsAboveDoublePrecision() throws {
+    let raw: JSONObject = [
+      "type": .string("object"),
+      "properties": .object([
+        "id": .object([
+          "type": .string("integer"),
+          "minimum": .integer(9_007_199_254_740_993),
+          "maximum": .integer(9_007_199_254_740_995),
+        ]),
+        "strictID": .object([
+          "type": .string("integer"),
+          "exclusiveMinimum": .integer(9_007_199_254_740_992),
+          "exclusiveMaximum": .integer(9_007_199_254_740_996),
+          "multipleOf": .integer(3),
+        ]),
+        "mixedBound": .object([
+          "type": .string("integer"),
+          "minimum": .double(9_007_199_254_740_992.0),
+          "exclusiveMinimum": .double(9_007_199_254_740_992.0),
+        ]),
+      ]),
+      "required": .array([.string("id"), .string("strictID"), .string("mixedBound")]),
+    ]
+
+    let prepared = PreparedGenerationSchema(rawJSONObject: raw, name: "LargeIntBounds")
+    try assertSchemaInvariants(
+      prepared,
+      validExamples: [
+        #"{"id":9007199254740993,"strictID":9007199254740993,"mixedBound":9007199254740993}"#,
+        #"{"id":9007199254740995,"strictID":9007199254740993,"mixedBound":9007199254740995}"#,
+      ],
+      invalidExamples: [
+        // 9007199254740992 rounds to the exact same Double as 9007199254740993!
+        #"{"id":9007199254740992,"strictID":9007199254740993,"mixedBound":9007199254740993}"#,
+        #"{"id":9007199254740996,"strictID":9007199254740993,"mixedBound":9007199254740993}"#,
+        #"{"id":9007199254740993,"strictID":9007199254740992,"mixedBound":9007199254740993}"#,
+        #"{"id":9007199254740993,"strictID":9007199254740995,"mixedBound":9007199254740993}"#,
+        #"{"id":9007199254740993,"strictID":9007199254740993,"mixedBound":9007199254740992}"#,
+      ],
+    )
+  }
+
   private func verifyOnlyPortableKeywords(
     _ node: JSONObject,
     sourceLocation: SourceLocation = #_sourceLocation,
