@@ -1,6 +1,6 @@
 import Foundation
 
-/// Protocol-native authentication header convention used when resolving `.apiKey` / `.apiKeyProvider`.
+/// Protocol-native authentication header convention used when resolving `.apiKey(_:)` / `.apiKey(provider:)`.
 enum ProtocolAuthHeaderStyle: Sendable, Equatable {
   /// `Authorization: Bearer <key>` (OpenAI Chat Completions & Responses).
   case bearer
@@ -84,39 +84,77 @@ struct ResolvedAuthenticationHeaders: Sendable, Equatable {
   }
 }
 
-/// Lazy credential provider attached to remote `LanguageModel` instances (never stored inside
+/// Lazy credential strategy attached to remote `LanguageModel` instances (never stored inside
 /// `Hashable` executor configurations).
 ///
-/// Every header produced by ``apiKey(_:)``, ``apiKeyProvider(_:)``, ``header(name:valueProvider:)``,
-/// or ``headersProvider(_:)`` is automatically marked sensitive so ``OutboundRequestObserver`` strips
-/// it from ``OutboundRequestSnapshot/headers`` and ``URLSessionHTTPTransport`` enforces redirect
-/// credential protection. Empty or whitespace-only API keys (``apiKey(_:)``, ``apiKeyProvider(_:)``),
-/// empty or whitespace-only single-header names or values (``header(name:valueProvider:)``), and
-/// conflicting values for case-insensitively identical header names returned by
-/// ``headersProvider(_:)`` throw ``RemoteModelError/missingCredentials(message:)``.
-public enum RemoteAuthentication: Sendable {
-  /// Static API key mapped automatically to the protocol's native authentication header.
-  case apiKey(String)
-  /// Lazy async API key provider (such as a Keychain lookup) mapped to the protocol's native header.
-  case apiKeyProvider(@Sendable () async throws -> String)
-  /// Custom single authentication header (such as Azure `api-key`).
-  case header(name: String, valueProvider: @Sendable () async throws -> String)
-  /// Custom multi-header authentication provider for proxy gateways.
-  case headersProvider(@Sendable () async throws -> [String: String])
-  /// No authentication headers (such as local Ollama, vLLM, or LM Studio).
-  case none
+/// Every header produced by ``apiKey(_:)``, ``apiKey(provider:)``, ``header(name:value:)``,
+/// ``header(name:valueProvider:)``, ``headers(_:)``, or ``headers(provider:)`` is automatically
+/// marked sensitive so ``OutboundRequestObserver`` strips it from ``OutboundRequestSnapshot/headers``
+/// and ``URLSessionHTTPTransport`` enforces redirect credential protection. Empty or whitespace-only
+/// API keys (``apiKey(_:)``, ``apiKey(provider:)``), empty or whitespace-only single-header names or
+/// values (``header(name:value:)``, ``header(name:valueProvider:)``), and conflicting values for
+/// case-insensitively identical header names supplied to ``headers(_:)`` or ``headers(provider:)``
+/// throw ``RemoteModelError/missingCredentials(message:)``.
+public struct RemoteAuthentication: Sendable {
+  private enum Storage: Sendable {
+    case none
+    case apiKey(@Sendable () async throws -> String)
+    case header(name: String, valueProvider: @Sendable () async throws -> String)
+    case headers(@Sendable () async throws -> [String: String])
+  }
 
-  /// Creates a static custom single-header authentication strategy (such as Azure `api-key`).
+  private let storage: Storage
+
+  private init(storage: Storage) {
+    self.storage = storage
+  }
+
+  /// No authentication headers (such as local Ollama, vLLM, or LM Studio).
+  public static let none: RemoteAuthentication = RemoteAuthentication(storage: .none)
+
+  /// Static API key mapped automatically to the protocol's native authentication header.
+  public static func apiKey(_ key: String) -> RemoteAuthentication {
+    .apiKey { key }
+  }
+
+  /// Lazy async API key provider (such as a Keychain lookup) mapped to the protocol's native header.
+  public static func apiKey(
+    provider: @escaping @Sendable () async throws -> String
+  ) -> RemoteAuthentication {
+    RemoteAuthentication(storage: .apiKey(provider))
+  }
+
+  /// Static custom single-header authentication (such as Azure `api-key`).
   public static func header(name: String, value: String) -> RemoteAuthentication {
     .header(name: name) { value }
   }
 
-  func resolvedHeaders(style: ProtocolAuthHeaderStyle) async throws -> ResolvedAuthenticationHeaders {
-    switch self {
-    case .apiKey(let rawKey):
-      return try Self.makeAPIKeyHeaders(rawKey, style: style)
+  /// Lazy async custom single-header authentication (such as Azure `api-key`).
+  public static func header(
+    name: String,
+    valueProvider: @escaping @Sendable () async throws -> String,
+  ) -> RemoteAuthentication {
+    RemoteAuthentication(storage: .header(name: name, valueProvider: valueProvider))
+  }
 
-    case .apiKeyProvider(let provider):
+  /// Static custom multi-header authentication for proxy gateways.
+  public static func headers(_ headers: [String: String]) -> RemoteAuthentication {
+    .headers { headers }
+  }
+
+  /// Lazy async custom multi-header authentication provider for proxy gateways.
+  public static func headers(
+    provider: @escaping @Sendable () async throws -> [String: String]
+  ) -> RemoteAuthentication {
+    RemoteAuthentication(storage: .headers(provider))
+  }
+
+  func resolvedHeaders(style: ProtocolAuthHeaderStyle) async throws -> ResolvedAuthenticationHeaders {
+    switch storage {
+    case .none:
+      return ResolvedAuthenticationHeaders(headers: [:], sensitiveHeaderNames: [])
+
+    case .apiKey(let provider):
       let rawKey = try await provider()
       return try Self.makeAPIKeyHeaders(rawKey, style: style)
 
@@ -135,11 +173,11 @@ public enum RemoteAuthentication: Sendable {
         sensitiveHeaderNames: [trimmedName.lowercased()],
       )
 
-    case .headersProvider(let provider):
+    case .headers(let provider):
       let resolved = try await provider()
       let normalized = try ResolvedAuthenticationHeaders.normalizeSingleSource(
         resolved,
-        sourceDescription: "authentication headersProvider",
+        sourceDescription: "authentication headers",
         errorFactory: { .missingCredentials(message: $0) },
       )
       var cleaned: [String: String] = [:]
@@ -154,9 +192,6 @@ public enum RemoteAuthentication: Sendable {
         headers: cleaned,
         sensitiveHeaderNames: sensitive,
       )
-
-    case .none:
-      return ResolvedAuthenticationHeaders(headers: [:], sensitiveHeaderNames: [])
     }
   }
 

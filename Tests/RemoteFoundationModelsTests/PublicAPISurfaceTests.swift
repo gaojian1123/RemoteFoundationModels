@@ -269,13 +269,14 @@ struct PublicAPISurfaceTests {
 
     let authVariants: [RemoteAuthentication] = [
       .apiKey("..."),
-      .apiKeyProvider { apiKey },
+      .apiKey { apiKey },
       .header(name: "api-key", value: apiKey),
       .header(name: "api-key") { apiKey },
-      .headersProvider { ["X-Gateway-Token": apiKey] },
+      .headers(["X-Gateway-Token": apiKey]),
+      .headers { ["X-Gateway-Token": apiKey] },
       .none,
     ]
-    #expect(authVariants.count == 6)
+    #expect(authVariants.count == 7)
 
     let responsesSession = LanguageModelSession(model: responses, instructions: "Answer concisely.")
     let chatSession = LanguageModelSession(model: chat)

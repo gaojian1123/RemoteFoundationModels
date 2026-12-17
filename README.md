@@ -334,18 +334,20 @@ Every protocol's `Executor.Configuration` is an opaque `Hashable & Sendable` val
 RemoteAuthentication.apiKey("...")
 
 // Lazy async Keychain / secret store lookup per request
-RemoteAuthentication.apiKeyProvider {
+RemoteAuthentication.apiKey {
   try await secretStore.loadAPIKey()
 }
 
-// Custom single header (e.g. Azure OpenAI `api-key`)
+// Custom single header (static or async, e.g. Azure OpenAI `api-key`)
+RemoteAuthentication.header(name: "api-key", value: "...")
 RemoteAuthentication.header(name: "api-key") {
   try await secretStore.loadAzureKey()
 }
 
-// Multi-header proxy gateway authentication
-RemoteAuthentication.headersProvider {
-  ["X-Gateway-Token": token, "X-Tenant-ID": tenant]
+// Multi-header proxy gateway authentication (static or async)
+RemoteAuthentication.headers(["X-Gateway-Token": token, "X-Tenant-ID": tenant])
+RemoteAuthentication.headers {
+  ["X-Gateway-Token": try await secretStore.loadToken(), "X-Tenant-ID": tenant]
 }
 
 // Local unauthenticated servers (Ollama, vLLM, LM Studio)
@@ -355,11 +357,11 @@ RemoteAuthentication.none
 #### Short-Lived Backend Proxy Tokens for Distributed & Mobile Apps
 
 For shipped iOS, macOS, visionOS, or watchOS apps, keep long-lived upstream provider API keys strictly on your backend rather than embedding them in client binaries. Point `baseURL` at your backend proxy and mint short-lived per-user tokens dynamically:
-- Use `.apiKeyProvider` when your proxy accepts the protocol's standard credential header (`Authorization: Bearer` for OpenAI endpoints or `x-goog-api-key` for Gemini).
-- Use `.headersProvider` when your proxy expects custom headers (for example `X-Gateway-Token`, `X-Tenant-ID`, or a custom bearer scheme alongside correlation metadata).
+- Use `.apiKey(provider:)` (`.apiKey { ... }`) when your proxy accepts the protocol's standard credential header (`Authorization: Bearer` for OpenAI endpoints or `x-goog-api-key` for Gemini).
+- Use `.headers(provider:)` (`.headers { ... }`) when your proxy expects custom headers (for example `X-Gateway-Token`, `X-Tenant-ID`, or a custom bearer scheme alongside correlation metadata).
 
 > [!IMPORTANT]
-> `OutboundRequestObserver` strips standard sensitive headers (`Authorization`, `x-goog-api-key`, `x-api-key`, `api-key`, `Cookie`, etc.) and custom headers supplied through `RemoteAuthentication` (such as `.header` or `.headersProvider`) from `OutboundRequestSnapshot.headers`. Always supply custom proxy credentials via `RemoteAuthentication` rather than `extraHeaders`—non-standard headers in `extraHeaders` remain visible to the observer, and `snapshot.url` and `snapshot.bodyData` are preserved verbatim for request inspection. Never put credentials in `extraHeaders`, URL query parameters, or request bodies if your observer logs them.
+> `OutboundRequestObserver` strips standard sensitive headers (`Authorization`, `x-goog-api-key`, `x-api-key`, `api-key`, `Cookie`, etc.) and custom headers supplied through `RemoteAuthentication` (such as `.header` or `.headers`) from `OutboundRequestSnapshot.headers`. Always supply custom proxy credentials via `RemoteAuthentication` rather than `extraHeaders`—non-standard headers in `extraHeaders` remain visible to the observer, and `snapshot.url` and `snapshot.bodyData` are preserved verbatim for request inspection. Never put credentials in `extraHeaders`, URL query parameters, or request bodies if your observer logs them.
 
 ### Token Usage, Request Observation & Custom Transport
 

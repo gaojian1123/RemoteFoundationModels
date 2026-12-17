@@ -109,7 +109,7 @@ struct OpenAIStaticOptionsTests {
     let model = OpenAIChatCompletionsModel(
       baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
       modelID: "compat-chat",
-      authentication: .apiKeyProvider { "sk-lazy-key" },
+      authentication: .apiKey { "sk-lazy-key" },
       options: OpenAIChatCompletionsOptions(
         schemaEncoding: .portable,
         usesStrictToolSchemas: false,
