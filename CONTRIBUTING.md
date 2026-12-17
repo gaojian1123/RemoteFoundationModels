@@ -5,7 +5,7 @@ Thank you for your interest in contributing to `RemoteFoundationModels`!
 ## Requirements
 
 - **Swift 6.4+** (`swift-tools-version: 6.4`, Swift 6 language mode with `ExistentialAny`, `InternalImportsByDefault`, `MemberImportVisibility`, and `NonisolatedNonsendingByDefault`)
-- **Xcode 27.0+ on macOS 27.0+** to build and run the offline test suite (`Xcode 27.2+` for `Transcript.DataAttachment` paths)
+- **Xcode 27.2+ on macOS 27.0+** to build and run the offline test suite
 
 ## Architectural Invariants
 

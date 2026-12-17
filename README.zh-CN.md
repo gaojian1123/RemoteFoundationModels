@@ -32,7 +32,7 @@
 ## 环境要求
 
 - Swift 6.4+
-- Xcode 27.0+（`Transcript.DataAttachment` 支持需 Xcode 27.2+）
+- Xcode 27.2+
 - iOS 27.0+ · macOS 27.0+ · visionOS 27.0+ · watchOS 27.0+
 
 ## 安装
@@ -214,7 +214,7 @@ let response = try await session.respond(to: prompt)
 ```
 
 > [!NOTE]
-> 在 iOS / macOS / visionOS / watchOS 27.2+（使用 Xcode 27.2+ 构建）上，三个模型均实现了 `supportsDataAttachmentType(_:)`，支持通过 `DataAttachmentRepresentable` / `Transcript.DataAttachment` 传入图像以及按需启用的内联 PDF。
+> 在 iOS / macOS / visionOS / watchOS 27.2+ 上，三个模型均实现了 `supportsDataAttachmentType(_:)`，支持通过 `DataAttachmentRepresentable` / `Transcript.DataAttachment` 传入图像以及按需启用的内联 PDF。
 
 `ImageEncoding` 基于 `CoreGraphics` 和 `ImageIO` 实现（零 `UIKit` / `AppKit`），并内置感知内存压力的 LRU 缓存。默认策略（`ImageEncoding.default`）将长边等比缩放至 `maxLongEdge: 2048`、按 EXIF 方向旋正、将透明通道铺底为不透明 sRGB 白色、100% 剥离 EXIF/GPS/TIFF 元数据，并以 `quality: 0.85` 编码为 JPEG。可通过模型选项中的 `imageEncoding` 切换为无损保透明 PNG（`ImageEncoding.losslessPNG`，或通过 `ImageEncoding.Format` 配置 `ImageEncoding(format: .png(backgroundColor: ...))`）、自定义铺底色（如 `ImageEncoding.BackgroundColor.black`）、不缩放原分辨率（`maxLongEdge: nil`）、显式元数据策略（`ImageEncoding.MetadataPolicy`：`.stripAll`、`.preserveExcludingLocation`、`.preserveAll`），或原字节直通（`ImageEncoding.passthrough(allowedFormats:fallback:)`）。OpenAI 适配器序列化为 `data:<mimeType>;base64,...` URI；`GeminiInteractionsModel` 序列化为原生内联图像块（纯 Base64、`mime_type` 及可选 `GeminiImageResolution`）。
 

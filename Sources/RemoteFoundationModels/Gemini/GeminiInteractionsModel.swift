@@ -1,9 +1,7 @@
 public import Foundation
 public import FoundationModels
+public import UniformTypeIdentifiers
 import os
-#if canImport(FoundationModels, _version: 2.1.14)
-  public import UniformTypeIdentifiers
-#endif
 
 /// Native Google Gemini Interactions API (`POST /{version}/interactions`) `LanguageModel` bridge.
 public struct GeminiInteractionsModel: LanguageModel, Sendable {
@@ -250,20 +248,18 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
     self.tokenUsageObserver = tokenUsageObserver
   }
 
-  #if canImport(FoundationModels, _version: 2.1.14)
-    /// Reports whether this model accepts data attachments conforming to `type`.
-    ///
-    /// Returns `true` for image types (`UTType.image`) when ``capabilities`` contains `.vision`,
-    /// and for PDF types (`UTType.pdf`) when ``capabilities`` contains `.vision` and
-    /// ``GeminiInteractionsOptions/pdfAttachments`` has ``PDFAttachmentOptions/maxTotalBytes``
-    /// of at least `5` bytes (the mandatory `%PDF-` header length).
-    @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
-    public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
-      BridgedGenerationRequest.supportsDataAttachmentType(
-        type,
-        capabilities: capabilities,
-        pdfAttachments: options.pdfAttachments,
-      )
-    }
-  #endif
+  /// Reports whether this model accepts data attachments conforming to `type`.
+  ///
+  /// Returns `true` for image types (`UTType.image`) when ``capabilities`` contains `.vision`,
+  /// and for PDF types (`UTType.pdf`) when ``capabilities`` contains `.vision` and
+  /// ``GeminiInteractionsOptions/pdfAttachments`` has ``PDFAttachmentOptions/maxTotalBytes``
+  /// of at least `5` bytes (the mandatory `%PDF-` header length).
+  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
+    BridgedGenerationRequest.supportsDataAttachmentType(
+      type,
+      capabilities: capabilities,
+      pdfAttachments: options.pdfAttachments,
+    )
+  }
 }

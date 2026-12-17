@@ -413,35 +413,33 @@ struct OpenAIResponsesTests {
     let imageURL = try #require(contentParts[2]["image_url"]?.stringValue)
     #expect(imageURL.hasPrefix("data:image/jpeg;base64,"))
 
-    #if canImport(FoundationModels, _version: 2.1.14)
-      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
-        #expect(try await model.supportsDataAttachmentType(.png) == true)
-        #expect(try await model.supportsDataAttachmentType(.plainText) == false)
+    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      #expect(try await model.supportsDataAttachmentType(.png) == true)
+      #expect(try await model.supportsDataAttachmentType(.plainText) == false)
 
-        // Verify OS 27.2 Transcript.DataAttachment image passes through OpenAIResponsesModel
-        let encoded = try ImageEncoding.default.encode(cgImage: cgImage)
-        let dataTranscript = Transcript(entries: [
-          .prompt(
-            .init(segments: [
-              .text(.init(content: "Inspect data image")),
-              .attachment(.init(content: .data(.init(contentType: .jpeg, content: encoded.data)), label: "Scan")),
-            ]))
-        ])
-        let dataTransport = StubHTTPTransport([
-          try .sseFixture(named: "openai-responses-basic-stream.sse", chunking: .whole)
-        ])
-        let dataModel = OpenAIResponsesModel(
-          baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-          modelID: "gpt-5.2",
-          authentication: .apiKey("sk-resp"),
-          transport: dataTransport,
-        )
-        _ = try await LanguageModelSession(model: dataModel, transcript: dataTranscript).respond(to: "Go")
-        let dataBody = try JSONObject.parse(try #require(dataTransport.recordedRequests[0].body))
-        let firstInputParts = try #require(dataBody["input"]?.arrayValue?.first?["content"]?.arrayValue)
-        #expect(firstInputParts.contains(where: { $0["type"] == .string("input_image") }))
-      }
-    #endif
+      // Verify OS 27.2 Transcript.DataAttachment image passes through OpenAIResponsesModel
+      let encoded = try ImageEncoding.default.encode(cgImage: cgImage)
+      let dataTranscript = Transcript(entries: [
+        .prompt(
+          .init(segments: [
+            .text(.init(content: "Inspect data image")),
+            .attachment(.init(content: .data(.init(contentType: .jpeg, content: encoded.data)), label: "Scan")),
+          ]))
+      ])
+      let dataTransport = StubHTTPTransport([
+        try .sseFixture(named: "openai-responses-basic-stream.sse", chunking: .whole)
+      ])
+      let dataModel = OpenAIResponsesModel(
+        baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+        modelID: "gpt-5.2",
+        authentication: .apiKey("sk-resp"),
+        transport: dataTransport,
+      )
+      _ = try await LanguageModelSession(model: dataModel, transcript: dataTranscript).respond(to: "Go")
+      let dataBody = try JSONObject.parse(try #require(dataTransport.recordedRequests[0].body))
+      let firstInputParts = try #require(dataBody["input"]?.arrayValue?.first?["content"]?.arrayValue)
+      #expect(firstInputParts.contains(where: { $0["type"] == .string("input_image") }))
+    }
   }
 
   @Test(
@@ -760,129 +758,127 @@ struct OpenAIResponsesTests {
     )
   }
 
-  #if canImport(FoundationModels, _version: 2.1.14)
-    @Test("Encodes opt-in OS 27.2 PDF prompts as Responses input_file, tracks observer flags, and enforces rejections")
-    func supportsOptInPDFAttachments() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
-        return
-      }
-
-      let baseURL = try #require(URL(string: "https://api.openai.com/v1"))
-      let pdfBytes = Data("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF".utf8)
-      let pdfBytesB = Data("%PDF-1.4\nsecond-doc".utf8)
-      let basicFixture = try Fixtures.loadData(named: "openai-responses-basic-stream.sse")
-
-      // 1. supportsDataAttachmentType(.pdf) requires pdfAttachments with maxTotalBytes >= 5 and .vision.
-      let defaultModel = OpenAIResponsesModel(baseURL: baseURL, modelID: "gpt-5.2", authentication: .apiKey("sk-resp"))
-      #expect(try await defaultModel.supportsDataAttachmentType(.pdf) == false)
-
-      let clampedLimitTransport = StubHTTPTransport()
-      let clampedLimitModel = OpenAIResponsesModel(
-        baseURL: baseURL,
-        modelID: "gpt-5.2",
-        authentication: .apiKey("sk-resp"),
-        options: .init(pdfAttachments: .init(maxTotalBytes: 0)),
-        transport: clampedLimitTransport,
-      )
-      #expect(clampedLimitModel.options.pdfAttachments?.maxTotalBytes == 1)
-      #expect(try await clampedLimitModel.supportsDataAttachmentType(.pdf) == false)
-      do {
-        _ = try await LanguageModelSession(model: clampedLimitModel).respond(
-          to: Prompt { Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes)) }
-        )
-        Issue.record("Expected LanguageModelError.unsupportedTranscriptContent for clamped 1-byte limit")
-      } catch LanguageModelError.unsupportedTranscriptContent {
-        // expected
-      }
-      #expect(clampedLimitTransport.recordedRequests.isEmpty)
-
-      let noVisionModel = OpenAIResponsesModel(
-        baseURL: baseURL,
-        modelID: "gpt-5.2",
-        authentication: .apiKey("sk-resp"),
-        options: .init(pdfAttachments: .default),
-        capabilities: LanguageModelCapabilities([.guidedGeneration, .toolCalling]),
-      )
-      #expect(try await noVisionModel.supportsDataAttachmentType(.pdf) == false)
-
-      // 2. PDF-only prompt, mixed prompt, and text-only prompt observer flags + exact byte round-trip.
-      let transport = StubHTTPTransport([
-        .stream(chunks: [basicFixture]),
-        .stream(chunks: [basicFixture]),
-        .stream(chunks: [basicFixture]),
-      ])
-      let observed = Mutex<[OutboundRequestSnapshot]>([])
-      let pdfModel = OpenAIResponsesModel(
-        baseURL: baseURL,
-        modelID: "gpt-5.2",
-        authentication: .apiKey("sk-resp"),
-        options: .init(pdfAttachments: .init(maxTotalBytes: pdfBytes.count + pdfBytesB.count)),
-        transport: transport,
-        outboundRequestObserver: { snap in
-          observed.withLock { $0.append(snap) }
-        },
-      )
-      #expect(try await pdfModel.supportsDataAttachmentType(.pdf) == true)
-
-      let pdfOnlyPrompt = Prompt {
-        Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes))
-      }
-      _ = try await LanguageModelSession(model: pdfModel).respond(to: pdfOnlyPrompt)
-
-      let cgImage = try makeResponsesTestImage()
-      let mixedPrompt = Prompt {
-        "Compare the PDF and scan."
-        Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes)).label("Invoice PDF")
-        Attachment(cgImage).label("Receipt scan")
-        Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytesB))
-      }
-      _ = try await LanguageModelSession(model: pdfModel).respond(to: mixedPrompt)
-      _ = try await LanguageModelSession(model: pdfModel).respond(to: "Plain text only")
-
-      let snapshots = observed.withLock { $0 }
-      #expect(snapshots.count == 3)
-      #expect(snapshots[0].hasImageAttachments == false)
-      #expect(snapshots[0].hasPDFAttachments == true)
-      #expect(snapshots[1].hasImageAttachments == true)
-      #expect(snapshots[1].hasPDFAttachments == true)
-      #expect(snapshots[2].hasImageAttachments == false)
-      #expect(snapshots[2].hasPDFAttachments == false)
-
-      let pdfOnlyBody = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
-      let pdfOnlyParts = try #require(pdfOnlyBody["input"]?[0]?["content"]?.arrayValue)
-      #expect(pdfOnlyParts.count == 1)
-      #expect(pdfOnlyParts[0]["type"] == .string("input_file"))
-      #expect(pdfOnlyParts[0]["filename"] == .string("document.pdf"))
-      let fileData = try #require(pdfOnlyParts[0]["file_data"]?.stringValue)
-      #expect(fileData.hasPrefix("data:application/pdf;base64,"))
-      let decodedPDF = try #require(
-        Data(base64Encoded: String(fileData.dropFirst("data:application/pdf;base64,".count))))
-      #expect(decodedPDF == pdfBytes)
-
-      let mixedBody = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
-      let mixedParts = try #require(mixedBody["input"]?[0]?["content"]?.arrayValue)
-      #expect(mixedParts.count == 6)
-      #expect(mixedParts[0] == .object(["type": .string("input_text"), "text": .string("Compare the PDF and scan.")]))
-      #expect(mixedParts[1] == .object(["type": .string("input_text"), "text": .string("Invoice PDF")]))
-      #expect(mixedParts[2]["type"] == .string("input_file"))
-      #expect(mixedParts[3] == .object(["type": .string("input_text"), "text": .string("Receipt scan")]))
-      #expect(mixedParts[4]["type"] == .string("input_image"))
-      #expect(mixedParts[5]["type"] == .string("input_file"))
-
-      // 3. Rejections dispatch ZERO HTTP requests: disabled, missing .vision, invalid header, over-limit, paired toolOutput.
-      try await assertPDFRejectionsDispatchZeroRequests(pdfA: pdfBytes, pdfB: pdfBytesB) {
-        pdfOptions, caps, transport in
-        OpenAIResponsesModel(
-          baseURL: baseURL,
-          modelID: "gpt-5.2",
-          authentication: .apiKey("sk-resp"),
-          options: .init(pdfAttachments: pdfOptions),
-          capabilities: caps,
-          transport: transport,
-        )
-      }
+  @Test("Encodes opt-in OS 27.2 PDF prompts as Responses input_file, tracks observer flags, and enforces rejections")
+  func supportsOptInPDFAttachments() async throws {
+    guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+      return
     }
-  #endif
+
+    let baseURL = try #require(URL(string: "https://api.openai.com/v1"))
+    let pdfBytes = Data("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF".utf8)
+    let pdfBytesB = Data("%PDF-1.4\nsecond-doc".utf8)
+    let basicFixture = try Fixtures.loadData(named: "openai-responses-basic-stream.sse")
+
+    // 1. supportsDataAttachmentType(.pdf) requires pdfAttachments with maxTotalBytes >= 5 and .vision.
+    let defaultModel = OpenAIResponsesModel(baseURL: baseURL, modelID: "gpt-5.2", authentication: .apiKey("sk-resp"))
+    #expect(try await defaultModel.supportsDataAttachmentType(.pdf) == false)
+
+    let clampedLimitTransport = StubHTTPTransport()
+    let clampedLimitModel = OpenAIResponsesModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp"),
+      options: .init(pdfAttachments: .init(maxTotalBytes: 0)),
+      transport: clampedLimitTransport,
+    )
+    #expect(clampedLimitModel.options.pdfAttachments?.maxTotalBytes == 1)
+    #expect(try await clampedLimitModel.supportsDataAttachmentType(.pdf) == false)
+    do {
+      _ = try await LanguageModelSession(model: clampedLimitModel).respond(
+        to: Prompt { Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes)) }
+      )
+      Issue.record("Expected LanguageModelError.unsupportedTranscriptContent for clamped 1-byte limit")
+    } catch LanguageModelError.unsupportedTranscriptContent {
+      // expected
+    }
+    #expect(clampedLimitTransport.recordedRequests.isEmpty)
+
+    let noVisionModel = OpenAIResponsesModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp"),
+      options: .init(pdfAttachments: .default),
+      capabilities: LanguageModelCapabilities([.guidedGeneration, .toolCalling]),
+    )
+    #expect(try await noVisionModel.supportsDataAttachmentType(.pdf) == false)
+
+    // 2. PDF-only prompt, mixed prompt, and text-only prompt observer flags + exact byte round-trip.
+    let transport = StubHTTPTransport([
+      .stream(chunks: [basicFixture]),
+      .stream(chunks: [basicFixture]),
+      .stream(chunks: [basicFixture]),
+    ])
+    let observed = Mutex<[OutboundRequestSnapshot]>([])
+    let pdfModel = OpenAIResponsesModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-resp"),
+      options: .init(pdfAttachments: .init(maxTotalBytes: pdfBytes.count + pdfBytesB.count)),
+      transport: transport,
+      outboundRequestObserver: { snap in
+        observed.withLock { $0.append(snap) }
+      },
+    )
+    #expect(try await pdfModel.supportsDataAttachmentType(.pdf) == true)
+
+    let pdfOnlyPrompt = Prompt {
+      Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes))
+    }
+    _ = try await LanguageModelSession(model: pdfModel).respond(to: pdfOnlyPrompt)
+
+    let cgImage = try makeResponsesTestImage()
+    let mixedPrompt = Prompt {
+      "Compare the PDF and scan."
+      Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes)).label("Invoice PDF")
+      Attachment(cgImage).label("Receipt scan")
+      Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytesB))
+    }
+    _ = try await LanguageModelSession(model: pdfModel).respond(to: mixedPrompt)
+    _ = try await LanguageModelSession(model: pdfModel).respond(to: "Plain text only")
+
+    let snapshots = observed.withLock { $0 }
+    #expect(snapshots.count == 3)
+    #expect(snapshots[0].hasImageAttachments == false)
+    #expect(snapshots[0].hasPDFAttachments == true)
+    #expect(snapshots[1].hasImageAttachments == true)
+    #expect(snapshots[1].hasPDFAttachments == true)
+    #expect(snapshots[2].hasImageAttachments == false)
+    #expect(snapshots[2].hasPDFAttachments == false)
+
+    let pdfOnlyBody = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    let pdfOnlyParts = try #require(pdfOnlyBody["input"]?[0]?["content"]?.arrayValue)
+    #expect(pdfOnlyParts.count == 1)
+    #expect(pdfOnlyParts[0]["type"] == .string("input_file"))
+    #expect(pdfOnlyParts[0]["filename"] == .string("document.pdf"))
+    let fileData = try #require(pdfOnlyParts[0]["file_data"]?.stringValue)
+    #expect(fileData.hasPrefix("data:application/pdf;base64,"))
+    let decodedPDF = try #require(
+      Data(base64Encoded: String(fileData.dropFirst("data:application/pdf;base64,".count))))
+    #expect(decodedPDF == pdfBytes)
+
+    let mixedBody = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+    let mixedParts = try #require(mixedBody["input"]?[0]?["content"]?.arrayValue)
+    #expect(mixedParts.count == 6)
+    #expect(mixedParts[0] == .object(["type": .string("input_text"), "text": .string("Compare the PDF and scan.")]))
+    #expect(mixedParts[1] == .object(["type": .string("input_text"), "text": .string("Invoice PDF")]))
+    #expect(mixedParts[2]["type"] == .string("input_file"))
+    #expect(mixedParts[3] == .object(["type": .string("input_text"), "text": .string("Receipt scan")]))
+    #expect(mixedParts[4]["type"] == .string("input_image"))
+    #expect(mixedParts[5]["type"] == .string("input_file"))
+
+    // 3. Rejections dispatch ZERO HTTP requests: disabled, missing .vision, invalid header, over-limit, paired toolOutput.
+    try await assertPDFRejectionsDispatchZeroRequests(pdfA: pdfBytes, pdfB: pdfBytesB) {
+      pdfOptions, caps, transport in
+      OpenAIResponsesModel(
+        baseURL: baseURL,
+        modelID: "gpt-5.2",
+        authentication: .apiKey("sk-resp"),
+        options: .init(pdfAttachments: pdfOptions),
+        capabilities: caps,
+        transport: transport,
+      )
+    }
+  }
 
   @Test("Verifies stateless OpenAI Responses gateway behavior for OpenRouter, Ollama, and vLLM offline")
   func verifiesThirdPartyResponsesGatewaysOffline() async throws {

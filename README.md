@@ -32,7 +32,7 @@ Plug any supported remote model straight into `LanguageModelSession` using the s
 ## Requirements
 
 - Swift 6.4+
-- Xcode 27.0+ (Xcode 27.2+ for `Transcript.DataAttachment` support)
+- Xcode 27.2+
 - iOS 27.0+ · macOS 27.0+ · visionOS 27.0+ · watchOS 27.0+
 
 ## Installation
@@ -214,7 +214,7 @@ let response = try await session.respond(to: prompt)
 ```
 
 > [!NOTE]
-> On iOS / macOS / visionOS / watchOS 27.2+ (built with Xcode 27.2+), all three models also implement `supportsDataAttachmentType(_:)` and support `DataAttachmentRepresentable` / `Transcript.DataAttachment` for images and opt-in inline PDFs.
+> On iOS / macOS / visionOS / watchOS 27.2+, all three models also implement `supportsDataAttachmentType(_:)` and support `DataAttachmentRepresentable` / `Transcript.DataAttachment` for images and opt-in inline PDFs.
 
 `ImageEncoding` uses `CoreGraphics` and `ImageIO` (zero `UIKit` / `AppKit`) backed by a memory-pressure-aware LRU cache. By default (`ImageEncoding.default`), it downscales to `maxLongEdge: 2048`, bakes EXIF orientation upright, flattens alpha onto opaque sRGB white, strips 100% of EXIF/GPS/TIFF metadata, and encodes JPEG at `quality: 0.85`. Configure `imageEncoding` on model options to opt into lossless alpha-preserving PNG (`ImageEncoding.losslessPNG`, or `ImageEncoding(format: .png(backgroundColor: ...))` via `ImageEncoding.Format`), custom flattening backgrounds (e.g. `ImageEncoding.BackgroundColor.black`), unscaled full resolution (`maxLongEdge: nil`), explicit metadata retention (`ImageEncoding.MetadataPolicy`: `.stripAll`, `.preserveExcludingLocation`, `.preserveAll`), or raw-byte passthrough (`ImageEncoding.passthrough(allowedFormats:fallback:)`). OpenAI adapters serialize `data:<mimeType>;base64,...` URIs; `GeminiInteractionsModel` serializes native inline image blocks with raw Base64, `mime_type`, and optional `GeminiImageResolution`.
 

@@ -4,7 +4,7 @@ Normalize and encode cross-platform image attachments with privacy-first default
 
 ## Overview
 
-All three adapters support standard `FoundationModels` image attachments (`Attachment(cgImage)` and `Attachment(imageURL:)`) across iOS, macOS, visionOS, and watchOS using `CoreGraphics` and `ImageIO` with zero `UIKit` or `AppKit` imports. On OS 27.2+ (built with Xcode 27.2+), all three models also implement `supportsDataAttachmentType(_:)` for `Transcript.DataAttachment` / `DataAttachmentRepresentable` image and opt-in PDF inputs.
+All three adapters support standard `FoundationModels` image attachments (`Attachment(cgImage)` and `Attachment(imageURL:)`) across iOS, macOS, visionOS, and watchOS using `CoreGraphics` and `ImageIO` with zero `UIKit` or `AppKit` imports. On OS 27.2+, all three models also implement `supportsDataAttachmentType(_:)` for `Transcript.DataAttachment` / `DataAttachmentRepresentable` image and opt-in PDF inputs.
 
 ### Image Normalization and Privacy Defaults
 
