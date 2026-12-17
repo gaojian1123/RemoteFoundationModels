@@ -1,6 +1,6 @@
-public import CoreGraphics
+import CoreGraphics
 public import Foundation
-public import ImageIO
+import ImageIO
 import UniformTypeIdentifiers
 
 /// Errors thrown while decoding, normalizing, or encoding an image attachment.
@@ -26,18 +26,18 @@ public enum ImageEncodingError: Error, LocalizedError, Sendable, Hashable {
 }
 
 /// Encoded image payload ready for remote protocol serialization.
-public struct EncodedImage: Sendable, Hashable {
+struct EncodedImage: Sendable, Hashable {
   /// Encoded image payload bytes.
-  public var data: Data
+  var data: Data
   /// MIME type of the encoded payload (for example `"image/jpeg"` or `"image/png"`).
-  public var mimeType: String
+  var mimeType: String
   /// Visual width of the encoded image in pixels.
-  public var pixelWidth: Int
+  var pixelWidth: Int
   /// Visual height of the encoded image in pixels.
-  public var pixelHeight: Int
+  var pixelHeight: Int
 
   /// Creates an encoded image payload descriptor.
-  public init(data: Data, mimeType: String, pixelWidth: Int, pixelHeight: Int) {
+  init(data: Data, mimeType: String, pixelWidth: Int, pixelHeight: Int) {
     self.data = data
     self.mimeType = mimeType
     self.pixelWidth = pixelWidth
@@ -45,12 +45,12 @@ public struct EncodedImage: Sendable, Hashable {
   }
 
   /// Standard Base64 representation of `data`.
-  public var base64String: String {
+  var base64String: String {
     data.base64EncodedString()
   }
 
   /// RFC 2397 `data:` URI embedding `mimeType` and `base64String`.
-  public var dataURI: String {
+  var dataURI: String {
     "data:\(mimeType);base64,\(base64String)"
   }
 }
@@ -81,7 +81,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
       }
     }
 
-    var utType: UTType {
+    private var utType: UTType {
       switch self {
       case .jpeg:
         .jpeg
@@ -90,7 +90,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
       }
     }
 
-    var preservesAlpha: Bool {
+    fileprivate var preservesAlpha: Bool {
       switch self {
       case .jpeg:
         false
@@ -99,13 +99,49 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
       }
     }
 
-    var normalized: Format {
+    fileprivate var normalized: Format {
       switch self {
       case .jpeg(let quality):
         .jpeg(quality: quality.clampedUnitInterval(default: 0.85))
       case .png:
         .png
       }
+    }
+
+    fileprivate func write(
+      _ image: CGImage,
+      width: Int,
+      height: Int,
+    ) throws -> EncodedImage {
+      let output = NSMutableData()
+      guard
+        let destination = CGImageDestinationCreateWithData(
+          output,
+          utType.identifier as CFString,
+          1,
+          nil,
+        )
+      else {
+        throw ImageEncodingError.encodingFailed(mimeType: mimeType)
+      }
+
+      var destinationProps: [String: Any] = [
+        kCGImageDestinationEmbedThumbnail as String: false
+      ]
+      if case .jpeg(let quality) = self {
+        destinationProps[kCGImageDestinationLossyCompressionQuality as String] = quality
+      }
+
+      CGImageDestinationAddImage(destination, image, destinationProps as CFDictionary)
+      guard CGImageDestinationFinalize(destination) else {
+        throw ImageEncodingError.encodingFailed(mimeType: mimeType)
+      }
+      return EncodedImage(
+        data: output as Data,
+        mimeType: mimeType,
+        pixelWidth: width,
+        pixelHeight: height,
+      )
     }
   }
 
@@ -146,7 +182,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
   }
 
   /// Decodes, normalizes, strips metadata from, and encodes raw image bytes.
-  public func encode(
+  func encode(
     imageData: Data,
     orientation: CGImagePropertyOrientation? = nil,
   ) throws -> EncodedImage {
@@ -157,7 +193,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
   }
 
   /// Loads an image from disk, normalizes it, strips metadata, and encodes it.
-  public func encode(
+  func encode(
     fileURL: URL,
     orientation: CGImagePropertyOrientation? = nil,
   ) throws -> EncodedImage {
@@ -168,7 +204,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
   }
 
   /// Normalizes and encodes a `CGImage`.
-  public func encode(
+  func encode(
     cgImage: CGImage,
     orientation: CGImagePropertyOrientation = .up,
   ) throws -> EncodedImage {
@@ -235,7 +271,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
       throw ImageEncodingError.contextCreationFailed
     }
 
-    return try writeDestination(rendered, width: outputWidth, height: outputHeight)
+    return try format.write(rendered, width: outputWidth, height: outputHeight)
   }
 
   // MARK: - Normalization Helpers
@@ -278,45 +314,6 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     return try encode(
       cgImage: fullImage,
       orientation: effectiveOrientation,
-    )
-  }
-
-  private func writeDestination(
-    _ image: CGImage,
-    width: Int,
-    height: Int,
-  ) throws -> EncodedImage {
-    let utType = format.utType
-    let mimeType = format.mimeType
-
-    let output = NSMutableData()
-    guard
-      let destination = CGImageDestinationCreateWithData(
-        output,
-        utType.identifier as CFString,
-        1,
-        nil,
-      )
-    else {
-      throw ImageEncodingError.encodingFailed(mimeType: mimeType)
-    }
-
-    var destinationProps: [String: Any] = [
-      kCGImageDestinationEmbedThumbnail as String: false
-    ]
-    if case .jpeg(let quality) = format {
-      destinationProps[kCGImageDestinationLossyCompressionQuality as String] = quality
-    }
-
-    CGImageDestinationAddImage(destination, image, destinationProps as CFDictionary)
-    guard CGImageDestinationFinalize(destination) else {
-      throw ImageEncodingError.encodingFailed(mimeType: mimeType)
-    }
-    return EncodedImage(
-      data: output as Data,
-      mimeType: mimeType,
-      pixelWidth: width,
-      pixelHeight: height,
     )
   }
 

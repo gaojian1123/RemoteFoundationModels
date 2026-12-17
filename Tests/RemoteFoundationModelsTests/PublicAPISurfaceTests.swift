@@ -132,7 +132,6 @@ struct PublicAPISurfaceTests {
     let _: Set<HTTPRequest> = [HTTPRequest(url: sampleURL)]
     let _: Set<HTTPResponse> = [HTTPResponse(statusCode: 200)]
     let _: Set<OutboundRequestSnapshot> = [OutboundRequestSnapshot(url: sampleURL, method: "GET")]
-    let _: Set<EncodedImage> = [EncodedImage(data: Data(), mimeType: "image/png", pixelWidth: 1, pixelHeight: 1)]
     let _: Set<ImageEncodingError> = [encodingError]
     let _: Set<RemoteModelError> = [error, challengeError]
     let _: Set<JSONParsingError> = [JSONParsingError("bad")]

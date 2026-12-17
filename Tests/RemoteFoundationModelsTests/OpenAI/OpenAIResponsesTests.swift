@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import FoundationModels
+import ImageIO
 import Synchronization
 import Testing
 import UniformTypeIdentifiers
@@ -418,12 +419,19 @@ struct OpenAIResponsesTests {
       #expect(try await model.supportsDataAttachmentType(.plainText) == false)
 
       // Verify OS 27.2 Transcript.DataAttachment image passes through OpenAIResponsesModel
-      let encoded = try ImageEncoding.default.encode(cgImage: cgImage)
+      let jpegBuffer = NSMutableData()
+      let jpegDest = try #require(
+        CGImageDestinationCreateWithData(jpegBuffer, UTType.jpeg.identifier as CFString, 1, nil)
+      )
+      CGImageDestinationAddImage(jpegDest, cgImage, nil)
+      #expect(CGImageDestinationFinalize(jpegDest))
       let dataTranscript = Transcript(entries: [
         .prompt(
           .init(segments: [
             .text(.init(content: "Inspect data image")),
-            .attachment(.init(content: .data(.init(contentType: .jpeg, content: encoded.data)), label: "Scan")),
+            .attachment(
+              .init(content: .data(.init(contentType: .jpeg, content: jpegBuffer as Data)), label: "Scan")
+            ),
           ]))
       ])
       let dataTransport = StubHTTPTransport([

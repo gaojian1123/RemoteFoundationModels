@@ -106,7 +106,6 @@ attachments (<doc:ImageAndPDFAttachments>), authentication and custom transport
 
 - ``ImageEncoding``
 - ``ImageEncoding/Format``
-- ``EncodedImage``
 - ``ImageEncodingError``
 - ``PDFAttachmentOptions``
 

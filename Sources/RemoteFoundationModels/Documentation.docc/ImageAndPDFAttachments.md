@@ -41,7 +41,7 @@ let compactJPEG = ImageEncoding(format: .jpeg(quality: 0.75), maxLongEdge: 1536)
 
 ### Protocol Wire Representation and Gemini Resolution
 
-- ``OpenAIResponsesModel`` and ``OpenAIChatCompletionsModel`` serialize images as RFC 2397 `data:<mimeType>;base64,...` URIs (``EncodedImage/dataURI``).
+- ``OpenAIResponsesModel`` and ``OpenAIChatCompletionsModel`` serialize images as RFC 2397 `data:<mimeType>;base64,...` URIs.
 - ``GeminiInteractionsModel`` serializes native inline image blocks with raw Base64 (`data`), `mime_type`, and an optional `resolution` controlled by ``GeminiInteractionsOptions/imageResolution`` (``GeminiImageResolution``: `.providerDefault`, `.low`, `.medium`, `.high`, `.ultraHigh`).
 
 Decoding or encoding failures surface as ``ImageEncodingError``.
