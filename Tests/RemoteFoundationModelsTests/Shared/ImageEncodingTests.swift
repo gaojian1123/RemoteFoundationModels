@@ -184,30 +184,64 @@ struct ImageEncodingTests {
     #expect(hasEmbeddedJPEGThumbnail(imageData) == false)
   }
 
+  private func assertPNGTextMetadataStripped(from imageData: Data) throws {
+    let source = try #require(CGImageSourceCreateWithData(imageData as CFData, nil))
+    let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+    let png = props?[kCGImagePropertyPNGDictionary] as? [CFString: Any]
+    #expect(png?[kCGImagePropertyPNGTitle] == nil)
+    #expect(png?[kCGImagePropertyPNGDescription] == nil)
+    #expect(png?[kCGImagePropertyPNGAuthor] == nil)
+    #expect(png?[kCGImagePropertyPNGCopyright] == nil)
+  }
+
+  private func withTempImageFile(
+    data: Data,
+    extension ext: String,
+    _ body: (URL) async throws -> Void,
+  ) async throws {
+    let fileURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("rfm-img-\(UUID().uuidString).\(ext)")
+    try data.write(to: fileURL)
+    defer { try? FileManager.default.removeItem(at: fileURL) }
+    try await body(fileURL)
+  }
+
   @Test(
     "Downscales to maxLongEdge, bakes EXIF orientation upright, and strips all EXIF, GPS, TIFF, IPTC, and thumbnail metadata"
   )
   func downscalesRotatesAndStripsMetadata() async throws {
-    guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
-      return
-    }
     // Source is 400x200 with EXIF orientation .right (90 deg CW -> visual 200x400) and an embedded thumbnail.
     let rawCG = try makeTestCGImage(width: 400, height: 200)
     let dirtyJPEG = try makeJPEGWithEXIFAndGPS(image: rawCG, orientation: .right)
     #expect(hasEmbeddedJPEGThumbnail(dirtyJPEG) == true)
 
     let encoding = ImageEncoding(format: .jpeg(quality: 0.8), maxLongEdge: 160)
-    let encoded = try await captureEncodedImage(
-      segment: .init(content: .data(.init(contentType: .jpeg, content: dirtyJPEG))),
-      encoding: encoding,
-    )
 
-    #expect(encoded.mimeType == "image/jpeg")
-    #expect(encoded.pixelWidth == 80)
-    #expect(encoded.pixelHeight == 160)
-    #expect(encoded.dataURI.hasPrefix("data:image/jpeg;base64,"))
+    // Runs on all supported OS 27.0+ via file-URL image attachment.
+    try await withTempImageFile(data: dirtyJPEG, extension: "jpg") { fileURL in
+      let encoded = try await captureEncodedImage(
+        segment: .init(content: .image(.init(imageURL: fileURL))),
+        encoding: encoding,
+      )
+      #expect(encoded.mimeType == "image/jpeg")
+      #expect(encoded.pixelWidth == 80)
+      #expect(encoded.pixelHeight == 160)
+      #expect(encoded.dataURI.hasPrefix("data:image/jpeg;base64,"))
+      try assertMetadataStripped(from: encoded.data)
+    }
 
-    try assertMetadataStripped(from: encoded.data)
+    // Additional OS 27.2+ coverage via Transcript.DataAttachment.
+    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      let encoded = try await captureEncodedImage(
+        segment: .init(content: .data(.init(contentType: .jpeg, content: dirtyJPEG))),
+        encoding: encoding,
+      )
+      #expect(encoded.mimeType == "image/jpeg")
+      #expect(encoded.pixelWidth == 80)
+      #expect(encoded.pixelHeight == 160)
+      #expect(encoded.dataURI.hasPrefix("data:image/jpeg;base64,"))
+      try assertMetadataStripped(from: encoded.data)
+    }
   }
 
   @Test("Flattens transparent CGImage onto opaque white sRGB without upscaling small images")
@@ -233,72 +267,69 @@ struct ImageEncodingTests {
     let rawCG = try makeTestCGImage(width: 40, height: 20)
     let jpegData = try makeJPEGWithEXIFAndGPS(image: rawCG, orientation: .right)
 
-    let fileURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("rfm-exif-\(UUID().uuidString).jpg")
-    try jpegData.write(to: fileURL)
-    defer { try? FileManager.default.removeItem(at: fileURL) }
+    try await withTempImageFile(data: jpegData, extension: "jpg") { fileURL in
+      let encoding = ImageEncoding(format: .jpeg(quality: 0.95), maxLongEdge: 512)
 
-    let encoding = ImageEncoding(format: .jpeg(quality: 0.95), maxLongEdge: 512)
+      // (a) Default file URL attachment applies EXIF .right once -> upright 20x40.
+      let autoEncoded = try await captureEncodedImage(
+        segment: .init(content: .image(.init(imageURL: fileURL))),
+        encoding: encoding,
+      )
+      #expect(autoEncoded.pixelWidth == 20)
+      #expect(autoEncoded.pixelHeight == 40)
 
-    // (a) Default file URL attachment applies EXIF .right once -> upright 20x40.
-    let autoEncoded = try await captureEncodedImage(
-      segment: .init(content: .image(.init(imageURL: fileURL))),
-      encoding: encoding,
-    )
-    #expect(autoEncoded.pixelWidth == 20)
-    #expect(autoEncoded.pixelHeight == 40)
+      // (b) Explicit .right override: rotates ONCE to 20x40 (not double-rotated to 40x20).
+      let rightOverride = try await captureEncodedImage(
+        segment: .init(content: .image(.init(imageURL: fileURL, orientation: .right))),
+        encoding: encoding,
+      )
+      #expect(rightOverride.pixelWidth == 20)
+      #expect(rightOverride.pixelHeight == 40)
 
-    // (b) Explicit .right override: rotates ONCE to 20x40 (not double-rotated to 40x20).
-    let rightOverride = try await captureEncodedImage(
-      segment: .init(content: .image(.init(imageURL: fileURL, orientation: .right))),
-      encoding: encoding,
-    )
-    #expect(rightOverride.pixelWidth == 20)
-    #expect(rightOverride.pixelHeight == 40)
+      // (c) Explicit .up override on an EXIF-.right file: skips EXIF transform -> raw 40x20.
+      let upOverride = try await captureEncodedImage(
+        segment: .init(content: .image(.init(imageURL: fileURL, orientation: .up))),
+        encoding: encoding,
+      )
+      #expect(upOverride.pixelWidth == 40)
+      #expect(upOverride.pixelHeight == 20)
 
-    // (c) Explicit .up override on an EXIF-.right file: skips EXIF transform -> raw 40x20.
-    let upOverride = try await captureEncodedImage(
-      segment: .init(content: .image(.init(imageURL: fileURL, orientation: .up))),
-      encoding: encoding,
-    )
-    #expect(upOverride.pixelWidth == 40)
-    #expect(upOverride.pixelHeight == 20)
+      func topHalfRGB(_ jpeg: Data) throws -> (UInt8, UInt8, UInt8) {
+        let src = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
+        let img = try #require(CGImageSourceCreateImageAtIndex(src, 0, nil))
+        let cs = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        var pixels = [UInt8](repeating: 0, count: img.width * img.height * 4)
+        let ctx = try #require(
+          CGContext(
+            data: &pixels,
+            width: img.width,
+            height: img.height,
+            bitsPerComponent: 8,
+            bytesPerRow: img.width * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue,
+          ))
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+        let idx = (5 * img.width + img.width / 2) * 4
+        return (pixels[idx], pixels[idx + 1], pixels[idx + 2])
+      }
 
-    func topHalfRGB(_ jpeg: Data) throws -> (UInt8, UInt8, UInt8) {
-      let src = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
-      let img = try #require(CGImageSourceCreateImageAtIndex(src, 0, nil))
-      let cs = try #require(CGColorSpace(name: CGColorSpace.sRGB))
-      var pixels = [UInt8](repeating: 0, count: img.width * img.height * 4)
-      let ctx = try #require(
-        CGContext(
-          data: &pixels,
-          width: img.width,
-          height: img.height,
-          bitsPerComponent: 8,
-          bytesPerRow: img.width * 4,
-          space: cs,
-          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue,
-        ))
-      ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
-      let idx = (5 * img.width + img.width / 2) * 4
-      return (pixels[idx], pixels[idx + 1], pixels[idx + 2])
+      let autoTop = try topHalfRGB(autoEncoded.data)
+      let rightTop = try topHalfRGB(rightOverride.data)
+      // Rotating 40x20 (left red, right blue) 90 deg CW (.right) puts red at top.
+      #expect(autoTop.0 > 180 && autoTop.2 < 80)
+      #expect(rightTop.0 > 180 && rightTop.2 < 80)
+
+      // Explicit .left override rotates 90 deg CCW -> blue at top.
+      let leftOverride = try await captureEncodedImage(
+        segment: .init(content: .image(.init(imageURL: fileURL, orientation: .left))),
+        encoding: encoding,
+      )
+      #expect(leftOverride.pixelWidth == 20)
+      #expect(leftOverride.pixelHeight == 40)
+      let leftTop = try topHalfRGB(leftOverride.data)
+      #expect(leftTop.2 > 180 && leftTop.0 < 80)
     }
-
-    let autoTop = try topHalfRGB(autoEncoded.data)
-    let rightTop = try topHalfRGB(rightOverride.data)
-    // Rotating 40x20 (left red, right blue) 90 deg CW (.right) puts red at top.
-    #expect(autoTop.0 > 180 && autoTop.2 < 80)
-    #expect(rightTop.0 > 180 && rightTop.2 < 80)
-
-    // Explicit .left override rotates 90 deg CCW -> blue at top.
-    let leftOverride = try await captureEncodedImage(
-      segment: .init(content: .image(.init(imageURL: fileURL, orientation: .left))),
-      encoding: encoding,
-    )
-    #expect(leftOverride.pixelWidth == 20)
-    #expect(leftOverride.pixelHeight == 40)
-    let leftTop = try topHalfRGB(leftOverride.data)
-    #expect(leftTop.2 > 180 && leftTop.0 < 80)
   }
 
   @Test("Lossless PNG preserves alpha channel and strips EXIF, GPS, TIFF, IPTC, and PNG text metadata")
@@ -318,19 +349,7 @@ struct ImageEncodingTests {
     let pixel = try decodeSinglePixelRGBA(encoded.data)
     #expect(pixel.a == 0)
 
-    guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
-      return
-    }
-
-    // Verify PNG encoding from dirty JPEG strips EXIF, GPS, TIFF, IPTC, and embedded thumbnail metadata.
     let dirtyJPEG = try makeJPEGWithEXIFAndGPS(image: try makeTestCGImage(width: 40, height: 20), orientation: .up)
-    let pngFromDirty = try await captureEncodedImage(
-      segment: .init(content: .data(.init(contentType: .jpeg, content: dirtyJPEG))),
-      encoding: .losslessPNG,
-    )
-    try assertMetadataStripped(from: pngFromDirty.data)
-
-    // Verify PNG encoding strips descriptive PNG text chunks.
     let rawCG = try makeTestCGImage(width: 48, height: 24)
     let sourceData = NSMutableData()
     let dest = try #require(CGImageDestinationCreateWithData(sourceData, UTType.png.identifier as CFString, 1, nil))
@@ -344,24 +363,46 @@ struct ImageEncodingTests {
     ]
     CGImageDestinationAddImage(dest, rawCG, sourceProps as CFDictionary)
     #expect(CGImageDestinationFinalize(dest))
+    let annotatedPNG = sourceData as Data
+    let pngEncoding = ImageEncoding(format: .png, maxLongEdge: 32)
 
-    let stripped = try await captureEncodedImage(
-      segment: .init(content: .data(.init(contentType: .png, content: sourceData as Data))),
-      encoding: ImageEncoding(format: .png, maxLongEdge: 32),
-    )
-    let strippedSrc = try #require(CGImageSourceCreateWithData(stripped.data as CFData, nil))
-    let strippedProps = CGImageSourceCopyPropertiesAtIndex(strippedSrc, 0, nil) as? [CFString: Any]
-    let strippedPNG = strippedProps?[kCGImagePropertyPNGDictionary] as? [CFString: Any]
-    #expect(strippedPNG?[kCGImagePropertyPNGTitle] == nil)
-    #expect(strippedPNG?[kCGImagePropertyPNGDescription] == nil)
-    #expect(strippedPNG?[kCGImagePropertyPNGAuthor] == nil)
-    #expect(strippedPNG?[kCGImagePropertyPNGCopyright] == nil)
+    // Runs on all supported OS 27.0+ via file-URL image attachments.
+    try await withTempImageFile(data: dirtyJPEG, extension: "jpg") { fileURL in
+      let pngFromDirty = try await captureEncodedImage(
+        segment: .init(content: .image(.init(imageURL: fileURL))),
+        encoding: .losslessPNG,
+      )
+      try assertMetadataStripped(from: pngFromDirty.data)
+    }
+    try await withTempImageFile(data: annotatedPNG, extension: "png") { fileURL in
+      let stripped = try await captureEncodedImage(
+        segment: .init(content: .image(.init(imageURL: fileURL))),
+        encoding: pngEncoding,
+      )
+      try assertPNGTextMetadataStripped(from: stripped.data)
+    }
+
+    // Additional OS 27.2+ coverage via Transcript.DataAttachment.
+    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      let pngFromDirty = try await captureEncodedImage(
+        segment: .init(content: .data(.init(contentType: .jpeg, content: dirtyJPEG))),
+        encoding: .losslessPNG,
+      )
+      try assertMetadataStripped(from: pngFromDirty.data)
+
+      let stripped = try await captureEncodedImage(
+        segment: .init(content: .data(.init(contentType: .png, content: annotatedPNG))),
+        encoding: pngEncoding,
+      )
+      try assertPNGTextMetadataStripped(from: stripped.data)
+    }
   }
 
   @Test("maxLongEdge nil disables downscaling while still baking EXIF orientation upright")
   func unscaledEncodingPreservesFullResolutionAndOrientsUpright() async throws {
     // 260x100 with EXIF .right -> full-resolution visual 100x260 without downscaling.
     let rawCG = try makeTestCGImage(width: 260, height: 100)
+    let dirtyJPEG = try makeJPEGWithEXIFAndGPS(image: rawCG, orientation: .right)
     let unscaled = ImageEncoding(format: .png, maxLongEdge: nil)
 
     let cgEncoded = try await captureEncodedImage(
@@ -372,8 +413,17 @@ struct ImageEncodingTests {
     #expect(cgEncoded.pixelWidth == 100)
     #expect(cgEncoded.pixelHeight == 260)
 
+    try await withTempImageFile(data: dirtyJPEG, extension: "jpg") { fileURL in
+      let fileEncoded = try await captureEncodedImage(
+        segment: .init(content: .image(.init(imageURL: fileURL))),
+        encoding: unscaled,
+      )
+      #expect(fileEncoded.mimeType == "image/png")
+      #expect(fileEncoded.pixelWidth == 100)
+      #expect(fileEncoded.pixelHeight == 260)
+    }
+
     if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
-      let dirtyJPEG = try makeJPEGWithEXIFAndGPS(image: rawCG, orientation: .right)
       let dataEncoded = try await captureEncodedImage(
         segment: .init(content: .data(.init(contentType: .jpeg, content: dirtyJPEG))),
         encoding: unscaled,
