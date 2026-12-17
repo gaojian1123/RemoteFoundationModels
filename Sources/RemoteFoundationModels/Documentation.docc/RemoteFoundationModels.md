@@ -46,81 +46,27 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 }
 ```
 
-Discover available models from OpenAI-compatible or Gemini native endpoints with ``ModelDiscoveryClient``:
-
-```swift
-let client = ModelDiscoveryClient()
-let models = try await client.listModels(
-  baseURL: GeminiInteractionsModel.defaultBaseURL,
-  protocol: .geminiNative(apiVersion: "v1beta"),
-  authentication: .apiKey(geminiKey)
-)
-```
-
-### Opt-In Inline PDF Attachments (OS 27.2+)
-
-Inline PDF prompt attachments (`UTType.pdf` via `Transcript.DataAttachment`) are disabled by default (`pdfAttachments == nil`). Opt in by setting `pdfAttachments` to a ``PDFAttachmentOptions`` value with a positive `maxTotalBytes` (default `10 MiB`) on a model whose `capabilities` include `.vision`:
-
-```swift
-let model = OpenAIResponsesModel(
-  baseURL: URL(string: "https://api.openai.com/v1")!,
-  modelID: "gpt-5",
-  authentication: .apiKey(apiKey),
-  options: OpenAIResponsesOptions(pdfAttachments: .default)
-)
-```
-
-PDFs are accepted only in user `.prompt` entries, validated for non-empty content, the 5-byte `%PDF-` header, and aggregate raw byte size before Base64 encoding, and flagged via ``OutboundRequestSnapshot/hasPDFAttachments`` independently of ``OutboundRequestSnapshot/hasImageAttachments``. Original PDF document metadata is not stripped, and PDFs retained in stateless session transcripts are replayed inline on later turns within that session.
-
-### Stateless Responses Gateways (OpenRouter, Ollama, vLLM)
-
-``OpenAIResponsesModel`` can target Responses-capable gateways with ``ServerStoragePolicy/notStored`` (`store: false`) and explicit static options such as `includesEncryptedReasoning`, `replaysItemIDs`, `usesStrictToolSchemas`, and `schemaEncoding`:
-
-```swift
-let openRouter = OpenAIResponsesModel(
-  baseURL: URL(string: "https://openrouter.ai/api/v1")!,
-  modelID: "openai/gpt-5-mini",
-  authentication: .apiKey(openRouterKey),
-  options: OpenAIResponsesOptions(
-    includesEncryptedReasoning: false,
-    replaysItemIDs: false
-  )
-)
-
-let ollama = OpenAIResponsesModel(
-  baseURL: URL(string: "http://localhost:11434/v1")!,
-  modelID: "qwen3:8b",
-  authentication: .none,
-  options: OpenAIResponsesOptions(
-    includesEncryptedReasoning: false,
-    replaysItemIDs: false,
-    usesStrictToolSchemas: false
-  )
-)
-
-let vllm = OpenAIResponsesModel(
-  baseURL: URL(string: "http://localhost:8000/v1")!,
-  modelID: "Qwen/Qwen3-8B",
-  authentication: .none,
-  options: OpenAIResponsesOptions(
-    includesEncryptedReasoning: false,
-    replaysItemIDs: false
-  )
-)
-```
-
-Offline tests verify endpoint resolution, stateless `store: false` requests, explicit static wire options, and tool `call_id` round-trips, but do not certify live third-party gateways or full Open Responses conformance. Run the gated `ResponsesGatewayLiveSmokeTests` suite (`RFM_LIVE_TESTS=1`, `RFM_LIVE_RESPONSES_BASE_URL`, `RFM_LIVE_RESPONSES_MODEL`, optional `RFM_LIVE_RESPONSES_API_KEY`) to validate a live server.
-
-### Short-Lived Backend Proxy Authentication
-
-For distributed and mobile apps, keep long-lived upstream API keys on your backend rather than inside the app binary. Point `baseURL` at your backend proxy and provide short-lived tokens per request with ``RemoteAuthentication/apiKeyProvider(_:)`` (standard `Authorization: Bearer` / `x-goog-api-key` headers) or ``RemoteAuthentication/headersProvider(_:)`` (custom proxy headers such as `X-Gateway-Token` and `X-Tenant-ID`). Supply custom credentials through ``RemoteAuthentication`` rather than `extraHeaders`: ``OutboundRequestObserver`` strips standard sensitive headers and headers provided via ``RemoteAuthentication`` from ``OutboundRequestSnapshot/headers``, but does not strip non-standard headers in `extraHeaders` or redact ``OutboundRequestSnapshot/url`` or ``OutboundRequestSnapshot/bodyData``.
+Explore the topic guides below for protocol and gateway configuration (<doc:ChoosingAProtocol>),
+structured output and tool calling (<doc:StructuredOutputAndTools>), image and opt-in PDF
+attachments (<doc:ImageAndPDFAttachments>), authentication and custom transport
+(<doc:AuthenticationAndTransport>), and error handling and retries (<doc:ErrorHandlingAndRetries>).
 
 ## Topics
+
+### Guides
+
+- <doc:ChoosingAProtocol>
+- <doc:StructuredOutputAndTools>
+- <doc:ImageAndPDFAttachments>
+- <doc:AuthenticationAndTransport>
+- <doc:ErrorHandlingAndRetries>
 
 ### Language Models and Executors
 
 - ``OpenAIChatCompletionsModel``
+- ``OpenAIChatCompletionsModel/Executor``
 - ``OpenAIResponsesModel``
+- ``OpenAIResponsesModel/Executor``
 - ``GeminiInteractionsModel``
 - ``GeminiInteractionsExecutor``
 

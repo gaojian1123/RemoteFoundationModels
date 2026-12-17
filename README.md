@@ -7,16 +7,18 @@
 [![Latest Release](https://img.shields.io/github/v/release/gaojian1123/RemoteFoundationModels)](https://github.com/gaojian1123/RemoteFoundationModels/releases)
 [![License](https://img.shields.io/github/license/gaojian1123/RemoteFoundationModels)](LICENSE)
 
+English | [简体中文](README.zh-CN.md)
+
 Drop-in Apple OS 27 `FoundationModels` (`LanguageModel` & `LanguageModelExecutor`) adapters for remote OpenAI, Google Gemini, and OpenAI-compatible inference servers.
 
-Plug any supported remote model straight into `LanguageModelSession` using the same `Prompt`, `@Generable`, `Tool`, streaming, reasoning, and native image attachment APIs as on-device Apple Intelligence—with zero external package dependencies and zero `UIKit` / `AppKit` imports.
+Plug any supported remote model straight into `LanguageModelSession` using the same `Prompt`, `@Generable`, `Tool`, streaming, reasoning, and native image (plus opt-in OS 27.2+ inline PDF) attachment APIs as on-device Apple Intelligence—with zero external package dependencies and zero `UIKit` / `AppKit` imports.
 
 ## Highlights
 
 - **Native `FoundationModels` ergonomics**: Single-module `import RemoteFoundationModels` exposes all adapters, model discovery, image encoding, and transport types under Swift 6 strict concurrency.
 - **Cross-platform Apple OS 27.0+**: Runs identically across iOS, macOS, visionOS, and watchOS using `CoreGraphics` and `ImageIO` (no `UIKit` / `AppKit`).
 - **Privacy-first defaults (configurable when needed)**: Ephemeral `URLSession` pools (no cookies or disk cache), cross-origin redirect refusal, sanitized request observers, EXIF/GPS-free image encoding, and server-side history storage disabled by default.
-- **Deterministic structured output & tool calling**: Explicit `schemaEncoding` (`.strict`, `.portable`, and OpenAI `.jsonObject`) with full client-side `@Guide` validation, automatic tool call/output pairing, and streaming reasoning replay.
+- **Deterministic structured output & tool calling**: Explicit `schemaEncoding` (`OpenAISchemaEncoding`: `.strict`, `.portable`, `.jsonObject`; `GeminiSchemaEncoding`: `.strict`, `.portable`) with full client-side `@Guide` validation for both structured outputs and tool call arguments, automatic tool call/output pairing, and streaming reasoning replay.
 - **Model discovery**: Built-in `ModelDiscoveryClient` for OpenAI-compatible `/models`, Google Gemini native `/{version}/models`, and custom discovery endpoints.
 
 ## Choosing a Protocol
@@ -133,14 +135,14 @@ let response = try await session.respond(
   - Suppresses intermediate `commentary` phase messages during `@Generable` guided generation.
 - **OpenAI Chat Completions (`OpenAIChatCompletionsOptions`)**:
   - Collision-safe parallel tool call assembly even when gateways reuse `index: 0`.
-  - Extracts streaming `<think>...</think>` blocks only when structured reasoning fields are absent, and replays same-origin reasoning across multi-dialect endpoints (`reasoning_content`, `reasoning`, `reasoning_details`, Google `thought_signature`).
+  - Extracts streaming `<think>...</think>` / `<thinking>...</thinking>` blocks (`extractsTaggedReasoning`) only when structured reasoning fields are absent, and replays same-origin reasoning across multi-dialect endpoints (`reasoningDialect: OpenAIChatReasoningDialect` supporting `reasoning_content`, `reasoning`, `reasoning_details`, and Google `thought_signature`).
 - **Google Gemini Interactions (`GeminiInteractionsOptions`)**:
   - Smart URL normalization recognizes existing `v1` / `v1beta` / `v1alpha` / `/interactions` / `/openai` path suffixes without duplicating version segments.
   - Uses the native `steps` SSE protocol (`interaction.created`, `step.start`, `step.delta`, `step.stop`, `interaction.completed`, `requires_action`, `requires_continuation` bounded by `maxContinuations`, default `4`).
   - Preserves pure-signature `thought` steps (even with empty `summary`) in `Transcript.Entry.reasoning` and replays current-turn thoughts + signatures verbatim across tool rounds while pruning prior-turn reasoning by default (`replaysPriorTurnReasoning = false`).
   - Omits deprecated sampling parameters (`temperature`, `top_p`, `top_k`) by default unless `sendsDeprecatedSamplingParameters: true` is opted into for legacy Gemini 2.5 models.
   - Maps Gemini's separate thought counter to Apple's inclusive output convention (`output.totalTokenCount = total_output_tokens + total_thought_tokens`, `output.reasoningTokenCount = total_thought_tokens`). Pure tool turns (`requires_action`) attach usage to `.toolCalls` (falling back to `.reasoning`).
-  - Serializes structured output via `response_format: { "type": "text", "mime_type": "application/json", "schema": ... }` using the configured `schemaEncoding` (`.strict` by default, or `.portable`).
+  - Serializes both structured output (`response_format: { "type": "text", "mime_type": "application/json", "schema": ... }`) and tool parameter schemas (`tools[].parameters`) using the configured `schemaEncoding` (`GeminiSchemaEncoding`: `.strict` by default, or `.portable`).
 
 </details>
 
@@ -167,10 +169,10 @@ let response = try await session.respond(
 print(response.content.merchant, response.content.confidence)
 ```
 
-Configure wire **Schema Encoding** explicitly via `schemaEncoding` on model options (applied consistently to both structured output and tool parameter schemas, without runtime HTTP 400 guessing):
-- **`.strict` (default)**: Sends the full normalized JSON Schema.
-- **`.portable`**: Sends a 13-keyword universal JSON Schema subset with unsupported `@Guide` constraints folded into `description` prose.
-- **`.jsonObject` (OpenAI only)**: Uses `json_object` wire format with prompt-guided schema instructions and Markdown code fence stripping for structured outputs, and the 13-keyword portable schema for tool parameters.
+Configure wire **Schema Encoding** explicitly via `schemaEncoding` on model options (`OpenAISchemaEncoding` on `OpenAIResponsesOptions` / `OpenAIChatCompletionsOptions`, and `GeminiSchemaEncoding` on `GeminiInteractionsOptions`), applied consistently to both structured output and tool parameter schemas without runtime HTTP 400 guessing:
+- **`.strict` (default)**: Sends the full normalized JSON Schema (`json_schema` with `strict: true` for OpenAI structured outputs; function tool `"strict"` flags are controlled separately via `usesStrictToolSchemas`).
+- **`.portable`**: Sends a 13-keyword universal JSON Schema subset with unsupported `@Guide` constraints folded into `description` prose (still using `json_schema` with `strict: true` for OpenAI structured outputs).
+- **`.jsonObject` (`OpenAISchemaEncoding` only)**: Uses `json_object` wire format with prompt-guided schema instructions and Markdown code fence stripping for structured outputs, and the 13-keyword portable schema for tool parameters.
 
 Every `schemaEncoding` mode runs full **client-side `@Guide` validation** against the original schema, throwing `GeneratedContent.ParsingError` on constraint violations or truncated JSON.
 
@@ -198,7 +200,7 @@ let session = LanguageModelSession(model: model, tools: [WeatherTool()])
 let response = try await session.respond(to: "What's the weather in Tokyo?")
 ```
 
-Orphaned tool calls and orphaned tool outputs are pruned automatically before encoding, and current-turn reasoning is preserved across multi-round tool loops while prior-turn reasoning is pruned by default (`replaysPriorTurnReasoning = false`).
+Before invoking `Tool.call(arguments:)`, all three adapters validate assembled tool call arguments client-side against each tool's original `@Guide` schema (throwing `GeneratedContent.ParsingError` on constraint violations, or `RemoteModelError.incompatibleEndpoint` on malformed OpenAI tool JSON). Orphaned tool calls and orphaned tool outputs are pruned automatically before encoding, and current-turn reasoning is preserved across multi-round tool loops while prior-turn reasoning is pruned by default (`replaysPriorTurnReasoning = false`).
 
 ### Native Image & Opt-In PDF Attachments
 
@@ -215,7 +217,7 @@ let response = try await session.respond(to: prompt)
 > [!NOTE]
 > On iOS / macOS / visionOS / watchOS 27.2+ (built with Xcode 27.2+), all three models also implement `supportsDataAttachmentType(_:)` and support `DataAttachmentRepresentable` / `Transcript.DataAttachment` for images and opt-in inline PDFs.
 
-`ImageEncoding` uses `CoreGraphics` and `ImageIO` (zero `UIKit` / `AppKit`) backed by a memory-pressure-aware LRU cache. By default (`ImageEncoding.default`), it downscales to `maxLongEdge: 2048`, bakes EXIF orientation upright, flattens alpha onto opaque sRGB white, strips 100% of EXIF/GPS/TIFF metadata, and encodes JPEG at `quality: 0.85`. Configure `imageEncoding` on model options to opt into lossless alpha-preserving PNG (`ImageEncoding.losslessPNG` / `.png(backgroundColor:)`), custom flattening backgrounds (e.g. `.black`), unscaled full resolution (`maxLongEdge: nil`), explicit metadata retention (`MetadataPolicy`: `.stripAll`, `.preserveExcludingLocation`, `.preserveAll`), or raw-byte passthrough (`ImageEncoding.passthrough(allowedFormats:fallback:)`). OpenAI adapters serialize `data:<mimeType>;base64,...` URIs; `GeminiInteractionsModel` serializes native inline image blocks with raw Base64, `mime_type`, and optional `GeminiImageResolution`.
+`ImageEncoding` uses `CoreGraphics` and `ImageIO` (zero `UIKit` / `AppKit`) backed by a memory-pressure-aware LRU cache. By default (`ImageEncoding.default`), it downscales to `maxLongEdge: 2048`, bakes EXIF orientation upright, flattens alpha onto opaque sRGB white, strips 100% of EXIF/GPS/TIFF metadata, and encodes JPEG at `quality: 0.85`. Configure `imageEncoding` on model options to opt into lossless alpha-preserving PNG (`ImageEncoding.losslessPNG`, or `ImageEncoding(format: .png(backgroundColor: ...))` via `ImageEncoding.Format`), custom flattening backgrounds (e.g. `ImageEncoding.BackgroundColor.black`), unscaled full resolution (`maxLongEdge: nil`), explicit metadata retention (`ImageEncoding.MetadataPolicy`: `.stripAll`, `.preserveExcludingLocation`, `.preserveAll`), or raw-byte passthrough (`ImageEncoding.passthrough(allowedFormats:fallback:)`). OpenAI adapters serialize `data:<mimeType>;base64,...` URIs; `GeminiInteractionsModel` serializes native inline image blocks with raw Base64, `mime_type`, and optional `GeminiImageResolution`.
 
 #### Opt-In Inline PDF Attachments (OS 27.2+)
 
@@ -387,10 +389,10 @@ let model = OpenAIResponsesModel(
 )
 ```
 
-All models and `ModelDiscoveryClient` accept any `HTTPTransport: Sendable` (defaulting to `URLSessionHTTPTransport.shared`), featuring:
-- **Configurable `URLSessionHTTPTransport.Configuration`**: Customize `URLSessionConfiguration` (`configureSession` for proxies, `waitsForConnectivity`, TLS settings, or caching), handle TLS pinning / mTLS / HTTP challenges (`authenticationChallengeHandler`), and tune `redirectPolicy` (`.sameOrigin`, `.followCrossOriginStrippingCredentials`, `.refuseAll`, `.custom`), `maxRedirects`, and `maxErrorBodyBytes` without re-implementing `HTTPTransport`.
-- **Frame-level SSE idle watchdog**: Uses `ContinuousClock` (`sseIdleTimeout`, default `60s`) and resets only on real SSE frames (ignoring `: keep-alive` comments).
-- **Bounded error body reads**: Caps error payload reads (`maxErrorBodyBytes`, default `65_536`) across both unary and streaming paths and cancels the underlying transfer immediately.
+All models and `ModelDiscoveryClient` accept any `HTTPTransport: Sendable` (defaulting to `URLSessionHTTPTransport.shared`), with built-in transport and streaming protections:
+- **Configurable `URLSessionHTTPTransport.Configuration`**: Customize `URLSessionConfiguration` (`configureSession` for proxies, `waitsForConnectivity`, TLS settings, or caching), handle task-level TLS pinning / mTLS / HTTP challenges (`authenticationChallengeHandler`), and tune `redirectPolicy` (`.sameOrigin`, `.followCrossOriginStrippingCredentials`, `.refuseAll`, `.custom`), `maxRedirects`, and `maxErrorBodyBytes` without re-implementing `HTTPTransport`.
+- **Frame-level SSE idle watchdog**: Enforced across all three streaming inference models regardless of `HTTPTransport`, using `ContinuousClock` (`sseIdleTimeout` on model options, default `60s`) and resetting only on real SSE frames (ignoring `: keep-alive` comments).
+- **Bounded error body reads**: Caps non-2xx error payload reads (`maxErrorBodyBytes`, default `65_536`) across both unary and streaming paths and cancels the underlying transfer immediately.
 
 ### Privacy & Security by Default
 
@@ -404,16 +406,16 @@ To report a security issue privately, see [SECURITY.md](SECURITY.md).
 
 ## Error Handling & Retries
 
-Errors are classified into two layers so callers can handle standard `FoundationModels` semantics first and inspect structured transport/provider diagnostics when needed:
+Inference adapters classify errors into two layers so callers can handle standard `FoundationModels` semantics first and inspect structured transport/provider diagnostics when needed (while `ModelDiscoveryClient` stays `FoundationModels`-independent and throws `RemoteModelError`, transport errors such as `URLError`, or `CancellationError`):
 
 | Layer | Error Types | Notes |
 | --- | --- | --- |
-| **Apple `FoundationModels`** | `LanguageModelError.rateLimited`, `.timeout`, `.contextSizeExceeded`, `.guardrailViolation`, `.refusal`, `.unsupportedCapability`, `.unsupportedTranscriptContent`, `.unsupportedGenerationGuide`, `GeneratedContent.ParsingError`, `CancellationError` | Honors `Retry-After`, `retry-after-ms`, and `google.rpc.RetryInfo`; `CancellationError` is strictly propagated and never retried. |
+| **Apple `FoundationModels`** | `LanguageModelError.rateLimited`, `.timeout`, `.contextSizeExceeded`, `.guardrailViolation`, `.refusal`, `.unsupportedTranscriptContent`, `GeneratedContent.ParsingError`, `CancellationError` | Honors `Retry-After`, `retry-after-ms`, `google.rpc.RetryInfo`, and `x-should-retry`; `CancellationError` is strictly propagated and never retried. |
 | **Structured `RemoteModelError`** | `missingCredentials`, `unauthorized`, `forbidden`, `quotaExceeded`, `incompatibleEndpoint`, `streamInterrupted`, `redirectRefused`, `authenticationChallengeCancelled`, `networkUnavailable`, `serverError`, `httpError` | Exposes `statusCode`, `providerCode`, `retryAfter`, `isRetryable`, and `isQuotaExhausted`. |
 
 Key reliability guarantees:
 - **Quota before throttling**: `RemoteModelError.quotaExceeded` (HTTP 402, `insufficient_quota`, `RESOURCE_EXHAUSTED`, spend limits) is **always classified before HTTP 429** so depleted accounts fail fast instead of retrying.
-- **Pre-commit retries only**: `RetryPolicy` (default `maxRetries: 2` with exponential backoff and jitter) applies **only before the first visible channel event**; once streaming output begins, errors propagate immediately without retrying.
+- **Pre-commit retries only**: `RetryPolicy` (default `maxRetries: 2` with exponential backoff, jitter, and `longestServerWait: .seconds(30)`) applies **only before the committed output barrier** (the first caller-visible text, reasoning, or tool-call event); once output begins, errors propagate immediately without retrying.
 
 ## Documentation & Contributing
 

@@ -127,7 +127,9 @@ public struct ModelDiscoveryCustomEndpoint: Sendable {
   public var extraHeaders: [String: String]
   /// Header format used to attach authentication credentials.
   public var authHeaderStyle: ModelDiscoveryAuthStyle
-  /// Optional custom parser converting raw response bytes into a `ModelDiscoveryPage`.
+  /// Optional custom parser converting raw response bytes into a ``ModelDiscoveryPage``.
+  ///
+  /// When `nil`, ``ModelDiscoveryClient`` uses its built-in lenient multi-envelope JSON parser.
   public var responseParser: (@Sendable (Data) throws -> ModelDiscoveryPage)?
 
   /// Creates a custom model-discovery endpoint specification.

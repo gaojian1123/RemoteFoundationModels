@@ -182,7 +182,7 @@ struct RemoteHTTPFailure: Error, Sendable, Equatable {
   }
 }
 
-/// Deep shared HTTP execution module unifying sanitized outbound observation, pre-first-byte
+/// Deep shared HTTP execution module unifying sanitized outbound observation, pre-commit
 /// retry arbitration, frame-level SSE parsing and idle watchdogs, bounded reads, and wire error
 /// decoding across all remote protocols and model discovery.
 struct RemoteHTTPClient: Sendable {
@@ -211,7 +211,7 @@ struct RemoteHTTPClient: Sendable {
     self.clock = clock
   }
 
-  /// Executes a unary HTTP request with sanitized observation, pre-first-byte retries, and
+  /// Executes a unary HTTP request with sanitized observation, pre-commit retries, and
   /// bounded non-2xx error decoding.
   func data(
     for request: HTTPRequest,
@@ -232,7 +232,7 @@ struct RemoteHTTPClient: Sendable {
   }
 
   /// Executes a streaming or buffered HTTP request with sanitized observation, frame-level SSE
-  /// parsing and idle watchdog enforcement, pre-first-byte retry arbitration, and deterministic
+  /// parsing and idle watchdog enforcement, pre-commit retry arbitration, and deterministic
   /// cancellation cleanup.
   func stream<Result>(
     _ request: HTTPRequest,

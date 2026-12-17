@@ -2,12 +2,21 @@ import Foundation
 
 /// Wire encoding strategy used to serialize structured output and tool parameter schemas
 /// for OpenAI Chat Completions and Responses requests.
+///
+/// Regardless of the selected wire encoding, adapters always perform full client-side `@Guide`
+/// validation against the original `GenerationSchema` for both structured outputs and tool call
+/// arguments.
 public enum OpenAISchemaEncoding: String, Sendable, Hashable, Codable {
   /// Full normalized JSON Schema (`json_schema` with `strict: true` for structured outputs,
   /// and full normalized schemas for tool parameters).
+  ///
+  /// Whether function tool definitions emit `"strict": true` is controlled independently by
+  /// ``OpenAIChatCompletionsOptions/usesStrictToolSchemas`` and
+  /// ``OpenAIResponsesOptions/usesStrictToolSchemas``.
   case strict
   /// 13-keyword universal JSON Schema subset folding unsupported `@Guide` constraints into
-  /// `description` prose for both structured outputs and tool parameters.
+  /// `description` prose for both structured outputs (still using `json_schema` with
+  /// `strict: true`) and tool parameters.
   case portable
   /// Prompt-guided `json_object` wire format with Markdown code fence stripping for structured
   /// outputs, and the 13-keyword portable JSON Schema subset for tool parameters.
@@ -67,15 +76,20 @@ public struct OpenAIChatCompletionsOptions: Sendable, Hashable, Codable {
   public var includesStreamUsage: Bool
   /// Optional explicit `parallel_tool_calls` boolean (omitted when `nil`).
   public var parallelToolCalls: Bool?
-  /// Additional HTTP headers merged into outbound requests.
+  /// Additional HTTP headers merged into outbound requests (default: `[:]`).
+  ///
+  /// Supply custom authentication credentials via ``RemoteAuthentication`` rather than
+  /// `extraHeaders` so ``OutboundRequestObserver`` strips them and ``URLSessionHTTPTransport``
+  /// enforces redirect credential protection.
   public var extraHeaders: [String: String]
-  /// Per-request HTTP timeout duration.
+  /// Per-request HTTP timeout duration (default: 120 seconds).
   public var requestTimeout: Duration
-  /// Maximum idle duration between SSE events before aborting the stream.
+  /// Maximum idle duration between dispatched SSE frames before aborting the stream
+  /// (default: 60 seconds; ignores `: keep-alive` comments).
   public var sseIdleTimeout: Duration
-  /// Pre-commit retry policy for transient failures.
+  /// Pre-commit retry policy for transient failures (default: ``RetryPolicy/default``).
   public var retryPolicy: RetryPolicy
-  /// Image normalization and encoding policy for vision attachments.
+  /// Image normalization and encoding policy for vision attachments (default: ``ImageEncoding/default``).
   public var imageEncoding: ImageEncoding
   /// Opt-in inline PDF attachment configuration (disabled by default when `nil`).
   public var pdfAttachments: PDFAttachmentOptions?
@@ -123,8 +137,8 @@ public struct OpenAIResponsesOptions: Sendable, Hashable, Codable {
   ///
   /// Defaults to `.notStored` (explicit `"store": false`).
   public var storagePolicy: ServerStoragePolicy
-  /// When `storagePolicy == .notStored`, includes `"include": ["reasoning.encrypted_content"]`
-  /// by default.
+  /// Whether to emit `"include": ["reasoning.encrypted_content"]` when `storagePolicy == .notStored`
+  /// (default: `true`).
   public var includesEncryptedReasoning: Bool
   /// When `false` (default), prunes reasoning entries preceding the last user prompt while
   /// always preserving current-turn reasoning during active tool loops.
@@ -143,15 +157,20 @@ public struct OpenAIResponsesOptions: Sendable, Hashable, Codable {
   public var usesStrictToolSchemas: Bool
   /// Optional explicit `parallel_tool_calls` boolean (omitted when `nil`).
   public var parallelToolCalls: Bool?
-  /// Additional HTTP headers merged into outbound requests.
+  /// Additional HTTP headers merged into outbound requests (default: `[:]`).
+  ///
+  /// Supply custom authentication credentials via ``RemoteAuthentication`` rather than
+  /// `extraHeaders` so ``OutboundRequestObserver`` strips them and ``URLSessionHTTPTransport``
+  /// enforces redirect credential protection.
   public var extraHeaders: [String: String]
-  /// Per-request HTTP timeout duration.
+  /// Per-request HTTP timeout duration (default: 120 seconds).
   public var requestTimeout: Duration
-  /// Maximum idle duration between SSE events before aborting the stream.
+  /// Maximum idle duration between dispatched SSE frames before aborting the stream
+  /// (default: 60 seconds; ignores `: keep-alive` comments).
   public var sseIdleTimeout: Duration
-  /// Pre-commit retry policy for transient failures.
+  /// Pre-commit retry policy for transient failures (default: ``RetryPolicy/default``).
   public var retryPolicy: RetryPolicy
-  /// Image normalization and encoding policy for vision attachments.
+  /// Image normalization and encoding policy for vision attachments (default: ``ImageEncoding/default``).
   public var imageEncoding: ImageEncoding
   /// Opt-in inline PDF attachment configuration (disabled by default when `nil`).
   public var pdfAttachments: PDFAttachmentOptions?

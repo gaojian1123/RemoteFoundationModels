@@ -71,7 +71,7 @@ public struct HTTPRequest: Sendable, Equatable {
   public var headers: [String: String]
   /// Optional request payload body.
   public var body: Data?
-  /// Overall request/first-byte timeout duration.
+  /// Per-request HTTP timeout duration.
   public var timeout: Duration
   /// Lowercased header names holding credentials that must be restored on same-origin redirects
   /// and stripped before outbound request observation.
@@ -180,7 +180,10 @@ public struct HTTPStreamResponse: Sendable {
   }
 }
 
-/// Concurrency-safe HTTP transport abstraction replacing global `URLProtocol` testing hooks.
+/// Concurrency-safe HTTP transport abstraction used by all remote models and ``ModelDiscoveryClient``.
+///
+/// Defaults to ``URLSessionHTTPTransport/shared``; conform to this protocol to integrate a custom
+/// networking stack or inject deterministic stub transports in tests.
 public protocol HTTPTransport: Sendable {
   /// Maximum response body size in bytes read for non-2xx responses (default: `65_536`).
   var maxErrorBodyBytes: Int { get }
