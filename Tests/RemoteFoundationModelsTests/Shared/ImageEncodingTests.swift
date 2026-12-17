@@ -110,12 +110,15 @@ struct ImageEncodingTests {
     #expect(encoded.pixelHeight == 160)
     #expect(encoded.dataURI.hasPrefix("data:image/jpeg;base64,"))
 
-    // Verify output JPEG has zero GPS / EXIF user metadata and upright orientation
+    // Verify output JPEG has zero GPS / EXIF / TIFF / IPTC metadata and upright orientation
     let source = try #require(CGImageSourceCreateWithData(encoded.data as CFData, nil))
     let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
     #expect(props?[kCGImagePropertyGPSDictionary] == nil)
+    #expect(props?[kCGImagePropertyIPTCDictionary] == nil)
     let exif = props?[kCGImagePropertyExifDictionary] as? [CFString: Any]
     #expect(exif?[kCGImagePropertyExifUserComment] == nil)
+    let tiff = props?[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+    #expect(tiff?[kCGImagePropertyTIFFMake] == nil)
     if let orientationRaw = props?[kCGImagePropertyOrientation] as? UInt32 {
       #expect(orientationRaw == CGImagePropertyOrientation.up.rawValue)
     }
@@ -199,7 +202,7 @@ struct ImageEncodingTests {
     #expect(leftTop.2 > 180 && leftTop.0 < 80)
   }
 
-  @Test("Lossless PNG preserves alpha channel by default and strips EXIF/GPS metadata")
+  @Test("Lossless PNG preserves alpha channel and strips EXIF, GPS, TIFF, IPTC, and PNG text metadata")
   func losslessPNGPreservesAlphaAndStripsMetadata() throws {
     let transparentImage = try makeTestCGImage(width: 32, height: 16, transparent: true)
     let encoded = try ImageEncoding.losslessPNG.encode(cgImage: transparentImage, orientation: .up)
@@ -213,116 +216,19 @@ struct ImageEncodingTests {
     let pixel = try decodeSinglePixelRGBA(encoded.data)
     #expect(pixel.a == 0)
 
-    // Also verify PNG encoding from dirty JPEG strips EXIF/GPS under default .stripAll.
+    // Verify PNG encoding from dirty JPEG strips EXIF, GPS, TIFF, and IPTC metadata.
     let dirtyJPEG = try makeJPEGWithEXIFAndGPS(image: try makeTestCGImage(width: 40, height: 20), orientation: .up)
     let pngFromDirty = try ImageEncoding.losslessPNG.encode(imageData: dirtyJPEG)
     let source = try #require(CGImageSourceCreateWithData(pngFromDirty.data as CFData, nil))
     let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
     #expect(props?[kCGImagePropertyGPSDictionary] == nil)
+    #expect(props?[kCGImagePropertyIPTCDictionary] == nil)
     let exif = props?[kCGImagePropertyExifDictionary] as? [CFString: Any]
     #expect(exif?[kCGImagePropertyExifUserComment] == nil)
-  }
+    let tiff = props?[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+    #expect(tiff?[kCGImagePropertyTIFFMake] == nil)
 
-  @Test("Custom BackgroundColor flattens transparency onto specified color for both JPEG and PNG")
-  func customBackgroundColorFlattensTransparency() throws {
-    let transparentImage = try makeTestCGImage(width: 24, height: 24, transparent: true)
-
-    let blackJPEG = try ImageEncoding(format: .jpeg(quality: 0.9, backgroundColor: .black))
-      .encode(cgImage: transparentImage)
-    let jpegPixel = try decodeSinglePixelRGBA(blackJPEG.data)
-    #expect(jpegPixel.r <= 5 && jpegPixel.g <= 5 && jpegPixel.b <= 5 && jpegPixel.a == 255)
-
-    let blackPNG = try ImageEncoding(format: .png(backgroundColor: .black))
-      .encode(cgImage: transparentImage)
-    #expect(blackPNG.mimeType == "image/png")
-    let pngPixel = try decodeSinglePixelRGBA(blackPNG.data)
-    #expect(pngPixel.r == 0 && pngPixel.g == 0 && pngPixel.b == 0 && pngPixel.a == 255)
-  }
-
-  @Test("maxLongEdge nil disables downscaling while still baking EXIF orientation upright")
-  func unscaledEncodingPreservesFullResolutionAndOrientsUpright() throws {
-    // 260x100 with EXIF .right -> full-resolution visual 100x260 without downscaling.
-    let rawCG = try makeTestCGImage(width: 260, height: 100)
-    let dirtyJPEG = try makeJPEGWithEXIFAndGPS(image: rawCG, orientation: .right)
-
-    let unscaled = ImageEncoding(format: .png(), maxLongEdge: nil)
-    let encoded = try unscaled.encode(imageData: dirtyJPEG)
-    #expect(encoded.mimeType == "image/png")
-    #expect(encoded.pixelWidth == 100)
-    #expect(encoded.pixelHeight == 260)
-
-    let cgEncoded = try unscaled.encode(cgImage: rawCG, orientation: .right)
-    #expect(cgEncoded.pixelWidth == 100)
-    #expect(cgEncoded.pixelHeight == 260)
-  }
-
-  @Test("MetadataPolicy controls EXIF/GPS retention across JPEG and PNG while normalizing orientation upright")
-  func metadataPolicyControlsEXIFAndGPSRetention() throws {
-    // Source 160x80 with EXIF .right (visual 80x160), downscaled to maxLongEdge 80 -> 40x80.
-    let rawCG = try makeTestCGImage(width: 160, height: 80)
-    let dirtyJPEG = try makeJPEGWithEXIFAndGPS(image: rawCG, orientation: .right)
-
-    for format in [ImageEncoding.Format.jpeg(quality: 0.9), ImageEncoding.Format.png()] {
-      // 1. .preserveExcludingLocation: keeps EXIF/TIFF, removes GPS, normalizes orientation & dimensions.
-      let noGPS = try ImageEncoding(
-        format: format,
-        maxLongEdge: 80,
-        metadataPolicy: .preserveExcludingLocation,
-      ).encode(imageData: dirtyJPEG)
-      #expect(noGPS.pixelWidth == 40)
-      #expect(noGPS.pixelHeight == 80)
-
-      let noGPSSource = try #require(CGImageSourceCreateWithData(noGPS.data as CFData, nil))
-      let noGPSProps = try #require(CGImageSourceCopyPropertiesAtIndex(noGPSSource, 0, nil) as? [CFString: Any])
-      #expect(noGPSProps[kCGImagePropertyGPSDictionary] == nil)
-      let noGPSExif = try #require(noGPSProps[kCGImagePropertyExifDictionary] as? [CFString: Any])
-      #expect(noGPSExif[kCGImagePropertyExifUserComment] as? String == "Sensitive EXIF comment")
-      #expect((noGPSExif[kCGImagePropertyExifPixelXDimension] as? NSNumber)?.intValue == 40)
-      #expect((noGPSExif[kCGImagePropertyExifPixelYDimension] as? NSNumber)?.intValue == 80)
-      if let orient = (noGPSProps[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value {
-        #expect(orient == CGImagePropertyOrientation.up.rawValue)
-      }
-      if let tiff = noGPSProps[kCGImagePropertyTIFFDictionary] as? [CFString: Any],
-        let tiffOrient = (tiff[kCGImagePropertyTIFFOrientation] as? NSNumber)?.uint32Value
-      {
-        #expect(tiffOrient == CGImagePropertyOrientation.up.rawValue)
-      }
-      if let noGPSIPTC = noGPSProps[kCGImagePropertyIPTCDictionary] as? [CFString: Any] {
-        #expect(noGPSIPTC[kCGImagePropertyIPTCCity] == nil)
-        #expect(noGPSIPTC[kCGImagePropertyIPTCCountryPrimaryLocationName] == nil)
-        #expect(noGPSIPTC[kCGImagePropertyIPTCExtLocationCreated] == nil)
-        #expect(noGPSIPTC[kCGImagePropertyIPTCExtLocationShown] == nil)
-        #expect(noGPSIPTC[kCGImagePropertyIPTCCaptionAbstract] as? String == "Product prototype photo")
-      }
-
-      // 2. .preserveAll: keeps EXIF, GPS, and IPTC/IPTCExt location fields, while still normalizing orientation to .up.
-      let keepAll = try ImageEncoding(
-        format: format,
-        maxLongEdge: 80,
-        metadataPolicy: .preserveAll,
-      ).encode(imageData: dirtyJPEG)
-      let keepAllSource = try #require(CGImageSourceCreateWithData(keepAll.data as CFData, nil))
-      let keepAllProps = try #require(CGImageSourceCopyPropertiesAtIndex(keepAllSource, 0, nil) as? [CFString: Any])
-      let gps = try #require(keepAllProps[kCGImagePropertyGPSDictionary] as? [CFString: Any])
-      let lat = try #require((gps[kCGImagePropertyGPSLatitude] as? NSNumber)?.doubleValue)
-      #expect(abs(lat - 37.3349) < 0.001)
-      let keepAllExif = try #require(keepAllProps[kCGImagePropertyExifDictionary] as? [CFString: Any])
-      #expect(keepAllExif[kCGImagePropertyExifUserComment] as? String == "Sensitive EXIF comment")
-      if case .jpeg = format {
-        let keepAllIPTC = try #require(keepAllProps[kCGImagePropertyIPTCDictionary] as? [CFString: Any])
-        #expect(keepAllIPTC[kCGImagePropertyIPTCCity] as? String == "Cupertino")
-        #expect(keepAllIPTC[kCGImagePropertyIPTCExtLocationCreated] != nil)
-        #expect(keepAllIPTC[kCGImagePropertyIPTCExtLocationShown] != nil)
-        #expect(keepAllIPTC[kCGImagePropertyIPTCCaptionAbstract] as? String == "Product prototype photo")
-      }
-      if let orient = (keepAllProps[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value {
-        #expect(orient == CGImagePropertyOrientation.up.rawValue)
-      }
-    }
-  }
-
-  @Test("PNG normalization preserves descriptive PNG text metadata when metadata retention is enabled")
-  func pngNormalizationPreservesDescriptiveTextMetadata() throws {
+    // Verify PNG encoding strips descriptive PNG text chunks.
     let rawCG = try makeTestCGImage(width: 48, height: 24)
     let sourceData = NSMutableData()
     let dest = try #require(CGImageDestinationCreateWithData(sourceData, UTType.png.identifier as CFString, 1, nil))
@@ -336,173 +242,99 @@ struct ImageEncodingTests {
     ]
     CGImageDestinationAddImage(dest, rawCG, sourceProps as CFDictionary)
     #expect(CGImageDestinationFinalize(dest))
-    let sourcePNG = sourceData as Data
 
-    for policy in [ImageEncoding.MetadataPolicy.preserveExcludingLocation, .preserveAll] {
-      let encoded = try ImageEncoding(format: .png(), maxLongEdge: 32, metadataPolicy: policy)
-        .encode(imageData: sourcePNG)
-      let outSrc = try #require(CGImageSourceCreateWithData(encoded.data as CFData, nil))
-      let outProps = try #require(CGImageSourceCopyPropertiesAtIndex(outSrc, 0, nil) as? [CFString: Any])
-      let pngDict = try #require(outProps[kCGImagePropertyPNGDictionary] as? [CFString: Any])
-      #expect(pngDict[kCGImagePropertyPNGTitle] as? String == "Dashboard")
-      #expect(pngDict[kCGImagePropertyPNGDescription] as? String == "Settings screen capture")
-      #expect(pngDict[kCGImagePropertyPNGAuthor] as? String == "Alice")
-      #expect(pngDict[kCGImagePropertyPNGCopyright] as? String == "Copyright 2026")
-    }
-
-    let stripped = try ImageEncoding(format: .png(), maxLongEdge: 32, metadataPolicy: .stripAll)
-      .encode(imageData: sourcePNG)
+    let stripped = try ImageEncoding(format: .png, maxLongEdge: 32).encode(imageData: sourceData as Data)
     let strippedSrc = try #require(CGImageSourceCreateWithData(stripped.data as CFData, nil))
     let strippedProps = CGImageSourceCopyPropertiesAtIndex(strippedSrc, 0, nil) as? [CFString: Any]
     let strippedPNG = strippedProps?[kCGImagePropertyPNGDictionary] as? [CFString: Any]
+    #expect(strippedPNG?[kCGImagePropertyPNGTitle] == nil)
     #expect(strippedPNG?[kCGImagePropertyPNGDescription] == nil)
     #expect(strippedPNG?[kCGImagePropertyPNGAuthor] == nil)
+    #expect(strippedPNG?[kCGImagePropertyPNGCopyright] == nil)
   }
 
-  @Test("Passthrough forwards allowed container bytes untouched and falls back for CGImage or disallowed formats")
-  func passthroughForwardsAllowedBytesAndFallsBackOtherwise() throws {
-    let rawCG = try makeTestCGImage(width: 80, height: 40)
+  @Test("maxLongEdge nil disables downscaling while still baking EXIF orientation upright")
+  func unscaledEncodingPreservesFullResolutionAndOrientsUpright() throws {
+    // 260x100 with EXIF .right -> full-resolution visual 100x260 without downscaling.
+    let rawCG = try makeTestCGImage(width: 260, height: 100)
     let dirtyJPEG = try makeJPEGWithEXIFAndGPS(image: rawCG, orientation: .right)
 
-    let fileURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("rfm-passthrough-\(UUID().uuidString).jpg")
-    try dirtyJPEG.write(to: fileURL)
-    defer { try? FileManager.default.removeItem(at: fileURL) }
+    let unscaled = ImageEncoding(format: .png, maxLongEdge: nil)
+    let encoded = try unscaled.encode(imageData: dirtyJPEG)
+    #expect(encoded.mimeType == "image/png")
+    #expect(encoded.pixelWidth == 100)
+    #expect(encoded.pixelHeight == 260)
 
-    let passthrough = ImageEncoding.passthrough(
-      allowedFormats: [.jpeg, .png],
-      fallback: .init(format: .png(), maxLongEdge: 32, metadataPolicy: .stripAll),
-    )
+    let upOverride = try unscaled.encode(imageData: dirtyJPEG, orientation: .up)
+    #expect(upOverride.pixelWidth == 260)
+    #expect(upOverride.pixelHeight == 100)
 
-    // Allowed JPEG data passes through byte-for-byte with visual dimensions swapped for EXIF .right.
-    let dataResult = try passthrough.encode(imageData: dirtyJPEG)
-    #expect(dataResult.data == dirtyJPEG)
-    #expect(dataResult.mimeType == "image/jpeg")
-    #expect(dataResult.pixelWidth == 40)
-    #expect(dataResult.pixelHeight == 80)
+    let cgEncoded = try unscaled.encode(cgImage: rawCG, orientation: .right)
+    #expect(cgEncoded.pixelWidth == 100)
+    #expect(cgEncoded.pixelHeight == 260)
+  }
 
-    // Allowed JPEG fileURL with matching EXIF orientation passes through byte-for-byte.
-    let fileResult = try passthrough.encode(fileURL: fileURL, orientation: .right)
-    #expect(fileResult.data == dirtyJPEG)
-    #expect(fileResult.mimeType == "image/jpeg")
-    #expect(fileResult.pixelWidth == 40)
-    #expect(fileResult.pixelHeight == 80)
+  @Test("Unreadable image bytes and missing files throw ImageEncodingError.unreadableImageData")
+  func unreadableInputsThrowUnreadableImageData() {
+    let missingURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("rfm-missing-\(UUID().uuidString).jpg")
 
-    // Conflicting explicit orientation override (.up on EXIF .right JPEG) falls back to normalization.
-    let conflictingOverride = try passthrough.encode(imageData: dirtyJPEG, orientation: .up)
-    #expect(conflictingOverride.mimeType == "image/png")
-    #expect(conflictingOverride.pixelWidth == 32)
-    #expect(conflictingOverride.pixelHeight == 16)
-    #expect(conflictingOverride.data != dirtyJPEG)
-
-    // Disallowed format (JPEG when only PNG is allowed) falls back to normalization.
-    let pngOnlyPassthrough = ImageEncoding.passthrough(
-      allowedFormats: [.png],
-      fallback: .init(format: .png(), maxLongEdge: 32, metadataPolicy: .stripAll),
-    )
-    let fallbackFromJPEG = try pngOnlyPassthrough.encode(imageData: dirtyJPEG)
-    #expect(fallbackFromJPEG.mimeType == "image/png")
-    #expect(fallbackFromJPEG.pixelWidth == 16)
-    #expect(fallbackFromJPEG.pixelHeight == 32)
-    #expect(fallbackFromJPEG.data != dirtyJPEG)
-
-    // CGImage input always falls back to normalization.
-    let fallbackFromCG = try passthrough.encode(cgImage: rawCG, orientation: .up)
-    #expect(fallbackFromCG.mimeType == "image/png")
-    #expect(fallbackFromCG.pixelWidth == 32)
-    #expect(fallbackFromCG.pixelHeight == 16)
-
-    // Corrupt bytes still throw unreadableImageData.
-    #expect(throws: ImageEncodingError.unreadableImageData) {
-      _ = try passthrough.encode(imageData: Data("not-an-image".utf8))
-    }
-
-    // Truncated JPEG and PNG (headers intact, missing EOI/IEND) are rejected for both data and file inputs.
-    let truncatedJPEG = dirtyJPEG.prefix(dirtyJPEG.count - 16)
-    let truncJPEGURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("rfm-trunc-\(UUID().uuidString).jpg")
-    try truncatedJPEG.write(to: truncJPEGURL)
-    defer { try? FileManager.default.removeItem(at: truncJPEGURL) }
-
-    #expect(throws: ImageEncodingError.unreadableImageData) {
-      _ = try passthrough.encode(imageData: truncatedJPEG)
-    }
-    #expect(throws: ImageEncodingError.unreadableImageData) {
-      _ = try passthrough.encode(fileURL: truncJPEGURL)
-    }
-
-    let validPNG = try ImageEncoding.losslessPNG.encode(cgImage: rawCG).data
-    let truncatedPNG = validPNG.prefix(validPNG.count - 16)
-    let truncPNGURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("rfm-trunc-\(UUID().uuidString).png")
-    try truncatedPNG.write(to: truncPNGURL)
-    defer { try? FileManager.default.removeItem(at: truncPNGURL) }
-
-    #expect(throws: ImageEncodingError.unreadableImageData) {
-      _ = try passthrough.encode(imageData: truncatedPNG)
-    }
-    #expect(throws: ImageEncodingError.unreadableImageData) {
-      _ = try passthrough.encode(fileURL: truncPNGURL)
-    }
-
-    // HEIC vs generic HEIF containers emit their exact detected MIME types ("image/heic" vs "image/heif").
-    let heicBuffer = NSMutableData()
-    if let heicDest = CGImageDestinationCreateWithData(heicBuffer, UTType.heic.identifier as CFString, 1, nil) {
-      CGImageDestinationAddImage(heicDest, rawCG, nil)
-      #expect(CGImageDestinationFinalize(heicDest))
-      let heicData = heicBuffer as Data
-
-      let heicPassthrough = ImageEncoding.passthrough(allowedFormats: [.heic])
-      let heicEncoded = try heicPassthrough.encode(imageData: heicData)
-      #expect(heicEncoded.mimeType == "image/heic")
-      #expect(heicEncoded.data == heicData)
-
-      var heifData = heicData
-      let ftypSize =
-        (Int(heifData[0]) << 24)
-        | (Int(heifData[1]) << 16)
-        | (Int(heifData[2]) << 8)
-        | Int(heifData[3])
-      for offset in stride(from: 8, to: ftypSize, by: 4) where offset + 4 <= ftypSize {
-        if heifData[offset..<(offset + 4)] == Data("heic".utf8) {
-          heifData.replaceSubrange(offset..<(offset + 4), with: Data("mif1".utf8))
-        }
+    for encoding in [ImageEncoding.default, ImageEncoding(format: .png, maxLongEdge: nil)] {
+      #expect(throws: ImageEncodingError.unreadableImageData) {
+        _ = try encoding.encode(imageData: Data())
       }
-      let heifEncoded = try heicPassthrough.encode(imageData: heifData)
-      #expect(heifEncoded.mimeType == "image/heif")
-      #expect(heifEncoded.data == heifData)
+      #expect(throws: ImageEncodingError.unreadableImageData) {
+        _ = try encoding.encode(imageData: Data("not-an-image".utf8))
+      }
+      #expect(throws: ImageEncodingError.unreadableImageData) {
+        _ = try encoding.encode(fileURL: missingURL)
+      }
     }
   }
 
-  @Test("ImageEncoding clamps invalid bounds and round-trips cleanly via Codable")
+  @Test("ImageEncoding clamps invalid bounds across init, mutation, and Codable")
   func clampingAndCodableRoundTrip() throws {
-    let unclamped = ImageEncoding(
-      format: .jpeg(
-        quality: 5.0,
-        backgroundColor: .init(red: -1.0, green: .nan, blue: 2.5),
-      ),
-      maxLongEdge: 0,
-      metadataPolicy: .preserveExcludingLocation,
-    )
-    let expectedNormalized = ImageEncoding(
-      format: .jpeg(
-        quality: 1.0,
-        backgroundColor: .init(red: 0.0, green: 1.0, blue: 1.0),
-      ),
-      maxLongEdge: 1,
-      metadataPolicy: .preserveExcludingLocation,
-    )
-    #expect(unclamped == expectedNormalized)
+    #expect(ImageEncoding.Format.jpeg().mimeType == "image/jpeg")
+    #expect(ImageEncoding.Format.png.mimeType == "image/png")
 
-    let nanQuality = ImageEncoding(format: .jpeg(quality: .nan))
-    #expect(nanQuality == ImageEncoding(format: .jpeg(quality: 0.85)))
+    let unclampedHigh = ImageEncoding(format: .jpeg(quality: 5.0), maxLongEdge: 0)
+    #expect(unclampedHigh == ImageEncoding(format: .jpeg(quality: 1.0), maxLongEdge: 1))
+
+    let unclampedLow = ImageEncoding(format: .jpeg(quality: -0.5), maxLongEdge: -42)
+    #expect(unclampedLow == ImageEncoding(format: .jpeg(quality: 0.0), maxLongEdge: 1))
+
+    let negZero = ImageEncoding(format: .jpeg(quality: -0.0))
+    if case .jpeg(let quality) = negZero.format {
+      #expect(quality.bitPattern == (0.0).bitPattern)
+    } else {
+      Issue.record("Expected JPEG format")
+    }
+
+    for nonFinite in [Double.nan, .infinity, -.infinity] {
+      #expect(ImageEncoding(format: .jpeg(quality: nonFinite)) == ImageEncoding(format: .jpeg(quality: 0.85)))
+    }
+
+    // Property mutation clamping via didSet.
+    var mutable = ImageEncoding.default
+    mutable.format = .jpeg(quality: 2.5)
+    mutable.maxLongEdge = 0
+    #expect(mutable.format == .jpeg(quality: 1.0))
+    #expect(mutable.maxLongEdge == 1)
+
+    mutable.format = .jpeg(quality: .nan)
+    mutable.maxLongEdge = -10
+    #expect(mutable.format == .jpeg(quality: 0.85))
+    #expect(mutable.maxLongEdge == 1)
+
+    mutable.format = .png
+    mutable.maxLongEdge = nil
+    #expect(mutable == ImageEncoding(format: .png, maxLongEdge: nil))
 
     let policies: [ImageEncoding] = [
       .default,
       .losslessPNG,
-      expectedNormalized,
-      ImageEncoding(format: .png(backgroundColor: .black), maxLongEdge: nil, metadataPolicy: .preserveAll),
-      .passthrough(allowedFormats: [.jpeg, .webp, .heic], fallback: .losslessPNG),
+      ImageEncoding(format: .jpeg(quality: 0.72), maxLongEdge: 1024),
+      ImageEncoding(format: .png, maxLongEdge: nil),
     ]
     let encoder = JSONEncoder()
     let decoder = JSONDecoder()
@@ -511,5 +343,14 @@ struct ImageEncodingTests {
       let decoded = try decoder.decode(ImageEncoding.self, from: encoded)
       #expect(decoded == policy)
     }
+
+    // Codable decoding sanitizes out-of-range quality and maxLongEdge.
+    let rawHighJSON = Data(#"{"format":{"jpeg":{"quality":5.0}},"maxLongEdge":0}"#.utf8)
+    let decodedHigh = try decoder.decode(ImageEncoding.self, from: rawHighJSON)
+    #expect(decodedHigh == ImageEncoding(format: .jpeg(quality: 1.0), maxLongEdge: 1))
+
+    let rawLowJSON = Data(#"{"format":{"jpeg":{"quality":-1.0}},"maxLongEdge":-9}"#.utf8)
+    let decodedLow = try decoder.decode(ImageEncoding.self, from: rawLowJSON)
+    #expect(decodedLow == ImageEncoding(format: .jpeg(quality: 0.0), maxLongEdge: 1))
   }
 }

@@ -220,7 +220,6 @@ struct AuthenticationAndObserverTests {
     #expect(ServerStoragePolicy.default == .notStored)
     #expect(ImplicitCacheControl.default == .providerDefault)
     #expect(GeminiAPIVersion.default == .v1beta)
-    #expect(ImageEncoding.MetadataPolicy.default == .stripAll)
     #expect(ModelDiscoveryAuthStyle.default == .bearer)
     #expect(PDFAttachmentOptions.default.maxTotalBytes == 10 * 1024 * 1024)
 

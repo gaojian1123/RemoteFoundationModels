@@ -216,7 +216,7 @@ let response = try await session.respond(to: prompt)
 > [!NOTE]
 > 在 iOS / macOS / visionOS / watchOS 27.2+ 上，三个模型均实现了 `supportsDataAttachmentType(_:)`，支持通过 `DataAttachmentRepresentable` / `Transcript.DataAttachment` 传入图像以及按需启用的内联 PDF。
 
-`ImageEncoding` 基于 `CoreGraphics` 和 `ImageIO` 实现（零 `UIKit` / `AppKit`），并内置感知内存压力的 LRU 缓存。默认策略（`ImageEncoding.default`）将长边等比缩放至 `maxLongEdge: 2048`、按 EXIF 方向旋正、将透明通道铺底为不透明 sRGB 白色、100% 剥离 EXIF/GPS/TIFF 元数据，并以 `quality: 0.85` 编码为 JPEG。可通过模型选项中的 `imageEncoding` 切换为无损保透明 PNG（`ImageEncoding.losslessPNG`，或通过 `ImageEncoding.Format` 配置 `ImageEncoding(format: .png(backgroundColor: ...))`）、自定义铺底色（如 `ImageEncoding.BackgroundColor.black`）、不缩放原分辨率（`maxLongEdge: nil`）、显式元数据策略（`ImageEncoding.MetadataPolicy`：`.stripAll`、`.preserveExcludingLocation`、`.preserveAll`），或原字节直通（`ImageEncoding.passthrough(allowedFormats:fallback:)`）。OpenAI 适配器序列化为 `data:<mimeType>;base64,...` URI；`GeminiInteractionsModel` 序列化为原生内联图像块（纯 Base64、`mime_type` 及可选 `GeminiImageResolution`）。
+`ImageEncoding` 基于 `CoreGraphics` 和 `ImageIO` 实现（零 `UIKit` / `AppKit`），并内置感知内存压力的 LRU 缓存。它始终对图像执行归一化处理：按 `maxLongEdge` 等比缩放长边（默认 `2048`，设为 `nil` 保留原始分辨率）、按 EXIF 方向旋正、100% 剥离 EXIF/GPS/TIFF/IPTC 元数据并禁用内嵌缩略图。默认策略（`ImageEncoding.default`）将透明通道铺底为不透明 sRGB 白色并以 `quality: 0.85` 编码为 JPEG。可通过模型选项中的 `imageEncoding` 调整 JPEG 压缩质量（`ImageEncoding(format: .jpeg(quality: ...), maxLongEdge: ...)`）、切换为无损保透明 PNG（`ImageEncoding.losslessPNG` 或 `format: .png`），或关闭缩放（`maxLongEdge: nil`）。OpenAI 适配器序列化为 `data:<mimeType>;base64,...` URI；`GeminiInteractionsModel` 序列化为原生内联图像块（纯 Base64、`mime_type` 及可选 `GeminiImageResolution`）。
 
 #### 可选内联 PDF 附件（OS 27.2+）
 
@@ -400,7 +400,7 @@ let model = OpenAIResponsesModel(
 - **零持久化 `URLSession` 连接池**：按超时分桶复用临时配置，默认 `urlCache = nil` 且禁用 Cookie 与凭据存储（可通过 `URLSessionHTTPTransport.Configuration.configureSession` 定制）。
 - **同源重定向守卫**：默认在同源 30x 重定向间保留认证头，跨源重定向直接以 `RemoteModelError.redirectRefused` 拒绝（可通过 `URLSessionHTTPTransport.RedirectPolicy` 定制）。
 - **脱敏请求观测**：`OutboundRequestObserver` 在触发回调前自动剥离标准敏感头与经由 `RemoteAuthentication` 注入的自定义头（保留非标准 `extraHeaders`、`url` 与 `bodyData` 供排障检查——自定义凭据请走 `RemoteAuthentication`）。
-- **默认无元数据图像（可选原始 PDF）**：`ImageEncoding` 上传前默认 100% 剥离 EXIF、GPS 与 TIFF 元数据（支持显式保留策略或原字节直通）；可选内联 PDF（`PDFAttachmentOptions`）按原字节传输，不剥离原始 PDF 文档元数据。
+- **无元数据图像（可选原始 PDF）**：`ImageEncoding` 上传前始终 100% 剥离 EXIF、GPS、TIFF 与 IPTC 元数据并禁用内嵌缩略图；可选内联 PDF（`PDFAttachmentOptions`）按原字节传输，不剥离原始 PDF 文档元数据。
 - **关闭服务端历史存储**：在 OpenAI Responses 与 Gemini Interactions 上默认发送 `"store": false`（`ServerStoragePolicy.notStored`）。
 
 如需私密报告安全问题，请参阅 [SECURITY.md](SECURITY.md)。

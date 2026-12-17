@@ -56,20 +56,9 @@ struct PublicAPISurfaceTests {
     let storage: ServerStoragePolicy = .notStored
     let cacheControl: ImplicitCacheControl = .providerDefault
     let retry: RetryPolicy = .default
-    let imageEncoding = ImageEncoding(
-      format: .jpeg(quality: 0.78, backgroundColor: .white),
-      maxLongEdge: 1536,
-      metadataPolicy: .stripAll,
-    )
+    let imageEncoding = ImageEncoding(format: .jpeg(quality: 0.78), maxLongEdge: 1536)
     let pngEncoding: ImageEncoding = .losslessPNG
-    let passthroughEncoding: ImageEncoding = .passthrough(
-      allowedFormats: [.jpeg, .png],
-      fallback: .init(
-        format: .png(backgroundColor: .black),
-        maxLongEdge: nil,
-        metadataPolicy: .preserveExcludingLocation,
-      ),
-    )
+    let unscaledPNGEncoding = ImageEncoding(format: .png, maxLongEdge: nil)
     let pdfOptions = PDFAttachmentOptions.default
     #expect(pdfOptions.maxTotalBytes == 10 * 1024 * 1024)
     let auth: RemoteAuthentication = .apiKey("sk-demo")
@@ -97,7 +86,7 @@ struct PublicAPISurfaceTests {
       )
     )
     defer { configuredTransport.invalidateAndCancel() }
-    _ = (defaultTransport, pngEncoding, passthroughEncoding)
+    _ = (defaultTransport, pngEncoding, unscaledPNGEncoding)
     let encodingError = ImageEncodingError.encodingFailed(mimeType: "image/png")
     #expect(encodingError.errorDescription?.contains("image/png") == true)
 
@@ -107,7 +96,12 @@ struct PublicAPISurfaceTests {
     #expect(storage == .notStored)
     #expect(cacheControl == .providerDefault)
     #expect(retry.maxRetries == 2)
-    #expect(imageEncoding.mode == .normalize(.init(format: .jpeg(quality: 0.78), maxLongEdge: 1536)))
+    #expect(imageEncoding.format == .jpeg(quality: 0.78))
+    #expect(imageEncoding.maxLongEdge == 1536)
+    #expect(imageEncoding.format.mimeType == "image/jpeg")
+    #expect(pngEncoding.format == .png)
+    #expect(pngEncoding.format.mimeType == "image/png")
+    #expect(unscaledPNGEncoding.maxLongEdge == nil)
     #expect(configuredTransport.maxErrorBodyBytes == 8192)
 
     let error = RemoteModelError.quotaExceeded(statusCode: 402, providerCode: "resource_exhausted", message: "Billing")
@@ -133,7 +127,6 @@ struct PublicAPISurfaceTests {
     #expect(models.map(\.id) == ["consumer-model"])
 
     // Newly Hashable public value types and .default enum properties.
-    #expect(ImageEncoding.MetadataPolicy.default == .stripAll)
     #expect(ModelDiscoveryAuthStyle.default == .bearer)
     let sampleURL = try #require(URL(string: "https://api.example.com"))
     let _: Set<HTTPRequest> = [HTTPRequest(url: sampleURL)]
