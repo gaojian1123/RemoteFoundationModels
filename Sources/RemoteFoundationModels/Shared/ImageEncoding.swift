@@ -28,21 +28,13 @@ public enum ImageEncodingError: Error, LocalizedError, Sendable, Hashable {
 /// Encoded image payload ready for remote protocol serialization.
 struct EncodedImage: Sendable, Hashable {
   /// Encoded image payload bytes.
-  var data: Data
+  let data: Data
   /// MIME type of the encoded payload (for example `"image/jpeg"` or `"image/png"`).
-  var mimeType: String
+  let mimeType: String
   /// Visual width of the encoded image in pixels.
-  var pixelWidth: Int
+  let pixelWidth: Int
   /// Visual height of the encoded image in pixels.
-  var pixelHeight: Int
-
-  /// Creates an encoded image payload descriptor.
-  init(data: Data, mimeType: String, pixelWidth: Int, pixelHeight: Int) {
-    self.data = data
-    self.mimeType = mimeType
-    self.pixelWidth = pixelWidth
-    self.pixelHeight = pixelHeight
-  }
+  let pixelHeight: Int
 
   /// Standard Base64 representation of `data`.
   var base64String: String {
@@ -108,11 +100,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
       }
     }
 
-    fileprivate func write(
-      _ image: CGImage,
-      width: Int,
-      height: Int,
-    ) throws -> EncodedImage {
+    fileprivate func write(_ image: CGImage) throws -> EncodedImage {
       let output = NSMutableData()
       guard
         let destination = CGImageDestinationCreateWithData(
@@ -139,8 +127,8 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
       return EncodedImage(
         data: output as Data,
         mimeType: mimeType,
-        pixelWidth: width,
-        pixelHeight: height,
+        pixelWidth: image.width,
+        pixelHeight: image.height,
       )
     }
   }
@@ -271,7 +259,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
       throw ImageEncodingError.contextCreationFailed
     }
 
-    return try format.write(rendered, width: outputWidth, height: outputHeight)
+    return try format.write(rendered)
   }
 
   // MARK: - Normalization Helpers
