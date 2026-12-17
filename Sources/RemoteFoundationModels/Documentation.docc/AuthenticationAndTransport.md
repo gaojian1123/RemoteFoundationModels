@@ -33,7 +33,7 @@ RemoteAuthentication.headersProvider {
 RemoteAuthentication.none
 ```
 
-Empty or whitespace-only keys and header values—or conflicting values for case-insensitively colliding header names returned by ``RemoteAuthentication/headersProvider(_:)``—fail fast with ``RemoteModelError/missingCredentials(message:)``.
+Empty or whitespace-only API keys (``RemoteAuthentication/apiKey(_:)``, ``RemoteAuthentication/apiKeyProvider(_:)``), empty or whitespace-only names or values in ``RemoteAuthentication/header(name:valueProvider:)``, and conflicting values for case-insensitively colliding header names returned by ``RemoteAuthentication/headersProvider(_:)`` fail fast with ``RemoteModelError/missingCredentials(message:)``.
 
 ### Short-Lived Backend Proxy Tokens for Distributed Apps
 
