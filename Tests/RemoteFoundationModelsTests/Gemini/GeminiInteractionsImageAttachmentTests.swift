@@ -39,6 +39,7 @@ struct GeminiInteractionsImageAttachmentTests {
 
     // 1. Default resolution (.providerDefault) -> omit `resolution`
     let defaultModel = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(
@@ -59,6 +60,7 @@ struct GeminiInteractionsImageAttachmentTests {
 
     // 2. Explicit resolution (.high) + cacheControl (.off)
     let highResModel = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(
@@ -119,6 +121,7 @@ struct GeminiInteractionsImageAttachmentTests {
     ])
     let cg = try makeTestImage(width: 64, height: 32)
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(imageEncoding: .losslessPNG),
@@ -147,6 +150,7 @@ struct GeminiInteractionsImageAttachmentTests {
     ])
     let cg = try makeTestImage(width: 64, height: 64)
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       transport: transport,
@@ -186,6 +190,7 @@ struct GeminiInteractionsImageAttachmentTests {
         ))
     ])
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       transport: transport,
@@ -218,6 +223,7 @@ struct GeminiInteractionsImageAttachmentTests {
         try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole)
       ])
       let visionModel = GeminiInteractionsModel(
+        baseURL: GeminiInteractionsModel.defaultBaseURL,
         modelID: "gemini-4-hydrogen",
         authentication: .apiKey("gm-key"),
         options: GeminiInteractionsOptions(imageResolution: .ultraHigh),
@@ -228,6 +234,7 @@ struct GeminiInteractionsImageAttachmentTests {
       #expect(try await visionModel.supportsDataAttachmentType(.pdf) == false)
 
       let textOnlyModel = GeminiInteractionsModel(
+        baseURL: GeminiInteractionsModel.defaultBaseURL,
         modelID: "gemini-text-only",
         authentication: .apiKey("gm-key"),
         capabilities: LanguageModelCapabilities([.guidedGeneration, .reasoning]),
@@ -275,6 +282,7 @@ struct GeminiInteractionsImageAttachmentTests {
       ])
       let observed = Mutex<[OutboundRequestSnapshot]>([])
       let model = GeminiInteractionsModel(
+        baseURL: GeminiInteractionsModel.defaultBaseURL,
         modelID: "gemini-2.5-flash",
         authentication: .apiKey("gm-key"),
         options: GeminiInteractionsOptions(
@@ -289,6 +297,7 @@ struct GeminiInteractionsImageAttachmentTests {
       #expect(try await model.supportsDataAttachmentType(.pdf) == true)
 
       let noVisionModel = GeminiInteractionsModel(
+        baseURL: GeminiInteractionsModel.defaultBaseURL,
         modelID: "gemini-text-only",
         authentication: .apiKey("gm-key"),
         options: GeminiInteractionsOptions(pdfAttachments: .default),
@@ -296,12 +305,14 @@ struct GeminiInteractionsImageAttachmentTests {
       )
       #expect(try await noVisionModel.supportsDataAttachmentType(.pdf) == false)
 
-      let nonPositiveModel = GeminiInteractionsModel(
+      let clampedLimitModel = GeminiInteractionsModel(
+        baseURL: GeminiInteractionsModel.defaultBaseURL,
         modelID: "gemini-2.5-flash",
         authentication: .apiKey("gm-key"),
         options: GeminiInteractionsOptions(pdfAttachments: PDFAttachmentOptions(maxTotalBytes: 0)),
       )
-      #expect(try await nonPositiveModel.supportsDataAttachmentType(.pdf) == false)
+      #expect(clampedLimitModel.options.pdfAttachments?.maxTotalBytes == 1)
+      #expect(try await clampedLimitModel.supportsDataAttachmentType(.pdf) == false)
 
       // 1. PDF-only prompt emits document block with raw base64 and no resolution field.
       _ = try await LanguageModelSession(model: model).respond(
@@ -351,6 +362,7 @@ struct GeminiInteractionsImageAttachmentTests {
       // 3. Rejections dispatch zero HTTP requests (disabled, missing .vision, invalid header, over-limit, paired toolOutput).
       try await assertPDFRejectionsDispatchZeroRequests(pdfA: pdfA, pdfB: pdfB) { pdfOptions, caps, transport in
         GeminiInteractionsModel(
+          baseURL: GeminiInteractionsModel.defaultBaseURL,
           modelID: "gemini-2.5-flash",
           authentication: .apiKey("gm-key"),
           options: GeminiInteractionsOptions(pdfAttachments: pdfOptions),

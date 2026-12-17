@@ -76,12 +76,11 @@ Every adapter conforms to `FoundationModels.LanguageModel` and works directly wi
 ### OpenAI Responses (`OpenAIResponsesModel`)
 
 ```swift
-import Foundation
 import FoundationModels
 import RemoteFoundationModels
 
 let model = OpenAIResponsesModel(
-  baseURL: URL(string: "https://api.openai.com/v1")!,
+  baseURL: OpenAIResponsesModel.defaultBaseURL,
   modelID: "gpt-5",
   authentication: .apiKey(apiKey)
 )
@@ -93,12 +92,11 @@ let response = try await session.respond(to: Prompt("Summarize the latest meetin
 ### OpenAI Chat Completions (`OpenAIChatCompletionsModel`)
 
 ```swift
-import Foundation
 import FoundationModels
 import RemoteFoundationModels
 
 let model = OpenAIChatCompletionsModel(
-  baseURL: URL(string: "https://api.openai.com/v1")!,
+  baseURL: OpenAIChatCompletionsModel.defaultBaseURL,
   modelID: "gpt-4.1",
   authentication: .apiKey(apiKey)
 )
@@ -116,8 +114,9 @@ import FoundationModels
 import RemoteFoundationModels
 
 let model = GeminiInteractionsModel(
+  baseURL: GeminiInteractionsModel.defaultBaseURL,
   modelID: "gemini-2.5-flash",
-  authentication: .apiKey(geminiKey) // Defaults to GeminiInteractionsModel.defaultBaseURL (`v1beta`)
+  authentication: .apiKey(geminiKey)
 )
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
@@ -225,7 +224,7 @@ Inline PDF prompt attachments (`UTType.pdf` via `Transcript.DataAttachment` / `D
 
 ```swift
 let pdfModel = OpenAIResponsesModel(
-  baseURL: URL(string: "https://api.openai.com/v1")!,
+  baseURL: OpenAIResponsesModel.defaultBaseURL,
   modelID: "gpt-5",
   authentication: .apiKey(apiKey),
   options: OpenAIResponsesOptions(
@@ -310,14 +309,14 @@ let vllmResponses = OpenAIResponsesModel(
 let client = ModelDiscoveryClient()
 
 let openAIModels = try await client.listModels(
-  baseURL: URL(string: "https://api.openai.com")!,
+  baseURL: OpenAIResponsesModel.defaultBaseURL,
   protocol: .openAICompatible,
   authentication: .apiKey(openAIKey)
 )
 
 let geminiModels = try await client.listModels(
   baseURL: GeminiInteractionsModel.defaultBaseURL,
-  protocol: .geminiNative(apiVersion: "v1beta"),
+  protocol: .geminiNative(apiVersion: .v1beta),
   authentication: .apiKey(geminiKey)
 )
 ```
@@ -328,7 +327,7 @@ Every `DiscoveredModel` exposes **tri-state `Bool?` capability flags** (`support
 
 ### Authentication (`RemoteAuthentication`) & Keyless Configurations
 
-Every protocol's `Executor.Configuration` is a pure `Hashable & Sendable` value containing **zero secrets and zero closures**. Credentials, transport, and observers live on the `Model`:
+Every protocol's `Executor.Configuration` is an opaque `Hashable & Sendable` value containing **zero secrets and zero closures** (mirroring Apple's `SystemLanguageModel.Executor.Configuration`). Configure models directly through each `Model` initializer and its `Codable` options struct; credentials, transport, and observers live on the `Model`:
 
 ```swift
 // Static API key (mapped automatically to `Authorization: Bearer` or `x-goog-api-key`)
@@ -368,7 +367,7 @@ Attach `tokenUsageObserver` to track input, output, cached input, and reasoning 
 
 ```swift
 let model = OpenAIResponsesModel(
-  baseURL: URL(string: "https://api.openai.com/v1")!,
+  baseURL: OpenAIResponsesModel.defaultBaseURL,
   modelID: "gpt-5",
   authentication: .apiKey(apiKey),
   outboundRequestObserver: { snapshot in

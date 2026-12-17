@@ -57,11 +57,11 @@ Decoding or encoding failures surface as ``ImageEncodingError``.
 
 ### Opt-In Inline PDF Attachments (OS 27.2+)
 
-Inline PDF prompt attachments (`UTType.pdf` via `Transcript.DataAttachment`) are **disabled by default** (`pdfAttachments == nil`) across all three adapters. Opt in by setting `pdfAttachments` to a ``PDFAttachmentOptions`` value with a strictly positive ``PDFAttachmentOptions/maxTotalBytes`` (default `10 MiB`) on a model whose `capabilities` include `.vision`:
+Inline PDF prompt attachments (`UTType.pdf` via `Transcript.DataAttachment`) are **disabled by default** (`pdfAttachments == nil`) across all three adapters. Opt in by setting `pdfAttachments` to a ``PDFAttachmentOptions`` value (``PDFAttachmentOptions/maxTotalBytes`` defaults to `10 MiB`, clamped to `>= 1`) on a model whose `capabilities` include `.vision`:
 
 ```swift
 let model = OpenAIResponsesModel(
-  baseURL: URL(string: "https://api.openai.com/v1")!,
+  baseURL: OpenAIResponsesModel.defaultBaseURL,
   modelID: "gpt-5",
   authentication: .apiKey(apiKey),
   options: OpenAIResponsesOptions(pdfAttachments: .default)
@@ -73,7 +73,7 @@ let model = OpenAIResponsesModel(
 Before any HTTP request is dispatched, every inline PDF attachment is validated:
 
 1. **Prompt-only scope**: Accepted only inside user `.prompt` entries; rejected inside system instructions and paired `.toolOutput` entries.
-2. **Model opt-in and capability**: Requires `pdfAttachments != nil`, `maxTotalBytes > 0`, and `capabilities.contains(.vision)`.
+2. **Model opt-in and capability**: Requires `pdfAttachments != nil` (with `maxTotalBytes >= 5` to fit the `%PDF-` header; `supportsDataAttachmentType(.pdf)` returns `false` for limits below `5` bytes) and `capabilities.contains(.vision)`.
 3. **Format header**: Each attachment must be non-empty and begin with the 5-byte `%PDF-` header.
 4. **Aggregate byte budget**: The sum of raw bytes across all retained PDFs in the outbound request must not exceed `maxTotalBytes` (measured before Base64 encoding; exact-limit payloads are accepted).
 

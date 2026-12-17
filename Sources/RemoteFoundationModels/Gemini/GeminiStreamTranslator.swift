@@ -3,7 +3,6 @@ import FoundationModels
 
 /// Stateful per-turn translator converting Gemini Interactions `steps` SSE streams
 /// (or unary `application/json` responses) into `LanguageModelExecutorGenerationChannel` events.
-@available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 final class GeminiStreamTranslator {
   enum HopOutcome: Sendable, Equatable {
     case completed(status: String)

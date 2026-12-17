@@ -8,14 +8,23 @@ import Foundation
 /// total_thought_tokens` and `reasoningTokens = total_thought_tokens`). Failed and cancelled
 /// attempts are excluded from accumulated usage.
 public struct RemoteTokenUsage: Sendable, Hashable, Codable {
-  /// Number of prompt/input tokens billed or reported for the attempt.
-  public var inputTokens: Int
-  /// Number of generated output tokens (including reasoning tokens when applicable).
-  public var outputTokens: Int
-  /// Number of input tokens served from a server-side prompt cache.
-  public var cachedInputTokens: Int
-  /// Number of internal reasoning/thinking tokens reported within output usage.
-  public var reasoningTokens: Int
+  /// Number of prompt/input tokens billed or reported for the attempt (clamped to `>= 0`).
+  public var inputTokens: Int {
+    didSet { inputTokens = max(0, inputTokens) }
+  }
+  /// Number of generated output tokens, including reasoning tokens when applicable
+  /// (clamped to `>= 0`).
+  public var outputTokens: Int {
+    didSet { outputTokens = max(0, outputTokens) }
+  }
+  /// Number of input tokens served from a server-side prompt cache (clamped to `>= 0`).
+  public var cachedInputTokens: Int {
+    didSet { cachedInputTokens = max(0, cachedInputTokens) }
+  }
+  /// Number of internal reasoning/thinking tokens reported within output usage (clamped to `>= 0`).
+  public var reasoningTokens: Int {
+    didSet { reasoningTokens = max(0, reasoningTokens) }
+  }
 
   /// Token usage snapshot with all counters set to zero.
   public static let zero = RemoteTokenUsage()
@@ -31,6 +40,17 @@ public struct RemoteTokenUsage: Sendable, Hashable, Codable {
     self.outputTokens = max(0, outputTokens)
     self.cachedInputTokens = max(0, cachedInputTokens)
     self.reasoningTokens = max(0, reasoningTokens)
+  }
+
+  /// Decodes a token usage snapshot, clamping negative counts to zero.
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      inputTokens: try container.decode(Int.self, forKey: .inputTokens),
+      outputTokens: try container.decode(Int.self, forKey: .outputTokens),
+      cachedInputTokens: try container.decode(Int.self, forKey: .cachedInputTokens),
+      reasoningTokens: try container.decode(Int.self, forKey: .reasoningTokens),
+    )
   }
 
   /// Sum of `inputTokens` and `outputTokens`.

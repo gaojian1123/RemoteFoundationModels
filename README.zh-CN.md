@@ -76,12 +76,11 @@ https://github.com/gaojian1123/RemoteFoundationModels.git
 ### OpenAI Responses（`OpenAIResponsesModel`）
 
 ```swift
-import Foundation
 import FoundationModels
 import RemoteFoundationModels
 
 let model = OpenAIResponsesModel(
-  baseURL: URL(string: "https://api.openai.com/v1")!,
+  baseURL: OpenAIResponsesModel.defaultBaseURL,
   modelID: "gpt-5",
   authentication: .apiKey(apiKey)
 )
@@ -93,12 +92,11 @@ let response = try await session.respond(to: Prompt("Summarize the latest meetin
 ### OpenAI Chat Completions（`OpenAIChatCompletionsModel`）
 
 ```swift
-import Foundation
 import FoundationModels
 import RemoteFoundationModels
 
 let model = OpenAIChatCompletionsModel(
-  baseURL: URL(string: "https://api.openai.com/v1")!,
+  baseURL: OpenAIChatCompletionsModel.defaultBaseURL,
   modelID: "gpt-4.1",
   authentication: .apiKey(apiKey)
 )
@@ -116,8 +114,9 @@ import FoundationModels
 import RemoteFoundationModels
 
 let model = GeminiInteractionsModel(
+  baseURL: GeminiInteractionsModel.defaultBaseURL,
   modelID: "gemini-2.5-flash",
-  authentication: .apiKey(geminiKey) // 默认使用 GeminiInteractionsModel.defaultBaseURL（`v1beta`）
+  authentication: .apiKey(geminiKey)
 )
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
@@ -225,7 +224,7 @@ let response = try await session.respond(to: prompt)
 
 ```swift
 let pdfModel = OpenAIResponsesModel(
-  baseURL: URL(string: "https://api.openai.com/v1")!,
+  baseURL: OpenAIResponsesModel.defaultBaseURL,
   modelID: "gpt-5",
   authentication: .apiKey(apiKey),
   options: OpenAIResponsesOptions(
@@ -310,14 +309,14 @@ let vllmResponses = OpenAIResponsesModel(
 let client = ModelDiscoveryClient()
 
 let openAIModels = try await client.listModels(
-  baseURL: URL(string: "https://api.openai.com")!,
+  baseURL: OpenAIResponsesModel.defaultBaseURL,
   protocol: .openAICompatible,
   authentication: .apiKey(openAIKey)
 )
 
 let geminiModels = try await client.listModels(
   baseURL: GeminiInteractionsModel.defaultBaseURL,
-  protocol: .geminiNative(apiVersion: "v1beta"),
+  protocol: .geminiNative(apiVersion: .v1beta),
   authentication: .apiKey(geminiKey)
 )
 ```
@@ -328,7 +327,7 @@ let geminiModels = try await client.listModels(
 
 ### 认证（`RemoteAuthentication`）与无密钥配置
 
-所有协议的 `Executor.Configuration` 均为纯值类型（`Hashable & Sendable`），**不包含任何密钥或闭包**；凭据、传输层和观测器均挂载在 `Model` 实例上：
+所有协议的 `Executor.Configuration` 均为不透明的 `Hashable & Sendable` 纯值类型（与 Apple 内置 `SystemLanguageModel.Executor.Configuration` 保持一致），**不包含任何密钥或闭包**；请直接通过各 `Model` 构造器及其支持 `Codable` 的选项结构进行配置，凭据、传输层和观测器均挂载在 `Model` 实例上：
 
 ```swift
 // 静态 API Key（自动映射为 `Authorization: Bearer` 或 `x-goog-api-key`）
@@ -368,7 +367,7 @@ RemoteAuthentication.none
 
 ```swift
 let model = OpenAIResponsesModel(
-  baseURL: URL(string: "https://api.openai.com/v1")!,
+  baseURL: OpenAIResponsesModel.defaultBaseURL,
   modelID: "gpt-5",
   authentication: .apiKey(apiKey),
   outboundRequestObserver: { snapshot in

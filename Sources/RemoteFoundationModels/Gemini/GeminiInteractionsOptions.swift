@@ -1,39 +1,5 @@
 import Foundation
 
-/// API version path segment used by `GeminiInteractionsModel`.
-public enum GeminiInteractionsAPIVersion: Sendable, Hashable, Codable {
-  /// Default REST path segment (`v1beta`) used by the Gemini Interactions endpoint.
-  ///
-  /// The `v1beta` segment identifies Google's REST URL routing path rather than API maturity;
-  /// the Gemini Interactions API is generally available (GA) while remaining served under
-  /// `/v1beta/interactions`.
-  case v1beta
-  /// Stable Interactions API segment (`v1`).
-  case v1
-  /// Alpha Interactions API segment (`v1alpha`).
-  case v1alpha
-  /// Custom version segment supplied by the caller.
-  case custom(String)
-
-  /// Default API version segment (`.v1beta`).
-  public static let `default`: GeminiInteractionsAPIVersion = .v1beta
-
-  /// Normalized path segment string without leading or trailing slashes.
-  public var pathSegment: String {
-    switch self {
-    case .v1beta:
-      return "v1beta"
-    case .v1:
-      return "v1"
-    case .v1alpha:
-      return "v1alpha"
-    case .custom(let raw):
-      let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: "/ \t\r\n"))
-      return trimmed.isEmpty ? "v1beta" : trimmed
-    }
-  }
-}
-
 /// Controls `generation_config.thinking_summaries` on Gemini Interactions requests.
 public enum GeminiThinkingSummaries: String, Sendable, Hashable, Codable {
   /// Allows Gemini to emit thinking summaries automatically.
@@ -116,8 +82,8 @@ public enum GeminiImageResolution: String, Sendable, Hashable, Codable {
 /// Wire encoding strategy used to serialize structured output and tool parameter schemas
 /// for Gemini Interactions requests.
 ///
-/// Regardless of the selected wire encoding, ``GeminiInteractionsExecutor`` always performs full
-/// client-side `@Guide` validation against the original `GenerationSchema` for both structured
+/// Regardless of the selected wire encoding, ``GeminiInteractionsModel/Executor`` always performs
+/// full client-side `@Guide` validation against the original `GenerationSchema` for both structured
 /// outputs and tool call arguments.
 public enum GeminiSchemaEncoding: String, Sendable, Hashable, Codable {
   /// Full normalized JSON Schema for both `response_format.schema` and tool parameters.
@@ -142,7 +108,7 @@ public enum GeminiSchemaEncoding: String, Sendable, Hashable, Codable {
 /// Pure-value protocol options for `GeminiInteractionsModel` (zero credentials or closures).
 public struct GeminiInteractionsOptions: Sendable, Hashable, Codable {
   /// API version segment appended when the base URL omits one (default: `.v1beta`).
-  public var apiVersion: GeminiInteractionsAPIVersion
+  public var apiVersion: GeminiAPIVersion
   /// Server-side storage policy (default: `.notStored` -> `"store": false`).
   public var storagePolicy: ServerStoragePolicy
   /// Implicit server-side prefix caching control (default: `.providerDefault`; `.off` emits `"cache_control": "off"`).
@@ -153,49 +119,65 @@ public struct GeminiInteractionsOptions: Sendable, Hashable, Codable {
   public var thinkingSummaries: GeminiThinkingSummaries
   /// Controls inline image `resolution` (default: `.providerDefault`).
   public var imageResolution: GeminiImageResolution
-  /// Cross-platform `CoreGraphics`/`ImageIO` image encoder settings (default: ``ImageEncoding/default``).
-  public var imageEncoding: ImageEncoding
-  /// Maximum automatic intra-turn `requires_continuation` hops (default: `4`; clamped to `>= 0`
-  /// in ``init(apiVersion:storagePolicy:cacheControl:thinkingLevel:thinkingSummaries:imageResolution:imageEncoding:maxContinuations:replaysPriorTurnReasoning:sendsDeprecatedSamplingParameters:streamFunctionCallArguments:schemaEncoding:retryPolicy:requestTimeout:sseIdleTimeout:pdfAttachments:)``,
-  /// where `0` disables continuations).
-  public var maxContinuations: Int
+  /// Maximum automatic intra-turn `requires_continuation` hops (default: `4`, clamped to `>= 0`;
+  /// `0` disables continuations).
+  public var maxContinuations: Int {
+    didSet { maxContinuations = max(0, maxContinuations) }
+  }
   /// Whether to replay prior-turn `thought` steps before the last `user_input` (default: `false`).
   public var replaysPriorTurnReasoning: Bool
   /// Opt-in escape hatch to emit deprecated `temperature`, `top_p`, and `top_k` sampling fields
   /// for legacy Gemini 2.5 models (default: `false`).
   public var sendsDeprecatedSamplingParameters: Bool
   /// Opt-in flag to emit `v1beta`-only `stream_function_call_arguments: true` (default: `false`, omitted).
-  public var streamFunctionCallArguments: Bool
+  public var streamsFunctionCallArguments: Bool
   /// Wire encoding strategy for structured output and tool parameter schemas (default: `.strict`).
   public var schemaEncoding: GeminiSchemaEncoding
+  /// Additional HTTP headers merged into outbound requests (default: `[:]`).
+  ///
+  /// Supply custom authentication credentials via ``RemoteAuthentication`` rather than
+  /// `extraHeaders` so ``OutboundRequestObserver`` strips them and ``URLSessionHTTPTransport``
+  /// enforces redirect credential protection.
+  public var extraHeaders: [String: String]
+  /// Per-request HTTP timeout duration passed to ``HTTPTransport`` (default: 120 seconds, clamped
+  /// to `>= .zero`; ``URLSessionHTTPTransport`` buckets timeouts to at least `1` second).
+  public var requestTimeout: Duration {
+    didSet { requestTimeout = max(.zero, requestTimeout) }
+  }
+  /// Maximum idle duration between dispatched SSE frames before aborting the stream
+  /// (default: 60 seconds; `nil` or non-positive values disable the watchdog; ignores
+  /// `: keep-alive` comments).
+  public var sseIdleTimeout: Duration? {
+    didSet { sseIdleTimeout = Duration.normalizedPositiveTimeout(sseIdleTimeout) }
+  }
   /// Pre-commit retry policy for transient failures (default: ``RetryPolicy/default``).
   public var retryPolicy: RetryPolicy
-  /// Per-request HTTP timeout duration passed to ``HTTPTransport`` (default: 120 seconds).
-  public var requestTimeout: Duration
-  /// Maximum idle duration between dispatched SSE frames before aborting the stream
-  /// (default: 60 seconds; ignores `: keep-alive` comments).
-  public var sseIdleTimeout: Duration
+  /// Cross-platform `CoreGraphics`/`ImageIO` image encoder settings (default: ``ImageEncoding/default``).
+  public var imageEncoding: ImageEncoding
   /// Opt-in inline PDF attachment configuration (disabled by default when `nil`).
   public var pdfAttachments: PDFAttachmentOptions?
 
-  /// Creates pure-value protocol options for ``GeminiInteractionsModel`` (clamping negative
-  /// `maxContinuations` to `0`).
+  /// Default Gemini Interactions options.
+  public static let `default` = GeminiInteractionsOptions()
+
+  /// Creates pure-value protocol options for ``GeminiInteractionsModel`` with clamped bounds.
   public init(
-    apiVersion: GeminiInteractionsAPIVersion = .v1beta,
+    apiVersion: GeminiAPIVersion = .v1beta,
     storagePolicy: ServerStoragePolicy = .notStored,
     cacheControl: ImplicitCacheControl = .providerDefault,
     thinkingLevel: GeminiThinkingLevel? = nil,
     thinkingSummaries: GeminiThinkingSummaries = .auto,
     imageResolution: GeminiImageResolution = .providerDefault,
-    imageEncoding: ImageEncoding = .default,
     maxContinuations: Int = 4,
     replaysPriorTurnReasoning: Bool = false,
     sendsDeprecatedSamplingParameters: Bool = false,
-    streamFunctionCallArguments: Bool = false,
+    streamsFunctionCallArguments: Bool = false,
     schemaEncoding: GeminiSchemaEncoding = .strict,
-    retryPolicy: RetryPolicy = .default,
+    extraHeaders: [String: String] = [:],
     requestTimeout: Duration = .seconds(120),
-    sseIdleTimeout: Duration = .seconds(60),
+    sseIdleTimeout: Duration? = .seconds(60),
+    retryPolicy: RetryPolicy = .default,
+    imageEncoding: ImageEncoding = .default,
     pdfAttachments: PDFAttachmentOptions? = nil,
   ) {
     self.apiVersion = apiVersion
@@ -204,15 +186,40 @@ public struct GeminiInteractionsOptions: Sendable, Hashable, Codable {
     self.thinkingLevel = thinkingLevel
     self.thinkingSummaries = thinkingSummaries
     self.imageResolution = imageResolution
-    self.imageEncoding = imageEncoding
     self.maxContinuations = max(0, maxContinuations)
     self.replaysPriorTurnReasoning = replaysPriorTurnReasoning
     self.sendsDeprecatedSamplingParameters = sendsDeprecatedSamplingParameters
-    self.streamFunctionCallArguments = streamFunctionCallArguments
+    self.streamsFunctionCallArguments = streamsFunctionCallArguments
     self.schemaEncoding = schemaEncoding
+    self.extraHeaders = extraHeaders
+    self.requestTimeout = max(.zero, requestTimeout)
+    self.sseIdleTimeout = Duration.normalizedPositiveTimeout(sseIdleTimeout)
     self.retryPolicy = retryPolicy
-    self.requestTimeout = requestTimeout
-    self.sseIdleTimeout = sseIdleTimeout
+    self.imageEncoding = imageEncoding
     self.pdfAttachments = pdfAttachments
+  }
+
+  /// Decodes Gemini Interactions options, sanitizing decoded bounds.
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      apiVersion: try container.decode(GeminiAPIVersion.self, forKey: .apiVersion),
+      storagePolicy: try container.decode(ServerStoragePolicy.self, forKey: .storagePolicy),
+      cacheControl: try container.decode(ImplicitCacheControl.self, forKey: .cacheControl),
+      thinkingLevel: try container.decodeIfPresent(GeminiThinkingLevel.self, forKey: .thinkingLevel),
+      thinkingSummaries: try container.decode(GeminiThinkingSummaries.self, forKey: .thinkingSummaries),
+      imageResolution: try container.decode(GeminiImageResolution.self, forKey: .imageResolution),
+      maxContinuations: try container.decode(Int.self, forKey: .maxContinuations),
+      replaysPriorTurnReasoning: try container.decode(Bool.self, forKey: .replaysPriorTurnReasoning),
+      sendsDeprecatedSamplingParameters: try container.decode(Bool.self, forKey: .sendsDeprecatedSamplingParameters),
+      streamsFunctionCallArguments: try container.decode(Bool.self, forKey: .streamsFunctionCallArguments),
+      schemaEncoding: try container.decode(GeminiSchemaEncoding.self, forKey: .schemaEncoding),
+      extraHeaders: try container.decode([String: String].self, forKey: .extraHeaders),
+      requestTimeout: try container.decode(Duration.self, forKey: .requestTimeout),
+      sseIdleTimeout: try container.decodeIfPresent(Duration.self, forKey: .sseIdleTimeout),
+      retryPolicy: try container.decode(RetryPolicy.self, forKey: .retryPolicy),
+      imageEncoding: try container.decode(ImageEncoding.self, forKey: .imageEncoding),
+      pdfAttachments: try container.decodeIfPresent(PDFAttachmentOptions.self, forKey: .pdfAttachments),
+    )
   }
 }

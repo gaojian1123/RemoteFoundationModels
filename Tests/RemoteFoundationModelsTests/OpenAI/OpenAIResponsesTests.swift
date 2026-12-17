@@ -50,19 +50,76 @@ private func makeResponsesTestImage(width: Int = 32, height: Int = 16) throws ->
 
 @Suite("OpenAIResponsesModel Core, Replay, Commentary & Multimodal")
 struct OpenAIResponsesTests {
-  @Test("Executor.Configuration is pure-value Hashable & Sendable with stateless notStored default")
+  @Test("Executor.Configuration is an opaque keyless Hashable & Sendable value with stateless Codable options")
   func configurationIsKeylessAndStatelessByDefault() throws {
-    let baseURL = try #require(URL(string: "https://api.openai.com/v1"))
-    let a = OpenAIResponsesModel.Executor.Configuration(baseURL: baseURL, modelID: "gpt-5.2")
-    let b = OpenAIResponsesModel.Executor.Configuration(baseURL: baseURL, modelID: "gpt-5.2", options: .default)
-    #expect(a == b)
-    #expect(a.hashValue == b.hashValue)
-    #expect(a.options.storagePolicy == .notStored)
-    #expect(a.options.includesEncryptedReasoning == true)
-    #expect(a.options.replaysPriorTurnReasoning == false)
-    #expect(a.options.replaysItemIDs == true)
-    #expect(a.options.schemaEncoding == .strict)
-    #expect(a.options.usesStrictToolSchemas == true)
+    let baseURL = OpenAIResponsesModel.defaultBaseURL
+    #expect(baseURL.absoluteString == "https://api.openai.com/v1")
+    #expect(OpenAIResponsesModel.defaultCapabilities.contains(.vision))
+    #expect(OpenAIResponsesModel.defaultCapabilities.contains(.guidedGeneration))
+    #expect(OpenAIResponsesModel.defaultCapabilities.contains(.reasoning))
+    #expect(OpenAIResponsesModel.defaultCapabilities.contains(.toolCalling))
+
+    let defaultOptions = OpenAIResponsesOptions.default
+    #expect(defaultOptions.storagePolicy == .notStored)
+    #expect(defaultOptions.includesEncryptedReasoning == true)
+    #expect(defaultOptions.replaysPriorTurnReasoning == false)
+    #expect(defaultOptions.replaysItemIDs == true)
+    #expect(defaultOptions.schemaEncoding == .strict)
+    #expect(defaultOptions.usesStrictToolSchemas == true)
+
+    let modelA = OpenAIResponsesModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-secret-A"),
+    )
+    let modelB = OpenAIResponsesModel(
+      baseURL: baseURL,
+      modelID: "gpt-5.2",
+      authentication: .apiKey("sk-secret-B"),
+      options: .default,
+    )
+    let differentModel = OpenAIResponsesModel(
+      baseURL: baseURL,
+      modelID: "gpt-5-mini",
+      authentication: .apiKey("sk-secret-A"),
+    )
+    #expect(modelA.baseURL == baseURL)
+    #expect(modelA.modelID == "gpt-5.2")
+    #expect(modelA.options == .default)
+    #expect(modelA.capabilities.contains(.vision))
+    #expect(modelA.capabilities.contains(.guidedGeneration))
+    #expect(modelA.capabilities.contains(.reasoning))
+    #expect(modelA.capabilities.contains(.toolCalling))
+    #expect(modelA.executorConfiguration == modelB.executorConfiguration)
+    #expect(modelA.executorConfiguration.hashValue == modelB.executorConfiguration.hashValue)
+    #expect(modelA.executorConfiguration != differentModel.executorConfiguration)
+
+    let encodedOptions = try JSONEncoder().encode(modelA.options)
+    let decodedDefault = try JSONDecoder().decode(OpenAIResponsesOptions.self, from: encodedOptions)
+    #expect(decodedDefault == modelA.options)
+
+    var clamped = OpenAIResponsesOptions(requestTimeout: .seconds(-2), sseIdleTimeout: .zero)
+    #expect(clamped.requestTimeout == .zero)
+    #expect(clamped.sseIdleTimeout == nil)
+    clamped.requestTimeout = .milliseconds(-5)
+    clamped.sseIdleTimeout = .seconds(-1)
+    #expect(clamped.requestTimeout == .zero)
+    #expect(clamped.sseIdleTimeout == nil)
+
+    var optionsJSON = try JSONObject.parse(try JSONEncoder().encode(OpenAIResponsesOptions.default))
+    optionsJSON["requestTimeout"] = try JSONValue.parse(try JSONEncoder().encode(Duration.seconds(-3)))
+    optionsJSON["sseIdleTimeout"] = try JSONValue.parse(try JSONEncoder().encode(Duration.milliseconds(-1)))
+    let decodedOptions = try JSONDecoder().decode(OpenAIResponsesOptions.self, from: optionsJSON.encodedData())
+    #expect(decodedOptions.requestTimeout == .zero)
+    #expect(decodedOptions.sseIdleTimeout == nil)
+
+    // Round-trip nil sseIdleTimeout (omitted key) and explicit JSON null.
+    let nilIdleEncoded = try JSONEncoder().encode(OpenAIResponsesOptions(sseIdleTimeout: nil))
+    #expect(try JSONDecoder().decode(OpenAIResponsesOptions.self, from: nilIdleEncoded).sseIdleTimeout == nil)
+    optionsJSON["sseIdleTimeout"] = .null
+    #expect(
+      try JSONDecoder().decode(OpenAIResponsesOptions.self, from: optionsJSON.encodedData()).sseIdleTimeout == nil
+    )
   }
 
   @Test("Streams Responses with store: false, include encrypted_content, zero server-state IDs, and sanitized observer")
@@ -610,12 +667,12 @@ struct OpenAIResponsesTests {
 
     // Invalid scheme rejected without leaking URL userinfo or query secrets into error diagnostics
     do {
-      _ = try OpenAIResponsesModel.Executor(
-        configuration: .init(
-          baseURL: try #require(URL(string: "ftp://alice:top-secret@api.openai.com/v1?api_key=leak-me")),
-          modelID: "gpt-5.2",
-        )
+      let invalidModel = OpenAIResponsesModel(
+        baseURL: try #require(URL(string: "ftp://alice:top-secret@api.openai.com/v1?api_key=leak-me")),
+        modelID: "gpt-5.2",
+        authentication: .none,
       )
+      _ = try OpenAIResponsesModel.Executor(configuration: invalidModel.executorConfiguration)
       Issue.record("Expected incompatibleEndpoint for non-http(s) scheme")
     } catch let error as RemoteModelError {
       if case .incompatibleEndpoint(_, _, let message) = error {
@@ -630,9 +687,12 @@ struct OpenAIResponsesTests {
 
     // Blank modelID rejected
     do {
-      _ = try OpenAIResponsesModel.Executor(
-        configuration: .init(baseURL: try #require(URL(string: "https://api.openai.com/v1")), modelID: "   \n ")
+      let blankModel = OpenAIResponsesModel(
+        baseURL: OpenAIResponsesModel.defaultBaseURL,
+        modelID: "   \n ",
+        authentication: .none,
       )
+      _ = try OpenAIResponsesModel.Executor(configuration: blankModel.executorConfiguration)
       Issue.record("Expected incompatibleEndpoint for blank modelID")
     } catch let error as RemoteModelError {
       if case .incompatibleEndpoint = error {
@@ -712,17 +772,29 @@ struct OpenAIResponsesTests {
       let pdfBytesB = Data("%PDF-1.4\nsecond-doc".utf8)
       let basicFixture = try Fixtures.loadData(named: "openai-responses-basic-stream.sse")
 
-      // 1. supportsDataAttachmentType(.pdf) requires both positive maxTotalBytes and .vision.
+      // 1. supportsDataAttachmentType(.pdf) requires pdfAttachments with maxTotalBytes >= 5 and .vision.
       let defaultModel = OpenAIResponsesModel(baseURL: baseURL, modelID: "gpt-5.2", authentication: .apiKey("sk-resp"))
       #expect(try await defaultModel.supportsDataAttachmentType(.pdf) == false)
 
-      let zeroLimitModel = OpenAIResponsesModel(
+      let clampedLimitTransport = StubHTTPTransport()
+      let clampedLimitModel = OpenAIResponsesModel(
         baseURL: baseURL,
         modelID: "gpt-5.2",
         authentication: .apiKey("sk-resp"),
         options: .init(pdfAttachments: .init(maxTotalBytes: 0)),
+        transport: clampedLimitTransport,
       )
-      #expect(try await zeroLimitModel.supportsDataAttachmentType(.pdf) == false)
+      #expect(clampedLimitModel.options.pdfAttachments?.maxTotalBytes == 1)
+      #expect(try await clampedLimitModel.supportsDataAttachmentType(.pdf) == false)
+      do {
+        _ = try await LanguageModelSession(model: clampedLimitModel).respond(
+          to: Prompt { Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes)) }
+        )
+        Issue.record("Expected LanguageModelError.unsupportedTranscriptContent for clamped 1-byte limit")
+      } catch LanguageModelError.unsupportedTranscriptContent {
+        // expected
+      }
+      #expect(clampedLimitTransport.recordedRequests.isEmpty)
 
       let noVisionModel = OpenAIResponsesModel(
         baseURL: baseURL,

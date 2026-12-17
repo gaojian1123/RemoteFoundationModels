@@ -71,19 +71,22 @@ public struct DiscoveredModel: Sendable, Hashable, Codable {
 }
 
 /// Standard remote discovery protocol family.
-public enum ModelDiscoveryProtocol: Sendable, Hashable {
+public enum ModelDiscoveryProtocol: Sendable, Hashable, Codable {
   /// OpenAI-compatible `GET .../models` with smart version-segment normalization and lenient envelopes.
   case openAICompatible
   /// Google Gemini native `GET .../{apiVersion}/models?pageSize=1000` with `x-goog-api-key` and `nextPageToken`.
-  case geminiNative(apiVersion: String = "v1beta")
+  case geminiNative(apiVersion: GeminiAPIVersion = .v1beta)
 }
 
 /// Authentication header style for custom discovery endpoints.
-public enum ModelDiscoveryAuthStyle: Sendable, Hashable {
+public enum ModelDiscoveryAuthStyle: String, Sendable, Hashable, Codable {
   /// Sends credentials as `Authorization: Bearer <token>`.
   case bearer
   /// Sends credentials via Google's `x-goog-api-key` header.
   case googleAPIKey
+
+  /// Default authentication header style (`.bearer`).
+  public static let `default`: ModelDiscoveryAuthStyle = .bearer
 
   var wireStyle: ProtocolAuthHeaderStyle {
     switch self {
@@ -94,7 +97,7 @@ public enum ModelDiscoveryAuthStyle: Sendable, Hashable {
 }
 
 /// Single page returned by a custom discovery response parser.
-public struct ModelDiscoveryPage: Sendable, Equatable {
+public struct ModelDiscoveryPage: Sendable, Hashable, Codable {
   /// Normalized models parsed from this page.
   public var models: [DiscoveredModel]
   /// Direct URL for fetching the next page, if any.
@@ -126,7 +129,7 @@ public struct ModelDiscoveryCustomEndpoint: Sendable {
   /// Additional HTTP headers sent with each discovery request.
   public var extraHeaders: [String: String]
   /// Header format used to attach authentication credentials.
-  public var authHeaderStyle: ModelDiscoveryAuthStyle
+  public var authStyle: ModelDiscoveryAuthStyle
   /// Optional custom parser converting raw response bytes into a ``ModelDiscoveryPage``.
   ///
   /// When `nil`, ``ModelDiscoveryClient`` uses its built-in lenient multi-envelope JSON parser.
@@ -136,12 +139,12 @@ public struct ModelDiscoveryCustomEndpoint: Sendable {
   public init(
     requestURL: URL,
     extraHeaders: [String: String] = [:],
-    authHeaderStyle: ModelDiscoveryAuthStyle = .bearer,
+    authStyle: ModelDiscoveryAuthStyle = .bearer,
     responseParser: (@Sendable (Data) throws -> ModelDiscoveryPage)? = nil,
   ) {
     self.requestURL = requestURL
     self.extraHeaders = extraHeaders
-    self.authHeaderStyle = authHeaderStyle
+    self.authStyle = authStyle
     self.responseParser = responseParser
   }
 }

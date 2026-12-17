@@ -59,8 +59,8 @@ struct GeminiLiveSmokeTests {
   func interactionsTextAndStructuredOutput() async throws {
     let observed = Mutex<[OutboundRequestSnapshot]>([])
     let model = GeminiInteractionsModel(
-      modelID: GeminiLiveSmokeEnv.modelID,
       baseURL: GeminiLiveSmokeEnv.baseURL,
+      modelID: GeminiLiveSmokeEnv.modelID,
       authentication: .apiKey(GeminiLiveSmokeEnv.apiKey),
       options: GeminiInteractionsOptions(
         apiVersion: .v1beta,
@@ -98,7 +98,7 @@ struct GeminiLiveSmokeTests {
     let client = ModelDiscoveryClient()
     let models = try await client.listModels(
       baseURL: GeminiLiveSmokeEnv.baseURL,
-      protocol: .geminiNative(apiVersion: "v1beta"),
+      protocol: .geminiNative(apiVersion: .v1beta),
       authentication: .apiKey(GeminiLiveSmokeEnv.apiKey),
     )
     #expect(!models.isEmpty)
@@ -124,8 +124,8 @@ struct GeminiLiveSmokeTests {
 
     let observedImageFlag = Mutex<Bool>(false)
     let model = GeminiInteractionsModel(
-      modelID: GeminiLiveSmokeEnv.modelID,
       baseURL: GeminiLiveSmokeEnv.baseURL,
+      modelID: GeminiLiveSmokeEnv.modelID,
       authentication: .apiKey(GeminiLiveSmokeEnv.apiKey),
       options: GeminiInteractionsOptions(
         apiVersion: .v1beta,

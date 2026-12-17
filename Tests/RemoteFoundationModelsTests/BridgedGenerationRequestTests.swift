@@ -858,6 +858,8 @@ struct BridgedGenerationRequestTests {
       #expect(
         BridgedGenerationRequest.supportsDataAttachmentType(.pdf, capabilities: visionCaps, pdfAttachments: nil)
           == false)
+      #expect(PDFAttachmentOptions(maxTotalBytes: 0).maxTotalBytes == 1)
+      #expect(PDFAttachmentOptions(maxTotalBytes: -5).maxTotalBytes == 1)
       #expect(
         BridgedGenerationRequest.supportsDataAttachmentType(
           .pdf,
@@ -868,8 +870,14 @@ struct BridgedGenerationRequestTests {
         BridgedGenerationRequest.supportsDataAttachmentType(
           .pdf,
           capabilities: visionCaps,
-          pdfAttachments: PDFAttachmentOptions(maxTotalBytes: -5),
+          pdfAttachments: PDFAttachmentOptions(maxTotalBytes: 4),
         ) == false)
+      #expect(
+        BridgedGenerationRequest.supportsDataAttachmentType(
+          .pdf,
+          capabilities: visionCaps,
+          pdfAttachments: PDFAttachmentOptions(maxTotalBytes: 5),
+        ) == true)
       #expect(
         BridgedGenerationRequest.supportsDataAttachmentType(
           .pdf,
@@ -989,7 +997,7 @@ struct BridgedGenerationRequestTests {
         }
       }
 
-      // 4. Rejects missing .vision, nonpositive limits, empty data, invalid headers, instructions, and paired toolOutput.
+      // 4. Rejects missing .vision, clamped/sub-header limits, empty data, invalid headers, instructions, and paired toolOutput.
       let invalidCases: [(Transcript.Entry, PDFAttachmentOptions?, LanguageModelCapabilities)] = [
         (
           .prompt(
@@ -1012,7 +1020,7 @@ struct BridgedGenerationRequestTests {
             .init(segments: [
               .attachment(.init(content: .data(.init(contentType: .pdf, content: pdfA))))
             ])),
-          PDFAttachmentOptions(maxTotalBytes: -1),
+          PDFAttachmentOptions(maxTotalBytes: 4),
           visionCaps,
         ),
         (

@@ -1,43 +1,48 @@
 public import Foundation
 public import FoundationModels
-public import UniformTypeIdentifiers
+#if canImport(FoundationModels, _version: 2.1.14)
+  public import UniformTypeIdentifiers
+#endif
 
 /// Remote `LanguageModel` targeting the OpenAI Chat Completions wire protocol (`POST .../chat/completions`).
 public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
+  /// Default OpenAI API base URL (`https://api.openai.com/v1`).
+  public static let defaultBaseURL: URL = {
+    guard let url = URL(string: "https://api.openai.com/v1") else {
+      preconditionFailure("Invalid default OpenAI base URL literal.")
+    }
+    return url
+  }()
+
+  /// Default capability set advertised by `OpenAIChatCompletionsModel`.
+  public static let defaultCapabilities = LanguageModelCapabilities([
+    .vision,
+    .guidedGeneration,
+    .reasoning,
+    .toolCalling,
+  ])
+
   /// Stateless `LanguageModelExecutor` for `OpenAIChatCompletionsModel`.
   public struct Executor: LanguageModelExecutor, Sendable {
-    /// Pure-value `Hashable & Sendable` executor configuration (strictly keyless and closure-free).
-    public struct Configuration: Hashable, Sendable {
-      /// Base URL of the OpenAI-compatible Chat Completions endpoint.
-      public var baseURL: URL
-      /// Target model identifier sent in the request payload.
-      public var modelID: String
-      /// Pure-value Chat Completions protocol options.
-      public var options: OpenAIChatCompletionsOptions
-
-      /// Creates a keyless executor configuration for Chat Completions.
-      public init(
-        baseURL: URL,
-        modelID: String,
-        options: OpenAIChatCompletionsOptions = .default,
-      ) {
-        self.baseURL = baseURL
-        self.modelID = modelID
-        self.options = options
-      }
+    /// Opaque, keyless `Sendable & Hashable` executor configuration obtained from
+    /// ``OpenAIChatCompletionsModel/executorConfiguration``.
+    public struct Configuration: Sendable, Hashable {
+      let baseURL: URL
+      let modelID: String
+      let options: OpenAIChatCompletionsOptions
     }
 
     /// Concrete `LanguageModel` type served by this executor.
     public typealias Model = OpenAIChatCompletionsModel
 
-    /// Pure-value configuration used by this executor instance.
-    public let configuration: Configuration
+    let configuration: Configuration
 
-    /// Creates and validates an executor from a pure-value configuration.
+    /// Creates and validates an executor from a model's opaque configuration.
     ///
     /// - Throws: ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` if
-    ///   ``Configuration/baseURL`` is not an `http`/`https` URL with a non-empty host or if
-    ///   ``Configuration/modelID`` is empty or whitespace-only.
+    ///   the originating model's ``OpenAIChatCompletionsModel/baseURL`` is not an `http`/`https`
+    ///   URL with a non-empty host or if ``OpenAIChatCompletionsModel/modelID`` is empty or
+    ///   whitespace-only.
     public init(configuration: Configuration) throws {
       try EndpointURLResolver.validate(baseURL: configuration.baseURL, modelID: configuration.modelID)
       self.configuration = configuration
@@ -49,12 +54,12 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       model: OpenAIChatCompletionsModel,
       streamingInto channel: LanguageModelExecutorGenerationChannel,
     ) async throws {
-      try await model.turnDriver.execute(request: request, streamingInto: channel)
+      try await model.turnDriver(using: configuration).execute(request: request, streamingInto: channel)
     }
   }
 
-  /// Pure-value executor configuration for this model instance.
-  public let configuration: Executor.Configuration
+  /// Pure-value executor configuration required by `LanguageModel`.
+  public let executorConfiguration: Executor.Configuration
   /// Capabilities exposed to `FoundationModels` for this model instance.
   public let capabilities: LanguageModelCapabilities
   /// Authentication strategy used to authorize outbound requests.
@@ -66,16 +71,20 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   /// Optional observer invoked whenever an inference attempt reports token usage.
   public let tokenUsageObserver: TokenUsageObserver?
 
-  /// Pure-value executor configuration required by `LanguageModel`.
-  public var executorConfiguration: Executor.Configuration { configuration }
+  /// Base URL configured for this model instance.
+  public var baseURL: URL { executorConfiguration.baseURL }
+  /// Target model identifier configured for this model instance.
+  public var modelID: String { executorConfiguration.modelID }
+  /// Pure-value Chat Completions protocol options configured for this model instance.
+  public var options: OpenAIChatCompletionsOptions { executorConfiguration.options }
 
   /// Resolved `POST .../chat/completions` endpoint URL for this model.
   ///
-  /// Returns ``Executor/Configuration/baseURL`` unchanged if the base URL is invalid; invalid base
-  /// URLs throw ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` when
-  /// initializing ``Executor`` or executing a turn.
+  /// Returns ``baseURL`` unchanged if the base URL is invalid; invalid base URLs throw
+  /// ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` when initializing
+  /// ``Executor`` or executing a turn.
   public var endpointURL: URL {
-    EndpointURLResolver.resolve(baseURL: configuration.baseURL, target: .openAIChatCompletions)
+    EndpointURLResolver.resolve(baseURL: baseURL, target: .openAIChatCompletions)
   }
 
   /// Creates a remote OpenAI Chat Completions `LanguageModel`.
@@ -84,14 +93,12 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     modelID: String,
     authentication: RemoteAuthentication,
     options: OpenAIChatCompletionsOptions = .default,
-    capabilities: LanguageModelCapabilities = LanguageModelCapabilities([
-      .vision, .guidedGeneration, .reasoning, .toolCalling,
-    ]),
+    capabilities: LanguageModelCapabilities = Self.defaultCapabilities,
     transport: any HTTPTransport = URLSessionHTTPTransport.shared,
     outboundRequestObserver: OutboundRequestObserver? = nil,
     tokenUsageObserver: TokenUsageObserver? = nil,
   ) {
-    self.configuration = Executor.Configuration(
+    self.executorConfiguration = Executor.Configuration(
       baseURL: baseURL,
       modelID: modelID,
       options: options,
@@ -108,21 +115,21 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     ///
     /// Returns `true` for image types (`UTType.image`) when ``capabilities`` contains `.vision`,
     /// and for PDF types (`UTType.pdf`) when ``capabilities`` contains `.vision` and
-    /// ``OpenAIChatCompletionsOptions/pdfAttachments`` has a positive
-    /// ``PDFAttachmentOptions/maxTotalBytes``.
+    /// ``OpenAIChatCompletionsOptions/pdfAttachments`` has ``PDFAttachmentOptions/maxTotalBytes``
+    /// of at least `5` bytes (the mandatory `%PDF-` header length).
     @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
     public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
       BridgedGenerationRequest.supportsDataAttachmentType(
         type,
         capabilities: capabilities,
-        pdfAttachments: configuration.options.pdfAttachments,
+        pdfAttachments: options.pdfAttachments,
       )
     }
   #endif
 
   // MARK: - Protocol Dialect & Turn Driver
 
-  var turnDriver: OpenAITurnDriver<Dialect> {
+  func turnDriver(using configuration: Executor.Configuration) -> OpenAITurnDriver<Dialect> {
     let options = configuration.options
     return OpenAITurnDriver(
       configuration: OpenAITurnDriverConfiguration(
@@ -140,22 +147,22 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
         outboundRequestObserver: outboundRequestObserver,
         tokenUsageObserver: tokenUsageObserver,
       ),
-      dialect: Dialect(model: self),
+      dialect: Dialect(configuration: configuration),
     )
   }
 
   struct Dialect: OpenAIProtocolDialect {
-    let model: OpenAIChatCompletionsModel
+    let configuration: Executor.Configuration
 
     var endpointTarget: InferenceEndpointTarget { .openAIChatCompletions }
     var roundPrefixTag: String { "c" }
 
     func buildRequest(context: OpenAIRequestBuildContext) throws -> HTTPRequest {
-      try model.buildRequest(context: context)
+      try OpenAIChatCompletionsModel.buildRequest(context: context, configuration: configuration)
     }
 
     func makeTurnDecoder(request: LanguageModelExecutorGenerationRequest) -> TurnDecoder {
-      TurnDecoder(extractsTaggedReasoning: model.configuration.options.extractsTaggedReasoning)
+      TurnDecoder(extractsTaggedReasoning: configuration.options.extractsTaggedReasoning)
     }
   }
 

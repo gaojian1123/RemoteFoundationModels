@@ -13,7 +13,7 @@ All changes must preserve these package-level invariants (enforced automatically
 
 1. **Zero UIKit / AppKit imports**: Keep all code strictly cross-platform across iOS, macOS, visionOS, and watchOS (use `CoreGraphics` / `ImageIO` for image processing).
 2. **Testable-seam discipline**: Keep internal production declarations `internal` (zero `package` declarations under `Sources/RemoteFoundationModels/`), and keep tests on the public interface by default; `@testable import RemoteFoundationModels` is restricted to the explicit deep-module allowlist enforced by `./scripts/check.sh` (see `docs/adr/0001-retire-directory-wire-isolation-and-guard-testable-seams.md`).
-3. **Keyless configurations**: Every `Executor.Configuration` must remain a pure `Hashable & Sendable` value with no secrets or closures.
+3. **Keyless configurations**: Every `Executor.Configuration` must remain an opaque, pure `Hashable & Sendable` value with no secrets or closures.
 4. **Privacy & stateless defaults**: Never persist cookies/caches in default `URLSession` pools, never emit stateful server-storage defaults, strip all auth headers before invoking `OutboundRequestObserver`, and refuse cross-origin redirects.
 5. **Zero compiler warnings**: Debug (`swift test`), Release (`swift build -c release`), and DocC (`--warnings-as-errors`) builds must succeed with zero warnings.
 6. **Focused files**: Keep non-test source files at or below 800 effective lines of code (excluding comments and blank lines).

@@ -44,6 +44,7 @@ struct GeminiInteractionsStructuredOutputTests {
       )
     ])
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       transport: transport,
@@ -90,6 +91,7 @@ struct GeminiInteractionsStructuredOutputTests {
     ])
 
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(schemaEncoding: .portable, retryPolicy: .disabled),
@@ -129,6 +131,7 @@ struct GeminiInteractionsStructuredOutputTests {
       try StubHTTPResponse.sseFixture(named: "gemini-structured-output.sse", chunking: .whole),
     ])
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(retryPolicy: .disabled),
@@ -173,6 +176,7 @@ struct GeminiInteractionsStructuredOutputTests {
       )
     ])
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       transport: transport,
@@ -221,6 +225,7 @@ struct GeminiInteractionsStructuredOutputTests {
       )
     ])
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       transport: transport,
@@ -265,6 +270,7 @@ struct GeminiInteractionsStructuredOutputTests {
       try StubHTTPResponse.sseFixture(named: "gemini-structured-output.sse", chunking: .whole),
     ])
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       transport: transport,
@@ -303,6 +309,7 @@ struct GeminiInteractionsStructuredOutputTests {
     let observedUsage = Mutex<[RemoteTokenUsage]>([])
     let transport = StubHTTPTransport([.json(body: invalidJSON)])
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       transport: transport,

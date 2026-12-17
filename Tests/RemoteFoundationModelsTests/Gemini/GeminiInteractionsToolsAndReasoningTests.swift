@@ -94,6 +94,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     let recorder = WeatherCallRecorder()
     let tool = GetWeatherTool(recorder: recorder)
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       transport: transport,
@@ -197,6 +198,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
       try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
     ])
     let modelPruned = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(replaysPriorTurnReasoning: false),
@@ -216,6 +218,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
       try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
     ])
     let modelKept = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(replaysPriorTurnReasoning: true),
@@ -240,6 +243,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
       try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
     ])
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       transport: transport,
@@ -320,6 +324,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
       try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole)
     ])
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(replaysPriorTurnReasoning: true),
@@ -367,6 +372,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
 
     let recorder = WeatherCallRecorder()
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       transport: transport,
@@ -409,6 +415,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     ])
 
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(schemaEncoding: .portable),
@@ -452,6 +459,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
       )
     ])
     let oobModel = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(schemaEncoding: .portable),

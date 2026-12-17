@@ -16,10 +16,10 @@ Each adapter defaults strictly to its official specification without runtime HTT
 
 ### Endpoint URL Normalization
 
-All adapters and ``ModelDiscoveryClient`` normalize `baseURL` without duplicating version or endpoint path segments:
+All three adapters require an explicit `baseURL` at initialization and expose official endpoint constants (``OpenAIResponsesModel/defaultBaseURL``, ``OpenAIChatCompletionsModel/defaultBaseURL``, and ``GeminiInteractionsModel/defaultBaseURL``). All adapters and ``ModelDiscoveryClient`` normalize `baseURL` without duplicating version or endpoint path segments:
 
 - **OpenAI adapters and discovery** recognize existing version or stage segments (`v1`, `v1.0`, `v2`, `v1beta`, `openai`, `beta`, `compatible-mode`) and append `/v1` only when none is present. Passing an already-resolved path ending in `/chat/completions`, `/responses`, or `/models` is also accepted cleanly.
-- **Gemini Interactions and native discovery** strip trailing `/interactions`, `/openai`, or `/models` suffixes, reuse an explicit version segment if already present in `baseURL`, and otherwise append ``GeminiInteractionsOptions/apiVersion`` (default ``GeminiInteractionsAPIVersion/v1beta``).
+- **Gemini Interactions and native discovery** strip trailing `/interactions`, `/openai`, or `/models` suffixes, reuse an explicit version segment if already present in `baseURL`, and otherwise append ``GeminiInteractionsOptions/apiVersion`` (default ``GeminiAPIVersion/v1beta``).
 
 Inspect ``OpenAIResponsesModel/endpointURL``, ``OpenAIChatCompletionsModel/endpointURL``, or ``GeminiInteractionsModel/endpointURL`` to verify the resolved target URL. Invalid non-HTTP(S) or hostless URLs throw ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` when initializing the executor or starting a turn.
 
@@ -94,7 +94,7 @@ let vllm = OpenAIResponsesModel(
 
 ### Gemini Interactions Options
 
-``GeminiInteractionsModel`` defaults to ``GeminiInteractionsModel/defaultBaseURL`` (`https://generativelanguage.googleapis.com`) and ``GeminiInteractionsAPIVersion/v1beta``. Key protocol switches on ``GeminiInteractionsOptions`` include:
+Pass ``GeminiInteractionsModel/defaultBaseURL`` (`https://generativelanguage.googleapis.com`) for Google's official endpoint; ``GeminiInteractionsOptions/apiVersion`` defaults to ``GeminiAPIVersion/v1beta``. Key protocol switches on ``GeminiInteractionsOptions`` include:
 
 - ``GeminiInteractionsOptions/cacheControl`` (``ImplicitCacheControl``): defaults to `.providerDefault`; set `.off` to emit `"cache_control": "off"`.
 - ``GeminiInteractionsOptions/thinkingLevel`` (``GeminiThinkingLevel``) and ``GeminiInteractionsOptions/thinkingSummaries`` (``GeminiThinkingSummaries``): provide a fallback thinking budget when `ContextOptions.reasoningLevel` is unset and control summary emission.
@@ -109,14 +109,14 @@ Use ``ModelDiscoveryClient`` to enumerate models from OpenAI-compatible or Gemin
 let client = ModelDiscoveryClient()
 
 let openAIModels = try await client.listModels(
-  baseURL: URL(string: "https://api.openai.com")!,
+  baseURL: OpenAIResponsesModel.defaultBaseURL,
   protocol: .openAICompatible,
   authentication: .apiKey(openAIKey)
 )
 
 let geminiModels = try await client.listModels(
   baseURL: GeminiInteractionsModel.defaultBaseURL,
-  protocol: .geminiNative(apiVersion: "v1beta"),
+  protocol: .geminiNative(apiVersion: .v1beta),
   authentication: .apiKey(geminiKey)
 )
 ```

@@ -10,7 +10,7 @@ struct ResolvedInferenceEndpoint: Sendable, Equatable {
 enum InferenceEndpointTarget: Sendable, Equatable {
   case openAIChatCompletions
   case openAIResponses
-  case geminiInteractions(apiVersion: String)
+  case geminiInteractions(apiVersion: GeminiAPIVersion)
 
   var protocolID: String {
     switch self {
@@ -40,8 +40,8 @@ enum EndpointTarget: Sendable, Equatable {
   case openAIChatCompletions
   case openAIResponses
   case openAIModels
-  case geminiInteractions(apiVersion: String)
-  case geminiModels(apiVersion: String, pageToken: String?)
+  case geminiInteractions(apiVersion: GeminiAPIVersion)
+  case geminiModels(apiVersion: GeminiAPIVersion, pageToken: String?)
 }
 
 /// Canonical URL validator, endpoint normalizer, and origin builder shared across protocols.
@@ -186,7 +186,7 @@ enum EndpointURLResolver {
 
   private static func resolveGeminiSegments(
     _ segments: inout [String],
-    apiVersion: String,
+    apiVersion: GeminiAPIVersion,
     endpointSegment: String,
   ) {
     while let last = segments.last?.lowercased(),
@@ -195,8 +195,7 @@ enum EndpointURLResolver {
       segments.removeLast()
     }
 
-    let cleanVersion = apiVersion.trimmingCharacters(in: CharacterSet(charactersIn: "/ \t\r\n"))
-    let effectiveVersion = cleanVersion.isEmpty ? "v1beta" : cleanVersion
+    let effectiveVersion = apiVersion.pathSegment
 
     let hasMatchingVersionOrStage =
       segments.last.map {

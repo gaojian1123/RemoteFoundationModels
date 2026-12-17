@@ -8,7 +8,7 @@ Configure lazy credential providers, protect secrets across mobile proxies and r
 
 ### Keyless Executor Configurations and `RemoteAuthentication`
 
-Every protocol's `Executor.Configuration` (``OpenAIResponsesModel/Executor/Configuration``, ``OpenAIChatCompletionsModel/Executor/Configuration``, and ``GeminiInteractionsExecutor/Configuration``) is a pure `Hashable & Sendable` value containing **zero secrets and zero closures**. Credentials live on the model instance via ``RemoteAuthentication``:
+Every protocol's `Executor.Configuration` (``OpenAIResponsesModel/Executor/Configuration``, ``OpenAIChatCompletionsModel/Executor/Configuration``, and ``GeminiInteractionsModel/Executor/Configuration``) is an opaque `Hashable & Sendable` handle containing **zero secrets and zero closures** (mirroring Apple's `SystemLanguageModel.Executor.Configuration`). Configure endpoint URLs, model IDs, and `Codable` protocol options directly on each model instance, and attach credentials via ``RemoteAuthentication``:
 
 ```swift
 // Static API key (mapped to `Authorization: Bearer` or `x-goog-api-key`)
@@ -48,7 +48,7 @@ Attach ``OutboundRequestObserver`` and ``TokenUsageObserver`` to any model (and 
 
 ```swift
 let model = OpenAIResponsesModel(
-  baseURL: URL(string: "https://api.openai.com/v1")!,
+  baseURL: OpenAIResponsesModel.defaultBaseURL,
   modelID: "gpt-5",
   authentication: .apiKey(apiKey),
   outboundRequestObserver: { snapshot in

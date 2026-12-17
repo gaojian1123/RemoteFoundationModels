@@ -1,7 +1,7 @@
 public import Foundation
 
 /// Error raised when parsing malformed RFC 8259 JSON data.
-public struct JSONParsingError: Error, LocalizedError, Sendable, Equatable {
+public struct JSONParsingError: Error, LocalizedError, Sendable, Hashable {
   /// Human-readable description of the parse failure.
   public var message: String
   /// Zero-based UTF-8 byte offset where parsing failed, if known.

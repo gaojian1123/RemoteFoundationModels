@@ -23,7 +23,7 @@ private enum OpenAILiveSmokeEnvironment {
     if !raw.isEmpty, let url = URL(string: raw) {
       return url
     }
-    return URL(string: "https://api.openai.com/v1")!
+    return OpenAIResponsesModel.defaultBaseURL
   }
 
   static var modelID: String {

@@ -427,7 +427,7 @@ struct BridgedGenerationRequest: Sendable {
         return true
       }
       if type.conforms(to: .pdf) {
-        return (pdfAttachments?.maxTotalBytes ?? 0) > 0
+        return (pdfAttachments?.maxTotalBytes ?? 0) >= AttachmentEncoder.pdfHeaderBytes.count
       }
       return false
     }
@@ -636,7 +636,7 @@ struct BridgedGenerationRequest: Sendable {
     }
 
     #if canImport(FoundationModels, _version: 2.1.14)
-      private static let pdfHeaderBytes: [UInt8] = [0x25, 0x50, 0x44, 0x46, 0x2D]  // "%PDF-"
+      static let pdfHeaderBytes: [UInt8] = [0x25, 0x50, 0x44, 0x46, 0x2D]  // "%PDF-"
 
       private mutating func validatePDFData(
         _ data: Data,
@@ -656,14 +656,6 @@ struct BridgedGenerationRequest: Sendable {
             .init(
               unsupportedContent: [sourceEntry],
               debugDescription: "PDF attachments are disabled; configure pdfAttachments to opt in.",
-            )
-          )
-        }
-        guard pdfOptions.maxTotalBytes > 0 else {
-          throw LanguageModelError.unsupportedTranscriptContent(
-            .init(
-              unsupportedContent: [sourceEntry],
-              debugDescription: "PDF attachment maxTotalBytes must be positive.",
             )
           )
         }

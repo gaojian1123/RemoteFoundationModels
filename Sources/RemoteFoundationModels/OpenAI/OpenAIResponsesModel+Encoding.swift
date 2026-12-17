@@ -4,7 +4,10 @@ import FoundationModels
 extension OpenAIResponsesModel {
   // MARK: - Request Builder
 
-  func buildRequest(context: OpenAIRequestBuildContext) throws -> HTTPRequest {
+  static func buildRequest(
+    context: OpenAIRequestBuildContext,
+    configuration: Executor.Configuration,
+  ) throws -> HTTPRequest {
     let options = configuration.options
     let bridged = context.bridged
     let schemaEncoding = options.schemaEncoding.preparedEncoding
@@ -50,7 +53,7 @@ extension OpenAIResponsesModel {
       }
     }
 
-    let inputItems = encodeInput(from: bridged, origin: context.origin)
+    let inputItems = encodeInput(from: bridged, origin: context.origin, options: options)
     if let instructions = bridged.joinedInstructions(appending: jsonObjectInstruction), !instructions.isEmpty {
       body["instructions"] = .string(instructions)
     }
@@ -103,10 +106,12 @@ extension OpenAIResponsesModel {
 
     let headers = try context.authHeaders.mergedRequestHeaders(
       defaults: [
-        ("Content-Type", "application/json"),
-        ("Accept", "text/event-stream"),
+        ("Accept", "text/event-stream")
       ],
       extraHeaders: options.extraHeaders,
+      requiredHeaders: [
+        ("Content-Type", "application/json")
+      ],
     )
 
     return HTTPRequest(
@@ -128,9 +133,10 @@ extension OpenAIResponsesModel {
     var isReasoning: Bool
   }
 
-  private func encodeInput(
+  private static func encodeInput(
     from bridged: BridgedGenerationRequest,
     origin: String,
+    options: OpenAIResponsesOptions,
   ) -> [JSONValue] {
     var inputItems: [JSONValue] = []
 
@@ -149,7 +155,7 @@ extension OpenAIResponsesModel {
           ]))
 
       case .assistant(let assistantTurn):
-        let encodedItems = encodeAssistantTurn(assistantTurn, origin: origin)
+        let encodedItems = encodeAssistantTurn(assistantTurn, origin: origin, options: options)
         inputItems.append(contentsOf: encodedItems)
 
       case .toolOutput(let id, _, let content):
@@ -172,7 +178,7 @@ extension OpenAIResponsesModel {
     return inputItems
   }
 
-  private func encodeInputContentParts(_ content: BridgedGenerationRequest.Content) -> [JSONValue] {
+  private static func encodeInputContentParts(_ content: BridgedGenerationRequest.Content) -> [JSONValue] {
     content.mapParts(
       emptyTextFallback: true,
       text: { .object(["type": .string("input_text"), "text": .string($0)]) },
@@ -181,7 +187,7 @@ extension OpenAIResponsesModel {
     )
   }
 
-  private func encodePDFPart(_ pdfData: Data) -> JSONValue {
+  private static func encodePDFPart(_ pdfData: Data) -> JSONValue {
     .object([
       "type": .string("input_file"),
       "filename": .string("document.pdf"),
@@ -189,11 +195,11 @@ extension OpenAIResponsesModel {
     ])
   }
 
-  private func encodeAssistantTurn(
+  private static func encodeAssistantTurn(
     _ assistantTurn: BridgedGenerationRequest.AssistantTurn,
     origin: String,
+    options: OpenAIResponsesOptions,
   ) -> [JSONValue] {
-    let options = configuration.options
     var records: [OrderedOutputRecord] = []
 
     for item in assistantTurn.items {

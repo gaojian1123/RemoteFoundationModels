@@ -76,93 +76,93 @@ struct ModelDiscoveryClientTests {
 
   @Test("Gemini discovery URL deduplicates custom stages, trims apiVersion whitespace, and rejects malformed versions")
   func geminiURLNormalizationEdgeCases() throws {
-    let cases: [(base: String, apiVersion: String, pageToken: String?, expected: String)] = [
+    let cases: [(base: String, apiVersion: GeminiAPIVersion, pageToken: String?, expected: String)] = [
       // Custom stage deduplication (case-insensitive)
       (
         "https://proxy.example.com/custom-stage",
-        "custom-stage",
+        .custom("custom-stage"),
         nil,
         "https://proxy.example.com/custom-stage/models?pageSize=1000",
       ),
       (
         "https://proxy.example.com/Custom-Stage/models/",
-        "custom-stage",
+        .custom("custom-stage"),
         nil,
         "https://proxy.example.com/Custom-Stage/models?pageSize=1000",
       ),
       // apiVersion trimming of /, spaces, \t, \r, \n and fallback to v1beta
       (
         "https://generativelanguage.googleapis.com",
-        " \t/v1alpha/\r\n ",
+        .custom(" \t/v1alpha/\r\n "),
         nil,
         "https://generativelanguage.googleapis.com/v1alpha/models?pageSize=1000",
       ),
       (
         "https://generativelanguage.googleapis.com",
-        " / \t\r\n ",
+        .custom(" / \t\r\n "),
         nil,
         "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
       ),
       // Strict version segments accepted vs malformed version segments rejected
       (
         "https://generativelanguage.googleapis.com/v1.0",
-        "v1beta",
+        .v1beta,
         nil,
         "https://generativelanguage.googleapis.com/v1.0/models?pageSize=1000",
       ),
       (
         "https://generativelanguage.googleapis.com/v2.1beta",
-        "v1beta",
+        .v1beta,
         nil,
         "https://generativelanguage.googleapis.com/v2.1beta/models?pageSize=1000",
       ),
       (
         "https://generativelanguage.googleapis.com/v1.",
-        "v1beta",
+        .v1beta,
         nil,
         "https://generativelanguage.googleapis.com/v1./v1beta/models?pageSize=1000",
       ),
       (
         "https://generativelanguage.googleapis.com/v.",
-        "v1beta",
+        .v1beta,
         nil,
         "https://generativelanguage.googleapis.com/v./v1beta/models?pageSize=1000",
       ),
       (
         "https://generativelanguage.googleapis.com/v.1",
-        "v1beta",
+        .v1beta,
         nil,
         "https://generativelanguage.googleapis.com/v.1/v1beta/models?pageSize=1000",
       ),
       (
         "https://generativelanguage.googleapis.com/v",
-        "v1beta",
+        .v1beta,
         nil,
         "https://generativelanguage.googleapis.com/v/v1beta/models?pageSize=1000",
       ),
       (
         "https://generativelanguage.googleapis.com/vbeta",
-        "v1beta",
+        .v1beta,
         nil,
         "https://generativelanguage.googleapis.com/vbeta/v1beta/models?pageSize=1000",
       ),
       // Strips fragment & prior query, ignores blank pageToken, and trims non-empty pageToken
       (
         "https://generativelanguage.googleapis.com/v1beta/openai/interactions?foo=bar#frag",
-        "v1beta",
+        .v1beta,
         " \t\n ",
         "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
       ),
       (
         "https://generativelanguage.googleapis.com/v1beta?foo=bar#frag",
-        "v1beta",
+        .v1beta,
         " page-2-token \n",
         "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&pageToken=page-2-token",
       ),
       // Invalid URL falls back unchanged
       (
         "ftp://generativelanguage.googleapis.com",
-        "v1beta",
+        .v1beta,
         nil,
         "ftp://generativelanguage.googleapis.com",
       ),
@@ -400,7 +400,7 @@ struct ModelDiscoveryClientTests {
     // Even if caller passes /v1beta/openai, Gemini native strips /openai cleanly.
     let models = try await client.listModels(
       baseURL: try #require(URL(string: "https://generativelanguage.googleapis.com/v1beta/openai")),
-      protocol: .geminiNative(apiVersion: "v1beta"),
+      protocol: .geminiNative(apiVersion: .v1beta),
       authentication: .apiKey("AIza-secret-key"),
     )
 
@@ -454,7 +454,7 @@ struct ModelDiscoveryClientTests {
     let customEndpoint = ModelDiscoveryCustomEndpoint(
       requestURL: try #require(URL(string: "https://vendor.example.com/api/v1/models?page_no=1")),
       extraHeaders: ["X-Vendor-Flag": "1"],
-      authHeaderStyle: .bearer,
+      authStyle: .bearer,
       responseParser: { data in
         let obj = try JSONObject.parse(data)
         let models = (obj["custom"]?.arrayValue ?? []).compactMap { item -> DiscoveredModel? in

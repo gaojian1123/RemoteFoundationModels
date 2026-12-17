@@ -7,27 +7,78 @@ import RemoteFoundationModelsTestSupport
 
 @Suite("OpenAIChatCompletionsModel Core")
 struct OpenAIChatCompletionsTests {
-  @Test("Executor.Configuration is pure-value Hashable & Sendable with keyless defaults")
+  @Test(
+    "Executor.Configuration is an opaque keyless Hashable & Sendable value with Codable options and model accessors")
   func configurationIsKeylessPureValue() throws {
-    let baseURL = try #require(URL(string: "https://api.openai.com/v1"))
-    let configA = OpenAIChatCompletionsModel.Executor.Configuration(
+    let baseURL = OpenAIChatCompletionsModel.defaultBaseURL
+    #expect(baseURL.absoluteString == "https://api.openai.com/v1")
+    #expect(OpenAIChatCompletionsModel.defaultCapabilities.contains(.vision))
+    #expect(OpenAIChatCompletionsModel.defaultCapabilities.contains(.guidedGeneration))
+    #expect(OpenAIChatCompletionsModel.defaultCapabilities.contains(.reasoning))
+    #expect(OpenAIChatCompletionsModel.defaultCapabilities.contains(.toolCalling))
+
+    let defaultOptions = OpenAIChatCompletionsOptions.default
+    #expect(defaultOptions.schemaEncoding == .strict)
+    #expect(defaultOptions.usesStrictToolSchemas == true)
+    #expect(defaultOptions.usesLegacyMaxTokens == false)
+    #expect(defaultOptions.includesStreamUsage == true)
+    #expect(defaultOptions.replaysPriorTurnReasoning == false)
+    #expect(defaultOptions.extractsTaggedReasoning == true)
+    #expect(defaultOptions.reasoningDialect == .auto)
+
+    let modelA = OpenAIChatCompletionsModel(
       baseURL: baseURL,
       modelID: "gpt-5.2",
+      authentication: .apiKey("sk-secret-A"),
     )
-    let configB = OpenAIChatCompletionsModel.Executor.Configuration(
+    let modelB = OpenAIChatCompletionsModel(
       baseURL: baseURL,
       modelID: "gpt-5.2",
+      authentication: .apiKey("sk-secret-B"),
       options: OpenAIChatCompletionsOptions(),
     )
-    #expect(configA == configB)
-    #expect(configA.hashValue == configB.hashValue)
-    #expect(configA.options.schemaEncoding == .strict)
-    #expect(configA.options.usesStrictToolSchemas == true)
-    #expect(configA.options.usesLegacyMaxTokens == false)
-    #expect(configA.options.includesStreamUsage == true)
-    #expect(configA.options.replaysPriorTurnReasoning == false)
-    #expect(configA.options.extractsTaggedReasoning == true)
-    #expect(configA.options.reasoningDialect == .auto)
+    let differentModel = OpenAIChatCompletionsModel(
+      baseURL: baseURL,
+      modelID: "gpt-4.1",
+      authentication: .apiKey("sk-secret-A"),
+    )
+    #expect(modelA.baseURL == baseURL)
+    #expect(modelA.modelID == "gpt-5.2")
+    #expect(modelA.options == .default)
+    #expect(modelA.capabilities.contains(.vision))
+    #expect(modelA.capabilities.contains(.guidedGeneration))
+    #expect(modelA.capabilities.contains(.reasoning))
+    #expect(modelA.capabilities.contains(.toolCalling))
+    #expect(modelA.executorConfiguration == modelB.executorConfiguration)
+    #expect(modelA.executorConfiguration.hashValue == modelB.executorConfiguration.hashValue)
+    #expect(modelA.executorConfiguration != differentModel.executorConfiguration)
+
+    let encodedOptions = try JSONEncoder().encode(modelA.options)
+    let decodedDefault = try JSONDecoder().decode(OpenAIChatCompletionsOptions.self, from: encodedOptions)
+    #expect(decodedDefault == modelA.options)
+
+    var clamped = OpenAIChatCompletionsOptions(requestTimeout: .seconds(-2), sseIdleTimeout: .zero)
+    #expect(clamped.requestTimeout == .zero)
+    #expect(clamped.sseIdleTimeout == nil)
+    clamped.requestTimeout = .milliseconds(-5)
+    clamped.sseIdleTimeout = .seconds(-1)
+    #expect(clamped.requestTimeout == .zero)
+    #expect(clamped.sseIdleTimeout == nil)
+
+    var optionsJSON = try JSONObject.parse(try JSONEncoder().encode(OpenAIChatCompletionsOptions.default))
+    optionsJSON["requestTimeout"] = try JSONValue.parse(try JSONEncoder().encode(Duration.seconds(-3)))
+    optionsJSON["sseIdleTimeout"] = try JSONValue.parse(try JSONEncoder().encode(Duration.zero))
+    let decodedOptions = try JSONDecoder().decode(OpenAIChatCompletionsOptions.self, from: optionsJSON.encodedData())
+    #expect(decodedOptions.requestTimeout == .zero)
+    #expect(decodedOptions.sseIdleTimeout == nil)
+
+    // Round-trip nil sseIdleTimeout (omitted key) and explicit JSON null.
+    let nilIdleEncoded = try JSONEncoder().encode(OpenAIChatCompletionsOptions(sseIdleTimeout: nil))
+    #expect(try JSONDecoder().decode(OpenAIChatCompletionsOptions.self, from: nilIdleEncoded).sseIdleTimeout == nil)
+    optionsJSON["sseIdleTimeout"] = .null
+    #expect(
+      try JSONDecoder().decode(OpenAIChatCompletionsOptions.self, from: optionsJSON.encodedData()).sseIdleTimeout == nil
+    )
   }
 
   @Test("Streams Chat Completions response via LanguageModelSession with sanitized outbound observation and usage")
@@ -245,9 +296,12 @@ struct OpenAIChatCompletionsTests {
 
     // Invalid URL scheme rejected
     do {
-      _ = try OpenAIChatCompletionsModel.Executor(
-        configuration: .init(baseURL: try #require(URL(string: "file:///tmp/openai")), modelID: "gpt-5.2")
+      let invalidModel = OpenAIChatCompletionsModel(
+        baseURL: try #require(URL(string: "file:///tmp/openai")),
+        modelID: "gpt-5.2",
+        authentication: .none,
       )
+      _ = try OpenAIChatCompletionsModel.Executor(configuration: invalidModel.executorConfiguration)
       Issue.record("Expected incompatibleEndpoint for non-http(s) scheme")
     } catch let error as RemoteModelError {
       if case .incompatibleEndpoint = error {
@@ -259,9 +313,12 @@ struct OpenAIChatCompletionsTests {
 
     // Blank modelID rejected
     do {
-      _ = try OpenAIChatCompletionsModel.Executor(
-        configuration: .init(baseURL: try #require(URL(string: "https://api.openai.com/v1")), modelID: "  ")
+      let blankModel = OpenAIChatCompletionsModel(
+        baseURL: OpenAIChatCompletionsModel.defaultBaseURL,
+        modelID: "  ",
+        authentication: .none,
       )
+      _ = try OpenAIChatCompletionsModel.Executor(configuration: blankModel.executorConfiguration)
       Issue.record("Expected incompatibleEndpoint for blank modelID")
     } catch let error as RemoteModelError {
       if case .incompatibleEndpoint = error {

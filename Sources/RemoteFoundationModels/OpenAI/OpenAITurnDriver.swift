@@ -76,7 +76,7 @@ struct OpenAITurnDriverConfiguration: Sendable {
   var imageEncoding: ImageEncoding
   var pdfAttachments: PDFAttachmentOptions?
   var replaysPriorTurnReasoning: Bool
-  var sseIdleTimeout: Duration
+  var sseIdleTimeout: Duration?
   var retryPolicy: RetryPolicy
   var schemaEncoding: OpenAISchemaEncoding
   var authentication: RemoteAuthentication
