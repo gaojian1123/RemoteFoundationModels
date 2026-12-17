@@ -18,6 +18,7 @@ struct GeminiInteractionsStreamingTests {
 
     let observedSnapshots = Mutex<[OutboundRequestSnapshot]>([])
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-test-secret"),
       options: GeminiInteractionsOptions(
@@ -114,6 +115,7 @@ struct GeminiInteractionsStreamingTests {
     ])
 
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-2.5-flash",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(
@@ -189,6 +191,7 @@ struct GeminiInteractionsStreamingTests {
       StubHTTPResponse.json(statusCode: 200, body: unaryBody)
     ])
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       transport: transport,
@@ -225,6 +228,7 @@ struct GeminiInteractionsStreamingTests {
       )
     ])
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(retryPolicy: .disabled),

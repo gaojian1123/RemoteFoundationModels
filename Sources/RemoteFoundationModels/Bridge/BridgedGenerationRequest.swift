@@ -1,8 +1,6 @@
 import Foundation
 import FoundationModels
-#if canImport(FoundationModels, _version: 2.1.14)
-  import UniformTypeIdentifiers
-#endif
+import UniformTypeIdentifiers
 
 /// Protocol-agnostic, pre-normalized view of a `LanguageModelExecutorGenerationRequest`.
 ///
@@ -269,12 +267,8 @@ struct BridgedGenerationRequest: Sendable {
           }
         case .toolOutput(let output):
           outputIDs.insert(output.id)
-        case .instructions, .response, .reasoning:
+        case .instructions, .response, .reasoning, .data:
           break
-        #if canImport(FoundationModels, _version: 2.1.14)
-          case .data:
-            break
-        #endif
         @unknown default:
           break
         }
@@ -381,10 +375,8 @@ struct BridgedGenerationRequest: Sendable {
         }
         turns.append(.toolOutput(id: output.id, toolName: output.toolName, content: content))
 
-      #if canImport(FoundationModels, _version: 2.1.14)
-        case .data:
-          continue
-      #endif
+      case .data:
+        continue
 
       @unknown default:
         continue
@@ -412,26 +404,24 @@ struct BridgedGenerationRequest: Sendable {
     return "\(instructions)\n\n\(extra)"
   }
 
-  #if canImport(FoundationModels, _version: 2.1.14)
-    /// Reports whether a model with `capabilities` accepts OS 27.2 data attachments of `type`.
-    @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
-    static func supportsDataAttachmentType(
-      _ type: UTType,
-      capabilities: LanguageModelCapabilities,
-      pdfAttachments: PDFAttachmentOptions? = nil,
-    ) -> Bool {
-      guard capabilities.contains(.vision) else {
-        return false
-      }
-      if type.conforms(to: .image) {
-        return true
-      }
-      if type.conforms(to: .pdf) {
-        return (pdfAttachments?.maxTotalBytes ?? 0) > 0
-      }
+  /// Reports whether a model with `capabilities` accepts OS 27.2 data attachments of `type`.
+  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  static func supportsDataAttachmentType(
+    _ type: UTType,
+    capabilities: LanguageModelCapabilities,
+    pdfAttachments: PDFAttachmentOptions? = nil,
+  ) -> Bool {
+    guard capabilities.contains(.vision) else {
       return false
     }
-  #endif
+    if type.conforms(to: .image) {
+      return true
+    }
+    if type.conforms(to: .pdf) {
+      return (pdfAttachments?.maxTotalBytes ?? 0) >= AttachmentEncoder.pdfHeaderBytes.count
+    }
+    return false
+  }
 
   // MARK: - Private Normalization Helpers
 
@@ -590,40 +580,38 @@ struct BridgedGenerationRequest: Sendable {
         }
         return .image(encoded, label: label)
 
-      #if canImport(FoundationModels, _version: 2.1.14)
-        case .data(let dataAttachment):
-          if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
-            if dataAttachment.contentType.conforms(to: .image) {
-              let encoded = try imageCache.encodedImage(
-                forData: dataAttachment.content,
-                orientation: nil,
-                encoding: imageEncoding,
-              )
-              return .image(encoded, label: label)
-            }
-            if dataAttachment.contentType.conforms(to: .pdf) {
-              let validated = try validatePDFData(
-                dataAttachment.content,
-                allowsPDFs: allowsPDFs,
-                sourceEntry: sourceEntry,
-              )
-              return .pdf(validated, label: label)
-            }
-            throw LanguageModelError.unsupportedTranscriptContent(
-              .init(
-                unsupportedContent: [sourceEntry],
-                debugDescription:
-                  "Unsupported data attachment type '\(dataAttachment.contentType.identifier)'; only image and opt-in PDF attachments are supported.",
-              )
+      case .data(let dataAttachment):
+        if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+          if dataAttachment.contentType.conforms(to: .image) {
+            let encoded = try imageCache.encodedImage(
+              forData: dataAttachment.content,
+              orientation: nil,
+              encoding: imageEncoding,
             )
+            return .image(encoded, label: label)
+          }
+          if dataAttachment.contentType.conforms(to: .pdf) {
+            let validated = try validatePDFData(
+              dataAttachment.content,
+              allowsPDFs: allowsPDFs,
+              sourceEntry: sourceEntry,
+            )
+            return .pdf(validated, label: label)
           }
           throw LanguageModelError.unsupportedTranscriptContent(
             .init(
               unsupportedContent: [sourceEntry],
-              debugDescription: "Data attachments require OS 27.2 or later.",
+              debugDescription:
+                "Unsupported data attachment type '\(dataAttachment.contentType.identifier)'; only image and opt-in PDF attachments are supported.",
             )
           )
-      #endif
+        }
+        throw LanguageModelError.unsupportedTranscriptContent(
+          .init(
+            unsupportedContent: [sourceEntry],
+            debugDescription: "Data attachments require OS 27.2 or later.",
+          )
+        )
 
       @unknown default:
         throw LanguageModelError.unsupportedTranscriptContent(
@@ -635,75 +623,65 @@ struct BridgedGenerationRequest: Sendable {
       }
     }
 
-    #if canImport(FoundationModels, _version: 2.1.14)
-      private static let pdfHeaderBytes: [UInt8] = [0x25, 0x50, 0x44, 0x46, 0x2D]  // "%PDF-"
+    static let pdfHeaderBytes: [UInt8] = [0x25, 0x50, 0x44, 0x46, 0x2D]  // "%PDF-"
 
-      private mutating func validatePDFData(
-        _ data: Data,
-        allowsPDFs: Bool,
-        sourceEntry: Transcript.Entry,
-      ) throws -> Data {
-        guard allowsPDFs else {
-          throw LanguageModelError.unsupportedTranscriptContent(
-            .init(
-              unsupportedContent: [sourceEntry],
-              debugDescription: "PDF attachments are only supported in user prompt entries.",
-            )
+    private mutating func validatePDFData(
+      _ data: Data,
+      allowsPDFs: Bool,
+      sourceEntry: Transcript.Entry,
+    ) throws -> Data {
+      guard allowsPDFs else {
+        throw LanguageModelError.unsupportedTranscriptContent(
+          .init(
+            unsupportedContent: [sourceEntry],
+            debugDescription: "PDF attachments are only supported in user prompt entries.",
           )
-        }
-        guard let pdfOptions = pdfAttachments else {
-          throw LanguageModelError.unsupportedTranscriptContent(
-            .init(
-              unsupportedContent: [sourceEntry],
-              debugDescription: "PDF attachments are disabled; configure pdfAttachments to opt in.",
-            )
-          )
-        }
-        guard pdfOptions.maxTotalBytes > 0 else {
-          throw LanguageModelError.unsupportedTranscriptContent(
-            .init(
-              unsupportedContent: [sourceEntry],
-              debugDescription: "PDF attachment maxTotalBytes must be positive.",
-            )
-          )
-        }
-        guard capabilities.contains(.vision) else {
-          throw LanguageModelError.unsupportedTranscriptContent(
-            .init(
-              unsupportedContent: [sourceEntry],
-              debugDescription: "PDF attachments require a model configured with the .vision capability.",
-            )
-          )
-        }
-        guard !data.isEmpty else {
-          throw LanguageModelError.unsupportedTranscriptContent(
-            .init(
-              unsupportedContent: [sourceEntry],
-              debugDescription: "PDF attachment data must not be empty.",
-            )
-          )
-        }
-        guard data.count >= Self.pdfHeaderBytes.count, data.starts(with: Self.pdfHeaderBytes) else {
-          throw LanguageModelError.unsupportedTranscriptContent(
-            .init(
-              unsupportedContent: [sourceEntry],
-              debugDescription: "PDF attachment data must begin with the '%PDF-' header.",
-            )
-          )
-        }
-        let (nextTotal, overflow) = totalPDFBytes.addingReportingOverflow(data.count)
-        if overflow || nextTotal > pdfOptions.maxTotalBytes {
-          throw LanguageModelError.unsupportedTranscriptContent(
-            .init(
-              unsupportedContent: [sourceEntry],
-              debugDescription:
-                "Aggregate PDF attachment size exceeds the configured limit of \(pdfOptions.maxTotalBytes) bytes.",
-            )
-          )
-        }
-        totalPDFBytes = nextTotal
-        return data
+        )
       }
-    #endif
+      guard let pdfOptions = pdfAttachments else {
+        throw LanguageModelError.unsupportedTranscriptContent(
+          .init(
+            unsupportedContent: [sourceEntry],
+            debugDescription: "PDF attachments are disabled; configure pdfAttachments to opt in.",
+          )
+        )
+      }
+      guard capabilities.contains(.vision) else {
+        throw LanguageModelError.unsupportedTranscriptContent(
+          .init(
+            unsupportedContent: [sourceEntry],
+            debugDescription: "PDF attachments require a model configured with the .vision capability.",
+          )
+        )
+      }
+      guard !data.isEmpty else {
+        throw LanguageModelError.unsupportedTranscriptContent(
+          .init(
+            unsupportedContent: [sourceEntry],
+            debugDescription: "PDF attachment data must not be empty.",
+          )
+        )
+      }
+      guard data.count >= Self.pdfHeaderBytes.count, data.starts(with: Self.pdfHeaderBytes) else {
+        throw LanguageModelError.unsupportedTranscriptContent(
+          .init(
+            unsupportedContent: [sourceEntry],
+            debugDescription: "PDF attachment data must begin with the '%PDF-' header.",
+          )
+        )
+      }
+      let (nextTotal, overflow) = totalPDFBytes.addingReportingOverflow(data.count)
+      if overflow || nextTotal > pdfOptions.maxTotalBytes {
+        throw LanguageModelError.unsupportedTranscriptContent(
+          .init(
+            unsupportedContent: [sourceEntry],
+            debugDescription:
+              "Aggregate PDF attachment size exceeds the configured limit of \(pdfOptions.maxTotalBytes) bytes.",
+          )
+        )
+      }
+      totalPDFBytes = nextTotal
+      return data
+    }
   }
 }

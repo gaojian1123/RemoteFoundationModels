@@ -4,7 +4,10 @@ import FoundationModels
 extension OpenAIChatCompletionsModel {
   // MARK: - Request Builder
 
-  func buildRequest(context: OpenAIRequestBuildContext) throws -> HTTPRequest {
+  static func buildRequest(
+    context: OpenAIRequestBuildContext,
+    configuration: Executor.Configuration,
+  ) throws -> HTTPRequest {
     let options = configuration.options
     let bridged = context.bridged
     let schemaEncoding = options.schemaEncoding.preparedEncoding
@@ -36,6 +39,7 @@ extension OpenAIChatCompletionsModel {
     let messages = encodeMessages(
       from: bridged,
       origin: context.origin,
+      reasoningDialect: options.reasoningDialect,
       jsonObjectInstruction: jsonObjectInstruction,
     )
     body["messages"] = .array(messages)
@@ -104,10 +108,12 @@ extension OpenAIChatCompletionsModel {
 
     let headers = try context.authHeaders.mergedRequestHeaders(
       defaults: [
-        ("Content-Type", "application/json"),
-        ("Accept", "text/event-stream"),
+        ("Accept", "text/event-stream")
       ],
       extraHeaders: options.extraHeaders,
+      requiredHeaders: [
+        ("Content-Type", "application/json")
+      ],
     )
 
     return HTTPRequest(
@@ -122,9 +128,10 @@ extension OpenAIChatCompletionsModel {
 
   // MARK: - Transcript Encoding
 
-  private func encodeMessages(
+  private static func encodeMessages(
     from bridged: BridgedGenerationRequest,
     origin: String,
+    reasoningDialect: OpenAIChatReasoningDialect,
     jsonObjectInstruction: String?,
   ) -> [JSONValue] {
     var messages: [JSONValue] = []
@@ -147,7 +154,7 @@ extension OpenAIChatCompletionsModel {
           ]))
 
       case .assistant(let assistantTurn):
-        if let msg = encodeAssistantTurn(assistantTurn, origin: origin) {
+        if let msg = encodeAssistantTurn(assistantTurn, origin: origin, dialect: reasoningDialect) {
           messages.append(.object(msg))
         }
 
@@ -175,7 +182,7 @@ extension OpenAIChatCompletionsModel {
     return messages
   }
 
-  private func encodeContent(_ content: BridgedGenerationRequest.Content) -> JSONValue {
+  private static func encodeContent(_ content: BridgedGenerationRequest.Content) -> JSONValue {
     content.fold(
       plainText: { .string($0) },
       multimodal: { .array($0) },
@@ -205,11 +212,11 @@ extension OpenAIChatCompletionsModel {
     )
   }
 
-  private func encodeAssistantTurn(
+  private static func encodeAssistantTurn(
     _ turn: BridgedGenerationRequest.AssistantTurn,
     origin: String,
+    dialect: OpenAIChatReasoningDialect,
   ) -> JSONObject? {
-    let dialect = configuration.options.reasoningDialect
     let joinedText = turn.joinedResponseText
     let toolCalls = turn.toolCalls
 

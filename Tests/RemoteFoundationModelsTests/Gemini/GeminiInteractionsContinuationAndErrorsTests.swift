@@ -21,6 +21,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
 
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(maxContinuations: 4),
@@ -55,6 +56,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       try StubHTTPResponse.sseFixture(named: "gemini-continuation-hop1.sse", chunking: .whole)
     ])
     let freeTextModel = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(maxContinuations: 0),
@@ -73,6 +75,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       try StubHTTPResponse.sseFixture(named: "gemini-continuation-hop1.sse", chunking: .whole)
     ])
     let structModel = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(maxContinuations: 0),
@@ -96,6 +99,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
 
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(
@@ -142,6 +146,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       StubHTTPResponse.json(statusCode: 400, body: rpcArrayBody)
     ])
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("bad-key"),
       options: GeminiInteractionsOptions(retryPolicy: .disabled),
@@ -181,6 +186,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       )
     ])
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(retryPolicy: .disabled),
@@ -219,6 +225,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       jitterFactor: 0,
     )
     let modelA = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(retryPolicy: retryPolicy),
@@ -253,6 +260,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
     ])
     let modelB = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(retryPolicy: retryPolicy),
@@ -282,6 +290,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       )
     ])
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(
@@ -332,6 +341,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       jitterFactor: 0,
     )
     let sseModel = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(retryPolicy: retryPolicy),
@@ -385,6 +395,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
     ])
     let failedModel = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(retryPolicy: retryPolicy),
@@ -438,6 +449,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       )
     ])
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       transport: transport,
@@ -490,6 +502,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       .stream(chunks: [Data(successSSE.utf8)]),
     ])
     let model = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-4-hydrogen",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(
@@ -527,6 +540,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       .stream(chunks: [okSSE]),
     ])
     let unaryErrorModel = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-2.5-flash",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(
@@ -556,6 +570,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       )
     ])
     let rpcArrayModel = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-2.5-flash",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(
@@ -589,11 +604,12 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       .stream(chunks: [okSSE]),
     ])
     let bareSSEModel = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-2.5-flash",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(
-        retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0),
         sseIdleTimeout: .milliseconds(50),
+        retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0),
       ),
       transport: bareSSETransport,
     )
@@ -626,6 +642,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       """
     let validUnaryTransport = StubHTTPTransport([.json(statusCode: 200, body: validUnaryJSON)])
     let validUnaryModel = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-2.5-flash",
       authentication: .apiKey("gm-key"),
       transport: validUnaryTransport,
@@ -643,6 +660,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       .stream(chunks: [okSSE]),
     ])
     let cancelledUnaryModel = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-2.5-flash",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(
@@ -673,6 +691,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       .stream(chunks: [okSSE]),
     ])
     let retryCleanModel = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-2.5-flash",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(
@@ -702,6 +721,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       ),
     ])
     let outerWithInteractionModel = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-2.5-flash",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(
@@ -754,6 +774,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       ),
     ])
     let flatStatusModel = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-2.5-flash",
       authentication: .apiKey("gm-key"),
       options: GeminiInteractionsOptions(

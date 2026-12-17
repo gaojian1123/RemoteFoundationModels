@@ -4,7 +4,7 @@ public import ImageIO
 import UniformTypeIdentifiers
 
 /// Errors thrown while decoding, normalizing, or encoding an image attachment.
-public enum ImageEncodingError: Error, LocalizedError, Sendable, Equatable {
+public enum ImageEncodingError: Error, LocalizedError, Sendable, Hashable {
   /// The supplied image bytes, file, or `CGImage` could not be decoded.
   case unreadableImageData
   /// Creating the sRGB bitmap graphics context failed.
@@ -26,7 +26,7 @@ public enum ImageEncodingError: Error, LocalizedError, Sendable, Equatable {
 }
 
 /// Encoded image payload ready for remote protocol serialization.
-public struct EncodedImage: Sendable, Equatable {
+public struct EncodedImage: Sendable, Hashable {
   /// Encoded image payload bytes.
   public var data: Data
   /// MIME type of the encoded payload (for example `"image/jpeg"` or `"image/png"`).
@@ -73,15 +73,15 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
   public struct BackgroundColor: Sendable, Hashable, Codable {
     /// Red channel in sRGB, clamped to `0.0...1.0`.
     public var red: Double {
-      didSet { red = Self.clampChannel(red, default: 1.0) }
+      didSet { red = red.clampedUnitInterval(default: 1.0) }
     }
     /// Green channel in sRGB, clamped to `0.0...1.0`.
     public var green: Double {
-      didSet { green = Self.clampChannel(green, default: 1.0) }
+      didSet { green = green.clampedUnitInterval(default: 1.0) }
     }
     /// Blue channel in sRGB, clamped to `0.0...1.0`.
     public var blue: Double {
-      didSet { blue = Self.clampChannel(blue, default: 1.0) }
+      didSet { blue = blue.clampedUnitInterval(default: 1.0) }
     }
 
     /// Opaque white (`r: 1, g: 1, b: 1`).
@@ -91,9 +91,9 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
 
     /// Creates an opaque sRGB background color with channels clamped to `0.0...1.0`.
     public init(red: Double, green: Double, blue: Double) {
-      self.red = Self.clampChannel(red, default: 1.0)
-      self.green = Self.clampChannel(green, default: 1.0)
-      self.blue = Self.clampChannel(blue, default: 1.0)
+      self.red = red.clampedUnitInterval(default: 1.0)
+      self.green = green.clampedUnitInterval(default: 1.0)
+      self.blue = blue.clampedUnitInterval(default: 1.0)
     }
 
     /// Decodes an opaque sRGB background color, clamping out-of-range or non-finite channels.
@@ -104,12 +104,6 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
         green: try container.decode(Double.self, forKey: .green),
         blue: try container.decode(Double.self, forKey: .blue),
       )
-    }
-
-    private static func clampChannel(_ value: Double, default defaultValue: Double) -> Double {
-      guard value.isFinite else { return defaultValue }
-      let clamped = min(max(0.0, value), 1.0)
-      return clamped == 0.0 ? 0.0 : clamped
     }
   }
 
@@ -151,9 +145,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     var normalized: Format {
       switch self {
       case .jpeg(let quality, let backgroundColor):
-        let raw = quality.isFinite ? min(max(0.0, quality), 1.0) : 0.85
-        let clampedQuality = raw == 0.0 ? 0.0 : raw
-        return .jpeg(quality: clampedQuality, backgroundColor: backgroundColor)
+        return .jpeg(quality: quality.clampedUnitInterval(default: 0.85), backgroundColor: backgroundColor)
       case .png:
         return self
       }
@@ -170,6 +162,9 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     /// Preserves all source metadata (including GPS and IPTC location tags) while normalizing
     /// orientation and pixel dimensions to match the upright encoded pixels.
     case preserveAll
+
+    /// Default privacy-first metadata policy (`.stripAll`).
+    public static let `default`: MetadataPolicy = .stripAll
   }
 
   /// Container formats eligible for zero-reencode raw-byte passthrough.

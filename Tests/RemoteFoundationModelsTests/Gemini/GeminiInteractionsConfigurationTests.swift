@@ -8,7 +8,7 @@ import RemoteFoundationModelsTestSupport
 struct GeminiInteractionsConfigurationTests {
   @Test("Resolves interactions endpoint URLs without duplicating version segments or /interactions")
   func resolvesInteractionsURLs() throws {
-    let cases: [(base: String, version: GeminiInteractionsAPIVersion, expected: String)] = [
+    let cases: [(base: String, version: GeminiAPIVersion, expected: String)] = [
       (
         "https://generativelanguage.googleapis.com",
         .v1beta,
@@ -69,8 +69,8 @@ struct GeminiInteractionsConfigurationTests {
     for testCase in cases {
       let baseURL = try #require(URL(string: testCase.base))
       let model = GeminiInteractionsModel(
-        modelID: "gemini-3-flash",
         baseURL: baseURL,
+        modelID: "gemini-3-flash",
         authentication: .apiKey("gm-key"),
         options: GeminiInteractionsOptions(apiVersion: testCase.version),
       )
@@ -78,8 +78,8 @@ struct GeminiInteractionsConfigurationTests {
     }
   }
 
-  @Test("Executor init fails fast on invalid baseURL schemes or missing hosts")
-  func executorInitValidatesBaseURL() throws {
+  @Test("Executor init fails fast on invalid baseURL schemes, missing hosts, or blank modelID")
+  func executorInitValidatesBaseURLAndModelID() throws {
     let invalidURLs = [
       "ftp://generativelanguage.googleapis.com",
       "https:///v1beta",
@@ -88,9 +88,13 @@ struct GeminiInteractionsConfigurationTests {
 
     for raw in invalidURLs {
       let url = try #require(URL(string: raw))
-      let config = GeminiInteractionsExecutor.Configuration(baseURL: url)
+      let invalidModel = GeminiInteractionsModel(
+        baseURL: url,
+        modelID: "gemini-3-flash",
+        authentication: .none,
+      )
       do {
-        _ = try GeminiInteractionsExecutor(configuration: config)
+        _ = try GeminiInteractionsModel.Executor(configuration: invalidModel.executorConfiguration)
         Issue.record("Expected RemoteModelError.incompatibleEndpoint for '\(raw)'")
       } catch let error as RemoteModelError {
         if case .incompatibleEndpoint(let statusCode, _, _) = error {
@@ -102,6 +106,26 @@ struct GeminiInteractionsConfigurationTests {
         Issue.record("Expected RemoteModelError for '\(raw)', got \(error)")
       }
     }
+
+    for blankModelID in ["", "   \n\t  "] {
+      let blankModel = GeminiInteractionsModel(
+        baseURL: GeminiInteractionsModel.defaultBaseURL,
+        modelID: blankModelID,
+        authentication: .none,
+      )
+      do {
+        _ = try GeminiInteractionsModel.Executor(configuration: blankModel.executorConfiguration)
+        Issue.record("Expected RemoteModelError.incompatibleEndpoint for blank modelID")
+      } catch let error as RemoteModelError {
+        if case .incompatibleEndpoint(let statusCode, _, _) = error {
+          #expect(statusCode == nil)
+        } else {
+          Issue.record("Expected incompatibleEndpoint for blank modelID, got \(error)")
+        }
+      } catch {
+        Issue.record("Expected RemoteModelError for blank modelID, got \(error)")
+      }
+    }
   }
 
   @Test("Respond rejects invalid baseURL and blank modelID before issuing any network request")
@@ -109,8 +133,8 @@ struct GeminiInteractionsConfigurationTests {
     let invalidURL = try #require(URL(string: "ftp://generativelanguage.googleapis.com"))
     let invalidURLTransport = StubHTTPTransport()
     let invalidURLModel = GeminiInteractionsModel(
-      modelID: "gemini-3-flash",
       baseURL: invalidURL,
+      modelID: "gemini-3-flash",
       authentication: .apiKey("gm-key"),
       transport: invalidURLTransport,
     )
@@ -132,6 +156,7 @@ struct GeminiInteractionsConfigurationTests {
     for blankModelID in ["", "   \n\t  "] {
       let transport = StubHTTPTransport()
       let model = GeminiInteractionsModel(
+        baseURL: GeminiInteractionsModel.defaultBaseURL,
         modelID: blankModelID,
         authentication: .apiKey("gm-key"),
         transport: transport,
@@ -153,9 +178,10 @@ struct GeminiInteractionsConfigurationTests {
     }
   }
 
-  @Test("Default options enforce stateless v1beta safe defaults and keyless Hashable configuration")
+  @Test("Default options enforce stateless v1beta safe defaults and keyless Codable configuration")
   func defaultsAndKeylessConfiguration() throws {
-    let options = GeminiInteractionsOptions()
+    let options = GeminiInteractionsOptions.default
+    #expect(options == GeminiInteractionsOptions())
     #expect(options.apiVersion == .v1beta)
     #expect(options.storagePolicy == .notStored)
     #expect(options.cacheControl == .providerDefault)
@@ -165,29 +191,90 @@ struct GeminiInteractionsConfigurationTests {
     #expect(options.maxContinuations == 4)
     #expect(options.replaysPriorTurnReasoning == false)
     #expect(options.sendsDeprecatedSamplingParameters == false)
-    #expect(options.streamFunctionCallArguments == false)
+    #expect(options.streamsFunctionCallArguments == false)
     #expect(options.schemaEncoding == .strict)
+    #expect(options.extraHeaders.isEmpty)
+    #expect(options.requestTimeout == .seconds(120))
+    #expect(options.sseIdleTimeout == .seconds(60))
     #expect(options.pdfAttachments == nil)
 
+    // Clamping and nil normalization hold across init, mutation (didSet), and Codable decoding.
+    var mutated = GeminiInteractionsOptions(
+      maxContinuations: -3,
+      requestTimeout: .seconds(-5),
+      sseIdleTimeout: .zero,
+    )
+    #expect(mutated.maxContinuations == 0)
+    #expect(mutated.requestTimeout == .zero)
+    #expect(mutated.sseIdleTimeout == nil)
+    mutated.maxContinuations = -7
+    mutated.requestTimeout = .seconds(-1)
+    mutated.sseIdleTimeout = .milliseconds(-10)
+    #expect(mutated.maxContinuations == 0)
+    #expect(mutated.requestTimeout == .zero)
+    #expect(mutated.sseIdleTimeout == nil)
+    var decodedJSON = try JSONObject.parse(try JSONEncoder().encode(options))
+    decodedJSON["maxContinuations"] = .integer(-4)
+    decodedJSON["requestTimeout"] = try JSONValue.parse(try JSONEncoder().encode(Duration.seconds(-5)))
+    decodedJSON["sseIdleTimeout"] = try JSONValue.parse(try JSONEncoder().encode(Duration.zero))
+    let decodedSanitized = try JSONDecoder().decode(GeminiInteractionsOptions.self, from: decodedJSON.encodedData())
+    #expect(decodedSanitized.maxContinuations == 0)
+    #expect(decodedSanitized.requestTimeout == .zero)
+    #expect(decodedSanitized.sseIdleTimeout == nil)
+    decodedJSON["sseIdleTimeout"] = try JSONValue.parse(try JSONEncoder().encode(Duration.milliseconds(-10)))
+    let decodedNegIdle = try JSONDecoder().decode(GeminiInteractionsOptions.self, from: decodedJSON.encodedData())
+    #expect(decodedNegIdle.sseIdleTimeout == nil)
+
+    // Round-trip nil sseIdleTimeout (omitted key) and explicit JSON null.
+    let nilIdleEncoded = try JSONEncoder().encode(GeminiInteractionsOptions(sseIdleTimeout: nil))
+    #expect(try JSONDecoder().decode(GeminiInteractionsOptions.self, from: nilIdleEncoded).sseIdleTimeout == nil)
+    decodedJSON["sseIdleTimeout"] = .null
+    #expect(
+      try JSONDecoder().decode(GeminiInteractionsOptions.self, from: decodedJSON.encodedData()).sseIdleTimeout == nil
+    )
+    #expect(GeminiInteractionsModel.defaultBaseURL.absoluteString == "https://generativelanguage.googleapis.com")
+    #expect(GeminiInteractionsModel.defaultCapabilities.contains(.vision))
+    #expect(GeminiInteractionsModel.defaultCapabilities.contains(.guidedGeneration))
+    #expect(GeminiInteractionsModel.defaultCapabilities.contains(.reasoning))
+    #expect(GeminiInteractionsModel.defaultCapabilities.contains(.toolCalling))
+
+    let customOptions = GeminiInteractionsOptions(extraHeaders: ["X-Trace-ID": "trace-1"])
     let modelA = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-2.5-flash",
       authentication: .apiKey("secret-key-A"),
+      options: customOptions,
     )
     let modelB = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-2.5-flash",
       authentication: .apiKey("secret-key-B"),
+      options: customOptions,
     )
-    // Configuration is strictly keyless, so identical endpoints/options compare equal
-    // regardless of the authentication credentials attached to the Model.
+    #expect(modelA.baseURL == GeminiInteractionsModel.defaultBaseURL)
+    #expect(modelA.modelID == "gemini-2.5-flash")
+    #expect(modelA.options == customOptions)
+    #expect(modelA.capabilities.contains(.vision))
+    #expect(modelA.capabilities.contains(.guidedGeneration))
+    #expect(modelA.capabilities.contains(.reasoning))
+    #expect(modelA.capabilities.contains(.toolCalling))
+
+    let differentModel = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
+      modelID: "gemini-2.5-pro",
+      authentication: .apiKey("secret-key-A"),
+      options: customOptions,
+    )
+    // Configuration is an opaque keyless Hashable value, so identical endpoints/models/options
+    // compare equal regardless of the authentication credentials attached to the Model.
     #expect(modelA.executorConfiguration == modelB.executorConfiguration)
     #expect(modelA.executorConfiguration.hashValue == modelB.executorConfiguration.hashValue)
+    #expect(modelA.executorConfiguration != differentModel.executorConfiguration)
 
-    let encoded = try JSONEncoder().encode(modelA.executorConfiguration)
-    let encodedString = String(decoding: encoded, as: UTF8.self)
-    #expect(!encodedString.contains("secret-key"))
-
-    let decoded = try JSONDecoder().decode(GeminiInteractionsExecutor.Configuration.self, from: encoded)
-    #expect(decoded == modelA.executorConfiguration)
+    let encodedOptions = try JSONEncoder().encode(modelA.options)
+    let decodedOptions = try JSONDecoder().decode(GeminiInteractionsOptions.self, from: encodedOptions)
+    #expect(decodedOptions == customOptions)
+    #expect(decodedOptions.extraHeaders == ["X-Trace-ID": "trace-1"])
 
     // Legacy JSON missing `pdfAttachments` or encoding `null` decodes cleanly as `nil`.
     try assertLegacyPDFAttachmentsDecoding(

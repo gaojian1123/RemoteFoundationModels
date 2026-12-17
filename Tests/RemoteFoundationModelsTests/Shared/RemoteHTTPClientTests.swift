@@ -1268,6 +1268,32 @@ struct RemoteHTTPClientTests {
     let payloads = try await task2.value
     #expect(payloads == ["frame-1", "frame-2"])
     #expect(transport2.streamCancelCount == 1)
+
+    // Part 3: nil sseIdleTimeout disables the watchdog completely even across long idle pauses.
+    let clock3 = VirtualHTTPClock(maxWatchdogPollInterval: .milliseconds(50))
+    let control3 = StubHTTPStreamController()
+    let transport3 = StubHTTPTransport([.controlledStream(controller: control3)])
+    let client3 = RemoteHTTPClient(transport: transport3, retryPolicy: .disabled, clock: clock3.clock)
+
+    let task3 = Task {
+      try await client3.stream(makeRequest(), sseIdleTimeout: nil) { delivery, _ in
+        guard case .sse(let events) = delivery else { return [String]() }
+        var payloads: [String] = []
+        for try await event in events {
+          payloads.append(event.data)
+        }
+        return payloads
+      }
+    }
+
+    try await control3.waitUntilAttached()
+    control3.yield(": keep-alive\n\n")
+    clock3.advance(by: .seconds(120))
+    #expect(clock3.watchdogSleeps.isEmpty)
+    control3.yield("data: after-long-idle\n\n")
+    control3.finish()
+    #expect(try await task3.value == ["after-long-idle"])
+    #expect(clock3.watchdogSleeps.isEmpty)
   }
 
   @Test("Watchdog timeout retries before commit, stops after commit, and yields to Task.isCancelled on race")

@@ -4,40 +4,42 @@ public import UniformTypeIdentifiers
 
 /// Remote `LanguageModel` targeting the OpenAI Responses wire protocol (`POST .../responses`).
 public struct OpenAIResponsesModel: LanguageModel, Sendable {
+  /// Default OpenAI API base URL (`https://api.openai.com/v1`).
+  public static let defaultBaseURL: URL = {
+    guard let url = URL(string: "https://api.openai.com/v1") else {
+      preconditionFailure("Invalid default OpenAI base URL literal.")
+    }
+    return url
+  }()
+
+  /// Default capability set advertised by `OpenAIResponsesModel`.
+  public static let defaultCapabilities = LanguageModelCapabilities([
+    .vision,
+    .guidedGeneration,
+    .reasoning,
+    .toolCalling,
+  ])
+
   /// Stateless `LanguageModelExecutor` for `OpenAIResponsesModel`.
   public struct Executor: LanguageModelExecutor, Sendable {
-    /// Pure-value `Hashable & Sendable` executor configuration (strictly keyless and closure-free).
-    public struct Configuration: Hashable, Sendable {
-      /// Base URL of the OpenAI-compatible Responses endpoint.
-      public var baseURL: URL
-      /// Target model identifier sent in the request payload.
-      public var modelID: String
-      /// Pure-value Responses API protocol options.
-      public var options: OpenAIResponsesOptions
-
-      /// Creates a keyless executor configuration for the Responses API.
-      public init(
-        baseURL: URL,
-        modelID: String,
-        options: OpenAIResponsesOptions = .default,
-      ) {
-        self.baseURL = baseURL
-        self.modelID = modelID
-        self.options = options
-      }
+    /// Opaque, keyless `Sendable & Hashable` executor configuration obtained from
+    /// ``OpenAIResponsesModel/executorConfiguration``.
+    public struct Configuration: Sendable, Hashable {
+      let baseURL: URL
+      let modelID: String
+      let options: OpenAIResponsesOptions
     }
 
     /// Concrete `LanguageModel` type served by this executor.
     public typealias Model = OpenAIResponsesModel
 
-    /// Pure-value configuration used by this executor instance.
-    public let configuration: Configuration
+    let configuration: Configuration
 
-    /// Creates and validates an executor from a pure-value configuration.
+    /// Creates and validates an executor from a model's opaque configuration.
     ///
     /// - Throws: ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` if
-    ///   ``Configuration/baseURL`` is not an `http`/`https` URL with a non-empty host or if
-    ///   ``Configuration/modelID`` is empty or whitespace-only.
+    ///   the originating model's ``OpenAIResponsesModel/baseURL`` is not an `http`/`https` URL
+    ///   with a non-empty host or if ``OpenAIResponsesModel/modelID`` is empty or whitespace-only.
     public init(configuration: Configuration) throws {
       try EndpointURLResolver.validate(baseURL: configuration.baseURL, modelID: configuration.modelID)
       self.configuration = configuration
@@ -49,12 +51,12 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       model: OpenAIResponsesModel,
       streamingInto channel: LanguageModelExecutorGenerationChannel,
     ) async throws {
-      try await model.turnDriver.execute(request: request, streamingInto: channel)
+      try await model.turnDriver(using: configuration).execute(request: request, streamingInto: channel)
     }
   }
 
-  /// Pure-value executor configuration for this model instance.
-  public let configuration: Executor.Configuration
+  /// Pure-value executor configuration required by `LanguageModel`.
+  public let executorConfiguration: Executor.Configuration
   /// Capabilities exposed to `FoundationModels` for this model instance.
   public let capabilities: LanguageModelCapabilities
   /// Authentication strategy used to authorize outbound requests.
@@ -66,16 +68,20 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
   /// Optional observer invoked whenever an inference attempt reports token usage.
   public let tokenUsageObserver: TokenUsageObserver?
 
-  /// Pure-value executor configuration required by `LanguageModel`.
-  public var executorConfiguration: Executor.Configuration { configuration }
+  /// Base URL configured for this model instance.
+  public var baseURL: URL { executorConfiguration.baseURL }
+  /// Target model identifier configured for this model instance.
+  public var modelID: String { executorConfiguration.modelID }
+  /// Pure-value Responses API protocol options configured for this model instance.
+  public var options: OpenAIResponsesOptions { executorConfiguration.options }
 
   /// Resolved `POST .../responses` endpoint URL for this model.
   ///
-  /// Returns ``Executor/Configuration/baseURL`` unchanged if the base URL is invalid; invalid base
-  /// URLs throw ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` when
-  /// initializing ``Executor`` or executing a turn.
+  /// Returns ``baseURL`` unchanged if the base URL is invalid; invalid base URLs throw
+  /// ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` when initializing
+  /// ``Executor`` or executing a turn.
   public var endpointURL: URL {
-    EndpointURLResolver.resolve(baseURL: configuration.baseURL, target: .openAIResponses)
+    EndpointURLResolver.resolve(baseURL: baseURL, target: .openAIResponses)
   }
 
   /// Creates a remote OpenAI Responses `LanguageModel`.
@@ -84,14 +90,12 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     modelID: String,
     authentication: RemoteAuthentication,
     options: OpenAIResponsesOptions = .default,
-    capabilities: LanguageModelCapabilities = LanguageModelCapabilities([
-      .vision, .guidedGeneration, .reasoning, .toolCalling,
-    ]),
+    capabilities: LanguageModelCapabilities = Self.defaultCapabilities,
     transport: any HTTPTransport = URLSessionHTTPTransport.shared,
     outboundRequestObserver: OutboundRequestObserver? = nil,
     tokenUsageObserver: TokenUsageObserver? = nil,
   ) {
-    self.configuration = Executor.Configuration(
+    self.executorConfiguration = Executor.Configuration(
       baseURL: baseURL,
       modelID: modelID,
       options: options,
@@ -103,25 +107,24 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     self.tokenUsageObserver = tokenUsageObserver
   }
 
-  #if canImport(FoundationModels, _version: 2.1.14)
-    /// Reports whether this model accepts data attachments conforming to `type`.
-    ///
-    /// Returns `true` for image types (`UTType.image`) when ``capabilities`` contains `.vision`,
-    /// and for PDF types (`UTType.pdf`) when ``capabilities`` contains `.vision` and
-    /// ``OpenAIResponsesOptions/pdfAttachments`` has a positive ``PDFAttachmentOptions/maxTotalBytes``.
-    @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
-    public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
-      BridgedGenerationRequest.supportsDataAttachmentType(
-        type,
-        capabilities: capabilities,
-        pdfAttachments: configuration.options.pdfAttachments,
-      )
-    }
-  #endif
+  /// Reports whether this model accepts data attachments conforming to `type`.
+  ///
+  /// Returns `true` for image types (`UTType.image`) when ``capabilities`` contains `.vision`,
+  /// and for PDF types (`UTType.pdf`) when ``capabilities`` contains `.vision` and
+  /// ``OpenAIResponsesOptions/pdfAttachments`` has ``PDFAttachmentOptions/maxTotalBytes``
+  /// of at least `5` bytes (the mandatory `%PDF-` header length).
+  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
+    BridgedGenerationRequest.supportsDataAttachmentType(
+      type,
+      capabilities: capabilities,
+      pdfAttachments: options.pdfAttachments,
+    )
+  }
 
   // MARK: - Protocol Dialect & Turn Driver
 
-  var turnDriver: OpenAITurnDriver<Dialect> {
+  func turnDriver(using configuration: Executor.Configuration) -> OpenAITurnDriver<Dialect> {
     let options = configuration.options
     return OpenAITurnDriver(
       configuration: OpenAITurnDriverConfiguration(
@@ -139,18 +142,18 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         outboundRequestObserver: outboundRequestObserver,
         tokenUsageObserver: tokenUsageObserver,
       ),
-      dialect: Dialect(model: self),
+      dialect: Dialect(configuration: configuration),
     )
   }
 
   struct Dialect: OpenAIProtocolDialect {
-    let model: OpenAIResponsesModel
+    let configuration: Executor.Configuration
 
     var endpointTarget: InferenceEndpointTarget { .openAIResponses }
     var roundPrefixTag: String { "r" }
 
     func buildRequest(context: OpenAIRequestBuildContext) throws -> HTTPRequest {
-      try model.buildRequest(context: context)
+      try OpenAIResponsesModel.buildRequest(context: context, configuration: configuration)
     }
 
     func makeTurnDecoder(request: LanguageModelExecutorGenerationRequest) -> TurnDecoder {

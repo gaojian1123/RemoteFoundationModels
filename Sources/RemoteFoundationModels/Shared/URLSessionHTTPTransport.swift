@@ -26,7 +26,7 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
     @Sendable (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)
 
   /// Details about a pending HTTP 3xx redirection passed to ``RedirectPolicy/custom(_:)``.
-  public struct RedirectContext: Sendable, Equatable {
+  public struct RedirectContext: Sendable, Hashable {
     /// Original URL of the initial outbound request.
     public var originalURL: URL
     /// URL of the request hop that received the 3xx response.
@@ -63,7 +63,7 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
   }
 
   /// Outcome returned by ``RedirectPolicy/custom(_:)`` for an HTTP 3xx redirect.
-  public enum RedirectDecision: Sendable, Equatable {
+  public enum RedirectDecision: Sendable, Hashable {
     /// Follow the redirect, optionally preserving authentication and sensitive headers.
     ///
     /// Once credentials have been stripped on an earlier redirect hop, subsequent hops never

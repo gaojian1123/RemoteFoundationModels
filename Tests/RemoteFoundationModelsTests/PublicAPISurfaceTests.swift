@@ -122,6 +122,7 @@ struct PublicAPISurfaceTests {
     let client = ModelDiscoveryClient(
       transport: DummyConsumerTransport(),
       retryPolicy: .disabled,
+      requestTimeout: .seconds(15),
       outboundRequestObserver: observer,
     )
     let models: [DiscoveredModel] = try await client.listModels(
@@ -130,13 +131,38 @@ struct PublicAPISurfaceTests {
       authentication: auth,
     )
     #expect(models.map(\.id) == ["consumer-model"])
+
+    // Newly Hashable public value types and .default enum properties.
+    #expect(ImageEncoding.MetadataPolicy.default == .stripAll)
+    #expect(ModelDiscoveryAuthStyle.default == .bearer)
+    let sampleURL = try #require(URL(string: "https://api.example.com"))
+    let _: Set<HTTPRequest> = [HTTPRequest(url: sampleURL)]
+    let _: Set<HTTPResponse> = [HTTPResponse(statusCode: 200)]
+    let _: Set<OutboundRequestSnapshot> = [OutboundRequestSnapshot(url: sampleURL, method: "GET")]
+    let _: Set<EncodedImage> = [EncodedImage(data: Data(), mimeType: "image/png", pixelWidth: 1, pixelHeight: 1)]
+    let _: Set<ImageEncodingError> = [encodingError]
+    let _: Set<RemoteModelError> = [error, challengeError]
+    let _: Set<JSONParsingError> = [JSONParsingError("bad")]
+    let _: Set<URLSessionHTTPTransport.RedirectContext> = [
+      .init(
+        originalURL: sampleURL,
+        currentURL: sampleURL,
+        redirectedURL: sampleURL,
+        statusCode: 302,
+        isSameOrigin: true,
+        isHTTPSDowngrade: false,
+        redirectCount: 1,
+      )
+    ]
+    let _: Set<URLSessionHTTPTransport.RedirectDecision> = [.follow(preservingCredentials: true), .refuse, .stop]
+    let _: Set<ModelDiscoveryPage> = [ModelDiscoveryPage(models: models)]
   }
 
   @Test("README Quick Start, guides, authentication, observability, and discovery signatures compile cleanly")
   func readmeQuickStartSignaturesCompile() throws {
     let apiKey = "sk-readme"
     let responses = OpenAIResponsesModel(
-      baseURL: URL(string: "https://api.openai.com/v1")!,
+      baseURL: OpenAIResponsesModel.defaultBaseURL,
       modelID: "gpt-5",
       authentication: .apiKey(apiKey),
       options: OpenAIResponsesOptions(pdfAttachments: .default),
@@ -176,12 +202,13 @@ struct PublicAPISurfaceTests {
       ),
     )
     let chat = OpenAIChatCompletionsModel(
-      baseURL: URL(string: "https://api.openai.com/v1")!,
+      baseURL: OpenAIChatCompletionsModel.defaultBaseURL,
       modelID: "gpt-4.1",
       authentication: .apiKey(apiKey),
       options: OpenAIChatCompletionsOptions(pdfAttachments: .default),
     )
     let gemini = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-2.5-flash",
       authentication: .apiKey(apiKey),
       options: GeminiInteractionsOptions(
@@ -205,6 +232,33 @@ struct PublicAPISurfaceTests {
     #expect(openAISchemaModes.count == 3)
     #expect(geminiSchemaModes.count == 2)
 
+    // Symmetric public API surface across all three adapters.
+    #expect(responses.baseURL == OpenAIResponsesModel.defaultBaseURL)
+    #expect(responses.modelID == "gpt-5")
+    #expect(responses.options.pdfAttachments == .default)
+    #expect(OpenAIResponsesModel.defaultCapabilities.contains(.vision))
+    #expect(responses.capabilities.contains(.toolCalling))
+    #expect(chat.baseURL == OpenAIChatCompletionsModel.defaultBaseURL)
+    #expect(chat.modelID == "gpt-4.1")
+    #expect(chat.options.pdfAttachments == .default)
+    #expect(OpenAIChatCompletionsModel.defaultCapabilities.contains(.vision))
+    #expect(chat.capabilities.contains(.toolCalling))
+    #expect(gemini.baseURL == GeminiInteractionsModel.defaultBaseURL)
+    #expect(gemini.modelID == "gemini-2.5-flash")
+    #expect(gemini.options.pdfAttachments == .default)
+    #expect(GeminiInteractionsModel.defaultCapabilities.contains(.vision))
+    #expect(gemini.capabilities.contains(.toolCalling))
+    #expect(OpenAIResponsesOptions.default == OpenAIResponsesOptions())
+    #expect(OpenAIChatCompletionsOptions.default == OpenAIChatCompletionsOptions())
+    #expect(GeminiInteractionsOptions.default == GeminiInteractionsOptions())
+
+    let _: Set<OpenAIResponsesModel.Executor.Configuration> = [responses.executorConfiguration]
+    let _: Set<OpenAIChatCompletionsModel.Executor.Configuration> = [chat.executorConfiguration]
+    let _: Set<GeminiInteractionsModel.Executor.Configuration> = [gemini.executorConfiguration]
+    _ = try JSONEncoder().encode(responses.options)
+    _ = try JSONEncoder().encode(chat.options)
+    _ = try JSONEncoder().encode(gemini.options)
+
     #expect(responses.endpointURL.absoluteString == "https://api.openai.com/v1/responses")
     #expect(openRouterResponses.endpointURL.absoluteString == "https://openrouter.ai/api/v1/responses")
     #expect(ollamaResponses.endpointURL.absoluteString == "http://localhost:11434/v1/responses")
@@ -216,11 +270,12 @@ struct PublicAPISurfaceTests {
     let authVariants: [RemoteAuthentication] = [
       .apiKey("..."),
       .apiKeyProvider { apiKey },
+      .header(name: "api-key", value: apiKey),
       .header(name: "api-key") { apiKey },
       .headersProvider { ["X-Gateway-Token": apiKey] },
       .none,
     ]
-    #expect(authVariants.count == 5)
+    #expect(authVariants.count == 6)
 
     let responsesSession = LanguageModelSession(model: responses, instructions: "Answer concisely.")
     let chatSession = LanguageModelSession(model: chat)
@@ -258,13 +313,13 @@ struct PublicAPISurfaceTests {
       let _ = try await chatSession.respond(to: prompt)
       let client = ModelDiscoveryClient()
       _ = try await client.listModels(
-        baseURL: URL(string: "https://api.openai.com")!,
+        baseURL: OpenAIResponsesModel.defaultBaseURL,
         protocol: .openAICompatible,
         authentication: .apiKey(apiKey),
       )
       _ = try await client.listModels(
         baseURL: GeminiInteractionsModel.defaultBaseURL,
-        protocol: .geminiNative(apiVersion: "v1beta"),
+        protocol: .geminiNative(apiVersion: .v1beta),
         authentication: .apiKey(apiKey),
       )
     }

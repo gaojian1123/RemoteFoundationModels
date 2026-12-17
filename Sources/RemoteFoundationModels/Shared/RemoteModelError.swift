@@ -8,7 +8,7 @@ internal import FoundationModels
 /// and surface all other remote or transport failures as `RemoteModelError`. ``ModelDiscoveryClient``
 /// stays independent of `FoundationModels` and throws `RemoteModelError`, transport errors (such as
 /// `URLError`), or `CancellationError` directly.
-public enum RemoteModelError: Error, LocalizedError, Sendable, Equatable {
+public enum RemoteModelError: Error, LocalizedError, Sendable, Hashable {
   /// Authentication credentials were missing or empty when constructing the request.
   case missingCredentials(message: String)
   /// The remote server rejected authentication credentials (typically HTTP 401).
@@ -19,7 +19,7 @@ public enum RemoteModelError: Error, LocalizedError, Sendable, Equatable {
   case quotaExceeded(statusCode: Int, providerCode: String? = nil, message: String)
   /// The remote endpoint does not support the expected protocol or payload shape.
   case incompatibleEndpoint(statusCode: Int? = nil, providerCode: String? = nil, message: String)
-  /// An active streaming response terminated unexpectedly or timed out while idle.
+  /// An active streaming response terminated unexpectedly before completion.
   case streamInterrupted(message: String)
   /// An HTTP redirect was refused by the transport's redirect policy.
   case redirectRefused(originalURL: URL, redirectedURL: URL, statusCode: Int)

@@ -10,8 +10,9 @@ public struct ModelDiscoveryClient: Sendable {
   public let transport: any HTTPTransport
   /// Retry policy applied to transient discovery failures.
   public let retryPolicy: RetryPolicy
-  /// Per-request timeout duration for each discovery page (default: 30 seconds).
-  public let timeout: Duration
+  /// Per-request HTTP timeout duration for each discovery page (default: 30 seconds, clamped to
+  /// `>= .zero`; ``URLSessionHTTPTransport`` buckets timeouts to at least `1` second).
+  public let requestTimeout: Duration
   /// Maximum number of paginated responses fetched in a single `listModels` call (default: `20`,
   /// clamped to `>= 1`).
   public let maxPages: Int
@@ -22,13 +23,13 @@ public struct ModelDiscoveryClient: Sendable {
   public init(
     transport: any HTTPTransport = URLSessionHTTPTransport.shared,
     retryPolicy: RetryPolicy = .default,
-    timeout: Duration = .seconds(30),
+    requestTimeout: Duration = .seconds(30),
     maxPages: Int = 20,
     outboundRequestObserver: OutboundRequestObserver? = nil,
   ) {
     self.transport = transport
     self.retryPolicy = retryPolicy
-    self.timeout = timeout
+    self.requestTimeout = max(.zero, requestTimeout)
     self.maxPages = max(1, maxPages)
     self.outboundRequestObserver = outboundRequestObserver
   }
@@ -84,10 +85,10 @@ public struct ModelDiscoveryClient: Sendable {
   ) async throws -> [DiscoveredModel] {
     try await fetchAllPages(
       initialURL: endpoint.requestURL,
-      authStyle: endpoint.authHeaderStyle.wireStyle,
+      authStyle: endpoint.authStyle.wireStyle,
       authentication: authentication,
       extraHeaders: endpoint.extraHeaders,
-      isGeminiNative: endpoint.authHeaderStyle == .googleAPIKey,
+      isGeminiNative: endpoint.authStyle == .googleAPIKey,
       customParser: endpoint.responseParser,
     )
   }
@@ -104,7 +105,7 @@ public struct ModelDiscoveryClient: Sendable {
   /// trailing `/openai`, `/interactions`, or `/models` suffix cleanly.
   public static func resolveGeminiModelsURL(
     from baseURL: URL,
-    apiVersion: String = "v1beta",
+    apiVersion: GeminiAPIVersion = .v1beta,
     pageToken: String? = nil,
   ) -> URL {
     EndpointURLResolver.resolve(
@@ -152,7 +153,7 @@ public struct ModelDiscoveryClient: Sendable {
         url: url,
         headers: requestHeaders,
         body: nil,
-        timeout: timeout,
+        timeout: requestTimeout,
         sensitiveHeaderNames: authHeaders.sensitiveHeaderNames,
       )
 

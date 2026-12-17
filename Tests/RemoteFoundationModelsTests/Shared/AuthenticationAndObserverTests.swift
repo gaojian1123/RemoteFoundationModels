@@ -215,11 +215,246 @@ struct AuthenticationAndObserverTests {
     #expect(snapshots[3].headers["X-Proxy-Token"] == nil)
   }
 
-  @Test("Policy defaults enforce privacy-first notStored and providerDefault cache control")
-  func policyDefaults() {
+  @Test("Policy defaults, value clamping across mutation/Codable, and static header factory")
+  func policyDefaults() throws {
     #expect(ServerStoragePolicy.default == .notStored)
     #expect(ImplicitCacheControl.default == .providerDefault)
+    #expect(GeminiAPIVersion.default == .v1beta)
+    #expect(ImageEncoding.MetadataPolicy.default == .stripAll)
+    #expect(ModelDiscoveryAuthStyle.default == .bearer)
     #expect(PDFAttachmentOptions.default.maxTotalBytes == 10 * 1024 * 1024)
+
+    // RetryPolicy clamps negative counts/durations and out-of-range/non-finite jitter across init, didSet, and Codable.
+    var retry = RetryPolicy(
+      maxRetries: -2,
+      initialDelay: .seconds(-1),
+      maxDelay: .seconds(-2),
+      longestServerWait: .seconds(-3),
+      jitterFactor: .nan,
+    )
+    #expect(retry.maxRetries == 0)
+    #expect(retry.initialDelay == .zero)
+    #expect(retry.maxDelay == .zero)
+    #expect(retry.longestServerWait == .zero)
+    #expect(retry.jitterFactor == 0.25)
+
+    retry.maxRetries = -5
+    retry.initialDelay = .milliseconds(-10)
+    retry.maxDelay = .milliseconds(-20)
+    retry.longestServerWait = .milliseconds(-30)
+    retry.jitterFactor = 2.5
+    #expect(retry.maxRetries == 0)
+    #expect(retry.initialDelay == .zero)
+    #expect(retry.maxDelay == .zero)
+    #expect(retry.longestServerWait == .zero)
+    #expect(retry.jitterFactor == 1.0)
+    retry.jitterFactor = -.infinity
+    #expect(retry.jitterFactor == 0.25)
+
+    var retryJSON = try JSONObject.parse(try JSONEncoder().encode(RetryPolicy.default))
+    retryJSON["maxRetries"] = .integer(-3)
+    retryJSON["initialDelay"] = try JSONValue.parse(try JSONEncoder().encode(Duration.seconds(-1)))
+    retryJSON["maxDelay"] = try JSONValue.parse(try JSONEncoder().encode(Duration.seconds(-2)))
+    retryJSON["longestServerWait"] = try JSONValue.parse(try JSONEncoder().encode(Duration.seconds(-3)))
+    retryJSON["jitterFactor"] = .double(1.8)
+    let decodedRetry = try JSONDecoder().decode(RetryPolicy.self, from: retryJSON.encodedData())
+    #expect(decodedRetry.maxRetries == 0)
+    #expect(decodedRetry.initialDelay == .zero)
+    #expect(decodedRetry.maxDelay == .zero)
+    #expect(decodedRetry.longestServerWait == .zero)
+    #expect(decodedRetry.jitterFactor == 1.0)
+
+    // HTTPRequest clamps negative timeout across init and didSet.
+    var httpReq = HTTPRequest(url: try #require(URL(string: "https://api.example.com")), timeout: .seconds(-5))
+    #expect(httpReq.timeout == .zero)
+    httpReq.timeout = .milliseconds(-1)
+    #expect(httpReq.timeout == .zero)
+
+    // PDFAttachmentOptions clamps maxTotalBytes >= 1 across init, didSet, and Codable.
+    var pdf = PDFAttachmentOptions(maxTotalBytes: 0)
+    #expect(pdf.maxTotalBytes == 1)
+    pdf.maxTotalBytes = -42
+    #expect(pdf.maxTotalBytes == 1)
+    let decodedPDF = try JSONDecoder().decode(PDFAttachmentOptions.self, from: Data(#"{"maxTotalBytes":-9}"#.utf8))
+    #expect(decodedPDF.maxTotalBytes == 1)
+
+    // RemoteTokenUsage clamps negative counts >= 0 across init, didSet, and Codable.
+    var usage = RemoteTokenUsage(inputTokens: -1, outputTokens: -2, cachedInputTokens: -3, reasoningTokens: -4)
+    #expect(usage.isZero)
+    usage.inputTokens = -10
+    usage.outputTokens = -20
+    usage.cachedInputTokens = -30
+    usage.reasoningTokens = -40
+    #expect(usage.isZero)
+    let decodedUsage = try JSONDecoder().decode(
+      RemoteTokenUsage.self,
+      from: Data(#"{"inputTokens":-1,"outputTokens":-2,"cachedInputTokens":-3,"reasoningTokens":-4}"#.utf8),
+    )
+    #expect(decodedUsage == .zero)
+
+    // ModelDiscoveryClient clamps negative requestTimeout and non-positive maxPages.
+    let discoveryClient = ModelDiscoveryClient(requestTimeout: .seconds(-5), maxPages: 0)
+    #expect(discoveryClient.requestTimeout == .zero)
+    #expect(discoveryClient.maxPages == 1)
+
+    // ModelDiscoveryProtocol, ModelDiscoveryAuthStyle, and ModelDiscoveryPage round-trip through Codable and Hashable.
+    let proto: ModelDiscoveryProtocol = .geminiNative(apiVersion: .custom("v2beta"))
+    let encodedProto = try JSONEncoder().encode(proto)
+    let roundTrippedProto = try JSONDecoder().decode(ModelDiscoveryProtocol.self, from: encodedProto)
+    #expect(roundTrippedProto == proto)
+    for style in [ModelDiscoveryAuthStyle.bearer, .googleAPIKey] {
+      let encodedStyle = try JSONEncoder().encode(style)
+      let decodedStyle = try JSONDecoder().decode(ModelDiscoveryAuthStyle.self, from: encodedStyle)
+      #expect(decodedStyle == style)
+    }
+    let page = ModelDiscoveryPage(models: [DiscoveredModel(id: "m1")], nextPageToken: "tok")
+    let encodedPage = try JSONEncoder().encode(page)
+    let roundTrippedPage = try JSONDecoder().decode(ModelDiscoveryPage.self, from: encodedPage)
+    #expect(Set([page, roundTrippedPage]).count == 1)
+  }
+
+  @Test("All three Executors honor their own configuration over model.executorConfiguration during direct respond")
+  func executorsUseOwnConfigurationOverModelConfiguration() async throws {
+    let request = LanguageModelExecutorGenerationRequest(
+      id: UUID(),
+      transcript: Transcript(entries: [.prompt(.init(segments: [.text(.init(content: "Hi"))]))]),
+      enabledTools: [],
+      schema: nil,
+      generationOptions: GenerationOptions(),
+      contextOptions: ContextOptions(),
+      metadata: [:],
+    )
+    let modelURL = try #require(URL(string: "https://model-host.example.com/v1"))
+    let executorURL = try #require(URL(string: "https://executor-host.example.com/v1"))
+
+    // 1. OpenAIChatCompletionsModel.Executor
+    let chatTransport = StubHTTPTransport([
+      try .sseFixture(named: "openai-chat-basic-stream.sse", chunking: .whole)
+    ])
+    let chatModel = OpenAIChatCompletionsModel(
+      baseURL: modelURL,
+      modelID: "model-chat",
+      authentication: .apiKey("sk-chat"),
+      options: .init(extraHeaders: ["X-Source": "model"]),
+      transport: chatTransport,
+    )
+    let chatConfigSource = OpenAIChatCompletionsModel(
+      baseURL: executorURL,
+      modelID: "executor-chat",
+      authentication: .none,
+      options: .init(extraHeaders: ["X-Source": "executor"]),
+    )
+    let chatExecutor = try OpenAIChatCompletionsModel.Executor(
+      configuration: chatConfigSource.executorConfiguration
+    )
+    let chatChannel = LanguageModelExecutorGenerationChannel()
+    let chatDrain = Task { for try await _ in chatChannel {} }
+    defer { chatDrain.cancel() }
+    try await chatExecutor.respond(to: request, model: chatModel, streamingInto: chatChannel)
+    chatDrain.cancel()
+
+    let chatReq = try #require(chatTransport.recordedRequests.first)
+    #expect(chatReq.url.absoluteString == "https://executor-host.example.com/v1/chat/completions")
+    #expect(chatReq.headers["X-Source"] == "executor")
+    #expect(try JSONObject.parse(try #require(chatReq.body))["model"] == .string("executor-chat"))
+
+    // 2. OpenAIResponsesModel.Executor
+    let respTransport = StubHTTPTransport([
+      try .sseFixture(named: "openai-responses-basic-stream.sse", chunking: .whole)
+    ])
+    let respModel = OpenAIResponsesModel(
+      baseURL: modelURL,
+      modelID: "model-resp",
+      authentication: .apiKey("sk-resp"),
+      options: .init(extraHeaders: ["X-Source": "model"]),
+      transport: respTransport,
+    )
+    let respConfigSource = OpenAIResponsesModel(
+      baseURL: executorURL,
+      modelID: "executor-resp",
+      authentication: .none,
+      options: .init(extraHeaders: ["X-Source": "executor"]),
+    )
+    let respExecutor = try OpenAIResponsesModel.Executor(
+      configuration: respConfigSource.executorConfiguration
+    )
+    let respChannel = LanguageModelExecutorGenerationChannel()
+    let respDrain = Task { for try await _ in respChannel {} }
+    defer { respDrain.cancel() }
+    try await respExecutor.respond(to: request, model: respModel, streamingInto: respChannel)
+    respDrain.cancel()
+
+    let respReq = try #require(respTransport.recordedRequests.first)
+    #expect(respReq.url.absoluteString == "https://executor-host.example.com/v1/responses")
+    #expect(respReq.headers["X-Source"] == "executor")
+    #expect(try JSONObject.parse(try #require(respReq.body))["model"] == .string("executor-resp"))
+
+    // 3. GeminiInteractionsModel.Executor
+    let geminiModelURL = try #require(URL(string: "https://model-gemini.example.com"))
+    let geminiExecutorURL = try #require(URL(string: "https://executor-gemini.example.com"))
+    let geminiTransport = StubHTTPTransport([
+      try .sseFixture(named: "gemini-text-streaming.sse", chunking: .whole)
+    ])
+    let geminiModel = GeminiInteractionsModel(
+      baseURL: geminiModelURL,
+      modelID: "model-gemini",
+      authentication: .apiKey("AIza-test"),
+      options: .init(apiVersion: .v1alpha, extraHeaders: ["X-Source": "model"]),
+      transport: geminiTransport,
+    )
+    let geminiConfigSource = GeminiInteractionsModel(
+      baseURL: geminiExecutorURL,
+      modelID: "executor-gemini",
+      authentication: .none,
+      options: .init(apiVersion: .v1, extraHeaders: ["X-Source": "executor"]),
+    )
+    let geminiExecutor = try GeminiInteractionsModel.Executor(
+      configuration: geminiConfigSource.executorConfiguration
+    )
+    let geminiChannel = LanguageModelExecutorGenerationChannel()
+    let geminiDrain = Task { for try await _ in geminiChannel {} }
+    defer { geminiDrain.cancel() }
+    try await geminiExecutor.respond(to: request, model: geminiModel, streamingInto: geminiChannel)
+    geminiDrain.cancel()
+
+    let geminiReq = try #require(geminiTransport.recordedRequests.first)
+    #expect(geminiReq.url.absoluteString == "https://executor-gemini.example.com/v1/interactions")
+    #expect(geminiReq.headers["X-Source"] == "executor")
+    #expect(try JSONObject.parse(try #require(geminiReq.body))["model"] == .string("executor-gemini"))
+  }
+
+  @Test("Static RemoteAuthentication.header(name:value:) resolves sensitive header and rejects blank inputs")
+  func staticHeaderConvenienceFactory() async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"data":[{"id":"azure-static"}]}"#)
+    ])
+    let client = ModelDiscoveryClient(transport: transport, retryPolicy: .disabled)
+    let baseURL = try #require(URL(string: "https://api.example.com/v1"))
+
+    let models = try await client.listModels(
+      baseURL: baseURL,
+      protocol: .openAICompatible,
+      authentication: .header(name: "api-key", value: "azure-static-secret"),
+    )
+    #expect(models.map(\.id) == ["azure-static"])
+    let req = try #require(transport.recordedRequests.first)
+    #expect(req.headers["api-key"] == "azure-static-secret")
+    #expect(req.sensitiveHeaderNames.contains("api-key"))
+
+    do {
+      _ = try await client.listModels(
+        baseURL: baseURL,
+        protocol: .openAICompatible,
+        authentication: .header(name: "api-key", value: "   "),
+      )
+      Issue.record("Expected missingCredentials for blank static header value")
+    } catch let error as RemoteModelError {
+      if case .missingCredentials = error {
+        // expected
+      } else {
+        Issue.record("Expected missingCredentials, got \(error)")
+      }
+    }
   }
 
   @Test("Rejects conflicting case-insensitive header values returned by headersProvider")
@@ -247,54 +482,78 @@ struct AuthenticationAndObserverTests {
     #expect(transport.recordedRequests.isEmpty)
   }
 
-  @Test("Inference adapters merge extraHeaders and resolved authentication case-insensitively with auth precedence")
+  @Test("Inference adapters merge extraHeaders and resolved authentication case-insensitively with unified precedence")
   func inferenceAdaptersMergeHeadersCaseInsensitively() async throws {
     let chatTransport = StubHTTPTransport([
       try .sseFixture(named: "openai-chat-basic-stream.sse", chunking: .whole)
     ])
     let chatModel = OpenAIChatCompletionsModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      baseURL: OpenAIChatCompletionsModel.defaultBaseURL,
       modelID: "gpt-5.2",
       authentication: .apiKey("sk-chat-fresh"),
-      options: .init(extraHeaders: ["authorization": "Bearer sk-stale", "X-Trace": "c1"]),
+      options: .init(
+        extraHeaders: [
+          "authorization": "Bearer sk-stale",
+          "content-type": "text/plain",
+          "accept": "application/json",
+          "X-Trace": "c1",
+        ]
+      ),
       transport: chatTransport,
     )
     _ = try await LanguageModelSession(model: chatModel).respond(to: "Hi")
     let chatReq = try #require(chatTransport.recordedRequests.first)
     #expect(chatReq.headers.filter { $0.key.lowercased() == "authorization" }.count == 1)
     #expect(chatReq.headers["Authorization"] == "Bearer sk-chat-fresh")
+    #expect(chatReq.headers.filter { $0.key.lowercased() == "content-type" }.count == 1)
+    #expect(chatReq.headers["Content-Type"] == "application/json")
+    #expect(chatReq.headers.filter { $0.key.lowercased() == "accept" }.count == 1)
+    #expect(chatReq.headers["accept"] == "application/json")
     #expect(chatReq.headers["X-Trace"] == "c1")
 
     let responsesTransport = StubHTTPTransport([
       try .sseFixture(named: "openai-responses-basic-stream.sse", chunking: .whole)
     ])
     let responsesModel = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
+      baseURL: OpenAIResponsesModel.defaultBaseURL,
       modelID: "gpt-5.2",
       authentication: .apiKey("sk-resp-fresh"),
-      options: .init(extraHeaders: ["AUTHORIZATION": "Bearer sk-stale", "accept": "application/json"]),
+      options: .init(
+        extraHeaders: [
+          "AUTHORIZATION": "Bearer sk-stale",
+          "content-type": "text/plain",
+          "accept": "application/json",
+          "X-Trace": "r1",
+        ]
+      ),
       transport: responsesTransport,
     )
     _ = try await LanguageModelSession(model: responsesModel).respond(to: "Hi")
     let respReq = try #require(responsesTransport.recordedRequests.first)
     #expect(respReq.headers.filter { $0.key.lowercased() == "authorization" }.count == 1)
     #expect(respReq.headers["Authorization"] == "Bearer sk-resp-fresh")
+    #expect(respReq.headers.filter { $0.key.lowercased() == "content-type" }.count == 1)
+    #expect(respReq.headers["Content-Type"] == "application/json")
     #expect(respReq.headers.filter { $0.key.lowercased() == "accept" }.count == 1)
     #expect(respReq.headers["accept"] == "application/json")
+    #expect(respReq.headers["X-Trace"] == "r1")
 
     let geminiTransport = StubHTTPTransport([
       try .sseFixture(named: "gemini-text-streaming.sse", chunking: .whole)
     ])
     let geminiModel = GeminiInteractionsModel(
+      baseURL: GeminiInteractionsModel.defaultBaseURL,
       modelID: "gemini-2.5-flash",
       authentication: .apiKey("AIza-fresh"),
+      options: .init(
+        extraHeaders: [
+          "X-Goog-Api-Key": "AIza-stale",
+          "content-type": "text/plain",
+          "accept": "application/json",
+          "X-Trace": "g1",
+        ]
+      ),
       transport: geminiTransport,
-      extraHeaders: [
-        "X-Goog-Api-Key": "AIza-stale",
-        "content-type": "text/plain",
-        "accept": "application/xml",
-        "X-Trace": "g1",
-      ],
     )
     _ = try await LanguageModelSession(model: geminiModel).respond(to: "Hi")
     let geminiReq = try #require(geminiTransport.recordedRequests.first)
@@ -303,7 +562,7 @@ struct AuthenticationAndObserverTests {
     #expect(geminiReq.headers.filter { $0.key.lowercased() == "content-type" }.count == 1)
     #expect(geminiReq.headers["Content-Type"] == "application/json")
     #expect(geminiReq.headers.filter { $0.key.lowercased() == "accept" }.count == 1)
-    #expect(geminiReq.headers["Accept"] == "text/event-stream")
+    #expect(geminiReq.headers["accept"] == "application/json")
     #expect(geminiReq.headers["X-Trace"] == "g1")
   }
 }

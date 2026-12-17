@@ -15,12 +15,11 @@ Three protocol adapters conform directly to `LanguageModel` and plug into `Langu
 ### Quick Start
 
 ```swift
-import Foundation
 import FoundationModels
 import RemoteFoundationModels
 
 let model = OpenAIResponsesModel(
-  baseURL: URL(string: "https://api.openai.com/v1")!,
+  baseURL: OpenAIResponsesModel.defaultBaseURL,
   modelID: "gpt-5",
   authentication: .apiKey(apiKey)
 )
@@ -36,6 +35,7 @@ import FoundationModels
 import RemoteFoundationModels
 
 let model = GeminiInteractionsModel(
+  baseURL: GeminiInteractionsModel.defaultBaseURL,
   modelID: "gemini-2.5-flash",
   authentication: .apiKey(geminiKey)
 )
@@ -68,7 +68,7 @@ attachments (<doc:ImageAndPDFAttachments>), authentication and custom transport
 - ``OpenAIResponsesModel``
 - ``OpenAIResponsesModel/Executor``
 - ``GeminiInteractionsModel``
-- ``GeminiInteractionsExecutor``
+- ``GeminiInteractionsModel/Executor``
 
 ### OpenAI Options
 
@@ -81,7 +81,7 @@ attachments (<doc:ImageAndPDFAttachments>), authentication and custom transport
 
 - ``GeminiInteractionsOptions``
 - ``GeminiSchemaEncoding``
-- ``GeminiInteractionsAPIVersion``
+- ``GeminiAPIVersion``
 - ``GeminiThinkingSummaries``
 - ``GeminiThinkingLevel``
 - ``GeminiImageResolution``

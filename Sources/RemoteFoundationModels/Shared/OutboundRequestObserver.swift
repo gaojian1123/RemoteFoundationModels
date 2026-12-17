@@ -8,7 +8,7 @@ public import Foundation
 /// observation. Non-standard headers in `extraHeaders`, along with ``url`` and ``bodyData``, remain
 /// intact for request inspection—always supply custom credentials via ``RemoteAuthentication`` rather
 /// than `extraHeaders`.
-public struct OutboundRequestSnapshot: Sendable, Equatable {
+public struct OutboundRequestSnapshot: Sendable, Hashable {
   /// Destination URL of the outbound request.
   public var url: URL
   /// HTTP method verb for the outbound request.

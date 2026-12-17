@@ -7,7 +7,6 @@ enum GeminiStepMetadata {
 
 /// Translates a pre-normalized `BridgedGenerationRequest` and `PreparedTurnSchemas` into a
 /// deterministic insertion-ordered Gemini Interactions API wire JSON body.
-@available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 enum GeminiTranscriptEncoder {
   private struct SequencedStep {
     var turnGroup: Int
@@ -379,7 +378,7 @@ enum GeminiTranscriptEncoder {
       }
     }
 
-    if options.streamFunctionCallArguments {
+    if options.streamsFunctionCallArguments {
       config["stream_function_call_arguments"] = .bool(true)
     }
 

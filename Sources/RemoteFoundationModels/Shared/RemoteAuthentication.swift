@@ -106,6 +106,11 @@ public enum RemoteAuthentication: Sendable {
   /// No authentication headers (such as local Ollama, vLLM, or LM Studio).
   case none
 
+  /// Creates a static custom single-header authentication strategy (such as Azure `api-key`).
+  public static func header(name: String, value: String) -> RemoteAuthentication {
+    .header(name: name) { value }
+  }
+
   func resolvedHeaders(style: ProtocolAuthHeaderStyle) async throws -> ResolvedAuthenticationHeaders {
     switch self {
     case .apiKey(let rawKey):

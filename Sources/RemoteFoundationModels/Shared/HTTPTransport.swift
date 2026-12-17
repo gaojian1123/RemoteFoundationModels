@@ -62,7 +62,7 @@ public struct HTTPHeaders: Sendable, Equatable, Hashable {
 }
 
 /// Outbound HTTP request descriptor used by `HTTPTransport`.
-public struct HTTPRequest: Sendable, Equatable {
+public struct HTTPRequest: Sendable, Hashable {
   /// HTTP method verb (for example `"GET"` or `"POST"`).
   public var method: String
   /// Destination request URL.
@@ -71,8 +71,11 @@ public struct HTTPRequest: Sendable, Equatable {
   public var headers: [String: String]
   /// Optional request payload body.
   public var body: Data?
-  /// Per-request HTTP timeout duration.
-  public var timeout: Duration
+  /// Per-request HTTP timeout duration (clamped to `>= .zero`;
+  /// ``URLSessionHTTPTransport`` buckets timeouts to at least `1` second).
+  public var timeout: Duration {
+    didSet { timeout = max(.zero, timeout) }
+  }
   /// Lowercased header names holding credentials that must be restored on same-origin redirects
   /// and stripped before outbound request observation.
   public var sensitiveHeaderNames: Set<String> {
@@ -94,13 +97,13 @@ public struct HTTPRequest: Sendable, Equatable {
     self.url = url
     self.headers = headers
     self.body = body
-    self.timeout = timeout
+    self.timeout = max(.zero, timeout)
     self.sensitiveHeaderNames = Set(sensitiveHeaderNames.map { $0.lowercased() })
   }
 }
 
 /// Buffered unary HTTP response.
-public struct HTTPResponse: Sendable, Equatable {
+public struct HTTPResponse: Sendable, Hashable {
   /// HTTP status code returned by the server.
   public var statusCode: Int
   /// Response HTTP headers.

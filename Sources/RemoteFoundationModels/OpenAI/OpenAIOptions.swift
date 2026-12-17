@@ -82,11 +82,17 @@ public struct OpenAIChatCompletionsOptions: Sendable, Hashable, Codable {
   /// `extraHeaders` so ``OutboundRequestObserver`` strips them and ``URLSessionHTTPTransport``
   /// enforces redirect credential protection.
   public var extraHeaders: [String: String]
-  /// Per-request HTTP timeout duration (default: 120 seconds).
-  public var requestTimeout: Duration
+  /// Per-request HTTP timeout duration (default: 120 seconds, clamped to `>= .zero`;
+  /// ``URLSessionHTTPTransport`` buckets timeouts to at least `1` second).
+  public var requestTimeout: Duration {
+    didSet { requestTimeout = max(.zero, requestTimeout) }
+  }
   /// Maximum idle duration between dispatched SSE frames before aborting the stream
-  /// (default: 60 seconds; ignores `: keep-alive` comments).
-  public var sseIdleTimeout: Duration
+  /// (default: 60 seconds; `nil` or non-positive values disable the watchdog; ignores
+  /// `: keep-alive` comments).
+  public var sseIdleTimeout: Duration? {
+    didSet { sseIdleTimeout = Duration.normalizedPositiveTimeout(sseIdleTimeout) }
+  }
   /// Pre-commit retry policy for transient failures (default: ``RetryPolicy/default``).
   public var retryPolicy: RetryPolicy
   /// Image normalization and encoding policy for vision attachments (default: ``ImageEncoding/default``).
@@ -109,7 +115,7 @@ public struct OpenAIChatCompletionsOptions: Sendable, Hashable, Codable {
     parallelToolCalls: Bool? = nil,
     extraHeaders: [String: String] = [:],
     requestTimeout: Duration = .seconds(120),
-    sseIdleTimeout: Duration = .seconds(60),
+    sseIdleTimeout: Duration? = .seconds(60),
     retryPolicy: RetryPolicy = .default,
     imageEncoding: ImageEncoding = .default,
     pdfAttachments: PDFAttachmentOptions? = nil,
@@ -123,11 +129,32 @@ public struct OpenAIChatCompletionsOptions: Sendable, Hashable, Codable {
     self.includesStreamUsage = includesStreamUsage
     self.parallelToolCalls = parallelToolCalls
     self.extraHeaders = extraHeaders
-    self.requestTimeout = requestTimeout
-    self.sseIdleTimeout = sseIdleTimeout
+    self.requestTimeout = max(.zero, requestTimeout)
+    self.sseIdleTimeout = Duration.normalizedPositiveTimeout(sseIdleTimeout)
     self.retryPolicy = retryPolicy
     self.imageEncoding = imageEncoding
     self.pdfAttachments = pdfAttachments
+  }
+
+  /// Decodes Chat Completions options, sanitizing decoded timeout bounds.
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      reasoningDialect: try container.decode(OpenAIChatReasoningDialect.self, forKey: .reasoningDialect),
+      extractsTaggedReasoning: try container.decode(Bool.self, forKey: .extractsTaggedReasoning),
+      replaysPriorTurnReasoning: try container.decode(Bool.self, forKey: .replaysPriorTurnReasoning),
+      schemaEncoding: try container.decode(OpenAISchemaEncoding.self, forKey: .schemaEncoding),
+      usesStrictToolSchemas: try container.decode(Bool.self, forKey: .usesStrictToolSchemas),
+      usesLegacyMaxTokens: try container.decode(Bool.self, forKey: .usesLegacyMaxTokens),
+      includesStreamUsage: try container.decode(Bool.self, forKey: .includesStreamUsage),
+      parallelToolCalls: try container.decodeIfPresent(Bool.self, forKey: .parallelToolCalls),
+      extraHeaders: try container.decode([String: String].self, forKey: .extraHeaders),
+      requestTimeout: try container.decode(Duration.self, forKey: .requestTimeout),
+      sseIdleTimeout: try container.decodeIfPresent(Duration.self, forKey: .sseIdleTimeout),
+      retryPolicy: try container.decode(RetryPolicy.self, forKey: .retryPolicy),
+      imageEncoding: try container.decode(ImageEncoding.self, forKey: .imageEncoding),
+      pdfAttachments: try container.decodeIfPresent(PDFAttachmentOptions.self, forKey: .pdfAttachments),
+    )
   }
 }
 
@@ -163,11 +190,17 @@ public struct OpenAIResponsesOptions: Sendable, Hashable, Codable {
   /// `extraHeaders` so ``OutboundRequestObserver`` strips them and ``URLSessionHTTPTransport``
   /// enforces redirect credential protection.
   public var extraHeaders: [String: String]
-  /// Per-request HTTP timeout duration (default: 120 seconds).
-  public var requestTimeout: Duration
+  /// Per-request HTTP timeout duration (default: 120 seconds, clamped to `>= .zero`;
+  /// ``URLSessionHTTPTransport`` buckets timeouts to at least `1` second).
+  public var requestTimeout: Duration {
+    didSet { requestTimeout = max(.zero, requestTimeout) }
+  }
   /// Maximum idle duration between dispatched SSE frames before aborting the stream
-  /// (default: 60 seconds; ignores `: keep-alive` comments).
-  public var sseIdleTimeout: Duration
+  /// (default: 60 seconds; `nil` or non-positive values disable the watchdog; ignores
+  /// `: keep-alive` comments).
+  public var sseIdleTimeout: Duration? {
+    didSet { sseIdleTimeout = Duration.normalizedPositiveTimeout(sseIdleTimeout) }
+  }
   /// Pre-commit retry policy for transient failures (default: ``RetryPolicy/default``).
   public var retryPolicy: RetryPolicy
   /// Image normalization and encoding policy for vision attachments (default: ``ImageEncoding/default``).
@@ -189,7 +222,7 @@ public struct OpenAIResponsesOptions: Sendable, Hashable, Codable {
     parallelToolCalls: Bool? = nil,
     extraHeaders: [String: String] = [:],
     requestTimeout: Duration = .seconds(120),
-    sseIdleTimeout: Duration = .seconds(60),
+    sseIdleTimeout: Duration? = .seconds(60),
     retryPolicy: RetryPolicy = .default,
     imageEncoding: ImageEncoding = .default,
     pdfAttachments: PDFAttachmentOptions? = nil,
@@ -202,10 +235,30 @@ public struct OpenAIResponsesOptions: Sendable, Hashable, Codable {
     self.usesStrictToolSchemas = usesStrictToolSchemas
     self.parallelToolCalls = parallelToolCalls
     self.extraHeaders = extraHeaders
-    self.requestTimeout = requestTimeout
-    self.sseIdleTimeout = sseIdleTimeout
+    self.requestTimeout = max(.zero, requestTimeout)
+    self.sseIdleTimeout = Duration.normalizedPositiveTimeout(sseIdleTimeout)
     self.retryPolicy = retryPolicy
     self.imageEncoding = imageEncoding
     self.pdfAttachments = pdfAttachments
+  }
+
+  /// Decodes Responses API options, sanitizing decoded timeout bounds.
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      storagePolicy: try container.decode(ServerStoragePolicy.self, forKey: .storagePolicy),
+      includesEncryptedReasoning: try container.decode(Bool.self, forKey: .includesEncryptedReasoning),
+      replaysPriorTurnReasoning: try container.decode(Bool.self, forKey: .replaysPriorTurnReasoning),
+      replaysItemIDs: try container.decode(Bool.self, forKey: .replaysItemIDs),
+      schemaEncoding: try container.decode(OpenAISchemaEncoding.self, forKey: .schemaEncoding),
+      usesStrictToolSchemas: try container.decode(Bool.self, forKey: .usesStrictToolSchemas),
+      parallelToolCalls: try container.decodeIfPresent(Bool.self, forKey: .parallelToolCalls),
+      extraHeaders: try container.decode([String: String].self, forKey: .extraHeaders),
+      requestTimeout: try container.decode(Duration.self, forKey: .requestTimeout),
+      sseIdleTimeout: try container.decodeIfPresent(Duration.self, forKey: .sseIdleTimeout),
+      retryPolicy: try container.decode(RetryPolicy.self, forKey: .retryPolicy),
+      imageEncoding: try container.decode(ImageEncoding.self, forKey: .imageEncoding),
+      pdfAttachments: try container.decodeIfPresent(PDFAttachmentOptions.self, forKey: .pdfAttachments),
+    )
   }
 }
