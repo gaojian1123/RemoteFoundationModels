@@ -7,7 +7,7 @@ import Synchronization
 /// - Pure byte-level HTTP transport adapter without protocol-specific SSE framing.
 /// - Zero disk caching, cookies, or shared credential storage (`URLSessionConfiguration.ephemeral`, `urlCache = nil`).
 /// - Same-origin 30x redirects restore stripped authentication and custom headers.
-/// - Cross-origin redirects are refused with `RemoteModelError.redirectRefused`.
+/// - Cross-origin redirects are refused with ``RemoteModelError/redirectRefused(originalURL:redirectedURL:statusCode:)``.
 /// - Bounded error-body reads immediately cancel `bytes.task`.
 /// - Strict `CancellationError` propagation on task cancellation.
 public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
@@ -20,8 +20,8 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
   /// ``OutboundRequestObserver`` and redirect stripping track non-standard credential headers.
   public typealias SessionConfigurator = @Sendable (URLSessionConfiguration) -> Void
 
-  /// Closure handling task- and session-level `URLAuthenticationChallenge` prompts such as TLS
-  /// certificate pinning, mTLS client certificates, or HTTP/proxy authentication.
+  /// Closure handling task-level `URLAuthenticationChallenge` prompts such as TLS certificate
+  /// pinning / server trust, mTLS client certificates, or HTTP/proxy authentication.
   public typealias AuthenticationChallengeHandler =
     @Sendable (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)
 

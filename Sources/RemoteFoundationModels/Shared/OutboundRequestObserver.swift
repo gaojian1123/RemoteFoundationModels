@@ -1,14 +1,19 @@
 public import Foundation
 
-/// Sanitized snapshot of an outbound HTTP request delivered to `OutboundRequestObserver`.
+/// Sanitized snapshot of an outbound HTTP request delivered to ``OutboundRequestObserver``.
 ///
-/// All authentication headers are unconditionally stripped prior to observation.
+/// Standard sensitive headers (`Authorization`, `Proxy-Authorization`, `x-goog-api-key`, `x-api-key`,
+/// `api-key`, `x-auth-token`, `Cookie`) and any custom headers supplied through ``RemoteAuthentication``
+/// (recorded in ``HTTPRequest/sensitiveHeaderNames``) are stripped from ``headers`` before
+/// observation. Non-standard headers in `extraHeaders`, along with ``url`` and ``bodyData``, remain
+/// intact for request inspection—always supply custom credentials via ``RemoteAuthentication`` rather
+/// than `extraHeaders`.
 public struct OutboundRequestSnapshot: Sendable, Equatable {
   /// Destination URL of the outbound request.
   public var url: URL
   /// HTTP method verb for the outbound request.
   public var method: String
-  /// Sanitized HTTP headers with all authentication and session credentials removed.
+  /// Sanitized HTTP headers with standard sensitive headers and ``RemoteAuthentication`` credentials removed.
   public var headers: [String: String]
   /// Whether the serialized request payload contains encoded image attachments.
   public var hasImageAttachments: Bool

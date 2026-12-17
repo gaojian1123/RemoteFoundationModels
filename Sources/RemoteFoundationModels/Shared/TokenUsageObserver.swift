@@ -2,6 +2,11 @@ import Foundation
 
 /// Token usage snapshot reported by a remote `LanguageModel` after an inference attempt finishes,
 /// including attempts whose output later fails client-side schema or `@Guide` validation.
+///
+/// Follows Apple `FoundationModels`' inclusive output convention: ``outputTokens`` includes
+/// ``reasoningTokens`` (for ``GeminiInteractionsModel``, `outputTokens = total_output_tokens +
+/// total_thought_tokens` and `reasoningTokens = total_thought_tokens`). Failed and cancelled
+/// attempts are excluded from accumulated usage.
 public struct RemoteTokenUsage: Sendable, Hashable, Codable {
   /// Number of prompt/input tokens billed or reported for the attempt.
   public var inputTokens: Int

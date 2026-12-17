@@ -1,8 +1,13 @@
 public import Foundation
 internal import FoundationModels
 
-/// Structured English developer diagnostics for remote HTTP/provider failures
-/// that do not map directly to Apple `LanguageModelError`.
+/// Structured English developer diagnostics for remote HTTP and provider failures.
+///
+/// Inference adapters map semantic failures (`rateLimited`, `timeout`, `contextSizeExceeded`,
+/// `guardrailViolation`, `refusal`, `unsupportedTranscriptContent`) to Apple `LanguageModelError`
+/// and surface all other remote or transport failures as `RemoteModelError`. ``ModelDiscoveryClient``
+/// stays independent of `FoundationModels` and throws `RemoteModelError`, transport errors (such as
+/// `URLError`), or `CancellationError` directly.
 public enum RemoteModelError: Error, LocalizedError, Sendable, Equatable {
   /// Authentication credentials were missing or empty when constructing the request.
   case missingCredentials(message: String)
@@ -65,7 +70,8 @@ public enum RemoteModelError: Error, LocalizedError, Sendable, Equatable {
     }
   }
 
-  /// Server-suggested backoff delay parsed from `Retry-After` or `retry-after-ms`, if any.
+  /// Server-suggested backoff delay parsed from `Retry-After`, `retry-after-ms`, or
+  /// `google.rpc.RetryInfo`, if any.
   public var retryAfter: Duration? {
     switch self {
     case .serverError(_, _, let retryAfter, _),
@@ -76,7 +82,7 @@ public enum RemoteModelError: Error, LocalizedError, Sendable, Equatable {
     }
   }
 
-  /// Whether this error represents a transient failure eligible for pre-first-byte retries.
+  /// Whether this error represents a transient failure eligible for pre-commit retries.
   public var isRetryable: Bool {
     switch self {
     case .networkUnavailable, .serverError:

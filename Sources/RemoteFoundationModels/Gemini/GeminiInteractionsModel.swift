@@ -37,7 +37,11 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
   public let authentication: RemoteAuthentication
   /// HTTP transport used to execute streaming requests.
   public let transport: any HTTPTransport
-  /// Additional HTTP headers sent with each outbound request.
+  /// Additional HTTP headers sent with each outbound request (default: `[:]`).
+  ///
+  /// Supply custom authentication credentials via ``RemoteAuthentication`` rather than
+  /// `extraHeaders` so ``OutboundRequestObserver`` strips them and ``URLSessionHTTPTransport``
+  /// enforces redirect credential protection.
   public let extraHeaders: [String: String]
   /// Optional sanitized observer invoked immediately before dispatching each request.
   public let outboundRequestObserver: OutboundRequestObserver?
@@ -70,6 +74,11 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
   }
 
   /// Resolved `POST .../{version}/interactions` endpoint URL for this model.
+  ///
+  /// Returns ``GeminiInteractionsExecutor/Configuration/baseURL`` unchanged if the base URL is
+  /// invalid; invalid base URLs throw
+  /// ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` when initializing
+  /// ``GeminiInteractionsExecutor`` or executing a turn.
   public var endpointURL: URL {
     EndpointURLResolver.resolve(
       baseURL: executorConfiguration.baseURL,
@@ -79,6 +88,11 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
 
   #if canImport(FoundationModels, _version: 2.1.14)
     /// Reports whether this model accepts data attachments conforming to `type`.
+    ///
+    /// Returns `true` for image types (`UTType.image`) when ``capabilities`` contains `.vision`,
+    /// and for PDF types (`UTType.pdf`) when ``capabilities`` contains `.vision` and
+    /// ``GeminiInteractionsOptions/pdfAttachments`` has a positive
+    /// ``PDFAttachmentOptions/maxTotalBytes``.
     @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
     public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
       BridgedGenerationRequest.supportsDataAttachmentType(
@@ -117,6 +131,9 @@ public struct GeminiInteractionsExecutor: LanguageModelExecutor, Sendable {
   public let configuration: Configuration
 
   /// Creates an executor from a validated pure-value configuration.
+  ///
+  /// - Throws: ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` if
+  ///   ``Configuration/baseURL`` is not an `http`/`https` URL with a non-empty host.
   public init(configuration: Configuration) throws {
     try EndpointURLResolver.validateBaseURL(configuration.baseURL)
     self.configuration = configuration

@@ -2,14 +2,18 @@ public import Foundation
 
 /// Stateless, vendor-agnostic model discovery client supporting OpenAI-compatible `/models`,
 /// Google Gemini native `/{version}/models`, and caller-injected custom discovery endpoints.
+///
+/// Discovery stays independent of `FoundationModels` and throws ``RemoteModelError``, underlying
+/// transport errors (such as `URLError`), or `CancellationError` rather than `LanguageModelError`.
 public struct ModelDiscoveryClient: Sendable {
   /// HTTP transport used to send discovery requests.
   public let transport: any HTTPTransport
-  /// Retry policy applied to pre-first-byte transient discovery failures.
+  /// Retry policy applied to transient discovery failures.
   public let retryPolicy: RetryPolicy
-  /// Per-request timeout duration for each discovery page.
+  /// Per-request timeout duration for each discovery page (default: 30 seconds).
   public let timeout: Duration
-  /// Maximum number of paginated responses fetched in a single `listModels` call.
+  /// Maximum number of paginated responses fetched in a single `listModels` call (default: `20`,
+  /// clamped to `>= 1`).
   public let maxPages: Int
   /// Optional sanitized observer notified before each outbound discovery request.
   public let outboundRequestObserver: OutboundRequestObserver?
@@ -30,6 +34,12 @@ public struct ModelDiscoveryClient: Sendable {
   }
 
   /// Discovers available models from a standard OpenAI-compatible or Gemini native endpoint.
+  ///
+  /// Paginates up to ``maxPages``, deduplicates models by ``DiscoveredModel/id``, stops on repeated
+  /// page URLs, and ignores cross-origin `nextPageURL` pagination links.
+  ///
+  /// - Throws: ``RemoteModelError``, underlying transport errors (such as `URLError`), or
+  ///   `CancellationError`.
   public func listModels(
     baseURL: URL,
     protocol discoveryProtocol: ModelDiscoveryProtocol,
@@ -62,6 +72,12 @@ public struct ModelDiscoveryClient: Sendable {
   }
 
   /// Discovers available models using a caller-supplied custom endpoint and optional parser.
+  ///
+  /// Paginates up to ``maxPages``, deduplicates models by ``DiscoveredModel/id``, stops on repeated
+  /// page URLs, and ignores cross-origin ``ModelDiscoveryPage/nextPageURL`` links.
+  ///
+  /// - Throws: ``RemoteModelError``, errors thrown by ``ModelDiscoveryCustomEndpoint/responseParser``,
+  ///   underlying transport errors (such as `URLError`), or `CancellationError`.
   public func listModels(
     endpoint: ModelDiscoveryCustomEndpoint,
     authentication: RemoteAuthentication,

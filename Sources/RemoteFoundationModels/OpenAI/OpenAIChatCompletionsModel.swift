@@ -34,6 +34,10 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     public let configuration: Configuration
 
     /// Creates and validates an executor from a pure-value configuration.
+    ///
+    /// - Throws: ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` if
+    ///   ``Configuration/baseURL`` is not an `http`/`https` URL with a non-empty host or if
+    ///   ``Configuration/modelID`` is empty or whitespace-only.
     public init(configuration: Configuration) throws {
       try EndpointURLResolver.validate(baseURL: configuration.baseURL, modelID: configuration.modelID)
       self.configuration = configuration
@@ -66,6 +70,10 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   public var executorConfiguration: Executor.Configuration { configuration }
 
   /// Resolved `POST .../chat/completions` endpoint URL for this model.
+  ///
+  /// Returns ``Executor/Configuration/baseURL`` unchanged if the base URL is invalid; invalid base
+  /// URLs throw ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` when
+  /// initializing ``Executor`` or executing a turn.
   public var endpointURL: URL {
     EndpointURLResolver.resolve(baseURL: configuration.baseURL, target: .openAIChatCompletions)
   }
@@ -97,6 +105,11 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
 
   #if canImport(FoundationModels, _version: 2.1.14)
     /// Reports whether this model accepts data attachments conforming to `type`.
+    ///
+    /// Returns `true` for image types (`UTType.image`) when ``capabilities`` contains `.vision`,
+    /// and for PDF types (`UTType.pdf`) when ``capabilities`` contains `.vision` and
+    /// ``OpenAIChatCompletionsOptions/pdfAttachments`` has a positive
+    /// ``PDFAttachmentOptions/maxTotalBytes``.
     @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
     public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
       BridgedGenerationRequest.supportsDataAttachmentType(

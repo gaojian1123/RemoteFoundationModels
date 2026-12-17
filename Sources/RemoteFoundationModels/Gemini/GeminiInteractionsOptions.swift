@@ -115,6 +115,10 @@ public enum GeminiImageResolution: String, Sendable, Hashable, Codable {
 
 /// Wire encoding strategy used to serialize structured output and tool parameter schemas
 /// for Gemini Interactions requests.
+///
+/// Regardless of the selected wire encoding, ``GeminiInteractionsExecutor`` always performs full
+/// client-side `@Guide` validation against the original `GenerationSchema` for both structured
+/// outputs and tool call arguments.
 public enum GeminiSchemaEncoding: String, Sendable, Hashable, Codable {
   /// Full normalized JSON Schema for both `response_format.schema` and tool parameters.
   case strict
@@ -149,9 +153,11 @@ public struct GeminiInteractionsOptions: Sendable, Hashable, Codable {
   public var thinkingSummaries: GeminiThinkingSummaries
   /// Controls inline image `resolution` (default: `.providerDefault`).
   public var imageResolution: GeminiImageResolution
-  /// Cross-platform `CoreGraphics`/`ImageIO` image encoder settings.
+  /// Cross-platform `CoreGraphics`/`ImageIO` image encoder settings (default: ``ImageEncoding/default``).
   public var imageEncoding: ImageEncoding
-  /// Maximum automatic intra-turn `requires_continuation` hops (default: `4`; `0` disables).
+  /// Maximum automatic intra-turn `requires_continuation` hops (default: `4`; clamped to `>= 0`
+  /// in ``init(apiVersion:storagePolicy:cacheControl:thinkingLevel:thinkingSummaries:imageResolution:imageEncoding:maxContinuations:replaysPriorTurnReasoning:sendsDeprecatedSamplingParameters:streamFunctionCallArguments:schemaEncoding:retryPolicy:requestTimeout:sseIdleTimeout:pdfAttachments:)``,
+  /// where `0` disables continuations).
   public var maxContinuations: Int
   /// Whether to replay prior-turn `thought` steps before the last `user_input` (default: `false`).
   public var replaysPriorTurnReasoning: Bool
@@ -162,16 +168,18 @@ public struct GeminiInteractionsOptions: Sendable, Hashable, Codable {
   public var streamFunctionCallArguments: Bool
   /// Wire encoding strategy for structured output and tool parameter schemas (default: `.strict`).
   public var schemaEncoding: GeminiSchemaEncoding
-  /// Pre-first-byte retry policy for transient network / 429 / 5xx errors.
+  /// Pre-commit retry policy for transient failures (default: ``RetryPolicy/default``).
   public var retryPolicy: RetryPolicy
-  /// HTTP request timeout passed to `HTTPTransport`.
+  /// Per-request HTTP timeout duration passed to ``HTTPTransport`` (default: 120 seconds).
   public var requestTimeout: Duration
-  /// Maximum idle duration between SSE events before aborting the stream.
+  /// Maximum idle duration between dispatched SSE frames before aborting the stream
+  /// (default: 60 seconds; ignores `: keep-alive` comments).
   public var sseIdleTimeout: Duration
   /// Opt-in inline PDF attachment configuration (disabled by default when `nil`).
   public var pdfAttachments: PDFAttachmentOptions?
 
-  /// Creates pure-value protocol options for `GeminiInteractionsModel`.
+  /// Creates pure-value protocol options for ``GeminiInteractionsModel`` (clamping negative
+  /// `maxContinuations` to `0`).
   public init(
     apiVersion: GeminiInteractionsAPIVersion = .v1beta,
     storagePolicy: ServerStoragePolicy = .notStored,

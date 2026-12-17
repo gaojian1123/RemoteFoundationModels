@@ -86,6 +86,13 @@ struct ResolvedAuthenticationHeaders: Sendable, Equatable {
 
 /// Lazy credential provider attached to remote `LanguageModel` instances (never stored inside
 /// `Hashable` executor configurations).
+///
+/// Every header produced by ``apiKey(_:)``, ``apiKeyProvider(_:)``, ``header(name:valueProvider:)``,
+/// or ``headersProvider(_:)`` is automatically marked sensitive so ``OutboundRequestObserver`` strips
+/// it from ``OutboundRequestSnapshot/headers`` and ``URLSessionHTTPTransport`` enforces redirect
+/// credential protection. Empty or whitespace-only keys and header values, as well as conflicting
+/// values for case-insensitively identical header names returned by ``headersProvider(_:)``, throw
+/// ``RemoteModelError/missingCredentials(message:)``.
 public enum RemoteAuthentication: Sendable {
   /// Static API key mapped automatically to the protocol's native authentication header.
   case apiKey(String)
