@@ -15,32 +15,34 @@ Every protocol's `Executor.Configuration` (``OpenAIResponsesModel/Executor/Confi
 RemoteAuthentication.apiKey("...")
 
 // Per-request async Keychain or secret-store lookup
-RemoteAuthentication.apiKeyProvider {
+RemoteAuthentication.apiKey {
   try await secretStore.loadAPIKey()
 }
 
-// Custom single header (such as Azure OpenAI `api-key`)
+// Custom single header (static or async, such as Azure OpenAI `api-key`)
+RemoteAuthentication.header(name: "api-key", value: "...")
 RemoteAuthentication.header(name: "api-key") {
   try await secretStore.loadAzureKey()
 }
 
-// Multi-header backend proxy authentication
-RemoteAuthentication.headersProvider {
-  ["X-Gateway-Token": token, "X-Tenant-ID": tenant]
+// Multi-header backend proxy authentication (static or async)
+RemoteAuthentication.headers(["X-Gateway-Token": token, "X-Tenant-ID": tenant])
+RemoteAuthentication.headers {
+  ["X-Gateway-Token": try await secretStore.loadToken(), "X-Tenant-ID": tenant]
 }
 
 // Unauthenticated local servers (Ollama, vLLM, LM Studio)
 RemoteAuthentication.none
 ```
 
-Empty or whitespace-only API keys (``RemoteAuthentication/apiKey(_:)``, ``RemoteAuthentication/apiKeyProvider(_:)``), empty or whitespace-only names or values in ``RemoteAuthentication/header(name:valueProvider:)``, and conflicting values for case-insensitively colliding header names returned by ``RemoteAuthentication/headersProvider(_:)`` fail fast with ``RemoteModelError/missingCredentials(message:)``.
+Empty or whitespace-only API keys (``RemoteAuthentication/apiKey(_:)``, ``RemoteAuthentication/apiKey(provider:)``), empty or whitespace-only names or values in ``RemoteAuthentication/header(name:value:)`` / ``RemoteAuthentication/header(name:valueProvider:)``, and conflicting values for case-insensitively colliding header names supplied to ``RemoteAuthentication/headers(_:)`` or ``RemoteAuthentication/headers(provider:)`` fail fast with ``RemoteModelError/missingCredentials(message:)``.
 
 ### Short-Lived Backend Proxy Tokens for Distributed Apps
 
 For shipped iOS, macOS, visionOS, and watchOS apps, keep long-lived upstream provider API keys strictly on your backend rather than embedding them in client binaries. Point `baseURL` at your backend proxy and mint short-lived per-user tokens dynamically:
 
-- Use ``RemoteAuthentication/apiKeyProvider(_:)`` when your proxy accepts the protocol's standard header (`Authorization: Bearer` for OpenAI endpoints, `x-goog-api-key` for Gemini).
-- Use ``RemoteAuthentication/headersProvider(_:)`` when your proxy requires custom headers (such as `X-Gateway-Token` and `X-Tenant-ID`).
+- Use ``RemoteAuthentication/apiKey(provider:)`` when your proxy accepts the protocol's standard header (`Authorization: Bearer` for OpenAI endpoints, `x-goog-api-key` for Gemini).
+- Use ``RemoteAuthentication/headers(provider:)`` when your proxy requires custom headers (such as `X-Gateway-Token` and `X-Tenant-ID`).
 
 ### Request Observation, Sanitization, and Token Usage
 

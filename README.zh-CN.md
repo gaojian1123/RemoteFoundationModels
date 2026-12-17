@@ -334,18 +334,20 @@ let geminiModels = try await client.listModels(
 RemoteAuthentication.apiKey("...")
 
 // 每次请求按需异步读取 Keychain / 密钥库
-RemoteAuthentication.apiKeyProvider {
+RemoteAuthentication.apiKey {
   try await secretStore.loadAPIKey()
 }
 
-// 自定义单个认证请求头（如 Azure OpenAI 的 `api-key`）
+// 自定义单个认证请求头（静态或异步，如 Azure OpenAI 的 `api-key`）
+RemoteAuthentication.header(name: "api-key", value: "...")
 RemoteAuthentication.header(name: "api-key") {
   try await secretStore.loadAzureKey()
 }
 
-// 多请求头代理网关认证
-RemoteAuthentication.headersProvider {
-  ["X-Gateway-Token": token, "X-Tenant-ID": tenant]
+// 多请求头代理网关认证（静态或异步）
+RemoteAuthentication.headers(["X-Gateway-Token": token, "X-Tenant-ID": tenant])
+RemoteAuthentication.headers {
+  ["X-Gateway-Token": try await secretStore.loadToken(), "X-Tenant-ID": tenant]
 }
 
 // 本地无认证服务（Ollama、vLLM、LM Studio）
@@ -355,11 +357,11 @@ RemoteAuthentication.none
 #### 面向分发应用与移动端的短生命周期后端代理令牌
 
 对于对外发布的 iOS、macOS、visionOS 或 watchOS 应用，请将长期有效的上游厂商 API Key 严格保留在你的后端服务中，切勿内置在客户端二进制文件里。可将 `baseURL` 指向你的后端代理，并按用户动态签发短生命周期令牌：
-- 若代理接收协议标准凭据头（OpenAI 端点为 `Authorization: Bearer`，Gemini 为 `x-goog-api-key`），请使用 `.apiKeyProvider`。
-- 若代理要求自定义请求头（例如 `X-Gateway-Token`、`X-Tenant-ID` 或附带追踪信息的自定义认证方案），请使用 `.headersProvider`。
+- 若代理接收协议标准凭据头（OpenAI 端点为 `Authorization: Bearer`，Gemini 为 `x-goog-api-key`），请使用 `.apiKey(provider:)`（`.apiKey { ... }`）。
+- 若代理要求自定义请求头（例如 `X-Gateway-Token`、`X-Tenant-ID` 或附带追踪信息的自定义认证方案），请使用 `.headers(provider:)`（`.headers { ... }`）。
 
 > [!IMPORTANT]
-> `OutboundRequestObserver` 会从 `OutboundRequestSnapshot.headers` 中剥离标准敏感请求头（`Authorization`、`Proxy-Authorization`、`x-goog-api-key`、`x-api-key`、`api-key`、`x-auth-token`、`Cookie`）以及通过 `RemoteAuthentication`（如 `.header` 或 `.headersProvider`）注入的自定义头。请务必通过 `RemoteAuthentication` 而非 `extraHeaders` 传入自定义代理凭据——`extraHeaders` 中的非标准头会对观测器保持可见，且 `snapshot.url` 与 `snapshot.bodyData` 会原样保留以供请求检查。如果你的观测器会记录日志，切勿将凭据放入 `extraHeaders`、URL 查询参数或请求体中。
+> `OutboundRequestObserver` 会从 `OutboundRequestSnapshot.headers` 中剥离标准敏感请求头（`Authorization`、`Proxy-Authorization`、`x-goog-api-key`、`x-api-key`、`api-key`、`x-auth-token`、`Cookie`）以及通过 `RemoteAuthentication`（如 `.header` 或 `.headers`）注入的自定义头。请务必通过 `RemoteAuthentication` 而非 `extraHeaders` 传入自定义代理凭据——`extraHeaders` 中的非标准头会对观测器保持可见，且 `snapshot.url` 与 `snapshot.bodyData` 会原样保留以供请求检查。如果你的观测器会记录日志，切勿将凭据放入 `extraHeaders`、URL 查询参数或请求体中。
 
 ### Token 用量、请求观测与自定义传输层
 

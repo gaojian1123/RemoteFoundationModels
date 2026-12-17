@@ -7,7 +7,7 @@ import RemoteFoundationModelsTestSupport
 
 @Suite("RemoteAuthentication, Policies, and OutboundRequestObserver")
 struct AuthenticationAndObserverTests {
-  @Test("Resolves all five RemoteAuthentication modes across OpenAI-compatible and Gemini native discovery")
+  @Test("Resolves all RemoteAuthentication strategies across OpenAI-compatible and Gemini native discovery")
   func resolvesAllAuthModes() async throws {
     let transport = StubHTTPTransport([
       .json(body: #"{"data":[{"id":"gpt-5"}]}"#),
@@ -30,7 +30,7 @@ struct AuthenticationAndObserverTests {
     let geminiModels = try await client.listModels(
       baseURL: geminiBaseURL,
       protocol: .geminiNative(),
-      authentication: .apiKeyProvider { "AIza-secret" },
+      authentication: .apiKey { "AIza-secret" },
     )
     #expect(geminiModels.map(\.id) == ["gemini-3-pro"])
 
@@ -44,7 +44,7 @@ struct AuthenticationAndObserverTests {
     let multiHeaderModels = try await client.listModels(
       baseURL: openAIBaseURL,
       protocol: .openAICompatible,
-      authentication: .headersProvider {
+      authentication: .headers {
         ["X-Tenant": "acme", "X-Proxy-Token": "tok-99"]
       },
     )
@@ -60,22 +60,22 @@ struct AuthenticationAndObserverTests {
     let requests = transport.recordedRequests
     #expect(requests.count == 5)
 
-    // 1. .apiKey with .openAICompatible -> Authorization: Bearer
+    // 1. .apiKey(_:) with .openAICompatible -> Authorization: Bearer
     #expect(requests[0].headers["Authorization"] == "Bearer sk-test-123")
     #expect(requests[0].headers["x-goog-api-key"] == nil)
     #expect(requests[0].sensitiveHeaderNames.contains("authorization"))
 
-    // 2. .apiKeyProvider with .geminiNative -> x-goog-api-key
+    // 2. .apiKey(provider:) with .geminiNative -> x-goog-api-key
     #expect(requests[1].headers["x-goog-api-key"] == "AIza-secret")
     #expect(requests[1].headers["Authorization"] == nil)
     #expect(requests[1].sensitiveHeaderNames.contains("x-goog-api-key"))
 
-    // 3. .header -> custom single auth header
+    // 3. .header(name:valueProvider:) -> custom single auth header
     #expect(requests[2].headers["api-key"] == "azure-key")
     #expect(requests[2].headers["Authorization"] == nil)
     #expect(requests[2].sensitiveHeaderNames.contains("api-key"))
 
-    // 4. .headersProvider -> custom multi-header auth
+    // 4. .headers(provider:) -> custom multi-header auth
     #expect(requests[3].headers["X-Tenant"] == "acme")
     #expect(requests[3].headers["X-Proxy-Token"] == "tok-99")
     #expect(requests[3].headers["Authorization"] == nil)
@@ -103,7 +103,7 @@ struct AuthenticationAndObserverTests {
 
     let invalidCases: [(ModelDiscoveryProtocol, RemoteAuthentication)] = [
       (.openAICompatible, .apiKey("   \n\t ")),
-      (.geminiNative(), .apiKeyProvider { "   " }),
+      (.geminiNative(), .apiKey { "   " }),
       (.openAICompatible, .header(name: "  ") { "azure-key" }),
       (.openAICompatible, .header(name: "api-key") { "\t\n " }),
     ]
@@ -160,7 +160,7 @@ struct AuthenticationAndObserverTests {
     _ = try await client.listModels(
       baseURL: geminiBaseURL,
       protocol: .geminiNative(),
-      authentication: .apiKeyProvider { "AIza-secret" },
+      authentication: .apiKey { "AIza-secret" },
       extraHeaders: ["X-Trace-ID": "trace-gemini"],
     )
     _ = try await client.listModels(
@@ -172,7 +172,7 @@ struct AuthenticationAndObserverTests {
     _ = try await client.listModels(
       baseURL: openAIBaseURL,
       protocol: .openAICompatible,
-      authentication: .headersProvider {
+      authentication: .headers {
         ["X-Tenant": "acme", "X-Proxy-Token": "tok-99"]
       },
       extraHeaders: ["X-Trace-ID": "trace-multi"],
@@ -457,7 +457,58 @@ struct AuthenticationAndObserverTests {
     }
   }
 
-  @Test("Rejects conflicting case-insensitive header values returned by headersProvider")
+  @Test("Static RemoteAuthentication.headers(_:) resolves sensitive headers, strips in observer, and rejects conflicts")
+  func staticHeadersFactory() async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"data":[{"id":"proxy-static"}]}"#)
+    ])
+    let observed = Mutex<[OutboundRequestSnapshot]>([])
+    let client = ModelDiscoveryClient(
+      transport: transport,
+      retryPolicy: .disabled,
+      outboundRequestObserver: { snapshot in
+        observed.withLock { $0.append(snapshot) }
+      },
+    )
+    let baseURL = try #require(URL(string: "https://api.example.com/v1"))
+
+    let models = try await client.listModels(
+      baseURL: baseURL,
+      protocol: .openAICompatible,
+      authentication: .headers(["X-Tenant": "acme", "X-Gateway-Token": "static-tok"]),
+      extraHeaders: ["X-Trace-ID": "trace-static"],
+    )
+    #expect(models.map(\.id) == ["proxy-static"])
+
+    let req = try #require(transport.recordedRequests.first)
+    #expect(req.headers["X-Tenant"] == "acme")
+    #expect(req.headers["X-Gateway-Token"] == "static-tok")
+    #expect(req.sensitiveHeaderNames.contains("x-tenant"))
+    #expect(req.sensitiveHeaderNames.contains("x-gateway-token"))
+
+    let snapshot = try #require(observed.withLock { $0.first })
+    #expect(snapshot.headers["X-Tenant"] == nil)
+    #expect(snapshot.headers["X-Gateway-Token"] == nil)
+    #expect(snapshot.headers["X-Trace-ID"] == "trace-static")
+
+    do {
+      _ = try await client.listModels(
+        baseURL: baseURL,
+        protocol: .openAICompatible,
+        authentication: .headers(["X-Gateway-Token": "tok-a", "x-gateway-token": "tok-b"]),
+      )
+      Issue.record("Expected RemoteModelError.missingCredentials for conflicting static auth headers")
+    } catch let error as RemoteModelError {
+      if case .missingCredentials = error {
+        // expected
+      } else {
+        Issue.record("Expected missingCredentials, got \(error)")
+      }
+    }
+    #expect(transport.recordedRequests.count == 1)
+  }
+
+  @Test("Rejects conflicting case-insensitive header values returned by headers(provider:)")
   func rejectsConflictingHeadersProviderEntries() async throws {
     let transport = StubHTTPTransport()
     let client = ModelDiscoveryClient(transport: transport, retryPolicy: .disabled)
@@ -467,7 +518,7 @@ struct AuthenticationAndObserverTests {
       _ = try await client.listModels(
         baseURL: baseURL,
         protocol: .openAICompatible,
-        authentication: .headersProvider {
+        authentication: .headers {
           ["X-Gateway-Token": "tok-a", "x-gateway-token": "tok-b"]
         },
       )
