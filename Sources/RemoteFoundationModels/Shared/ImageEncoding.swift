@@ -90,6 +90,15 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
       }
     }
 
+    var preservesAlpha: Bool {
+      switch self {
+      case .jpeg:
+        false
+      case .png:
+        true
+      }
+    }
+
     var normalized: Format {
       switch self {
       case .jpeg(let quality):
@@ -163,56 +172,6 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     cgImage: CGImage,
     orientation: CGImagePropertyOrientation = .up,
   ) throws -> EncodedImage {
-    try encodeNormalized(cgImage: cgImage, orientation: orientation)
-  }
-
-  // MARK: - Normalization Helpers
-
-  private func encode(
-    source: CGImageSource,
-    orientationOverride: CGImagePropertyOrientation?,
-  ) throws -> EncodedImage {
-    if let maxLongEdge {
-      let options: [CFString: Any] = [
-        kCGImageSourceCreateThumbnailFromImageAlways: true,
-        // Avoid double-rotating when an explicit orientation override will be applied below.
-        kCGImageSourceCreateThumbnailWithTransform: orientationOverride == nil,
-        kCGImageSourceShouldCacheImmediately: true,
-        kCGImageSourceThumbnailMaxPixelSize: maxLongEdge,
-      ]
-      guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-        throw ImageEncodingError.unreadableImageData
-      }
-      return try encodeNormalized(
-        cgImage: thumbnail,
-        orientation: orientationOverride ?? .up,
-      )
-    }
-
-    let fullOptions: [CFString: Any] = [
-      kCGImageSourceShouldCacheImmediately: true
-    ]
-    guard let fullImage = CGImageSourceCreateImageAtIndex(source, 0, fullOptions as CFDictionary) else {
-      throw ImageEncodingError.unreadableImageData
-    }
-    let effectiveOrientation: CGImagePropertyOrientation
-    if let orientationOverride {
-      effectiveOrientation = orientationOverride
-    } else {
-      let sourceProperties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
-      effectiveOrientation = Self.sourceOrientation(from: sourceProperties)
-    }
-
-    return try encodeNormalized(
-      cgImage: fullImage,
-      orientation: effectiveOrientation,
-    )
-  }
-
-  private func encodeNormalized(
-    cgImage: CGImage,
-    orientation: CGImagePropertyOrientation,
-  ) throws -> EncodedImage {
     let rawWidth = cgImage.width
     let rawHeight = cgImage.height
     guard rawWidth > 0, rawHeight > 0 else {
@@ -236,15 +195,8 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     let drawWidth = swapsAxes ? CGFloat(outputHeight) : CGFloat(outputWidth)
     let drawHeight = swapsAxes ? CGFloat(outputWidth) : CGFloat(outputHeight)
 
-    let preservesAlpha =
-      switch format {
-      case .png:
-        true
-      case .jpeg:
-        false
-      }
     let bitmapInfo =
-      preservesAlpha
+      format.preservesAlpha
       ? CGImageAlphaInfo.premultipliedLast.rawValue
       : CGImageAlphaInfo.noneSkipLast.rawValue
 
@@ -263,7 +215,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     }
 
     let canvasRect = CGRect(x: 0, y: 0, width: outputWidth, height: outputHeight)
-    if preservesAlpha {
+    if format.preservesAlpha {
       context.clear(canvasRect)
     } else {
       context.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
@@ -284,6 +236,49 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     }
 
     return try writeDestination(rendered, width: outputWidth, height: outputHeight)
+  }
+
+  // MARK: - Normalization Helpers
+
+  private func encode(
+    source: CGImageSource,
+    orientationOverride: CGImagePropertyOrientation?,
+  ) throws -> EncodedImage {
+    if let maxLongEdge {
+      let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        // Avoid double-rotating when an explicit orientation override will be applied below.
+        kCGImageSourceCreateThumbnailWithTransform: orientationOverride == nil,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceThumbnailMaxPixelSize: maxLongEdge,
+      ]
+      guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+        throw ImageEncodingError.unreadableImageData
+      }
+      return try encode(
+        cgImage: thumbnail,
+        orientation: orientationOverride ?? .up,
+      )
+    }
+
+    let fullOptions: [CFString: Any] = [
+      kCGImageSourceShouldCacheImmediately: true
+    ]
+    guard let fullImage = CGImageSourceCreateImageAtIndex(source, 0, fullOptions as CFDictionary) else {
+      throw ImageEncodingError.unreadableImageData
+    }
+    let effectiveOrientation: CGImagePropertyOrientation
+    if let orientationOverride {
+      effectiveOrientation = orientationOverride
+    } else {
+      let sourceProperties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
+      effectiveOrientation = Self.sourceOrientation(from: sourceProperties)
+    }
+
+    return try encode(
+      cgImage: fullImage,
+      orientation: effectiveOrientation,
+    )
   }
 
   private func writeDestination(

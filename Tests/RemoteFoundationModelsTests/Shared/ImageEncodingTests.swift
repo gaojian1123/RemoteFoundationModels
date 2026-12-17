@@ -35,6 +35,7 @@ struct ImageEncodingTests {
     let data = NSMutableData()
     let dest = try #require(CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
     let props: [CFString: Any] = [
+      kCGImageDestinationEmbedThumbnail: true,
       kCGImagePropertyOrientation: orientation.rawValue,
       kCGImagePropertyTIFFDictionary: [
         kCGImagePropertyTIFFOrientation: orientation.rawValue,
@@ -96,22 +97,28 @@ struct ImageEncodingTests {
     return (pixel[0], pixel[1], pixel[2], pixel[3])
   }
 
-  @Test("Downscales to maxLongEdge, bakes EXIF orientation upright, and strips all EXIF and GPS metadata")
-  func downscalesRotatesAndStripsMetadata() throws {
-    // Source is 400x200 with EXIF orientation .right (90 deg CW -> visual 200x400)
-    let rawCG = try makeTestCGImage(width: 400, height: 200)
-    let dirtyJPEG = try makeJPEGWithEXIFAndGPS(image: rawCG, orientation: .right)
+  private func hasEmbeddedJPEGThumbnail(_ data: Data) -> Bool {
+    let bytes = [UInt8](data)
+    guard bytes.count >= 4, bytes[0] == 0xFF, bytes[1] == 0xD8 else { return false }
+    var offset = 2
+    while offset + 3 < bytes.count, bytes[offset] == 0xFF {
+      let marker = bytes[offset + 1]
+      if marker == 0xDA || marker == 0xD9 { break }
+      let segmentLength = (Int(bytes[offset + 2]) << 8) | Int(bytes[offset + 3])
+      guard segmentLength >= 2, offset + 2 + segmentLength <= bytes.count else { break }
+      if marker == 0xE1 {
+        let body = bytes[(offset + 4)..<(offset + 2 + segmentLength)]
+        if zip(body, body.dropFirst()).contains(where: { $0 == 0xFF && $1 == 0xD8 }) {
+          return true
+        }
+      }
+      offset += 2 + segmentLength
+    }
+    return false
+  }
 
-    let encoding = ImageEncoding(format: .jpeg(quality: 0.8), maxLongEdge: 160)
-    let encoded = try encoding.encode(imageData: dirtyJPEG)
-
-    #expect(encoded.mimeType == "image/jpeg")
-    #expect(encoded.pixelWidth == 80)
-    #expect(encoded.pixelHeight == 160)
-    #expect(encoded.dataURI.hasPrefix("data:image/jpeg;base64,"))
-
-    // Verify output JPEG has zero GPS / EXIF / TIFF / IPTC metadata and upright orientation
-    let source = try #require(CGImageSourceCreateWithData(encoded.data as CFData, nil))
+  private func assertMetadataStripped(from imageData: Data) throws {
+    let source = try #require(CGImageSourceCreateWithData(imageData as CFData, nil))
     let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
     #expect(props?[kCGImagePropertyGPSDictionary] == nil)
     #expect(props?[kCGImagePropertyIPTCDictionary] == nil)
@@ -122,6 +129,27 @@ struct ImageEncodingTests {
     if let orientationRaw = props?[kCGImagePropertyOrientation] as? UInt32 {
       #expect(orientationRaw == CGImagePropertyOrientation.up.rawValue)
     }
+    #expect(hasEmbeddedJPEGThumbnail(imageData) == false)
+  }
+
+  @Test(
+    "Downscales to maxLongEdge, bakes EXIF orientation upright, and strips all EXIF, GPS, TIFF, IPTC, and thumbnail metadata"
+  )
+  func downscalesRotatesAndStripsMetadata() throws {
+    // Source is 400x200 with EXIF orientation .right (90 deg CW -> visual 200x400) and an embedded thumbnail.
+    let rawCG = try makeTestCGImage(width: 400, height: 200)
+    let dirtyJPEG = try makeJPEGWithEXIFAndGPS(image: rawCG, orientation: .right)
+    #expect(hasEmbeddedJPEGThumbnail(dirtyJPEG) == true)
+
+    let encoding = ImageEncoding(format: .jpeg(quality: 0.8), maxLongEdge: 160)
+    let encoded = try encoding.encode(imageData: dirtyJPEG)
+
+    #expect(encoded.mimeType == "image/jpeg")
+    #expect(encoded.pixelWidth == 80)
+    #expect(encoded.pixelHeight == 160)
+    #expect(encoded.dataURI.hasPrefix("data:image/jpeg;base64,"))
+
+    try assertMetadataStripped(from: encoded.data)
   }
 
   @Test("Flattens transparent CGImage onto opaque white sRGB without upscaling small images")
@@ -216,17 +244,10 @@ struct ImageEncodingTests {
     let pixel = try decodeSinglePixelRGBA(encoded.data)
     #expect(pixel.a == 0)
 
-    // Verify PNG encoding from dirty JPEG strips EXIF, GPS, TIFF, and IPTC metadata.
+    // Verify PNG encoding from dirty JPEG strips EXIF, GPS, TIFF, IPTC, and embedded thumbnail metadata.
     let dirtyJPEG = try makeJPEGWithEXIFAndGPS(image: try makeTestCGImage(width: 40, height: 20), orientation: .up)
     let pngFromDirty = try ImageEncoding.losslessPNG.encode(imageData: dirtyJPEG)
-    let source = try #require(CGImageSourceCreateWithData(pngFromDirty.data as CFData, nil))
-    let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-    #expect(props?[kCGImagePropertyGPSDictionary] == nil)
-    #expect(props?[kCGImagePropertyIPTCDictionary] == nil)
-    let exif = props?[kCGImagePropertyExifDictionary] as? [CFString: Any]
-    #expect(exif?[kCGImagePropertyExifUserComment] == nil)
-    let tiff = props?[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
-    #expect(tiff?[kCGImagePropertyTIFFMake] == nil)
+    try assertMetadataStripped(from: pngFromDirty.data)
 
     // Verify PNG encoding strips descriptive PNG text chunks.
     let rawCG = try makeTestCGImage(width: 48, height: 24)
