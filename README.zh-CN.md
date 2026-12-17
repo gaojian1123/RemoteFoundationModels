@@ -203,7 +203,7 @@ let response = try await session.respond(to: "What's the weather in Tokyo?")
 
 ### 原生图像与可选内联 PDF 附件
 
-使用标准 `FoundationModels` 的 `Attachment(cgImage)` / `Attachment(imageURL:)` 传入图像：
+使用标准 `FoundationModels` 的 `Attachment(cgImage)` / `Attachment(imageURL:)` 传入图像（在 OS 27.2+ 上也支持 `DataAttachmentRepresentable` / `Transcript.DataAttachment`，且三个模型均实现了 `supportsDataAttachmentType(_:)`）：
 
 ```swift
 let prompt = Prompt {
@@ -212,9 +212,6 @@ let prompt = Prompt {
 }
 let response = try await session.respond(to: prompt)
 ```
-
-> [!NOTE]
-> 在 iOS / macOS / visionOS / watchOS 27.2+ 上，三个模型均实现了 `supportsDataAttachmentType(_:)`，支持通过 `DataAttachmentRepresentable` / `Transcript.DataAttachment` 传入图像以及按需启用的内联 PDF。
 
 `ImageEncoding` 基于 `CoreGraphics` 和 `ImageIO` 实现（零 `UIKit` / `AppKit`），并内置感知内存压力的 LRU 缓存。默认策略（`ImageEncoding.default`）将长边等比缩放至 `maxLongEdge: 2048`、按 EXIF 方向旋正、将透明通道铺底为不透明 sRGB 白色、100% 剥离 EXIF/GPS/TIFF 元数据，并以 `quality: 0.85` 编码为 JPEG。可通过模型选项中的 `imageEncoding` 切换为无损保透明 PNG（`ImageEncoding.losslessPNG`，或通过 `ImageEncoding.Format` 配置 `ImageEncoding(format: .png(backgroundColor: ...))`）、自定义铺底色（如 `ImageEncoding.BackgroundColor.black`）、不缩放原分辨率（`maxLongEdge: nil`）、显式元数据策略（`ImageEncoding.MetadataPolicy`：`.stripAll`、`.preserveExcludingLocation`、`.preserveAll`），或原字节直通（`ImageEncoding.passthrough(allowedFormats:fallback:)`）。OpenAI 适配器序列化为 `data:<mimeType>;base64,...` URI；`GeminiInteractionsModel` 序列化为原生内联图像块（纯 Base64、`mime_type` 及可选 `GeminiImageResolution`）。
 
@@ -260,22 +257,11 @@ let localModel = OpenAIChatCompletionsModel(
 
 #### 无状态 Responses 网关（OpenRouter、Ollama、vLLM）
 
-`OpenAIResponsesModel` 可在 `storagePolicy: .notStored`（发送 `store: false`，从不发送 `previous_response_id` 或 `conversation`）下接入支持 Responses API 的第三方与本地网关，并配合 `includesEncryptedReasoning`、`replaysItemIDs`、`usesStrictToolSchemas` 与 `schemaEncoding` 等显式静态开关：
+`OpenAIResponsesModel` 默认以无状态模式运行（`storagePolicy: .notStored`，显式发送 `store: false`，从不发送 `previous_response_id` 或 `conversation`）。接入支持 Responses API 的第三方或本地网关时，按需覆盖 `includesEncryptedReasoning`、`replaysItemIDs`、`usesStrictToolSchemas` 或 `schemaEncoding` 等静态线协议选项即可：
 
 ```swift
-// OpenRouter Responses 网关（需认证）
-let openRouterResponses = OpenAIResponsesModel(
-  baseURL: URL(string: "https://openrouter.ai/api/v1")!,
-  modelID: "openai/gpt-5-mini",
-  authentication: .apiKey(openRouterKey),
-  options: OpenAIResponsesOptions(
-    includesEncryptedReasoning: false,
-    replaysItemIDs: false
-  )
-)
-
-// 本地 Ollama Responses 端点（无认证）
-let ollamaResponses = OpenAIResponsesModel(
+// 本地或第三方 Responses 网关（Ollama、vLLM、OpenRouter——需认证时改用 .apiKey(...)）
+let gatewayResponses = OpenAIResponsesModel(
   baseURL: URL(string: "http://localhost:11434/v1")!,
   modelID: "qwen3:8b",
   authentication: .none,
@@ -285,21 +271,9 @@ let ollamaResponses = OpenAIResponsesModel(
     usesStrictToolSchemas: false
   )
 )
-
-// 本地 vLLM Responses 端点（无认证）
-let vllmResponses = OpenAIResponsesModel(
-  baseURL: URL(string: "http://localhost:8000/v1")!,
-  modelID: "Qwen/Qwen3-8B",
-  authentication: .none,
-  options: OpenAIResponsesOptions(
-    includesEncryptedReasoning: false,
-    replaysItemIDs: false
-  )
-)
 ```
 
-> [!NOTE]
-> 以上示例及离线测试覆盖了端点解析、无状态 `store: false` 载荷、显式静态选项以及工具 `call_id` 往返，但**并不等同于**对第三方在线网关或完整 Open Responses 规范的认证。请使用下文需显式开启的 `ResponsesGatewayLiveSmokeTests` 针对你的目标服务进行实测验证。
+不同第三方与本地网关的线协议行为存在差异，离线测试并不等同于对在线网关的兼容性认证；请使用下文需显式开启的 `ResponsesGatewayLiveSmokeTests` 针对目标服务实测验证。
 
 ### 模型发现（`ModelDiscoveryClient`）
 

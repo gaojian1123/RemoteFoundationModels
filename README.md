@@ -203,7 +203,7 @@ Before invoking `Tool.call(arguments:)`, all three adapters validate assembled t
 
 ### Native Image & Opt-In PDF Attachments
 
-Pass images using standard `FoundationModels` `Attachment(cgImage)` / `Attachment(imageURL:)` segments:
+Pass images using standard `FoundationModels` `Attachment(cgImage)` / `Attachment(imageURL:)` segments (or, on OS 27.2+, `DataAttachmentRepresentable` / `Transcript.DataAttachment`, with `supportsDataAttachmentType(_:)` implemented on all three models):
 
 ```swift
 let prompt = Prompt {
@@ -212,9 +212,6 @@ let prompt = Prompt {
 }
 let response = try await session.respond(to: prompt)
 ```
-
-> [!NOTE]
-> On iOS / macOS / visionOS / watchOS 27.2+, all three models also implement `supportsDataAttachmentType(_:)` and support `DataAttachmentRepresentable` / `Transcript.DataAttachment` for images and opt-in inline PDFs.
 
 `ImageEncoding` uses `CoreGraphics` and `ImageIO` (zero `UIKit` / `AppKit`) backed by a memory-pressure-aware LRU cache. By default (`ImageEncoding.default`), it downscales to `maxLongEdge: 2048`, bakes EXIF orientation upright, flattens alpha onto opaque sRGB white, strips 100% of EXIF/GPS/TIFF metadata, and encodes JPEG at `quality: 0.85`. Configure `imageEncoding` on model options to opt into lossless alpha-preserving PNG (`ImageEncoding.losslessPNG`, or `ImageEncoding(format: .png(backgroundColor: ...))` via `ImageEncoding.Format`), custom flattening backgrounds (e.g. `ImageEncoding.BackgroundColor.black`), unscaled full resolution (`maxLongEdge: nil`), explicit metadata retention (`ImageEncoding.MetadataPolicy`: `.stripAll`, `.preserveExcludingLocation`, `.preserveAll`), or raw-byte passthrough (`ImageEncoding.passthrough(allowedFormats:fallback:)`). OpenAI adapters serialize `data:<mimeType>;base64,...` URIs; `GeminiInteractionsModel` serializes native inline image blocks with raw Base64, `mime_type`, and optional `GeminiImageResolution`.
 
@@ -260,22 +257,11 @@ let localModel = OpenAIChatCompletionsModel(
 
 #### Stateless Responses Gateways (OpenRouter, Ollama, vLLM)
 
-`OpenAIResponsesModel` can target Responses-capable third-party and local gateways with `storagePolicy: .notStored` (`store: false`, never emitting `previous_response_id` or `conversation`) and explicit static switches such as `includesEncryptedReasoning`, `replaysItemIDs`, `usesStrictToolSchemas`, and `schemaEncoding`:
+`OpenAIResponsesModel` defaults to stateless operation (`storagePolicy: .notStored`, sending `store: false` and never emitting `previous_response_id` or `conversation`). When targeting Responses-capable third-party or local gateways, override static wire options—such as `includesEncryptedReasoning`, `replaysItemIDs`, `usesStrictToolSchemas`, or `schemaEncoding`—as needed:
 
 ```swift
-// OpenRouter Responses gateway (authenticated)
-let openRouterResponses = OpenAIResponsesModel(
-  baseURL: URL(string: "https://openrouter.ai/api/v1")!,
-  modelID: "openai/gpt-5-mini",
-  authentication: .apiKey(openRouterKey),
-  options: OpenAIResponsesOptions(
-    includesEncryptedReasoning: false,
-    replaysItemIDs: false
-  )
-)
-
-// Local Ollama Responses endpoint (unauthenticated)
-let ollamaResponses = OpenAIResponsesModel(
+// Local or third-party Responses gateway (Ollama, vLLM, OpenRouter — use .apiKey(...) if authenticated)
+let gatewayResponses = OpenAIResponsesModel(
   baseURL: URL(string: "http://localhost:11434/v1")!,
   modelID: "qwen3:8b",
   authentication: .none,
@@ -285,21 +271,9 @@ let ollamaResponses = OpenAIResponsesModel(
     usesStrictToolSchemas: false
   )
 )
-
-// Local vLLM Responses endpoint (unauthenticated)
-let vllmResponses = OpenAIResponsesModel(
-  baseURL: URL(string: "http://localhost:8000/v1")!,
-  modelID: "Qwen/Qwen3-8B",
-  authentication: .none,
-  options: OpenAIResponsesOptions(
-    includesEncryptedReasoning: false,
-    replaysItemIDs: false
-  )
-)
 ```
 
-> [!NOTE]
-> The examples and offline tests cover endpoint resolution, stateless `store: false` payloads, explicit static wire options, and tool `call_id` round-trips, but do **not** certify live third-party gateway behavior or full Open Responses specification conformance. Verify against your target server with the gated `ResponsesGatewayLiveSmokeTests` command below.
+Live gateway conformance varies by server and is not certified by the offline test suite; verify against your target endpoint with the gated `ResponsesGatewayLiveSmokeTests` command below.
 
 ### Model Discovery (`ModelDiscoveryClient`)
 
