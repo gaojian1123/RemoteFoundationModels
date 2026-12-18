@@ -1,6 +1,6 @@
-public import CoreGraphics
+import CoreGraphics
 public import Foundation
-public import ImageIO
+import ImageIO
 import UniformTypeIdentifiers
 
 /// Errors thrown while decoding, normalizing, or encoding an image attachment.
@@ -26,93 +26,42 @@ public enum ImageEncodingError: Error, LocalizedError, Sendable, Hashable {
 }
 
 /// Encoded image payload ready for remote protocol serialization.
-public struct EncodedImage: Sendable, Hashable {
+struct EncodedImage: Sendable, Hashable {
   /// Encoded image payload bytes.
-  public var data: Data
+  let data: Data
   /// MIME type of the encoded payload (for example `"image/jpeg"` or `"image/png"`).
-  public var mimeType: String
+  let mimeType: String
   /// Visual width of the encoded image in pixels.
-  public var pixelWidth: Int
+  let pixelWidth: Int
   /// Visual height of the encoded image in pixels.
-  public var pixelHeight: Int
-
-  /// Creates an encoded image payload descriptor.
-  public init(data: Data, mimeType: String, pixelWidth: Int, pixelHeight: Int) {
-    self.data = data
-    self.mimeType = mimeType
-    self.pixelWidth = pixelWidth
-    self.pixelHeight = pixelHeight
-  }
+  let pixelHeight: Int
 
   /// Standard Base64 representation of `data`.
-  public var base64String: String {
+  var base64String: String {
     data.base64EncodedString()
   }
 
   /// RFC 2397 `data:` URI embedding `mimeType` and `base64String`.
-  public var dataURI: String {
+  var dataURI: String {
     "data:\(mimeType);base64,\(base64String)"
   }
 }
 
 /// Cross-platform (`CoreGraphics`/`ImageIO`, zero UIKit/AppKit) image encoding policy.
 ///
-/// By default (`ImageEncoding.default`), images are downscaled to `maxLongEdge: 2048`, oriented
-/// upright, flattened onto opaque sRGB white, stripped of all EXIF/GPS/TIFF metadata, and encoded
-/// as sRGB JPEG (`quality: 0.85`). Callers may opt into lossless alpha-preserving PNG, custom
-/// flattening backgrounds, unscaled full-resolution encoding (`maxLongEdge: nil`), explicit
-/// metadata preservation, or raw-byte passthrough for already-encoded formats.
-///
-/// - Note: In `0.4.0`, the synthesized `Codable` representation changed from top-level
-///   `maxLongEdge`/`quality` keys to a single `mode` key. Callers that previously persisted
-///   `ImageEncoding` (or enclosing model options such as `OpenAIChatCompletionsOptions`,
-///   `OpenAIResponsesOptions`, or `GeminiInteractionsOptions`) must migrate or reset stored
-///   serialized values before decoding.
+/// Always normalizes image attachments by baking EXIF orientation upright, optionally downscaling
+/// to `maxLongEdge`, stripping 100% of EXIF, GPS, TIFF, IPTC, and container text metadata, and
+/// disabling embedded thumbnails. By default (``ImageEncoding/default``), images are downscaled to
+/// `maxLongEdge: 2048`, flattened onto opaque sRGB white, and encoded as sRGB JPEG (`quality: 0.85`).
+/// Use ``ImageEncoding/losslessPNG`` (or `format: .png`) for alpha-preserving lossless sRGB PNG,
+/// and `maxLongEdge: nil` to disable downscaling.
 public struct ImageEncoding: Sendable, Hashable, Codable {
-  /// Opaque sRGB color used when flattening transparent pixels onto a solid background.
-  public struct BackgroundColor: Sendable, Hashable, Codable {
-    /// Red channel in sRGB, clamped to `0.0...1.0`.
-    public var red: Double {
-      didSet { red = red.clampedUnitInterval(default: 1.0) }
-    }
-    /// Green channel in sRGB, clamped to `0.0...1.0`.
-    public var green: Double {
-      didSet { green = green.clampedUnitInterval(default: 1.0) }
-    }
-    /// Blue channel in sRGB, clamped to `0.0...1.0`.
-    public var blue: Double {
-      didSet { blue = blue.clampedUnitInterval(default: 1.0) }
-    }
-
-    /// Opaque white (`r: 1, g: 1, b: 1`).
-    public static let white = BackgroundColor(red: 1.0, green: 1.0, blue: 1.0)
-    /// Opaque black (`r: 0, g: 0, b: 0`).
-    public static let black = BackgroundColor(red: 0.0, green: 0.0, blue: 0.0)
-
-    /// Creates an opaque sRGB background color with channels clamped to `0.0...1.0`.
-    public init(red: Double, green: Double, blue: Double) {
-      self.red = red.clampedUnitInterval(default: 1.0)
-      self.green = green.clampedUnitInterval(default: 1.0)
-      self.blue = blue.clampedUnitInterval(default: 1.0)
-    }
-
-    /// Decodes an opaque sRGB background color, clamping out-of-range or non-finite channels.
-    public init(from decoder: any Decoder) throws {
-      let container = try decoder.container(keyedBy: CodingKeys.self)
-      self.init(
-        red: try container.decode(Double.self, forKey: .red),
-        green: try container.decode(Double.self, forKey: .green),
-        blue: try container.decode(Double.self, forKey: .blue),
-      )
-    }
-  }
-
   /// Output image format for normalized re-encoding.
   public enum Format: Sendable, Hashable, Codable {
-    /// Lossy sRGB JPEG flattening transparency onto `backgroundColor` with `quality` clamped to `0.0...1.0`.
-    case jpeg(quality: Double = 0.85, backgroundColor: BackgroundColor = .white)
-    /// Lossless sRGB PNG preserving alpha when `backgroundColor` is `nil`, or flattening onto `backgroundColor`.
-    case png(backgroundColor: BackgroundColor? = nil)
+    /// Lossy sRGB JPEG flattening transparency onto opaque sRGB white, with `quality` clamped to `0.0...1.0`.
+    case jpeg(quality: Double = 0.85)
+    /// Lossless alpha-preserving sRGB PNG.
+    case png
 
     /// MIME type emitted for this output format.
     public var mimeType: String {
@@ -124,16 +73,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
       }
     }
 
-    var backgroundColor: BackgroundColor? {
-      switch self {
-      case .jpeg(_, let background):
-        background
-      case .png(let background):
-        background
-      }
-    }
-
-    var utType: UTType {
+    private var utType: UTType {
       switch self {
       case .jpeg:
         .jpeg
@@ -142,397 +82,119 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
       }
     }
 
-    var normalized: Format {
-      switch self {
-      case .jpeg(let quality, let backgroundColor):
-        return .jpeg(quality: quality.clampedUnitInterval(default: 0.85), backgroundColor: backgroundColor)
-      case .png:
-        return self
-      }
-    }
-  }
-
-  /// Controls how source container metadata (EXIF, GPS, TIFF, IPTC) is handled during normalization.
-  public enum MetadataPolicy: String, Sendable, Hashable, Codable {
-    /// Strips all EXIF, GPS, TIFF, IPTC, and other source metadata (privacy-first default).
-    case stripAll
-    /// Preserves non-location source metadata while stripping GPS dictionaries and IPTC location
-    /// tags, and normalizing orientation and pixel dimensions to match the upright encoded pixels.
-    case preserveExcludingLocation
-    /// Preserves all source metadata (including GPS and IPTC location tags) while normalizing
-    /// orientation and pixel dimensions to match the upright encoded pixels.
-    case preserveAll
-
-    /// Default privacy-first metadata policy (`.stripAll`).
-    public static let `default`: MetadataPolicy = .stripAll
-  }
-
-  /// Container formats eligible for zero-reencode raw-byte passthrough.
-  public enum PassthroughFormat: String, Sendable, Hashable, Codable, CaseIterable {
-    /// JPEG (`image/jpeg`).
-    case jpeg
-    /// PNG (`image/png`).
-    case png
-    /// WebP (`image/webp`).
-    case webp
-    /// GIF (`image/gif`).
-    case gif
-    /// HEIC / HEIF (`image/heic`).
-    case heic
-
-    /// MIME type associated with this container format.
-    public var mimeType: String {
+    fileprivate var preservesAlpha: Bool {
       switch self {
       case .jpeg:
-        "image/jpeg"
+        false
       case .png:
-        "image/png"
-      case .webp:
-        "image/webp"
-      case .gif:
-        "image/gif"
-      case .heic:
-        "image/heic"
+        true
       }
     }
 
-    init?(typeIdentifier: String) {
-      guard let utType = UTType(typeIdentifier) else { return nil }
-      if utType.conforms(to: .jpeg) {
-        self = .jpeg
-      } else if utType.conforms(to: .png) {
-        self = .png
-      } else if utType.conforms(to: .webP) {
-        self = .webp
-      } else if utType.conforms(to: .gif) {
-        self = .gif
-      } else if utType.conforms(to: .heic) || utType.conforms(to: .heif) {
-        self = .heic
-      } else {
-        return nil
+    fileprivate var normalized: Format {
+      switch self {
+      case .jpeg(let quality):
+        .jpeg(quality: quality.clampedUnitInterval(default: 0.85))
+      case .png:
+        .png
       }
     }
-  }
 
-  /// Normalization parameters applied when decoding, orienting, optionally downscaling,
-  /// and re-encoding image attachments.
-  public struct Normalization: Sendable, Hashable, Codable {
-    /// Output encoding format (default: `.jpeg(quality: 0.85, backgroundColor: .white)`).
-    public var format: Format {
-      didSet { format = format.normalized }
-    }
-    /// Maximum allowed length in pixels for the image's longer edge (`nil` disables downscaling;
-    /// non-nil values are clamped to `>= 1`).
-    public var maxLongEdge: Int? {
-      didSet { maxLongEdge = maxLongEdge.map { max(1, $0) } }
-    }
-    /// Source metadata retention policy (default: ``MetadataPolicy/stripAll``).
-    public var metadataPolicy: MetadataPolicy
+    fileprivate func write(_ image: CGImage) throws -> EncodedImage {
+      let output = NSMutableData()
+      guard
+        let destination = CGImageDestinationCreateWithData(
+          output,
+          utType.identifier as CFString,
+          1,
+          nil,
+        )
+      else {
+        throw ImageEncodingError.encodingFailed(mimeType: mimeType)
+      }
 
-    /// Default privacy-first normalization (`.jpeg(quality: 0.85, backgroundColor: .white)`,
-    /// `maxLongEdge: 2048`, `.stripAll`).
-    public static let `default` = Normalization()
+      var destinationProps: [String: Any] = [
+        kCGImageDestinationEmbedThumbnail as String: false
+      ]
+      if case .jpeg(let quality) = self {
+        destinationProps[kCGImageDestinationLossyCompressionQuality as String] = quality
+      }
 
-    /// Lossless alpha-preserving PNG normalization (`maxLongEdge: 2048`, `.stripAll`).
-    public static let losslessPNG = Normalization(format: .png())
-
-    /// Creates a normalization policy with clamped format and pixel bounds.
-    public init(
-      format: Format = .jpeg(),
-      maxLongEdge: Int? = 2048,
-      metadataPolicy: MetadataPolicy = .stripAll,
-    ) {
-      self.format = format.normalized
-      self.maxLongEdge = maxLongEdge.map { max(1, $0) }
-      self.metadataPolicy = metadataPolicy
-    }
-
-    /// Decodes a normalization policy, sanitizing decoded bounds.
-    public init(from decoder: any Decoder) throws {
-      let container = try decoder.container(keyedBy: CodingKeys.self)
-      self.init(
-        format: try container.decode(Format.self, forKey: .format),
-        maxLongEdge: try container.decodeIfPresent(Int.self, forKey: .maxLongEdge),
-        metadataPolicy: try container.decode(MetadataPolicy.self, forKey: .metadataPolicy),
+      CGImageDestinationAddImage(destination, image, destinationProps as CFDictionary)
+      guard CGImageDestinationFinalize(destination) else {
+        throw ImageEncodingError.encodingFailed(mimeType: mimeType)
+      }
+      return EncodedImage(
+        data: output as Data,
+        mimeType: mimeType,
+        pixelWidth: image.width,
+        pixelHeight: image.height,
       )
     }
   }
 
-  /// Top-level image processing strategy.
-  public enum Mode: Sendable, Hashable, Codable {
-    /// Always decodes, orients upright, optionally downscales, applies `metadataPolicy`,
-    /// and re-encodes into `Normalization.format`.
-    case normalize(Normalization)
-    /// Forwards raw bytes untouched for `imageData` and `fileURL` inputs whose container format is
-    /// in `allowedFormats` and whose orientation matches any explicit override, bypassing
-    /// re-encoding, downscaling, orientation baking, and EXIF/GPS metadata stripping.
-    ///
-    /// Falls back to `fallback` normalization for `CGImage` inputs (which lack raw container bytes),
-    /// conflicting orientation overrides, or sources whose container format is not in `allowedFormats`.
-    case passthrough(
-      allowedFormats: Set<PassthroughFormat> = ImageEncoding.defaultPassthroughFormats,
-      fallback: Normalization = .default,
-    )
+  /// Output encoding format (default: `.jpeg(quality: 0.85)`).
+  public var format: Format {
+    didSet { format = format.normalized }
   }
 
-  /// Formats accepted across both OpenAI and Gemini vision endpoints for raw-byte passthrough.
-  public static let defaultPassthroughFormats: Set<PassthroughFormat> = [.jpeg, .png, .webp]
+  /// Maximum allowed length in pixels for the image's longer visual edge (`nil` disables
+  /// downscaling; non-nil values are clamped to `>= 1`).
+  public var maxLongEdge: Int? {
+    didSet { maxLongEdge = maxLongEdge.map { max(1, $0) } }
+  }
 
-  /// Active image encoding strategy.
-  public var mode: Mode
-
-  /// Default privacy-first image encoding policy (sRGB JPEG at quality `0.85` on white,
-  /// `maxLongEdge: 2048`, `.stripAll` metadata).
+  /// Default privacy-first image encoding policy (sRGB JPEG at quality `0.85` flattened onto
+  /// opaque white, `maxLongEdge: 2048`, all metadata stripped).
   public static let `default` = ImageEncoding()
 
-  /// Lossless alpha-preserving sRGB PNG policy (`maxLongEdge: 2048`, `.stripAll` metadata).
-  public static let losslessPNG = ImageEncoding(format: .png())
+  /// Lossless alpha-preserving sRGB PNG policy (`maxLongEdge: 2048`, all metadata stripped).
+  public static let losslessPNG = ImageEncoding(format: .png)
 
-  /// Creates a normalizing image encoding policy.
+  /// Creates an image encoding policy with clamped format quality and pixel bounds.
   public init(
     format: Format = .jpeg(),
     maxLongEdge: Int? = 2048,
-    metadataPolicy: MetadataPolicy = .stripAll,
   ) {
-    self.mode = .normalize(
-      Normalization(
-        format: format,
-        maxLongEdge: maxLongEdge,
-        metadataPolicy: metadataPolicy,
-      )
+    self.format = format.normalized
+    self.maxLongEdge = maxLongEdge.map { max(1, $0) }
+  }
+
+  /// Decodes an image encoding policy, sanitizing decoded quality and pixel bounds.
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      format: try container.decode(Format.self, forKey: .format),
+      maxLongEdge: try container.decodeIfPresent(Int.self, forKey: .maxLongEdge),
     )
   }
 
-  /// Creates an image encoding policy from an explicit ``Mode``.
-  public init(mode: Mode) {
-    self.mode = mode
-  }
-
-  /// Creates a passthrough image encoding policy that forwards raw bytes for allowed formats
-  /// (skipping re-encoding, downscaling, orientation baking, and EXIF/GPS metadata stripping)
-  /// and falls back to `fallback` normalization for `CGImage`, conflicting orientation overrides,
-  /// or non-matching container formats.
-  public static func passthrough(
-    allowedFormats: Set<PassthroughFormat> = defaultPassthroughFormats,
-    fallback: Normalization = .default,
-  ) -> ImageEncoding {
-    ImageEncoding(mode: .passthrough(allowedFormats: allowedFormats, fallback: fallback))
-  }
-
-  /// Decodes raw image bytes and encodes them according to ``mode``.
-  public func encode(
+  /// Decodes, normalizes, strips metadata from, and encodes raw image bytes.
+  func encode(
     imageData: Data,
     orientation: CGImagePropertyOrientation? = nil,
   ) throws -> EncodedImage {
     guard let source = CGImageSourceCreateWithData(imageData as CFData, nil) else {
       throw ImageEncodingError.unreadableImageData
     }
-    return try encode(source: source, orientationOverride: orientation, rawData: imageData)
+    return try encode(source: source, orientationOverride: orientation)
   }
 
-  /// Loads an image from disk and encodes it according to ``mode``.
-  public func encode(
+  /// Loads an image from disk, normalizes it, strips metadata, and encodes it.
+  func encode(
     fileURL: URL,
     orientation: CGImagePropertyOrientation? = nil,
   ) throws -> EncodedImage {
-    guard let urlSource = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else {
+    guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else {
       throw ImageEncodingError.unreadableImageData
     }
-    switch mode {
-    case .normalize(let normalization):
-      return try encodeNormalized(
-        source: urlSource,
-        orientationOverride: orientation,
-        normalization: normalization,
-      )
-    case .passthrough(let allowedFormats, let fallback):
-      // Pre-check container headers first so non-matching large files (such as HEIC/TIFF)
-      // avoid loading raw bytes into RAM before falling back to URL-backed decoding.
-      guard
-        passthroughDescriptor(
-          for: urlSource,
-          orientationOverride: orientation,
-          allowedFormats: allowedFormats,
-        ) != nil
-      else {
-        return try encodeNormalized(
-          source: urlSource,
-          orientationOverride: orientation,
-          normalization: fallback,
-        )
-      }
-      let rawData: Data
-      do {
-        rawData = try Data(contentsOf: fileURL)
-      } catch {
-        throw ImageEncodingError.unreadableImageData
-      }
-      guard let dataSource = CGImageSourceCreateWithData(rawData as CFData, nil) else {
-        throw ImageEncodingError.unreadableImageData
-      }
-      return try encode(source: dataSource, orientationOverride: orientation, rawData: rawData)
-    }
+    return try encode(source: source, orientationOverride: orientation)
   }
 
-  /// Normalizes and encodes a `CGImage` according to ``mode`` (using the fallback normalization
-  /// when ``mode`` is `.passthrough`).
-  public func encode(
+  /// Normalizes and encodes a `CGImage`.
+  func encode(
     cgImage: CGImage,
     orientation: CGImagePropertyOrientation = .up,
-  ) throws -> EncodedImage {
-    let normalization =
-      switch mode {
-      case .normalize(let norm):
-        norm
-      case .passthrough(_, let fallback):
-        fallback
-      }
-    return try encodeNormalized(
-      cgImage: cgImage,
-      orientation: orientation,
-      sourceProperties: nil,
-      normalization: normalization,
-    )
-  }
-
-  // MARK: - Helpers
-
-  private func encode(
-    source: CGImageSource,
-    orientationOverride: CGImagePropertyOrientation?,
-    rawData: Data,
-  ) throws -> EncodedImage {
-    switch mode {
-    case .normalize(let normalization):
-      return try encodeNormalized(
-        source: source,
-        orientationOverride: orientationOverride,
-        normalization: normalization,
-      )
-    case .passthrough(let allowedFormats, let fallback):
-      if let passed = try tryPassthrough(
-        source: source,
-        rawData: rawData,
-        orientationOverride: orientationOverride,
-        allowedFormats: allowedFormats,
-      ) {
-        return passed
-      }
-      return try encodeNormalized(
-        source: source,
-        orientationOverride: orientationOverride,
-        normalization: fallback,
-      )
-    }
-  }
-
-  private func passthroughDescriptor(
-    for source: CGImageSource,
-    orientationOverride: CGImagePropertyOrientation?,
-    allowedFormats: Set<PassthroughFormat>,
-  ) -> (format: PassthroughFormat, mimeType: String, visualWidth: Int, visualHeight: Int)? {
-    guard CGImageSourceGetStatus(source) == .statusComplete,
-      CGImageSourceGetCount(source) > 0,
-      CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
-      let typeIdentifier = CGImageSourceGetType(source) as String?,
-      let detectedFormat = PassthroughFormat(typeIdentifier: typeIdentifier),
-      allowedFormats.contains(detectedFormat),
-      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
-      let rawWidth = (properties[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue,
-      let rawHeight = (properties[kCGImagePropertyPixelHeight as String] as? NSNumber)?.intValue,
-      rawWidth > 0,
-      rawHeight > 0
-    else {
-      return nil
-    }
-
-    let sourceOrientation = Self.sourceOrientation(from: properties)
-    if let orientationOverride, orientationOverride != sourceOrientation {
-      return nil
-    }
-
-    let swapsAxes = Self.swapsWidthAndHeight(sourceOrientation)
-    let visualWidth = swapsAxes ? rawHeight : rawWidth
-    let visualHeight = swapsAxes ? rawWidth : rawHeight
-    let mimeType = UTType(typeIdentifier)?.preferredMIMEType ?? detectedFormat.mimeType
-    return (detectedFormat, mimeType, visualWidth, visualHeight)
-  }
-
-  private func tryPassthrough(
-    source: CGImageSource,
-    rawData: Data,
-    orientationOverride: CGImagePropertyOrientation?,
-    allowedFormats: Set<PassthroughFormat>,
-  ) throws -> EncodedImage? {
-    guard !rawData.isEmpty,
-      let descriptor = passthroughDescriptor(
-        for: source,
-        orientationOverride: orientationOverride,
-        allowedFormats: allowedFormats,
-      )
-    else {
-      return nil
-    }
-
-    guard Self.isContainerComplete(rawData, format: descriptor.format) else {
-      throw ImageEncodingError.unreadableImageData
-    }
-
-    return EncodedImage(
-      data: rawData,
-      mimeType: descriptor.mimeType,
-      pixelWidth: descriptor.visualWidth,
-      pixelHeight: descriptor.visualHeight,
-    )
-  }
-
-  private func encodeNormalized(
-    source: CGImageSource,
-    orientationOverride: CGImagePropertyOrientation?,
-    normalization: Normalization,
-  ) throws -> EncodedImage {
-    let sourceProperties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
-
-    if let maxLongEdge = normalization.maxLongEdge {
-      let options: [CFString: Any] = [
-        kCGImageSourceCreateThumbnailFromImageAlways: true,
-        // Avoid double-rotating when an explicit orientation override will be applied below.
-        kCGImageSourceCreateThumbnailWithTransform: orientationOverride == nil,
-        kCGImageSourceShouldCacheImmediately: true,
-        kCGImageSourceThumbnailMaxPixelSize: maxLongEdge,
-      ]
-      guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-        throw ImageEncodingError.unreadableImageData
-      }
-      return try encodeNormalized(
-        cgImage: thumbnail,
-        orientation: orientationOverride ?? .up,
-        sourceProperties: sourceProperties,
-        normalization: normalization,
-      )
-    }
-
-    let fullOptions: [CFString: Any] = [
-      kCGImageSourceShouldCacheImmediately: true
-    ]
-    guard let fullImage = CGImageSourceCreateImageAtIndex(source, 0, fullOptions as CFDictionary) else {
-      throw ImageEncodingError.unreadableImageData
-    }
-    let effectiveOrientation = orientationOverride ?? Self.sourceOrientation(from: sourceProperties)
-
-    return try encodeNormalized(
-      cgImage: fullImage,
-      orientation: effectiveOrientation,
-      sourceProperties: sourceProperties,
-      normalization: normalization,
-    )
-  }
-
-  private func encodeNormalized(
-    cgImage: CGImage,
-    orientation: CGImagePropertyOrientation,
-    sourceProperties: [String: Any]?,
-    normalization: Normalization,
   ) throws -> EncodedImage {
     let rawWidth = cgImage.width
     let rawHeight = cgImage.height
@@ -545,7 +207,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     let visualHeight = swapsAxes ? rawWidth : rawHeight
     let longEdge = max(visualWidth, visualHeight)
     let scale: Double =
-      if let maxLongEdge = normalization.maxLongEdge, longEdge > maxLongEdge {
+      if let maxLongEdge, longEdge > maxLongEdge {
         Double(maxLongEdge) / Double(longEdge)
       } else {
         1.0
@@ -557,9 +219,8 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     let drawWidth = swapsAxes ? CGFloat(outputHeight) : CGFloat(outputWidth)
     let drawHeight = swapsAxes ? CGFloat(outputWidth) : CGFloat(outputHeight)
 
-    let backgroundColor = normalization.format.backgroundColor
     let bitmapInfo =
-      backgroundColor == nil
+      format.preservesAlpha
       ? CGImageAlphaInfo.premultipliedLast.rawValue
       : CGImageAlphaInfo.noneSkipLast.rawValue
 
@@ -578,16 +239,11 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     }
 
     let canvasRect = CGRect(x: 0, y: 0, width: outputWidth, height: outputHeight)
-    if let backgroundColor {
-      context.setFillColor(
-        red: backgroundColor.red,
-        green: backgroundColor.green,
-        blue: backgroundColor.blue,
-        alpha: 1.0,
-      )
-      context.fill(canvasRect)
-    } else {
+    if format.preservesAlpha {
       context.clear(canvasRect)
+    } else {
+      context.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+      context.fill(canvasRect)
     }
     context.interpolationQuality = .high
 
@@ -603,58 +259,94 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
       throw ImageEncodingError.contextCreationFailed
     }
 
-    return try writeDestination(
-      rendered,
-      width: outputWidth,
-      height: outputHeight,
-      sourceProperties: sourceProperties,
-      normalization: normalization,
+    return try format.write(rendered)
+  }
+
+  // MARK: - Normalization Helpers
+
+  private func encode(
+    source: CGImageSource,
+    orientationOverride: CGImagePropertyOrientation?,
+  ) throws -> EncodedImage {
+    if let maxLongEdge {
+      let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        // Avoid double-rotating when an explicit orientation override will be applied below.
+        kCGImageSourceCreateThumbnailWithTransform: orientationOverride == nil,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceThumbnailMaxPixelSize: maxLongEdge,
+      ]
+      guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+        throw ImageEncodingError.unreadableImageData
+      }
+      return try encode(
+        cgImage: thumbnail,
+        orientation: orientationOverride ?? .up,
+      )
+    }
+
+    let fullOptions: [CFString: Any] = [
+      kCGImageSourceShouldCacheImmediately: true
+    ]
+    guard let fullImage = CGImageSourceCreateImageAtIndex(source, 0, fullOptions as CFDictionary) else {
+      throw ImageEncodingError.unreadableImageData
+    }
+    let effectiveOrientation: CGImagePropertyOrientation
+    if let orientationOverride {
+      effectiveOrientation = orientationOverride
+    } else {
+      let sourceProperties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
+      effectiveOrientation = Self.sourceOrientation(from: sourceProperties)
+    }
+
+    return try encode(
+      cgImage: fullImage,
+      orientation: effectiveOrientation,
     )
   }
 
-  private func writeDestination(
-    _ image: CGImage,
-    width: Int,
-    height: Int,
-    sourceProperties: [String: Any]?,
-    normalization: Normalization,
-  ) throws -> EncodedImage {
-    let utType = normalization.format.utType
-    let mimeType = normalization.format.mimeType
+  // MARK: - Orientation Geometry
 
-    let output = NSMutableData()
-    guard
-      let destination = CGImageDestinationCreateWithData(
-        output,
-        utType.identifier as CFString,
-        1,
-        nil,
-      )
-    else {
-      throw ImageEncodingError.encodingFailed(mimeType: mimeType)
-    }
+  private static func sourceOrientation(from properties: [String: Any]?) -> CGImagePropertyOrientation {
+    (properties?[kCGImagePropertyOrientation as String] as? NSNumber)
+      .flatMap { CGImagePropertyOrientation(rawValue: $0.uint32Value) } ?? .up
+  }
 
-    var destinationProps = Self.destinationMetadata(
-      from: sourceProperties,
-      policy: normalization.metadataPolicy,
-      outputFormat: normalization.format,
-      outputWidth: width,
-      outputHeight: height,
-    )
-    destinationProps[kCGImageDestinationEmbedThumbnail as String] = false
-    if case .jpeg(let quality, _) = normalization.format {
-      destinationProps[kCGImageDestinationLossyCompressionQuality as String] = quality
+  private static func swapsWidthAndHeight(_ orientation: CGImagePropertyOrientation) -> Bool {
+    switch orientation {
+    case .leftMirrored, .right, .rightMirrored, .left:
+      true
+    case .up, .upMirrored, .down, .downMirrored:
+      false
+    @unknown default:
+      false
     }
+  }
 
-    CGImageDestinationAddImage(destination, image, destinationProps as CFDictionary)
-    guard CGImageDestinationFinalize(destination) else {
-      throw ImageEncodingError.encodingFailed(mimeType: mimeType)
+  private static func uprightTransform(
+    for orientation: CGImagePropertyOrientation,
+    drawWidth W: CGFloat,
+    drawHeight H: CGFloat,
+  ) -> CGAffineTransform {
+    switch orientation {
+    case .up:
+      .identity
+    case .upMirrored:
+      CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: W, ty: 0)
+    case .down:
+      CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: W, ty: H)
+    case .downMirrored:
+      CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: H)
+    case .leftMirrored:
+      CGAffineTransform(a: 0, b: -1, c: -1, d: 0, tx: H, ty: W)
+    case .right:
+      CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: W)
+    case .rightMirrored:
+      CGAffineTransform(a: 0, b: 1, c: 1, d: 0, tx: 0, ty: 0)
+    case .left:
+      CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: H, ty: 0)
+    @unknown default:
+      .identity
     }
-    return EncodedImage(
-      data: output as Data,
-      mimeType: mimeType,
-      pixelWidth: width,
-      pixelHeight: height,
-    )
   }
 }

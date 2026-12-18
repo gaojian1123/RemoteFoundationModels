@@ -105,13 +105,7 @@ attachments (<doc:ImageAndPDFAttachments>), authentication and custom transport
 ### Image and PDF Attachments
 
 - ``ImageEncoding``
-- ``ImageEncoding/Mode``
-- ``ImageEncoding/Normalization``
 - ``ImageEncoding/Format``
-- ``ImageEncoding/BackgroundColor``
-- ``ImageEncoding/MetadataPolicy``
-- ``ImageEncoding/PassthroughFormat``
-- ``EncodedImage``
 - ``ImageEncodingError``
 - ``PDFAttachmentOptions``
 

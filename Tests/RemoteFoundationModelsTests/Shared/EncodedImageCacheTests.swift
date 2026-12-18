@@ -214,36 +214,57 @@ struct EncodedImageCacheTests {
     #expect(!encoded2.data.isEmpty)
   }
 
-  @Test("EncodedImageCache isolates entries across format, background, maxLongEdge, metadataPolicy, and passthrough")
+  @Test("EncodedImageCache isolates entries across format, quality, maxLongEdge, and orientation")
   func isolatesEntriesAcrossImageEncodingPolicies() throws {
     let rawCG = try makeTestCGImage(width: 40, height: 20)
     let sourceJPEG = try makeJPEGWithEXIFAndGPS(image: rawCG, orientation: .up)
     let cache = EncodedImageCache(maxBytes: 2_000_000, maxEntries: 16)
 
-    let jpegWhite = ImageEncoding(format: .jpeg(quality: 0.85, backgroundColor: .white), maxLongEdge: 32)
-    let jpegBlack = ImageEncoding(format: .jpeg(quality: 0.85, backgroundColor: .black), maxLongEdge: 32)
-    let jpegUnscaled = ImageEncoding(format: .jpeg(quality: 0.85, backgroundColor: .white), maxLongEdge: nil)
-    let jpegKeepEXIF = ImageEncoding(
-      format: .jpeg(quality: 0.85, backgroundColor: .white),
-      maxLongEdge: 32,
-      metadataPolicy: .preserveAll,
-    )
-    let pngAlpha = ImageEncoding(format: .png(), maxLongEdge: 32)
-    let passthrough = ImageEncoding.passthrough(allowedFormats: [.jpeg])
+    let jpegHigh = ImageEncoding(format: .jpeg(quality: 0.85), maxLongEdge: 32)
+    let jpegLow = ImageEncoding(format: .jpeg(quality: 0.4), maxLongEdge: 32)
+    let jpegUnscaled = ImageEncoding(format: .jpeg(quality: 0.85), maxLongEdge: nil)
+    let pngScaled = ImageEncoding(format: .png, maxLongEdge: 32)
 
-    let r1 = try cache.encodedImage(forData: sourceJPEG, orientation: nil, encoding: jpegWhite)
-    let r2 = try cache.encodedImage(forData: sourceJPEG, orientation: nil, encoding: jpegBlack)
+    let r1 = try cache.encodedImage(forData: sourceJPEG, orientation: nil, encoding: jpegHigh)
+    let r2 = try cache.encodedImage(forData: sourceJPEG, orientation: nil, encoding: jpegLow)
     let r3 = try cache.encodedImage(forData: sourceJPEG, orientation: nil, encoding: jpegUnscaled)
-    let r4 = try cache.encodedImage(forData: sourceJPEG, orientation: nil, encoding: jpegKeepEXIF)
-    let r5 = try cache.encodedImage(forData: sourceJPEG, orientation: nil, encoding: pngAlpha)
-    let r6 = try cache.encodedImage(forData: sourceJPEG, orientation: nil, encoding: passthrough)
+    let r4 = try cache.encodedImage(forData: sourceJPEG, orientation: nil, encoding: pngScaled)
+    let r5 = try cache.encodedImage(forData: sourceJPEG, orientation: .right, encoding: jpegHigh)
 
-    #expect(cache.entryCount == 6)
+    #expect(cache.entryCount == 5)
     #expect(r1.pixelWidth == 32)
     #expect(r2.mimeType == "image/jpeg")
+    #expect(r2.data != r1.data)
     #expect(r3.pixelWidth == 40)
-    #expect(r4.data != r1.data)
-    #expect(r5.mimeType == "image/png")
-    #expect(r6.data == sourceJPEG)
+    #expect(r4.mimeType == "image/png")
+    #expect(r5.pixelWidth == 16)
+    #expect(r5.pixelHeight == 32)
+  }
+
+  @Test("EncodedImageCache caches fileURL images with EXIF orientation and throws on missing files")
+  func cachesFileURLAndThrowsOnMissingFile() throws {
+    let rawCG = try makeTestCGImage(width: 40, height: 20)
+    let jpegData = try makeJPEGWithEXIFAndGPS(image: rawCG, orientation: .right)
+    let fileURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("rfm-cache-file-\(UUID().uuidString).jpg")
+    try jpegData.write(to: fileURL)
+    defer { try? FileManager.default.removeItem(at: fileURL) }
+
+    let cache = EncodedImageCache(maxBytes: 1_000_000, maxEntries: 8)
+    let encoding = ImageEncoding(format: .jpeg(quality: 0.9), maxLongEdge: 512)
+
+    let first = try cache.encodedImage(forFileURL: fileURL, orientation: nil, encoding: encoding)
+    let second = try cache.encodedImage(forFileURL: fileURL, orientation: nil, encoding: encoding)
+    #expect(cache.entryCount == 1)
+    #expect(first == second)
+    #expect(first.pixelWidth == 20)
+    #expect(first.pixelHeight == 40)
+
+    let missingURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("rfm-cache-missing-\(UUID().uuidString).jpg")
+    #expect(throws: ImageEncodingError.unreadableImageData) {
+      _ = try cache.encodedImage(forFileURL: missingURL, orientation: nil, encoding: encoding)
+    }
+    #expect(cache.entryCount == 1)
   }
 }

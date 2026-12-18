@@ -8,13 +8,13 @@ All three adapters support standard `FoundationModels` image attachments (`Attac
 
 ### Image Normalization and Privacy Defaults
 
-By default, every model option struct uses ``ImageEncoding/default`` backed by a memory-pressure-aware LRU cache:
+By default, every model option struct uses ``ImageEncoding/default`` backed by a memory-pressure-aware LRU cache. Every image encoded through ``ImageEncoding`` is normalized:
 
-- Downscales images so the longer visual edge is at most `2048` pixels (`maxLongEdge: 2048`).
+- Downscales images so the longer visual edge is at most ``ImageEncoding/maxLongEdge`` pixels (`2048` by default; `nil` disables downscaling).
 - Bakes EXIF orientation upright into the rendered pixels.
-- Flattens transparent pixels onto opaque sRGB white (``ImageEncoding/BackgroundColor/white``).
-- Strips 100% of EXIF, GPS, TIFF, and IPTC metadata (``ImageEncoding/MetadataPolicy/stripAll``).
-- Encodes as sRGB JPEG at `quality: 0.85`.
+- Flattens transparent pixels onto opaque sRGB white for ``ImageEncoding/Format/jpeg(quality:)``, or preserves alpha for ``ImageEncoding/Format/png``.
+- Strips 100% of EXIF, GPS, TIFF, IPTC, and container text metadata, and disables embedded thumbnails.
+- Encodes as sRGB JPEG at `quality: 0.85` by default.
 
 ```swift
 let prompt = Prompt {
@@ -26,31 +26,22 @@ let response = try await session.respond(to: prompt)
 
 ### Customizing `ImageEncoding`
 
-Override `imageEncoding` on ``OpenAIResponsesOptions``, ``OpenAIChatCompletionsOptions``, or ``GeminiInteractionsOptions`` when your workflow requires alpha preservation, higher resolution, custom metadata retention, or zero-reencode passthrough:
+Override `imageEncoding` on ``OpenAIResponsesOptions``, ``OpenAIChatCompletionsOptions``, or ``GeminiInteractionsOptions`` when your workflow requires alpha preservation, different JPEG compression quality, or full native resolution:
 
 ```swift
 // Lossless alpha-preserving PNG (still downscaled to 2048px and stripped of metadata)
 let lossless = ImageEncoding.losslessPNG
 
-// PNG flattened onto opaque black at native resolution, preserving non-location metadata
-let customPNG = ImageEncoding(
-  format: .png(backgroundColor: .black),
-  maxLongEdge: nil,
-  metadataPolicy: .preserveExcludingLocation
-)
+// Lossless alpha-preserving PNG at native resolution (no downscaling)
+let fullResolutionPNG = ImageEncoding(format: .png, maxLongEdge: nil)
 
-// Forward raw JPEG/PNG/WebP bytes untouched; normalize other formats (e.g. HEIC) or CGImage inputs
-let passthrough = ImageEncoding.passthrough(
-  allowedFormats: [.jpeg, .png, .webp],
-  fallback: .default
-)
+// Compact JPEG tuned for lower payload size
+let compactJPEG = ImageEncoding(format: .jpeg(quality: 0.75), maxLongEdge: 1536)
 ```
-
-> Important: ``ImageEncoding/Mode/passthrough(allowedFormats:fallback:)`` forwards raw container bytes untouched for matching `imageData` and `fileURL` inputs—bypassing downscaling, orientation baking, and EXIF/GPS metadata stripping. It automatically falls back to `fallback` normalization for `CGImage` inputs, conflicting orientation overrides, or disallowed container formats.
 
 ### Protocol Wire Representation and Gemini Resolution
 
-- ``OpenAIResponsesModel`` and ``OpenAIChatCompletionsModel`` serialize images as RFC 2397 `data:<mimeType>;base64,...` URIs (``EncodedImage/dataURI``).
+- ``OpenAIResponsesModel`` and ``OpenAIChatCompletionsModel`` serialize images as RFC 2397 `data:<mimeType>;base64,...` URIs.
 - ``GeminiInteractionsModel`` serializes native inline image blocks with raw Base64 (`data`), `mime_type`, and an optional `resolution` controlled by ``GeminiInteractionsOptions/imageResolution`` (``GeminiImageResolution``: `.providerDefault`, `.low`, `.medium`, `.high`, `.ultraHigh`).
 
 Decoding or encoding failures surface as ``ImageEncodingError``.

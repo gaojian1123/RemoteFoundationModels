@@ -36,7 +36,7 @@ Security reports are particularly relevant for issues affecting `RemoteFoundatio
 - Credential or authentication header leakage (such as in `OutboundRequestObserver`, diagnostics, or error descriptions).
 - Cross-origin redirect handling or authentication header leakage in `URLSessionHTTPTransport`.
 - Unintended persistence of credentials, cookies, or response caches in default ephemeral `URLSession` pools.
-- Image metadata (`EXIF`, `GPS`, `TIFF`) leakage in `ImageEncoding`.
+- Image metadata (`EXIF`, `GPS`, `TIFF`, `IPTC`) leakage in `ImageEncoding`.
 - Denial-of-service or unbounded memory growth in SSE framing, HTTP error-body reads, or JSON/schema parsing.
 
 Vulnerabilities in third-party inference providers, gateways, or caller-managed infrastructure should be reported directly to those providers.
