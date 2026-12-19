@@ -297,7 +297,7 @@ let geminiModels = try await gemini.listModels(maxPages: 5)
 // 静态 API Key（自动映射为 `Authorization: Bearer` 或 `x-goog-api-key`）
 RemoteAuthentication.apiKey("...")
 
-// 准备推理或查询模型目录时按需异步读取 Keychain / 密钥库
+// 按需从钥匙串或密钥库读取密钥
 RemoteAuthentication.apiKey {
   try await secretStore.loadAPIKey()
 }
@@ -315,6 +315,8 @@ RemoteAuthentication.headers {
 // 本地无认证服务（Ollama、vLLM、LM Studio）
 RemoteAuthentication.none
 ```
+
+使用 `.apiKey(provider:)` 或 `.headers(provider:)` 时，每次目录查询或每轮推理只读取一次凭据。翻页、重试和 Gemini 续传会复用本次凭据，下一次查询或推理时再重新读取。
 
 #### 面向分发应用与移动端的短生命周期后端代理令牌
 

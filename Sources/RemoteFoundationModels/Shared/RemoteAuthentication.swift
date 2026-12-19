@@ -8,80 +8,67 @@ enum ProtocolAuthHeaderStyle: Sendable, Equatable {
   case googleAPIKey
 }
 
-/// Resolved outbound authentication headers paired with the set of lowercased sensitive header names.
-struct ResolvedAuthenticationHeaders: Sendable, Equatable {
-  var headers: [String: String]
-  var sensitiveHeaderNames: Set<String>
-
-  init(headers: [String: String], sensitiveHeaderNames: Set<String>) {
-    self.headers = headers
-    self.sensitiveHeaderNames = sensitiveHeaderNames
+/// Keeps the final headers and their sensitive names together for one lookup or inference turn.
+struct PreparedRequestHeaders: Sendable {
+  enum Purpose: Sendable {
+    case modelDiscovery
+    case inference
   }
 
-  /// Merges `defaults`, `extraHeaders`, `requiredHeaders`, and resolved authentication headers
-  /// case-insensitively.
-  ///
-  /// Precedence from highest to lowest: resolved authentication headers, `requiredHeaders`,
-  /// `extraHeaders`, then `defaults`. Rejects ambiguous differing values for the same
-  /// lowercased header name within the same source dictionary.
-  func mergedRequestHeaders(
-    defaults: [(String, String)] = [],
-    extraHeaders: [String: String] = [:],
-    requiredHeaders: [(String, String)] = [],
-  ) throws -> [String: String] {
-    var mergedByLowercased: [String: (name: String, value: String)] = [:]
+  private let fields: [String: String]
+  private let sensitiveHeaderNames: Set<String>
 
-    for (rawName, value) in defaults {
-      let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !trimmed.isEmpty else { continue }
-      mergedByLowercased[trimmed.lowercased()] = (name: trimmed, value: value)
-    }
+  init(
+    for purpose: Purpose,
+    authentication: RemoteAuthentication,
+    style: ProtocolAuthHeaderStyle,
+    extraHeaders: [String: String],
+  ) async throws {
+    let credentials = try await authentication.resolvedHeaders(style: style)
+    var merged = try normalizedHeaders(extraHeaders, sourceDescription: "extraHeaders")
 
-    let normalizedExtra = try Self.normalizeSingleSource(extraHeaders, sourceDescription: "extraHeaders")
-    for (lowered, entry) in normalizedExtra {
-      mergedByLowercased[lowered] = entry
+    // Accept is a default; inference requires JSON. Credentials take precedence over both.
+    if merged["accept"] == nil {
+      merged["accept"] = ("Accept", purpose == .modelDiscovery ? "application/json" : "text/event-stream")
     }
+    if purpose == .inference {
+      merged["content-type"] = ("Content-Type", "application/json")
+    }
+    merged.merge(credentials) { _, credential in credential }
 
-    for (rawName, value) in requiredHeaders {
-      let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !trimmed.isEmpty else { continue }
-      mergedByLowercased[trimmed.lowercased()] = (name: trimmed, value: value)
-    }
-
-    let normalizedAuth = try Self.normalizeSingleSource(headers, sourceDescription: "authentication headers")
-    for (lowered, entry) in normalizedAuth {
-      mergedByLowercased[lowered] = entry
-    }
-
-    var result: [String: String] = [:]
-    result.reserveCapacity(mergedByLowercased.count)
-    for entry in mergedByLowercased.values {
-      result[entry.name] = entry.value
-    }
-    return result
+    fields = Dictionary(uniqueKeysWithValues: merged.values.map { ($0.name, $0.value) })
+    sensitiveHeaderNames = Set(credentials.keys)
   }
 
-  static func normalizeSingleSource(
-    _ source: [String: String],
-    sourceDescription: String,
-    errorFactory: ((String) -> RemoteModelError)? = nil,
-  ) throws -> [String: (name: String, value: String)] {
-    var normalized: [String: (name: String, value: String)] = [:]
-    for (rawName, rawValue) in source.sorted(by: { $0.key < $1.key }) {
-      let trimmedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !trimmedName.isEmpty else { continue }
-      let lowered = trimmedName.lowercased()
-      if let existing = normalized[lowered] {
-        guard existing.value == rawValue else {
-          let message = "Conflicting values in \(sourceDescription) for header '\(trimmedName)'."
-          throw errorFactory?(message) ?? RemoteModelError.incompatibleEndpoint(message: message)
-        }
-        continue
+  func makeRequest(method: String, url: URL, body: Data? = nil, timeout: Duration) -> HTTPRequest {
+    HTTPRequest(
+      method: method, url: url, headers: fields, body: body, timeout: timeout,
+      sensitiveHeaderNames: sensitiveHeaderNames,
+    )
+  }
+}
+
+private typealias NormalizedHeaders = [String: (name: String, value: String)]
+
+private func normalizedHeaders(
+  _ source: [String: String],
+  sourceDescription: String,
+  errorFactory: (String) -> RemoteModelError = { .incompatibleEndpoint(message: $0) },
+) throws -> NormalizedHeaders {
+  var normalized: NormalizedHeaders = [:]
+  for (rawName, rawValue) in source.sorted(by: { $0.key < $1.key }) {
+    let trimmedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedName.isEmpty else { continue }
+    let lowered = trimmedName.lowercased()
+    if let existing = normalized[lowered] {
+      guard existing.value == rawValue else {
+        throw errorFactory("Conflicting values in \(sourceDescription) for header '\(trimmedName)'.")
       }
-      normalized[lowered] = (name: trimmedName, value: rawValue)
+      continue
     }
-    return normalized
+    normalized[lowered] = (name: trimmedName, value: rawValue)
   }
+  return normalized
 }
 
 /// Credential strategy for a ``RemoteEndpoint``, kept out of executor configurations.
@@ -128,14 +115,22 @@ public struct RemoteAuthentication: Sendable {
     RemoteAuthentication(storage: .headers(provider))
   }
 
-  func resolvedHeaders(style: ProtocolAuthHeaderStyle) async throws -> ResolvedAuthenticationHeaders {
+  fileprivate func resolvedHeaders(style: ProtocolAuthHeaderStyle) async throws -> NormalizedHeaders {
     switch storage {
     case .none:
-      return ResolvedAuthenticationHeaders(headers: [:], sensitiveHeaderNames: [])
+      return [:]
 
     case .apiKey(let provider):
-      let rawKey = try await provider()
-      return try Self.makeAPIKeyHeaders(rawKey, style: style)
+      let key = try await provider().trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !key.isEmpty else {
+        throw RemoteModelError.missingCredentials(message: "API key is empty.")
+      }
+      let field: (name: String, value: String) =
+        switch style {
+        case .bearer: ("Authorization", "Bearer \(key)")
+        case .googleAPIKey: ("x-goog-api-key", key)
+        }
+      return [field.name.lowercased(): field]
 
     case .headers(let provider):
       let resolved = try await provider()
@@ -144,49 +139,18 @@ public struct RemoteAuthentication: Sendable {
       else {
         throw RemoteModelError.missingCredentials(message: "Authentication header name is empty.")
       }
-      let normalized = try ResolvedAuthenticationHeaders.normalizeSingleSource(
+      let normalized = try normalizedHeaders(
         resolved,
         sourceDescription: "authentication headers",
         errorFactory: { .missingCredentials(message: $0) },
       )
-      var cleaned: [String: String] = [:]
-      cleaned.reserveCapacity(normalized.count)
-      var sensitive: Set<String> = []
-      sensitive.reserveCapacity(normalized.count)
-      for (lowered, entry) in normalized {
+      return try normalized.mapValues { entry in
         let value = entry.value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else {
           throw RemoteModelError.missingCredentials(message: "Authentication header '\(entry.name)' value is empty.")
         }
-        cleaned[entry.name] = value
-        sensitive.insert(lowered)
+        return (entry.name, value)
       }
-      return ResolvedAuthenticationHeaders(
-        headers: cleaned,
-        sensitiveHeaderNames: sensitive,
-      )
-    }
-  }
-
-  private static func makeAPIKeyHeaders(
-    _ rawKey: String,
-    style: ProtocolAuthHeaderStyle,
-  ) throws -> ResolvedAuthenticationHeaders {
-    let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !key.isEmpty else {
-      throw RemoteModelError.missingCredentials(message: "API key is empty.")
-    }
-    switch style {
-    case .bearer:
-      return ResolvedAuthenticationHeaders(
-        headers: ["Authorization": "Bearer \(key)"],
-        sensitiveHeaderNames: ["authorization"],
-      )
-    case .googleAPIKey:
-      return ResolvedAuthenticationHeaders(
-        headers: ["x-goog-api-key": key],
-        sensitiveHeaderNames: ["x-goog-api-key"],
-      )
     }
   }
 }

@@ -75,16 +75,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
         schema: bridged.schema,
         tools: bridged.options.effectiveTools,
       )
-      let authHeaders = try await model.endpoint.resolvedAuthenticationHeaders()
-      let requestHeaders = try authHeaders.mergedRequestHeaders(
-        defaults: [
-          ("Accept", "text/event-stream")
-        ],
-        extraHeaders: model.endpoint.extraHeaders,
-        requiredHeaders: [
-          ("Content-Type", "application/json")
-        ],
-      )
+      let headers = try await model.endpoint.prepareHeaders(for: .inference)
       let httpClient = RemoteHTTPClient(
         transport: model.endpoint.transport,
         retryPolicy: options.execution.retryPolicy,
@@ -114,13 +105,9 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
             continuationToken: continuationToken,
           )
 
-          let httpRequest = HTTPRequest(
-            method: "POST",
-            url: resolvedEndpoint.url,
-            headers: requestHeaders,
-            body: body.encodedData(),
+          let httpRequest = headers.makeRequest(
+            method: "POST", url: resolvedEndpoint.url, body: body.encodedData(),
             timeout: options.execution.requestTimeout,
-            sensitiveHeaderNames: authHeaders.sensitiveHeaderNames,
           )
 
           let hopOutcome = try await httpClient.stream(

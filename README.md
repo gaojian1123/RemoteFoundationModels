@@ -297,7 +297,7 @@ Use `DiscoveredModel.id`, not the display name, to select a model. OpenAI-compat
 // Static API key (mapped automatically to `Authorization: Bearer` or `x-goog-api-key`)
 RemoteAuthentication.apiKey("...")
 
-// Resolve the key when preparing a turn or discovery lookup
+// Load the key from a secret store on demand
 RemoteAuthentication.apiKey {
   try await secretStore.loadAPIKey()
 }
@@ -315,6 +315,8 @@ RemoteAuthentication.headers {
 // Local unauthenticated servers (Ollama, vLLM, LM Studio)
 RemoteAuthentication.none
 ```
+
+`.apiKey(provider:)` and `.headers(provider:)` resolve credentials once per catalog lookup or inference turn. Pagination, retries, and Gemini continuation hops reuse those credentials. The next lookup or turn calls the provider again.
 
 #### Short-Lived Backend Proxy Tokens for Distributed & Mobile Apps
 

@@ -153,7 +153,7 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
   let api: API
   private let authentication: RemoteAuthentication
   private let authStyle: ProtocolAuthHeaderStyle
-  let extraHeaders: [String: String]
+  private let extraHeaders: [String: String]
   let transport: any HTTPTransport
   private let catalog: Catalog
 
@@ -163,8 +163,10 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
     let resourcePrefix: String?
   }
 
-  func resolvedAuthenticationHeaders() async throws -> ResolvedAuthenticationHeaders {
-    try await authentication.resolvedHeaders(style: authStyle)
+  func prepareHeaders(for purpose: PreparedRequestHeaders.Purpose) async throws -> PreparedRequestHeaders {
+    try await PreparedRequestHeaders(
+      for: purpose, authentication: authentication, style: authStyle, extraHeaders: extraHeaders,
+    )
   }
 
   /// Lists models advertised by an OpenAI-compatible or native Gemini directory.
@@ -181,11 +183,7 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
     maxPages: Int = 20,
   ) async throws -> [DiscoveredModel] {
     try Task.checkCancellation()
-    let authHeaders = try await resolvedAuthenticationHeaders()
-    let requestHeaders = try authHeaders.mergedRequestHeaders(
-      defaults: [("Accept", "application/json")],
-      extraHeaders: extraHeaders,
-    )
+    let headers = try await prepareHeaders(for: .modelDiscovery)
     let httpClient = RemoteHTTPClient(transport: transport, retryPolicy: retryPolicy)
 
     var collected: [DiscoveredModel] = []
@@ -198,14 +196,7 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
       guard let url = currentURL, seenPageURLs.insert(url.absoluteString).inserted else {
         break
       }
-      let request = HTTPRequest(
-        method: "GET",
-        url: url,
-        headers: requestHeaders,
-        body: nil,
-        timeout: requestTimeout,
-        sensitiveHeaderNames: authHeaders.sensitiveHeaderNames,
-      )
+      let request = headers.makeRequest(method: "GET", url: url, timeout: requestTimeout)
 
       let page: Page
       do {

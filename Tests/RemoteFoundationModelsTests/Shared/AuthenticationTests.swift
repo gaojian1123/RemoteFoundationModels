@@ -84,6 +84,39 @@ struct AuthenticationTests {
     }
   }
 
+  @Test("Credentials refresh per lookup or turn, not per page, retry, or continuation hop")
+  func credentialLifetime() async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"models":[],"nextPageToken":"next"}"#),
+      .json(body: #"{"models":[{"name":"models/selected"}]}"#),
+      .json(statusCode: 503, headers: ["Retry-After": "0"], body: #"{"error":{"message":"Busy"}}"#),
+      try .sseFixture(named: "gemini-continuation-hop1.sse"),
+      try .sseFixture(named: "gemini-continuation-hop2.sse"),
+      try .sseFixture(named: "gemini-text-streaming.sse"),
+    ])
+    let lookups = Mutex(0)
+    let endpoint = RemoteEndpoint.gemini(
+      authentication: .headers {
+        lookups.withLock { count in
+          count += 1
+          return ["X-Token": "token-\(count)"]
+        }
+      },
+      extraHeaders: ["x-token": "stale", "X-Tenant": "sample"], transport: transport,
+    )
+    let models = try await endpoint.listModels()
+    let model = GeminiInteractionsModel(id: try #require(models.first?.id), endpoint: endpoint)
+    let session = LanguageModelSession(model: model)
+    _ = try await session.respond(to: "Continue")
+    _ = try await session.respond(to: "Hello")
+
+    let requests = transport.recordedRequests
+    #expect(lookups.withLock { $0 } == 3)
+    #expect(
+      requests.map { $0.headers["X-Token"] } == ["token-1", "token-1", "token-2", "token-2", "token-2", "token-3"])
+    #expect(requests.allSatisfy { $0.sensitiveHeaderNames == ["x-token"] })
+  }
+
   @Test("Independent settings clamp invalid values on mutation and decoding")
   func policyValues() throws {
     var retry = RetryPolicy()
