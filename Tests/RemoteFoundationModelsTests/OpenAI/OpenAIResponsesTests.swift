@@ -592,6 +592,63 @@ struct OpenAIResponsesTests {
     }
   }
 
+  @Test(
+    "Late structured tool-round snapshots correct transcript and cross-model visible order",
+    arguments: [OpenAISchemaEncoding.normalized, .reduced, .jsonObject],
+  )
+  func lateStructuredToolRound(_ encoding: OpenAISchemaEncoding) async throws {
+    let events = """
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"a","phase":"final_answer","delta":"1"}
+
+      data: {"type":"response.output_text.delta","output_index":1,"item_id":"b","phase":"final_answer","delta":"3"}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"a","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"12"}]},{"type":"message","id":"b","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"3"}]},{"type":"function_call","id":"fc","call_id":"c","name":"lookup_stock","arguments":"{\\"sku\\":\\"TEA\\"}"}]}}
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(events.utf8)]), .json(body: #"{"status":"completed","output_text":"42"}"#),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let options = OpenAIResponsesModel.Options(schemaEncoding: encoding)
+    let model = OpenAIResponsesModel(id: "test", endpoint: endpoint, options: options)
+    let session = LanguageModelSession(model: model, tools: [StockLookupTool()])
+    let answer = try await session.streamResponse(to: "Stock", generating: Double.self).collect()
+    #expect(answer.content == 42)
+    let history = session.transcript
+    let beforeTools = history.prefix { if case .toolCalls = $0 { false } else { true } }
+    let displayed = beforeTools.compactMap { entry -> String? in
+      guard case .response(let response) = entry else { return nil }
+      return response.segments.compactMap { segment -> String? in
+        switch segment {
+        case .text(let text): return text.content
+        case .structure(let structure): return structure.content.jsonString
+        default: return nil
+        }
+      }.joined()
+    }
+    #expect(displayed == (encoding == .jsonObject ? [] : ["123"]))
+    _ = try await session.respond(to: "Next")
+    let other = OpenAIResponsesModel(id: "other", endpoint: endpoint, options: options)
+    _ = try await LanguageModelSession(model: other, transcript: history).respond(to: "Next")
+
+    let requests = transport.recordedRequests
+    try #require(requests.count == 4)
+    for index in [1, 2] {
+      let replay = try TestJSON.parse(try #require(requests[index].body))
+      let items = try #require(replay["input"]?.arrayValue)
+      let messages = items.filter { $0["id"] == .string("a") || $0["id"] == .string("b") }
+      #expect(messages.compactMap { $0["id"]?.stringValue } == ["a", "b"])
+      #expect(messages.compactMap { $0["content"]?[0]?["text"]?.stringValue } == ["12", "3"])
+      #expect(items.compactMap { $0["call_id"]?.stringValue } == ["c", "c"])
+    }
+    let foreign = try TestJSON.parse(try #require(requests[3].body))
+    let visible = try #require(foreign["input"]?.arrayValue?.filter { $0["role"] == .string("assistant") })
+    #expect(visible.first?["content"]?[0]?["text"]?.stringValue == (encoding == .jsonObject ? "42" : "123"))
+    #expect(visible.allSatisfy { $0["id"] == nil })
+  }
+
   @Test("Held and visible Responses citations do not persist private URL components")
   func replayCitationURLs() async throws {
     let citation =
