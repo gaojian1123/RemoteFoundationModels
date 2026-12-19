@@ -355,21 +355,22 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
 
     // 5. Validate the final answer, not intermediate messages preceding tool calls.
     let streamed = sink.didEmitResponseText
+    var finalText = rawText
     if turn.toolCalls.isEmpty {
-      let finalText =
+      finalText =
         try preparedSchemas.output?.validateOutput(rawText, for: configuration.schemaEncoding.preparedEncoding)
         ?? rawText
-      let tokenCount = max(1, turn.usage.outputTokens)
-      if !streamed, let last = turn.messages.last {
-        try await sink.appendResponseText(
-          finalText, entryID: "\(roundPrefix)_\(last.entryKey)", tokenCount: tokenCount,
-        )
-      } else if let segmentID = emission.structuredSegmentID, finalText != emission.streamedJSON,
-        let entryID = sink.lastResponseEntryID
-      {
-        // A late snapshot can extend an earlier fragment after a later one has already streamed.
-        try await sink.replaceResponseText(finalText, entryID: entryID, segmentID: segmentID, tokenCount: tokenCount)
-      }
+    }
+    let tokenCount = max(1, turn.usage.outputTokens)
+    if !streamed, turn.toolCalls.isEmpty, let last = turn.messages.last {
+      try await sink.appendResponseText(
+        finalText, entryID: "\(roundPrefix)_\(last.entryKey)", tokenCount: tokenCount,
+      )
+    } else if streamed, let segmentID = emission.structuredSegmentID, finalText != emission.streamedJSON,
+      let entryID = sink.lastResponseEntryID
+    {
+      // A late snapshot can extend an earlier fragment after a later one has already streamed.
+      try await sink.replaceResponseText(finalText, entryID: entryID, segmentID: segmentID, tokenCount: tokenCount)
     }
 
     // 6. A late delta can update an earlier entry. Bind each snapshot to its own channel key.
