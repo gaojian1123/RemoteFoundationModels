@@ -121,7 +121,7 @@ let response = try await session.respond(
 <summary>各协议线级行为与高级选项</summary>
 
 - **OpenAI Responses（`OpenAIResponsesModel.Options`）**：
-  - 不再显式请求旧的 `include` 字段，仍回放同源加密推理和服务端返回的条目 ID。三种 Schema 编码均将结构化输出合并为一份结果，回放时保留各条原始消息及其顺序。
+  - 回放同源加密推理和服务端返回的条目 ID。对于 [Meta](https://dev.meta.ai/docs/protocols/responses#reasoning-items) 等要求显式请求加密推理的服务，设置 `requestsEncryptedReasoning: true` 即可发送 `include: ["reasoning.encrypted_content"]`。三种 Schema 编码均将结构化输出合并为一份结果，回放时保留各条原始消息及其顺序。
   - 在 `@Generable` 引导式结构化生成期间自动抑制中间 `commentary` 阶段消息。
 - **OpenAI Chat Completions（`OpenAIChatCompletionsModel.Options`）**：
   - 抗冲突的并行工具调用拼装，即使第三方网关复用 `index: 0` 也能准确还原。
@@ -161,7 +161,9 @@ let options = OpenAIResponsesModel.Options(
 )
 ```
 
-移除 Responses 的 `includesEncryptedReasoning`、`replaysItemIDs` 和 Gemini 的 `sendsDeprecatedSamplingParameters`。原生 Gemini 仅支持 `.v1` 和 `.v1beta`，不再接受 `.v1alpha` 或 `.custom`。应用保存的旧配置需要自行转换，见[完整迁移对照表](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md#migrating-existing-configurations)。
+Responses 的 `includesEncryptedReasoning` 改为 `requestsEncryptedReasoning`，默认值从 `true` 改为 `false`。如需继续发送 `include`，请显式设为 `true`。此选项不改变 `reasoningScope` 或 `store: false`。
+
+移除 Responses 的 `replaysItemIDs` 和 Gemini 的 `sendsDeprecatedSamplingParameters`。原生 Gemini 仅支持 `.v1` 和 `.v1beta`，不再接受 `.v1alpha` 或 `.custom`。应用保存的旧配置需要自行转换，见[完整迁移对照表](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md#migrating-existing-configurations)。
 
 两个 OpenAI 模型都不支持 Top-K 采样（`.random(top:seed:)`），均支持 Top-P。只有 Chat 接受种子，且数值不能超过 `Int64.max`。不支持的组合会在读取凭据前抛出 `RemoteModelError.incompatibleEndpoint`，不会忽略 K、改用 Top-P 或擅自修改种子。
 

@@ -121,7 +121,7 @@ let response = try await session.respond(
 <summary>Protocol-specific wire behavior & advanced options</summary>
 
 - **OpenAI Responses (`OpenAIResponsesModel.Options`)**:
-  - Replays same-origin encrypted reasoning and item IDs without requesting the legacy `include` field. All schema encodings combine structured output into one result while retaining individual messages in order for replay.
+  - Replays same-origin encrypted reasoning and item IDs. For servers such as [Meta](https://dev.meta.ai/docs/protocols/responses#reasoning-items), set `requestsEncryptedReasoning: true` to request `include: ["reasoning.encrypted_content"]`. All schema encodings combine structured output into one result while retaining individual messages in order for replay.
   - Suppresses intermediate `commentary` phase messages during `@Generable` guided generation.
 - **OpenAI Chat Completions (`OpenAIChatCompletionsModel.Options`)**:
   - Collision-safe parallel tool call assembly even when gateways reuse `index: 0`.
@@ -161,7 +161,9 @@ let options = OpenAIResponsesModel.Options(
 )
 ```
 
-Remove `includesEncryptedReasoning` and `replaysItemIDs` from Responses and `sendsDeprecatedSamplingParameters` from Gemini. Native Gemini now supports only `.v1` and `.v1beta`, not `.v1alpha` or `.custom`. Applications must migrate any saved settings; see the [complete option mapping](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md#migrating-existing-configurations).
+Replace Responses `includesEncryptedReasoning` with `requestsEncryptedReasoning`. The default changes from `true` to `false`: use `true` to keep sending `include`. This doesn't change `reasoningScope` or `store: false`.
+
+Remove `replaysItemIDs` from Responses and `sendsDeprecatedSamplingParameters` from Gemini. Native Gemini now supports only `.v1` and `.v1beta`, not `.v1alpha` or `.custom`. Applications must migrate any saved settings; see the [complete option mapping](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md#migrating-existing-configurations).
 
 Both OpenAI adapters reject top-K sampling (`.random(top:seed:)`) before authentication. Both accept top-P; only Chat accepts a seed, which must fit in `Int64`. Unsupported requests throw `RemoteModelError.incompatibleEndpoint` rather than dropping the count, substituting top-P or changing the seed.
 

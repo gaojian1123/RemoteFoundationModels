@@ -160,10 +160,12 @@ struct OpenAIChatCompletionsReasoningTests {
   }
 
   @Test(
-    "Replays reasoning_content inside a tool turn and supports explicit all-turn replay"
+    "Automatic replay keeps tagged and structured reasoning together within the active tool turn"
   )
   func replaysCurrentTurnAndPrunesPriorTurns() async throws {
     let round1ToolSSE = """
+      data: {"choices":[{"index":0,"delta":{"content":"<think>Check menu</think>"}}]}
+
       data: {"choices":[{"index":0,"delta":{"reasoning_content":"Need price lookup"},"finish_reason":null}]}
 
       data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_ds_1","type":"function","function":{"name":"lookup_price","arguments":"{\\"item\\":\\"latte\\"}"}}]},"finish_reason":"tool_calls"}]}
@@ -198,6 +200,7 @@ struct OpenAIChatCompletionsReasoningTests {
         authentication: .apiKey("sk-ds"),
         transport: transport,
       ),
+      options: .init(compatibility: .init(extractsTaggedReasoning: true)),
     )
     let session = LanguageModelSession(model: model, tools: [EchoPriceTool()])
     let turn1 = try await session.respond(to: "How much is a latte?")
@@ -208,16 +211,18 @@ struct OpenAIChatCompletionsReasoningTests {
 
     #expect(transport.recordedRequests.count == 3)
 
-    // Request 2 (inside Turn 1 active tool loop): MUST preserve reasoning_content
+    // The provider sent both forms in the same assistant turn.
     let req2Body = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let req2Messages = try #require(req2Body["messages"]?.arrayValue)
     let req2Assistant = try #require(req2Messages.first(where: { $0["role"] == .string("assistant") })?.objectValue)
+    #expect(req2Assistant["content"] == .string("<think>Check menu</think>"))
     #expect(req2Assistant["reasoning_content"] == .string("Need price lookup"))
 
     // Request 3 (Turn 2 after a new user prompt): prior-turn reasoning MUST be pruned by default!
     let req3Body = try TestJSON.parse(try #require(transport.recordedRequests[2].body))
     let req3Messages = try #require(req3Body["messages"]?.arrayValue)
     for msg in req3Messages where msg["role"] == .string("assistant") {
+      #expect(msg["content"]?.stringValue?.contains("Check menu") != true)
       #expect(msg["reasoning_content"] == nil)
     }
 
@@ -246,6 +251,7 @@ struct OpenAIChatCompletionsReasoningTests {
       $0["role"] == .string("assistant") && $0["reasoning_content"] != nil
     }
     #expect(!assistantWithReasoning.isEmpty)
+    #expect(!assistantWithReasoning.contains { $0["content"]?.stringValue?.contains("Check menu") == true })
   }
 
   @Test("Merges signed OpenRouter details and suppresses reasoning when replay is disabled")

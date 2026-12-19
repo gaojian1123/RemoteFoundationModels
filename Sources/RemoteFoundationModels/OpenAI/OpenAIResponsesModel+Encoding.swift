@@ -15,6 +15,9 @@ extension OpenAIResponsesModel {
     var body = JSONObject()
     body["model"] = .string(configuration.id)
     body["store"] = .bool(false)
+    if options.requestsEncryptedReasoning {
+      body["include"] = .array([.string("reasoning.encrypted_content")])
+    }
 
     // Structured output wire format (reusing pre-encoded `PreparedGenerationSchema`).
     var jsonObjectInstruction: String?

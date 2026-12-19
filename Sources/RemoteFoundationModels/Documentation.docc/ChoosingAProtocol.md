@@ -58,7 +58,8 @@ Only `.v1` and `.v1beta` are supported on native Gemini. There is no replacement
 | Chat `reasoningDialect`, `replaysPriorTurnReasoning` | Use `reasoningReplay: .replay(scope: .allTurns, dialect: .auto)` for earlier turns or `.disabled` instead of `.notSent`. |
 | Chat `extractsTaggedReasoning`, `usesLegacyMaxTokens`, `includesStreamUsage` | Group under `compatibility`. Tag extraction now requires explicit opt-in. |
 | Responses `replaysPriorTurnReasoning` | `reasoningScope: .currentTurn` (default) or `.allTurns`. |
-| Responses `includesEncryptedReasoning`, `replaysItemIDs` | Remove both. The request omits `include` and preserves returned item IDs on same-origin replay. |
+| Responses `includesEncryptedReasoning` | Use `requestsEncryptedReasoning: true` to keep sending `include`. The default changes from `true` to `false`. |
+| Responses `replaysItemIDs` | Remove it. Same-origin replay preserves returned item IDs. |
 | Gemini `apiVersion`, `replaysPriorTurnReasoning` | Select the version on the endpoint. All same-origin thought steps are replayed. |
 | Gemini `cacheControl`, `streamsFunctionCallArguments` | Use `cacheWrites` and `functionCallArguments: .streamingPreview` for opt-in streaming. |
 | Gemini `sendsDeprecatedSamplingParameters` | Remove it and omit explicit `temperature` and `samplingMode` on turns. |
@@ -94,7 +95,17 @@ let azure = try RemoteEndpoint.openAI(
 let azureModel = OpenAIChatCompletionsModel(id: "gpt-4.1", endpoint: azure)
 ```
 
-``OpenAIResponsesModel`` always sends `"store": false` and never emits `previous_response_id` or `conversation`. [OpenAI stateless reasoning](https://developers.openai.com/api/docs/guides/reasoning#preserve-reasoning-without-stored-responses) no longer requires an explicit `include`. Verify multi-turn reasoning and tool replay on your own gateway: a single successful text prompt doesn't establish support for replaying IDs or encrypted items.
+``OpenAIResponsesModel`` always sends `"store": false` and never emits `previous_response_id` or `conversation`. [OpenAI](https://developers.openai.com/api/docs/guides/reasoning#preserve-reasoning-without-stored-responses) returns encrypted reasoning items by default in stateless mode. [Meta's Responses API](https://dev.meta.ai/docs/protocols/responses#reasoning-items) requires `include: ["reasoning.encrypted_content"]` to return that state.
+
+Set ``OpenAIResponsesModel/Options/requestsEncryptedReasoning`` to `true` for endpoints that require this selector. The adapter sends it on every request, including tool rounds, without inspecting the host or model ID. ``OpenAIResponsesModel/Options/reasoningScope`` independently selects which returned items to replay.
+
+```swift
+let endpoint = try RemoteEndpoint.openAI(baseURL: gatewayPrefix, authentication: .apiKey(key))
+let model = OpenAIResponsesModel(
+  id: modelID, endpoint: endpoint,
+  options: .init(requestsEncryptedReasoning: true)
+)
+```
 
 ### Gemini Interactions Options
 

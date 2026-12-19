@@ -258,9 +258,9 @@ extension OpenAIChatCompletionsModel {
 
     let effectiveDialect = dialect == .auto ? detectedDialect : dialect
 
-    // Content (prepend verbatim `<think>` block when captured & replaying under `.auto`).
+    // A tagged block can precede structured reasoning in the same streamed message.
     let finalContent: String
-    if dialect == .auto, !taggedVerbatimParts.isEmpty, effectiveDialect == nil {
+    if dialect == .auto, !taggedVerbatimParts.isEmpty {
       let prefix = taggedVerbatimParts.joined(separator: "\n")
       finalContent = joinedText.isEmpty ? prefix : "\(prefix)\n\(joinedText)"
     } else {

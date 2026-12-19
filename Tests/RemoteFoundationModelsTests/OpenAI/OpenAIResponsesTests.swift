@@ -192,9 +192,10 @@ struct OpenAIResponsesTests {
   }
 
   @Test(
-    "Replays encrypted reasoning + function_call in order inside current turn, prunes prior turns, drops unencrypted/dangling reasoning, and isolates canonicalOrigin"
+    "Requesting encrypted reasoning is independent of tool replay, pruning and origin isolation",
+    arguments: [false, true],
   )
-  func orderedEncryptedReasoningReplayPruningAndOriginIsolation() async throws {
+  func orderedEncryptedReasoningReplayPruningAndOriginIsolation(requestsEncryptedReasoning: Bool) async throws {
     let round2Answer = """
       event: response.output_item.done
       data: {"type":"response.output_item.done","output_index":0,"item":{"id":"msg_done","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"12 units in stock."}]}}
@@ -223,7 +224,7 @@ struct OpenAIResponsesTests {
     let model = OpenAIResponsesModel(
       id: "gpt-5.2",
       endpoint: .openAI(authentication: .apiKey("sk-resp"), transport: transport),
-      options: .init(reasoningScope: .currentTurn),
+      options: .init(reasoningScope: .currentTurn, requestsEncryptedReasoning: requestsEncryptedReasoning),
     )
     let session = LanguageModelSession(model: model, tools: [StockLookupTool()])
     let turn1 = try await session.respond(to: "Stock for A-42?")
@@ -232,9 +233,18 @@ struct OpenAIResponsesTests {
     let turn2 = try await session.respond(to: "Thanks!")
     #expect(turn2.content == "You are welcome.")
 
+    let bodies = try transport.recordedRequests.map { try TestJSON.parse(try #require($0.body)) }
+    try #require(bodies.count == 3)
+    let expectedInclude: TestJSON? = requestsEncryptedReasoning ? .array([.string("reasoning.encrypted_content")]) : nil
+    for body in bodies {
+      #expect(body["include"] == expectedInclude)
+      #expect(body["store"] == .bool(false))
+      #expect(body["previous_response_id"] == nil)
+      #expect(body["conversation"] == nil)
+    }
+
     // Request 2 (active tool loop): MUST replay encrypted reasoning BEFORE function_call, then function_call_output
-    let req2Body = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
-    let req2Input = try #require(req2Body["input"]?.arrayValue)
+    let req2Input = try #require(bodies[1]["input"]?.arrayValue)
     let req2Types = req2Input.compactMap { $0["type"]?.stringValue }
     #expect(req2Types == ["message", "reasoning", "function_call", "function_call_output"])
     #expect(req2Input[1]["id"] == .string("rs_001"))
@@ -244,8 +254,7 @@ struct OpenAIResponsesTests {
     #expect(req2Input[3]["call_id"] == .string("call_resp_1"))
 
     // Request 3 (Turn 2 after new prompt): prior-turn reasoning MUST be pruned
-    let req3Body = try TestJSON.parse(try #require(transport.recordedRequests[2].body))
-    let req3Input = try #require(req3Body["input"]?.arrayValue)
+    let req3Input = try #require(bodies[2]["input"]?.arrayValue)
     #expect(!req3Input.contains(where: { $0["type"] == .string("reasoning") }))
 
     // Cross-origin switch (different modelID) with all-turn replay:

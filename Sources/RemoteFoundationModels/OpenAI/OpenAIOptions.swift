@@ -158,6 +158,11 @@ extension OpenAIResponsesModel {
     public var tools: OpenAIToolOptions
     /// Which same-origin encrypted reasoning items to replay.
     public var reasoningScope: ReasoningReplayScope
+    /// Explicitly request `reasoning.encrypted_content` in `include` on each Responses request.
+    ///
+    /// Defaults to `false` (omit `include`). Enable for servers that require the selector.
+    /// This doesn't change which returned reasoning items are replayed; see ``reasoningScope``.
+    public var requestsEncryptedReasoning: Bool
 
     /// Default Responses API options.
     public static let `default` = Options()
@@ -169,12 +174,14 @@ extension OpenAIResponsesModel {
       schemaEncoding: OpenAISchemaEncoding = .default,
       tools: OpenAIToolOptions = .default,
       reasoningScope: ReasoningReplayScope = .currentTurn,
+      requestsEncryptedReasoning: Bool = false,
     ) {
       self.execution = execution
       self.attachments = attachments
       self.schemaEncoding = schemaEncoding
       self.tools = tools
       self.reasoningScope = reasoningScope
+      self.requestsEncryptedReasoning = requestsEncryptedReasoning
     }
   }
 }
