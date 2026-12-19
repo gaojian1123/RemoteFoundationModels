@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import Synchronization
 import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
@@ -17,16 +18,8 @@ struct GeminiInteractionsStreamingTests {
 
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: .init(
-        baseURL: RemoteEndpoint.geminiBaseURL,
-        authentication: .apiKey("gm-test-secret"),
-        transport: transport,
-      ),
-      options: .init(
-        apiVersion: .v1beta,
-        cacheControl: .providerDefault,
-        thinkingSummaries: .auto,
-      ),
+      endpoint: .gemini(authentication: .apiKey("gm-test-secret"), transport: transport),
+      options: .init(functionCallArguments: .streamingPreview),
     )
 
     let initialTranscript = Transcript(entries: [
@@ -37,11 +30,7 @@ struct GeminiInteractionsStreamingTests {
 
     let stream = session.streamResponse(
       to: Prompt("Say hello"),
-      options: GenerationOptions(
-        samplingMode: .random(top: 40),
-        temperature: 0.7,
-        maximumResponseTokens: 1024,
-      ),
+      options: GenerationOptions(maximumResponseTokens: 1024),
       contextOptions: ContextOptions(reasoningLevel: .moderate),
     )
 
@@ -88,7 +77,6 @@ struct GeminiInteractionsStreamingTests {
     #expect(genConfig["thinking_level"] == .string("medium"))
     #expect(genConfig["thinking_summaries"] == .string("auto"))
     #expect(genConfig["max_output_tokens"] == .integer(1024))
-    // Deprecated sampling parameters MUST be omitted by default
     #expect(genConfig["temperature"] == nil)
     #expect(genConfig["top_p"] == nil)
     #expect(genConfig["top_k"] == nil)
@@ -97,33 +85,55 @@ struct GeminiInteractionsStreamingTests {
     #expect(genConfig["tool_choice"] == nil)
   }
 
-  @Test("Emits cache_control: off, thinking_summaries: none, reasoning levels, and opt-in deprecated sampling")
-  func respectsCacheControlThinkingAndDeprecatedSamplingOptIn() async throws {
+  @Test("Explicit sampling is rejected before authentication, even for older model IDs")
+  func rejectsExplicitSampling() async throws {
+    let lookups = Mutex(0)
+    let transport = StubHTTPTransport()
+    let endpoint = RemoteEndpoint.gemini(
+      authentication: .apiKey {
+        lookups.withLock { $0 += 1 }
+        return "unused"
+      },
+      transport: transport,
+    )
+    let model = GeminiInteractionsModel(id: "gemini-2.5-flash", endpoint: endpoint)
+    for options in [
+      GenerationOptions(temperature: 0),
+      GenerationOptions(samplingMode: .greedy),
+      GenerationOptions(samplingMode: .random(top: 32, seed: 42)),
+      GenerationOptions(samplingMode: .random(probabilityThreshold: 0.9)),
+    ] {
+      do {
+        _ = try await LanguageModelSession(model: model).respond(to: "Hi", options: options)
+        Issue.record("Expected an incompatible endpoint error for explicit sampling")
+      } catch let error as RemoteModelError {
+        guard case .incompatibleEndpoint(nil, _, let message) = error else { throw error }
+        #expect(message.contains(options.temperature == nil ? "samplingMode" : "temperature"))
+        #expect(!error.isRetryable)
+      }
+    }
+    #expect(lookups.withLock { $0 } == 0)
+    #expect(transport.recordedRequests.isEmpty)
+  }
+
+  @Test("Cache writes, thinking summaries and reasoning level are independent on v1")
+  func respectsCacheWritesAndThinking() async throws {
     let transport = StubHTTPTransport([
       try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
       try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
     ])
 
     let model = GeminiInteractionsModel(
-      id: "gemini-2.5-flash",
-      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
-      options: .init(
-        apiVersion: .v1,
-        cacheControl: .off,
-        thinkingSummaries: .none,
-        sendsDeprecatedSamplingParameters: true,
-      ),
+      id: "gemini-4-hydrogen",
+      endpoint: .gemini(apiVersion: .v1, authentication: .apiKey("gm-key"), transport: transport),
+      options: .init(cacheWrites: .off, thinkingSummaries: .none),
     )
 
     let session = LanguageModelSession(model: model)
     // Omit thinking_level unless the request specifies a reasoning level.
-    _ = try await session.respond(
-      to: Prompt("First"),
-      options: GenerationOptions(samplingMode: .random(top: 32), temperature: 0.4),
-    )
+    _ = try await session.respond(to: Prompt("First"))
     _ = try await session.respond(
       to: Prompt("Second"),
-      options: GenerationOptions(samplingMode: .random(probabilityThreshold: 0.9)),
       contextOptions: ContextOptions(reasoningLevel: .deep),
     )
 
@@ -136,14 +146,12 @@ struct GeminiInteractionsStreamingTests {
     let gc1 = try #require(body1["generation_config"]?.objectValue)
     #expect(gc1["thinking_level"] == nil)
     #expect(gc1["thinking_summaries"] == .string("none"))
-    #expect(gc1["temperature"] == .double(0.4))
-    #expect(gc1["top_k"] == .integer(32))
-    #expect(gc1["top_p"] == nil)
 
     let body2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let gc2 = try #require(body2["generation_config"]?.objectValue)
     #expect(gc2["thinking_level"] == .string("high"))
-    #expect(gc2["top_p"] == .double(0.9))
+    #expect(gc2["thinking_summaries"] == .string("none"))
+    #expect(body2["cache_control"] == .string("off"))
   }
 
   @Test("Handles unary application/json responses gracefully")
@@ -177,7 +185,7 @@ struct GeminiInteractionsStreamingTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
     )
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(to: Prompt("Hello"))
@@ -212,8 +220,8 @@ struct GeminiInteractionsStreamingTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
-      options: .init(retryPolicy: .disabled),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      options: .init(execution: .init(retryPolicy: .disabled)),
     )
     let session = LanguageModelSession(model: model)
 

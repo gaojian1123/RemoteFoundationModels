@@ -58,15 +58,12 @@ struct GeminiLiveSmokeTests {
   func interactionsTextAndStructuredOutput() async throws {
     let model = GeminiInteractionsModel(
       id: GeminiLiveSmokeEnv.modelID,
-      endpoint: .init(
+      endpoint: try .gemini(
         baseURL: GeminiLiveSmokeEnv.baseURL,
         authentication: .apiKey(GeminiLiveSmokeEnv.apiKey),
         transport: StatelessLiveTransport(),
       ),
-      options: .init(
-        apiVersion: .v1beta,
-        thinkingSummaries: .none,
-      ),
+      options: .init(thinkingSummaries: .none),
     )
 
     let session = LanguageModelSession(model: model, instructions: "Respond concisely.")
@@ -82,11 +79,11 @@ struct GeminiLiveSmokeTests {
 
   @Test("RemoteEndpoint lists Gemini native models via /v1beta/models")
   func listModelsGeminiNative() async throws {
-    let endpoint = RemoteEndpoint(
+    let endpoint = try RemoteEndpoint.gemini(
       baseURL: GeminiLiveSmokeEnv.baseURL,
       authentication: .apiKey(GeminiLiveSmokeEnv.apiKey),
     )
-    let models = try await endpoint.listModels(for: .geminiNative(apiVersion: .v1beta))
+    let models = try await endpoint.listModels()
     #expect(!models.isEmpty)
     #expect(models.allSatisfy { !$0.id.hasPrefix("models/") })
   }
@@ -110,17 +107,12 @@ struct GeminiLiveSmokeTests {
 
     let model = GeminiInteractionsModel(
       id: GeminiLiveSmokeEnv.modelID,
-      endpoint: .init(
+      endpoint: try .gemini(
         baseURL: GeminiLiveSmokeEnv.baseURL,
         authentication: .apiKey(GeminiLiveSmokeEnv.apiKey),
         transport: StatelessLiveTransport(expectsGeminiImage: true),
       ),
-      options: .init(
-        apiVersion: .v1beta,
-        cacheControl: .off,
-        thinkingSummaries: .none,
-        imageResolution: .high,
-      ),
+      options: .init(cacheWrites: .off, thinkingSummaries: .none, imageResolution: .high),
     )
 
     let session = LanguageModelSession(model: model)

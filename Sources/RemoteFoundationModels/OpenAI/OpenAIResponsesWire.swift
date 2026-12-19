@@ -61,7 +61,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     }
 
     var messageSnapshot: JSONObject? {
-      guard doneItem != nil || !text.isEmpty && (itemID != nil || phase != nil) else { return nil }
+      guard doneItem != nil || itemID != nil || !text.isEmpty else { return nil }
       var item = doneItem ?? JSONObject()
       item["type"] = "message"
       item["role"] = "assistant"
@@ -81,8 +81,8 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
         } else {
           content.append(["type": "output_text", "text": .string(text)])
         }
-        item["content"] = .array(content)
       }
+      item["content"] = EndpointURLResolver.redactingReplayURLs(in: .array(content))
       return item
     }
   }
@@ -103,6 +103,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
   private(set) var usage: RemoteTokenUsage = .zero
   private(set) var fallbackOutputText: String = ""
+  var hasEmittedText: Bool { itemsByIndex.values.contains { $0.emittedTextBytes > 0 } }
   private(set) var seenCompleted: Bool = false
   private(set) var seenDoneSentinel: Bool = false
   private(set) var incompleteReason: String?
@@ -370,12 +371,11 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     }
   }
 
-  func extractHeldCommentaryItems() -> [JSONValue] {
-    guard suppressesCommentaryForStructuredOutput else { return [] }
-    return orderedIndices.compactMap { idx in
+  func extractHeldMessages(excluding displayedKeys: Set<String>) -> [JSONValue] {
+    orderedIndices.compactMap { idx in
       guard let slot = itemsByIndex[idx],
         slot.type == "message",
-        shouldSuppressText(for: slot),
+        !displayedKeys.contains(slot.textEntryID),
         let item = slot.messageSnapshot
       else {
         return nil

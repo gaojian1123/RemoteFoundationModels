@@ -315,9 +315,9 @@ struct RemoteHTTPClientTests {
     let transport = StubHTTPTransport([
       .stream(statusCode: 422, chunks: [Data(payload.utf8)], trailingError: URLError(.networkConnectionLost))
     ])
-    let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport)
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
     do {
-      _ = try await endpoint.listModels(for: .openAICompatible, retryPolicy: .disabled)
+      _ = try await endpoint.listModels(retryPolicy: .disabled)
       Issue.record("Expected the HTTP failure")
     } catch let error as RemoteModelError {
       #expect(error.statusCode == 422)
@@ -335,11 +335,11 @@ struct RemoteHTTPClientTests {
         NSLocalizedDescriptionKey: marker,
       ],
     )
-    let failingEndpoint = RemoteEndpoint(
-      baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: StubHTTPTransport([.error(urlError)]),
+    let failingEndpoint = RemoteEndpoint.openAI(
+      authentication: .none, transport: StubHTTPTransport([.error(urlError)]),
     )
     do {
-      _ = try await failingEndpoint.listModels(for: .openAICompatible, retryPolicy: .disabled)
+      _ = try await failingEndpoint.listModels(retryPolicy: .disabled)
       Issue.record("Expected the transport error")
     } catch let error as URLError {
       #expect(error.code == .timedOut)
@@ -2249,12 +2249,12 @@ struct RemoteHTTPClientTests {
     let rootFailure = RemoteHTTPClient.decodeEmbeddedError(from: rootEnvelope)
     #expect(rootFailure.providerCode == "value_error")
     #expect(rootFailure.message == "Invalid input")
-    let endpoint = RemoteEndpoint(
-      baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none,
+    let endpoint = RemoteEndpoint.openAI(
+      authentication: .none,
       transport: StubHTTPTransport([.json(body: rootValidationBody)]),
     )
     do {
-      _ = try await endpoint.listModels(for: .openAICompatible, retryPolicy: .disabled)
+      _ = try await endpoint.listModels(retryPolicy: .disabled)
       Issue.record("Expected a root-level Pydantic error during discovery")
     } catch let error as RemoteModelError {
       #expect(error.errorDescription?.contains("Invalid input") == true)

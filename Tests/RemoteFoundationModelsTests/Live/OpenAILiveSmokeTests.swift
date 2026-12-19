@@ -26,8 +26,8 @@ private enum OpenAILiveSmokeEnvironment {
     return RemoteEndpoint.openAIBaseURL
   }
 
-  static var endpoint: RemoteEndpoint {
-    RemoteEndpoint(baseURL: baseURL, authentication: .apiKey(apiKey))
+  static var endpoint: OpenAIEndpoint {
+    get throws { try RemoteEndpoint.openAI(baseURL: baseURL, authentication: .apiKey(apiKey)) }
   }
 
   static var modelID: String {
@@ -64,7 +64,7 @@ struct OpenAILiveSmokeTests {
   func liveChatCompletions() async throws {
     let model = OpenAIChatCompletionsModel(
       id: OpenAILiveSmokeEnvironment.modelID,
-      endpoint: OpenAILiveSmokeEnvironment.endpoint,
+      endpoint: try OpenAILiveSmokeEnvironment.endpoint,
     )
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(
@@ -78,7 +78,7 @@ struct OpenAILiveSmokeTests {
   func liveResponses() async throws {
     let model = OpenAIResponsesModel(
       id: OpenAILiveSmokeEnvironment.modelID,
-      endpoint: OpenAILiveSmokeEnvironment.endpoint,
+      endpoint: try OpenAILiveSmokeEnvironment.endpoint,
     )
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(
@@ -90,7 +90,7 @@ struct OpenAILiveSmokeTests {
 
   @Test("Live OpenAI-compatible listModels smoke")
   func liveListModels() async throws {
-    let models = try await OpenAILiveSmokeEnvironment.endpoint.listModels(for: .openAICompatible)
+    let models = try await OpenAILiveSmokeEnvironment.endpoint.listModels()
     #expect(!models.isEmpty)
   }
 
@@ -98,7 +98,7 @@ struct OpenAILiveSmokeTests {
   func liveImageAttachment() async throws {
     let model = OpenAIResponsesModel(
       id: OpenAILiveSmokeEnvironment.modelID,
-      endpoint: OpenAILiveSmokeEnvironment.endpoint,
+      endpoint: try OpenAILiveSmokeEnvironment.endpoint,
     )
     let image = try OpenAILiveSmokeEnvironment.makeSolidRedImage()
     let session = LanguageModelSession(model: model)

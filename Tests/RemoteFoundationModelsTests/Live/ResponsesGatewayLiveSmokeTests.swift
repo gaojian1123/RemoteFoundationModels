@@ -53,14 +53,10 @@ struct ResponsesGatewayLiveSmokeTests {
     let baseURL = try #require(ResponsesGatewayLiveSmokeEnvironment.baseURL)
     let model = OpenAIResponsesModel(
       id: ResponsesGatewayLiveSmokeEnvironment.modelID,
-      endpoint: .init(
+      endpoint: try .openAI(
         baseURL: baseURL,
         authentication: ResponsesGatewayLiveSmokeEnvironment.authentication,
         transport: StatelessLiveTransport(),
-      ),
-      options: .init(
-        includesEncryptedReasoning: false,
-        replaysItemIDs: false,
       ),
     )
 

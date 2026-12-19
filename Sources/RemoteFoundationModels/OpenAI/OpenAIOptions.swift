@@ -8,30 +8,47 @@ public enum OpenAISchemaEncoding: String, Sendable, Hashable, Codable {
   /// Full normalized JSON Schema (`json_schema` with `strict: true` for structured outputs,
   /// and full normalized schemas for tool parameters).
   ///
-  /// Whether function tool definitions emit `"strict": true` is controlled independently by
-  /// ``OpenAIChatCompletionsModel/Options/usesStrictToolSchemas`` and
-  /// ``OpenAIResponsesModel/Options/usesStrictToolSchemas``.
-  case strict
-  /// 13-keyword universal JSON Schema subset folding unsupported `@Guide` constraints into
-  /// `description` prose for both structured outputs (still using `json_schema` with
-  /// `strict: true`) and tool parameters.
-  case portable
+  /// Function strictness is controlled independently by ``OpenAIToolOptions/usesStrictToolSchemas``.
+  case normalized
+  /// Reduced schemas with hints about omitted constraints in `description`.
+  ///
+  /// Structured outputs still use `json_schema` with `strict: true`. Supported keywords vary by server.
+  case reduced
   /// Prompt-guided `json_object` wire format with Markdown code fence stripping for structured
-  /// outputs, and the 13-keyword portable JSON Schema subset for tool parameters.
+  /// outputs, and the reduced JSON Schema subset for tool parameters.
   case jsonObject
 
-  /// Default schema encoding (`.strict`).
-  public static let `default`: OpenAISchemaEncoding = .strict
+  /// Default schema encoding (`.normalized`).
+  public static let `default`: OpenAISchemaEncoding = .normalized
 
   var preparedEncoding: PreparedGenerationSchema.Encoding {
     switch self {
-    case .strict:
+    case .normalized:
       .strict
-    case .portable:
+    case .reduced:
       .portable
     case .jsonObject:
       .jsonObject
     }
+  }
+}
+
+/// Server-side function settings shared by Chat Completions and Responses.
+public struct OpenAIToolOptions: Sendable, Hashable {
+  /// Request strict function parameters.
+  ///
+  /// When disabled, Chat omits `strict` and Responses sends `false`.
+  public var usesStrictToolSchemas: Bool
+  /// Whether the model may request multiple tools at once, or `nil` to omit `parallel_tool_calls`.
+  public var parallelToolCalls: Bool?
+
+  /// Request strict tools and leave parallelism to the server.
+  public static let `default` = OpenAIToolOptions()
+
+  /// Configures tool generation, independently of the local validation of arguments.
+  public init(usesStrictToolSchemas: Bool = true, parallelToolCalls: Bool? = nil) {
+    self.usesStrictToolSchemas = usesStrictToolSchemas
+    self.parallelToolCalls = parallelToolCalls
   }
 }
 
@@ -40,8 +57,6 @@ extension OpenAIChatCompletionsModel {
   public enum ReasoningDialect: String, Sendable, Hashable, Codable {
     /// Automatically replays using the same dialect captured from same-origin responses.
     case auto
-    /// Never replays reasoning fields on outbound assistant messages.
-    case notSent
     /// Replays DeepSeek-style `reasoning_content`.
     case reasoningContent
     /// Replays Groq/Ollama/vLLM `reasoning` and OpenRouter `reasoning_details`.
@@ -54,76 +69,78 @@ extension OpenAIChatCompletionsModel {
     public static let `default`: ReasoningDialect = .auto
   }
 
+  /// Selects both which reasoning to replay and how to express it.
+  public enum ReasoningReplay: Sendable, Hashable {
+    /// Never send reasoning fields or thought signatures with prior assistant messages.
+    case disabled
+    /// Replay same-origin reasoning in the selected scope and dialect.
+    case replay(scope: ReasoningReplayScope = .currentTurn, dialect: ReasoningDialect = .auto)
+
+    var scope: ReasoningReplayScope? {
+      guard case .replay(let scope, _) = self else { return nil }
+      return scope
+    }
+
+    var dialect: ReasoningDialect? {
+      guard case .replay(_, let dialect) = self else { return nil }
+      return dialect
+    }
+  }
+
+  /// Explicit wire variations for Chat Completions servers.
+  public struct Compatibility: Sendable, Hashable {
+    /// Split leading `<think>` or `<thinking>` blocks only if structured reasoning is absent.
+    public var extractsTaggedReasoning: Bool
+    /// Send a token limit as `max_tokens` instead of `max_completion_tokens`.
+    public var usesLegacyMaxTokens: Bool
+    /// Request the final usage chunk without suppressing unsolicited usage when disabled.
+    public var includesStreamUsage: Bool
+
+    /// Configures independent request and response variations without runtime probing.
+    public init(
+      extractsTaggedReasoning: Bool = false,
+      usesLegacyMaxTokens: Bool = false,
+      includesStreamUsage: Bool = true,
+    ) {
+      self.extractsTaggedReasoning = extractsTaggedReasoning
+      self.usesLegacyMaxTokens = usesLegacyMaxTokens
+      self.includesStreamUsage = includesStreamUsage
+    }
+  }
+
   /// Pure-value options for `OpenAIChatCompletionsModel`.
   public struct Options: Sendable, Hashable {
-    /// Dialect used when replaying assistant reasoning fields across turns.
-    public var reasoningDialect: ReasoningDialect
-    /// Splits leading `<think>...</think>` / `<thinking>...</thinking>` blocks into reasoning
-    /// ONLY when structured reasoning fields (`reasoning_content`, `reasoning`, `reasoning_details`) are absent.
-    public var extractsTaggedReasoning: Bool
-    /// When `false` (default), prunes reasoning entries preceding the last user prompt while
-    /// always preserving current-turn reasoning during active tool loops.
-    public var replaysPriorTurnReasoning: Bool
-    /// Wire encoding strategy for structured output and tool parameter schemas (default: `.strict`).
+    /// Inference timeouts and retries.
+    public var execution: ExecutionPolicy
+    /// Local image encoding and opt-in PDF input.
+    public var attachments: AttachmentPolicy
+    /// Wire encoding for structured output and tool parameters.
     public var schemaEncoding: OpenAISchemaEncoding
-    /// Whether function tool definitions emit `"strict": true` (default: `true`).
-    public var usesStrictToolSchemas: Bool
-    /// Whether token limits are serialized as legacy `max_tokens` instead of `max_completion_tokens`
-    /// (default: `false`).
-    public var usesLegacyMaxTokens: Bool
-    /// Whether streaming requests include `stream_options: {"include_usage": true}` (default: `true`).
-    public var includesStreamUsage: Bool
-    /// Optional explicit `parallel_tool_calls` boolean (omitted when `nil`).
-    public var parallelToolCalls: Bool?
-    /// Per-request HTTP timeout duration (default: 120 seconds, clamped to `>= .zero`).
-    public var requestTimeout: Duration {
-      didSet { requestTimeout = max(.zero, requestTimeout) }
-    }
-    /// Maximum idle duration between dispatched SSE frames before aborting the stream
-    /// (default: 60 seconds; `nil` or non-positive values disable the watchdog; ignores
-    /// `: keep-alive` comments).
-    public var sseIdleTimeout: Duration? {
-      didSet { sseIdleTimeout = Duration.normalizedPositiveTimeout(sseIdleTimeout) }
-    }
-    /// Pre-commit retry policy for transient failures (default: ``RetryPolicy/default``).
-    public var retryPolicy: RetryPolicy
-    /// Image normalization and encoding policy for vision attachments (default: ``ImageEncoding/default``).
-    public var imageEncoding: ImageEncoding
-    /// Opt-in inline PDF attachment configuration (disabled by default when `nil`).
-    public var pdfAttachments: PDFAttachmentOptions?
+    /// Function strictness and parallelism.
+    public var tools: OpenAIToolOptions
+    /// Replay policy for outgoing assistant messages.
+    public var reasoningReplay: ReasoningReplay
+    /// Explicit Chat Completions wire variations.
+    public var compatibility: Compatibility
 
     /// Default Chat Completions options.
     public static let `default` = Options()
 
-    /// Creates pure-value configuration options for `OpenAIChatCompletionsModel`.
+    /// Creates options for Chat Completions.
     public init(
-      reasoningDialect: ReasoningDialect = .auto,
-      extractsTaggedReasoning: Bool = true,
-      replaysPriorTurnReasoning: Bool = false,
-      schemaEncoding: OpenAISchemaEncoding = .strict,
-      usesStrictToolSchemas: Bool = true,
-      usesLegacyMaxTokens: Bool = false,
-      includesStreamUsage: Bool = true,
-      parallelToolCalls: Bool? = nil,
-      requestTimeout: Duration = .seconds(120),
-      sseIdleTimeout: Duration? = .seconds(60),
-      retryPolicy: RetryPolicy = .default,
-      imageEncoding: ImageEncoding = .default,
-      pdfAttachments: PDFAttachmentOptions? = nil,
+      execution: ExecutionPolicy = .default,
+      attachments: AttachmentPolicy = .default,
+      schemaEncoding: OpenAISchemaEncoding = .default,
+      tools: OpenAIToolOptions = .default,
+      reasoningReplay: ReasoningReplay = .replay(),
+      compatibility: Compatibility = .init(),
     ) {
-      self.reasoningDialect = reasoningDialect
-      self.extractsTaggedReasoning = extractsTaggedReasoning
-      self.replaysPriorTurnReasoning = replaysPriorTurnReasoning
+      self.execution = execution
+      self.attachments = attachments
       self.schemaEncoding = schemaEncoding
-      self.usesStrictToolSchemas = usesStrictToolSchemas
-      self.usesLegacyMaxTokens = usesLegacyMaxTokens
-      self.includesStreamUsage = includesStreamUsage
-      self.parallelToolCalls = parallelToolCalls
-      self.requestTimeout = max(.zero, requestTimeout)
-      self.sseIdleTimeout = Duration.normalizedPositiveTimeout(sseIdleTimeout)
-      self.retryPolicy = retryPolicy
-      self.imageEncoding = imageEncoding
-      self.pdfAttachments = pdfAttachments
+      self.tools = tools
+      self.reasoningReplay = reasoningReplay
+      self.compatibility = compatibility
     }
   }
 }
@@ -131,70 +148,40 @@ extension OpenAIChatCompletionsModel {
 extension OpenAIResponsesModel {
   /// Pure-value options for `OpenAIResponsesModel`.
   public struct Options: Sendable, Hashable {
-    /// Whether to request encrypted reasoning for stateless replay (default: `true`).
-    public var includesEncryptedReasoning: Bool
-    /// When `false` (default), prunes reasoning entries preceding the last user prompt while
-    /// always preserving current-turn reasoning during active tool loops.
-    public var replaysPriorTurnReasoning: Bool
-    /// Whether server-assigned item IDs are preserved when replaying prior output items in
-    /// `input` (default: `true`).
-    ///
-    /// Set to `false` for stateless gateways that reject replayed IDs.
-    public var replaysItemIDs: Bool
-    /// Wire encoding strategy for structured output and tool parameter schemas (default: `.strict`).
+    /// Inference timeouts and retries.
+    public var execution: ExecutionPolicy
+    /// Local image encoding and opt-in PDF input.
+    public var attachments: AttachmentPolicy
+    /// Wire encoding for structured output and tool parameters.
     public var schemaEncoding: OpenAISchemaEncoding
-    /// Whether function tool definitions emit `"strict": true` (default: `true`).
+    /// Function strictness and parallelism.
+    public var tools: OpenAIToolOptions
+    /// Which same-origin encrypted reasoning items to replay.
+    public var reasoningScope: ReasoningReplayScope
+    /// Explicitly request `reasoning.encrypted_content` in `include` on each Responses request.
     ///
-    /// When `false`, `"strict": false` is emitted explicitly because OpenAI Responses defaults
-    /// omitted `strict` to `true`.
-    public var usesStrictToolSchemas: Bool
-    /// Optional explicit `parallel_tool_calls` boolean (omitted when `nil`).
-    public var parallelToolCalls: Bool?
-    /// Per-request HTTP timeout duration (default: 120 seconds, clamped to `>= .zero`).
-    public var requestTimeout: Duration {
-      didSet { requestTimeout = max(.zero, requestTimeout) }
-    }
-    /// Maximum idle duration between dispatched SSE frames before aborting the stream
-    /// (default: 60 seconds; `nil` or non-positive values disable the watchdog; ignores
-    /// `: keep-alive` comments).
-    public var sseIdleTimeout: Duration? {
-      didSet { sseIdleTimeout = Duration.normalizedPositiveTimeout(sseIdleTimeout) }
-    }
-    /// Pre-commit retry policy for transient failures (default: ``RetryPolicy/default``).
-    public var retryPolicy: RetryPolicy
-    /// Image normalization and encoding policy for vision attachments (default: ``ImageEncoding/default``).
-    public var imageEncoding: ImageEncoding
-    /// Opt-in inline PDF attachment configuration (disabled by default when `nil`).
-    public var pdfAttachments: PDFAttachmentOptions?
+    /// Defaults to `false` (omit `include`). Enable for servers that require the selector.
+    /// This doesn't change which returned reasoning items are replayed; see ``reasoningScope``.
+    public var requestsEncryptedReasoning: Bool
 
     /// Default Responses API options.
     public static let `default` = Options()
 
     /// Creates pure-value configuration options for `OpenAIResponsesModel`.
     public init(
-      includesEncryptedReasoning: Bool = true,
-      replaysPriorTurnReasoning: Bool = false,
-      replaysItemIDs: Bool = true,
-      schemaEncoding: OpenAISchemaEncoding = .strict,
-      usesStrictToolSchemas: Bool = true,
-      parallelToolCalls: Bool? = nil,
-      requestTimeout: Duration = .seconds(120),
-      sseIdleTimeout: Duration? = .seconds(60),
-      retryPolicy: RetryPolicy = .default,
-      imageEncoding: ImageEncoding = .default,
-      pdfAttachments: PDFAttachmentOptions? = nil,
+      execution: ExecutionPolicy = .default,
+      attachments: AttachmentPolicy = .default,
+      schemaEncoding: OpenAISchemaEncoding = .default,
+      tools: OpenAIToolOptions = .default,
+      reasoningScope: ReasoningReplayScope = .currentTurn,
+      requestsEncryptedReasoning: Bool = false,
     ) {
-      self.includesEncryptedReasoning = includesEncryptedReasoning
-      self.replaysPriorTurnReasoning = replaysPriorTurnReasoning
-      self.replaysItemIDs = replaysItemIDs
+      self.execution = execution
+      self.attachments = attachments
       self.schemaEncoding = schemaEncoding
-      self.usesStrictToolSchemas = usesStrictToolSchemas
-      self.parallelToolCalls = parallelToolCalls
-      self.requestTimeout = max(.zero, requestTimeout)
-      self.sseIdleTimeout = Duration.normalizedPositiveTimeout(sseIdleTimeout)
-      self.retryPolicy = retryPolicy
-      self.imageEncoding = imageEncoding
-      self.pdfAttachments = pdfAttachments
+      self.tools = tools
+      self.reasoningScope = reasoningScope
+      self.requestsEncryptedReasoning = requestsEncryptedReasoning
     }
   }
 }

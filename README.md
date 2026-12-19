@@ -18,8 +18,8 @@ Plug any supported remote model straight into `LanguageModelSession` using the s
 - **Native `FoundationModels` ergonomics**: Single-module `import RemoteFoundationModels` exposes all adapters, model discovery, image encoding, and transport types under Swift 6 strict concurrency.
 - **Cross-platform Apple OS 27.0+**: Runs identically across iOS, macOS, visionOS, and watchOS using `CoreGraphics` and `ImageIO` (no `UIKit` / `AppKit`).
 - **Privacy-first transport**: Built-in transports use ephemeral sessions without cookies or disk cache and refuse cross-origin redirects. Images are stripped of EXIF/GPS metadata. Responses and Gemini Interactions always request `store: false`.
-- **Deterministic structured output & tool calling**: Explicit `schemaEncoding` (`OpenAISchemaEncoding`: `.strict`, `.portable`, `.jsonObject`; `GeminiInteractionsModel.SchemaEncoding`: `.strict`, `.portable`) with full client-side `@Guide` validation for both structured outputs and tool call arguments, automatic tool call/output pairing, and streaming reasoning replay.
-- **Reusable endpoints**: Share one `RemoteEndpoint` between model discovery and inference, including authentication, extra headers, and transport.
+- **Deterministic structured output & tool calling**: Choose `.normalized` or `.reduced` schemas, or `.jsonObject` on OpenAI-compatible models. The adapters validate outputs and tool arguments against the original `@Guide` constraints.
+- **Typed endpoints**: `RemoteEndpoint<API>` shares authentication, headers, transport and discovery within a protocol family. Swift rejects mismatched model and endpoint types.
 
 ## Choosing a Protocol
 
@@ -71,7 +71,7 @@ https://github.com/gaojian1123/RemoteFoundationModels.git
 
 ## Quick Start
 
-Every adapter conforms to `FoundationModels.LanguageModel` and works directly with `LanguageModelSession`. Create an endpoint with an explicit address and credentials, then choose a model by its ID. Discovery is optional.
+Every adapter conforms to `FoundationModels.LanguageModel`. Pick a protocol family, then supply the model ID. Omit `baseURL` to use the official endpoint without `try`. Swift infers the generic argument; use `OpenAIEndpoint` or `GeminiEndpoint` when spelling out the type. Discovery is optional.
 
 ### OpenAI Responses (`OpenAIResponsesModel`)
 
@@ -79,7 +79,7 @@ Every adapter conforms to `FoundationModels.LanguageModel` and works directly wi
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey(apiKey))
+let endpoint = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
 let model = OpenAIResponsesModel(id: "gpt-5", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
@@ -92,7 +92,7 @@ let response = try await session.respond(to: Prompt("Summarize the latest meetin
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey(apiKey))
+let endpoint = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
 let model = OpenAIChatCompletionsModel(id: "gpt-4.1", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model)
@@ -107,7 +107,7 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey(geminiKey))
+let endpoint = RemoteEndpoint.gemini(authentication: .apiKey(geminiKey))
 let model = GeminiInteractionsModel(id: "gemini-2.5-flash", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
@@ -121,22 +121,39 @@ let response = try await session.respond(
 <summary>Protocol-specific wire behavior & advanced options</summary>
 
 - **OpenAI Responses (`OpenAIResponsesModel.Options`)**:
-  - Requests `include: ["reasoning.encrypted_content"]` by default for reasoning continuity across turns.
+  - Replays same-origin encrypted reasoning and item IDs. For servers such as [Meta](https://dev.meta.ai/docs/protocols/responses#reasoning-items), set `requestsEncryptedReasoning: true` to request `include: ["reasoning.encrypted_content"]`. All schema encodings combine structured output into one result while retaining individual messages in order for replay.
   - Suppresses intermediate `commentary` phase messages during `@Generable` guided generation.
 - **OpenAI Chat Completions (`OpenAIChatCompletionsModel.Options`)**:
   - Collision-safe parallel tool call assembly even when gateways reuse `index: 0`.
-  - Extracts streaming `<think>...</think>` / `<thinking>...</thinking>` blocks (`extractsTaggedReasoning`) only when structured reasoning fields are absent, and replays same-origin reasoning across multi-dialect endpoints (`reasoningDialect: OpenAIChatCompletionsModel.ReasoningDialect` supporting `reasoning_content`, `reasoning`, `reasoning_details`, and Google `thought_signature`).
+  - Treats `<think>` and `<thinking>` as literal text by default. Enable `compatibility.extractsTaggedReasoning` to split leading blocks when structured reasoning is absent. `reasoningReplay` independently controls outgoing `reasoning_content`, `reasoning`, `reasoning_details` and Google thought signatures.
 - **Google Gemini Interactions (`GeminiInteractionsModel.Options`)**:
-  - Smart URL normalization recognizes existing `v1` / `v1beta` / `v1alpha` / `/interactions` / `/openai` path suffixes without duplicating version segments.
+  - Discovery and Interactions use the same endpoint version (`.v1beta` by default, or `.v1`).
   - Uses the native `steps` SSE protocol (`interaction.created`, `step.start`, `step.delta`, `step.stop`, `interaction.completed`, `requires_action`, `requires_continuation` bounded by `maxContinuations`, default `4`).
-  - Preserves pure-signature `thought` steps (even with empty `summary`) in `Transcript.Entry.reasoning` and replays current-turn thoughts + signatures verbatim across tool rounds while pruning prior-turn reasoning by default (`replaysPriorTurnReasoning = false`).
-  - Omits deprecated sampling parameters (`temperature`, `top_p`, `top_k`) by default unless `sendsDeprecatedSamplingParameters: true` is opted into for legacy Gemini 2.5 models.
+  - Replays all same-origin `thought` steps, including earlier turns, separate text and image summary blocks, and signatures with no summary. `thinkingSummaries` and `ContextOptions.reasoningLevel` control different things.
+  - Rejects explicit `temperature` and `samplingMode` before authentication. Token limits, tool selection and reasoning level remain available.
+  - `functionCallArguments: .streamingPreview` requires `.v1beta` and a supporting model. Only turns with active functions request fragments. Tools still wait for validated arguments and successful completion.
   - Maps Gemini's separate thought counter to Apple's inclusive output convention (`output.totalTokenCount = total_output_tokens + total_thought_tokens`, `output.reasoningTokenCount = total_thought_tokens`). Pure tool turns (`requires_action`) attach usage to `.toolCalls` (falling back to `.reasoning`).
-  - Serializes both structured output (`response_format: { "type": "text", "mime_type": "application/json", "schema": ... }`) and tool parameter schemas (`tools[].parameters`) using the configured `schemaEncoding` (`GeminiInteractionsModel.SchemaEncoding`: `.strict` by default, or `.portable`).
+  - `cacheWrites: .off` requests no new implicit cache writes. It doesn't prevent reads of existing cached prefixes.
 
 </details>
 
 ## Usage Guides
+
+### Endpoints and model options
+
+Choose the factory by protocol, not provider. Use `try` when passing a custom HTTP(S) `baseURL`. For `.openAI`, supply the full API prefix, including any required version. For `.gemini`, supply the service root or proxy prefix and select `apiVersion` separately. See [URL examples](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md#supply-an-opaque-path-prefix).
+
+All three adapters accept `ExecutionPolicy` and `AttachmentPolicy`. Chat Completions and Responses also share `OpenAIToolOptions` through `tools`.
+
+```swift
+let execution = ExecutionPolicy(requestTimeout: .seconds(90), retryPolicy: .disabled)
+let attachments = AttachmentPolicy(pdfAttachments: .default)
+let options = OpenAIResponsesModel.Options(
+  execution: execution, attachments: attachments, schemaEncoding: .reduced
+)
+```
+
+Both OpenAI adapters reject top-K sampling (`.random(top:seed:)`) before authentication. Both accept top-P; only Chat accepts a seed, which must fit in `Int64`. Unsupported requests throw `RemoteModelError.incompatibleEndpoint` rather than dropping the count, substituting top-P or changing the seed.
 
 ### Structured Output (`@Generable` & `@Guide`)
 
@@ -160,9 +177,9 @@ print(response.content.merchant, response.content.confidence)
 ```
 
 Configure wire **Schema Encoding** explicitly via `schemaEncoding` on model options (`OpenAISchemaEncoding` on `OpenAIResponsesModel.Options` / `OpenAIChatCompletionsModel.Options`, and `GeminiInteractionsModel.SchemaEncoding` on `GeminiInteractionsModel.Options`), applied consistently to both structured output and tool parameter schemas without runtime HTTP 400 guessing:
-- **`.strict` (default)**: Sends the full normalized JSON Schema (`json_schema` with `strict: true` for OpenAI structured outputs; function tool `"strict"` flags are controlled separately via `usesStrictToolSchemas`).
-- **`.portable`**: Sends a 13-keyword universal JSON Schema subset with unsupported `@Guide` constraints folded into `description` prose (still using `json_schema` with `strict: true` for OpenAI structured outputs).
-- **`.jsonObject` (`OpenAISchemaEncoding` only)**: Uses `json_object` wire format with prompt-guided schema instructions and Markdown code fence stripping for structured outputs, and the 13-keyword portable schema for tool parameters.
+- **`.normalized` (default)**: Sends the normalized JSON Schema (`json_schema` with `strict: true` for OpenAI structured outputs). `tools.usesStrictToolSchemas` independently controls strict function arguments.
+- **`.reduced`**: Keeps 13 structural keywords and folds selected constraints into `description` hints. Server support varies. OpenAI structured outputs still use `json_schema` with `strict: true`.
+- **`.jsonObject` (`OpenAISchemaEncoding` only)**: Uses prompt-guided `json_object` and strips outer Markdown fences for structured outputs. Tool parameters use the reduced schema.
 
 Every `schemaEncoding` mode runs full **client-side `@Guide` validation** against the original schema, throwing `GeneratedContent.ParsingError` on constraint violations or truncated JSON.
 
@@ -192,7 +209,9 @@ let response = try await session.respond(to: "What's the weather in Tokyo?")
 
 Before invoking `Tool.call(arguments:)`, all three adapters wait for a successful tool round, check that the tool is enabled for the current turn, and validate its assembled arguments against the original `@Guide` schema. Complete arguments or a Gemini `step.stop` event alone cannot trigger a tool. Disabled tools and constraint violations throw `GeneratedContent.ParsingError`; malformed OpenAI tool JSON throws `RemoteModelError.incompatibleEndpoint`.
 
-Each result pairs with one earlier call by tool name and ID. Unmatched calls and results are removed before encoding. Current-turn reasoning is preserved across multi-round tool loops while prior-turn reasoning is pruned by default (`replaysPriorTurnReasoning = false`).
+Each result pairs with one earlier call by tool name and ID. Unmatched calls and results are removed before encoding. The OpenAI adapters default to current-turn reasoning, including tool rounds. Chat applies that scope to tool signatures without dropping previous calls or results. To include previous turns, choose `reasoningReplay: .replay(scope: .allTurns)` on Chat or `reasoningScope: .allTurns` on Responses. Native Gemini always retains same-origin thoughts across turns.
+
+Keep transcripts separate for each account and tenant. Replay identity excludes credentials, headers and URL queries, and treats equivalent path spellings such as `/a` and `/%61` as the same route.
 
 ### Native Image & Opt-In PDF Attachments
 
@@ -206,19 +225,17 @@ let prompt = Prompt {
 let response = try await session.respond(to: prompt)
 ```
 
-`ImageEncoding` uses `CoreGraphics` and `ImageIO` (zero `UIKit` / `AppKit`) backed by a memory-pressure-aware LRU cache. It always normalizes images by downscaling to `maxLongEdge` (default `2048`, or `nil` for native resolution), baking EXIF orientation upright, stripping 100% of EXIF, GPS, TIFF, and IPTC metadata, and disabling embedded thumbnails. By default (`ImageEncoding.default`), it flattens alpha onto opaque sRGB white and encodes sRGB JPEG at `quality: 0.85`. Configure `imageEncoding` on model options to adjust JPEG quality (`ImageEncoding(format: .jpeg(quality: ...), maxLongEdge: ...)`), opt into lossless alpha-preserving PNG (`ImageEncoding.losslessPNG` or `format: .png`), or disable downscaling (`maxLongEdge: nil`). OpenAI adapters serialize `data:<mimeType>;base64,...` URIs; `GeminiInteractionsModel` serializes native inline image blocks with raw Base64, `mime_type`, and optional `GeminiInteractionsModel.ImageResolution`.
+`ImageEncoding` uses `CoreGraphics` and `ImageIO` with a memory-pressure-aware LRU cache. It bakes orientation upright, strips EXIF, GPS, TIFF and IPTC metadata, and disables embedded thumbnails. By default, it limits the long edge to 2048 pixels, flattens transparency onto white and encodes sRGB JPEG at quality 0.85. Set `attachments.imageEncoding` to `.losslessPNG` to retain alpha or use `ImageEncoding(format: .png, maxLongEdge: nil)` to also disable downscaling. Gemini's `imageResolution` controls server-side image tokenization, not the local encoder.
 
 #### Opt-In Inline PDF Attachments (OS 27.2+)
 
-Inline PDF prompt attachments (`UTType.pdf` via `Transcript.DataAttachment` / `DataAttachmentRepresentable`) are **disabled by default** (`pdfAttachments == nil`) across `OpenAIResponsesModel`, `OpenAIChatCompletionsModel`, and `GeminiInteractionsModel`. Opt in by configuring `pdfAttachments` with `PDFAttachmentOptions` on a model whose `capabilities` include `.vision`:
+Inline PDF prompt attachments (`UTType.pdf` via `Transcript.DataAttachment` / `DataAttachmentRepresentable`) are **disabled by default** (`attachments.pdfAttachments == nil`) across all adapters. Opt in on a model whose `capabilities` include `.vision`:
 
 ```swift
 let pdfModel = OpenAIResponsesModel(
   id: "gpt-5",
-  endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey(apiKey)),
-  options: .init(
-    pdfAttachments: .default // 10 MiB aggregate raw byte limit
-  )
+  endpoint: .openAI(authentication: .apiKey(apiKey)),
+  options: .init(attachments: .init(pdfAttachments: .default)) // 10 MiB aggregate raw byte limit
 )
 ```
 
@@ -229,51 +246,43 @@ Key validation and privacy characteristics:
 
 ### Third-Party & Local OpenAI-Compatible Endpoints
 
-Adapters default strictly to the official OpenAI protocol specifications without automatic runtime parameter stripping or error-message probing. When targeting local servers or OpenAI-compatible gateways that differ on specific wire parameters, configure those differences explicitly via static options:
+Configure only the differences your server needs. For example, if a server emits tagged reasoning and doesn't enforce strict tool schemas:
 
 ```swift
-// Local unauthenticated Chat Completions server (Ollama, LM Studio, vLLM)
+let local = try RemoteEndpoint.openAI(baseURL: URL(string: "http://localhost:11434/v1")!, authentication: .none)
 let localModel = OpenAIChatCompletionsModel(
   id: "qwen3:8b",
-  endpoint: .init(baseURL: URL(string: "http://localhost:11434/v1")!, authentication: .none),
+  endpoint: local,
   options: .init(
-    schemaEncoding: .portable,
-    usesStrictToolSchemas: false,
-    usesLegacyMaxTokens: true,
-    includesStreamUsage: false
+    schemaEncoding: .reduced,
+    tools: .init(usesStrictToolSchemas: false),
+    compatibility: .init(extractsTaggedReasoning: true)
   )
 )
 ```
 
 #### Stateless Responses Gateways (OpenRouter, Ollama, vLLM)
 
-`OpenAIResponsesModel` always sends `store: false` and never emits `previous_response_id` or `conversation`. When targeting Responses-capable third-party or local gateways, override static wire options such as `includesEncryptedReasoning`, `replaysItemIDs`, `usesStrictToolSchemas`, or `schemaEncoding` as needed:
+`OpenAIResponsesModel` always sends `store: false`, never sends `previous_response_id` or `conversation`, and preserves returned item IDs separately from tool `call_id`. If the same local server supports Responses, reuse its endpoint:
 
 ```swift
-// Local or third-party Responses gateway (Ollama, vLLM, OpenRouter — use .apiKey(...) if authenticated)
 let gatewayResponses = OpenAIResponsesModel(
-  id: "qwen3:8b",
-  endpoint: .init(baseURL: URL(string: "http://localhost:11434/v1")!, authentication: .none),
-  options: .init(
-    includesEncryptedReasoning: false,
-    replaysItemIDs: false,
-    usesStrictToolSchemas: false
-  )
+  id: "qwen3:8b", endpoint: local, options: .init(tools: .init(usesStrictToolSchemas: false))
 )
 ```
 
-Live gateway conformance varies by server and is not certified by the offline test suite; verify against your target endpoint with the gated `ResponsesGatewayLiveSmokeTests` command below.
+The gated `ResponsesGatewayLiveSmokeTests` checks a single prompt, not multi-turn compatibility. Verify reasoning and tool replay separately on your gateway.
 
 ### Model Discovery
 
 List an OpenAI-compatible or native Gemini catalog using the same endpoint as inference. Each lookup has its own request timeout, retry policy, and page limit (20 by default).
 
 ```swift
-let openAI = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey(openAIKey))
-let openAIModels = try await openAI.listModels(for: .openAICompatible)
+let openAI = RemoteEndpoint.openAI(authentication: .apiKey(openAIKey))
+let openAIModels = try await openAI.listModels()
 
-let gemini = RemoteEndpoint(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey(geminiKey))
-let geminiModels = try await gemini.listModels(for: .geminiNative(apiVersion: .v1beta), maxPages: 5)
+let gemini = RemoteEndpoint.gemini(apiVersion: .v1beta, authentication: .apiKey(geminiKey))
+let geminiModels = try await gemini.listModels(maxPages: 5)
 ```
 
 Use `DiscoveredModel.id`, not the display name, to select a model. OpenAI-compatible IDs retain any `models/` prefix; only native Gemini resource names drop it. Results include optional display name, owner, context and output limits, and **tri-state `Bool?` capabilities** (`supportsVision`, `supportsToolCalling`, `supportsStructuredOutput`, `supportsReasoning`). Missing information stays `nil`. Discovery never changes the `capabilities` you declare on a model. Apps with their own catalog can supply identifiers directly.
@@ -322,7 +331,7 @@ Attach `tokenUsageObserver` to track usage for completed attempts, even when the
 
 ```swift
 let dedicated = HTTPTransports.makeDedicated()
-let endpoint = RemoteEndpoint(
+let endpoint = try RemoteEndpoint.openAI(
   baseURL: proxyURL,
   authentication: .apiKey(token),
   extraHeaders: ["X-Tenant-ID": tenant],
@@ -359,13 +368,14 @@ struct TracingTransport: HTTPTransport {
 }
 ```
 
-`HTTPResponse` supplies asynchronous byte chunks and cancellation. The library collects discovery pages, parses inference streams, and reads at most 64 KiB of an HTTP error body. The SSE idle timeout (`sseIdleTimeout`, 60 seconds by default) resets only on actual events, not `: keep-alive` comments.
+`HTTPResponse` supplies asynchronous byte chunks and cancellation. The library collects discovery pages, parses inference streams, and reads at most 64 KiB of an HTTP error body. The SSE idle timeout (`execution.sseIdleTimeout`, 60 seconds by default) resets only on actual events, not `: keep-alive` comments.
 
 ### Privacy & Security by Default
 
 - **Built-in transports**: Ephemeral sessions disable caching, cookies, and credential storage. Same-origin redirects preserve authentication; cross-origin redirects fail with `RemoteModelError.redirectRefused`. Replacement network stacks must enforce their own redirect and privacy policies.
 - **Metadata-free images (opt-in raw PDFs)**: `ImageEncoding` always strips 100% of EXIF, GPS, TIFF, and IPTC metadata and disables embedded thumbnails before upload; opt-in inline PDFs (`PDFAttachmentOptions`) are transmitted verbatim without stripping original PDF document metadata.
 - **Stateless requests**: OpenAI Responses and Gemini Interactions send `"store": false`. This is separate from Gemini's implicit prefix caching.
+- **Replay metadata**: Responses citations and Gemini summary links omit URL credentials, queries and fragments. If redaction would change a signed Gemini thought, the adapter rejects the response rather than storing the private URL or rewriting signed content. This doesn't sanitize generated text.
 
 To report a security issue privately, see [SECURITY.md](SECURITY.md).
 
@@ -425,6 +435,8 @@ swift test --filter ResponsesGatewayLiveSmokeTests
 ```
 
 Optional overrides: `RFM_LIVE_OPENAI_BASE_URL`, `RFM_LIVE_OPENAI_MODEL`, `RFM_LIVE_GEMINI_BASE_URL`, `RFM_LIVE_GEMINI_MODEL`, `RFM_LIVE_RESPONSES_API_KEY`.
+
+Use full API prefixes for the OpenAI and Responses overrides, including `/v1` if required. Use the service root or proxy prefix without the API version for Gemini.
 
 </details>
 

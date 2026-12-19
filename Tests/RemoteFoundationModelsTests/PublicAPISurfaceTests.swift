@@ -47,12 +47,8 @@ private struct ReadmeWeatherTool: Tool {
 struct PublicAPISurfaceTests {
   @Test("A send-only transport supplies a catalog whose identifiers work across model constructors")
   func consumerTransport() async throws {
-    let endpoint = RemoteEndpoint(
-      baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: ConsumerTransport(),
-    )
-    let models = try await endpoint.listModels(
-      for: .openAICompatible, requestTimeout: .seconds(15), retryPolicy: .disabled,
-    )
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: ConsumerTransport())
+    let models = try await endpoint.listModels(requestTimeout: .seconds(15), retryPolicy: .disabled)
     let selected = try #require(models.first)
     #expect(selected.id == "consumer-model")
     let model = OpenAIResponsesModel(id: selected.id, endpoint: endpoint)
@@ -63,11 +59,9 @@ struct PublicAPISurfaceTests {
   }
 
   @Test("Runtime credentials, headers, transports and observers do not participate in executor identity")
-  func keylessConfigurations() {
-    let first = RemoteEndpoint(
-      baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("test"), extraHeaders: ["X-Tenant": "a"],
-    )
-    let second = RemoteEndpoint(
+  func keylessConfigurations() throws {
+    let first = RemoteEndpoint.openAI(authentication: .apiKey("test"), extraHeaders: ["X-Tenant": "a"])
+    let second = try RemoteEndpoint.openAI(
       baseURL: first.baseURL, authentication: .headers { ["api-key": "other"] }, extraHeaders: ["X-Tenant": "b"],
       transport: ConsumerTransport(),
     )
@@ -77,43 +71,42 @@ struct PublicAPISurfaceTests {
     #expect(
       OpenAIChatCompletionsModel(id: "sample", endpoint: first).executorConfiguration
         == OpenAIChatCompletionsModel(id: "sample", endpoint: second).executorConfiguration)
-    #expect(
-      GeminiInteractionsModel(id: "sample", endpoint: first).executorConfiguration
-        == GeminiInteractionsModel(id: "sample", endpoint: second).executorConfiguration)
     #expect(a.executorConfiguration != OpenAIResponsesModel(id: "other", endpoint: first).executorConfiguration)
     #expect(
       a.executorConfiguration
         != OpenAIResponsesModel(
-          id: "sample", endpoint: first, options: .init(schemaEncoding: .portable),
+          id: "sample", endpoint: first, options: .init(schemaEncoding: .reduced),
         ).executorConfiguration)
   }
 
   @Test("README model, discovery and session examples compile without importing test support")
   func readmeExamples() throws {
-    let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("test"))
+    let endpoint = RemoteEndpoint.openAI(authentication: .apiKey("test"))
+    let attachments = AttachmentPolicy(pdfAttachments: .default)
     let responses = OpenAIResponsesModel(
       id: "gpt-5", endpoint: endpoint,
-      options: OpenAIResponsesModel.Options(pdfAttachments: .default),
+      options: OpenAIResponsesModel.Options(attachments: attachments),
       tokenUsageObserver: { usage in
         _ = (usage.inputTokens, usage.outputTokens, usage.cachedInputTokens, usage.reasoningTokens)
       },
     )
     let chat = OpenAIChatCompletionsModel(id: "gpt-4.1", endpoint: endpoint)
-    let geminiEndpoint = RemoteEndpoint(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey { "test" })
+    let geminiEndpoint = RemoteEndpoint.gemini(authentication: .apiKey { "test" })
     let gemini = GeminiInteractionsModel(
       id: "gemini-2.5-flash", endpoint: geminiEndpoint,
-      options: GeminiInteractionsModel.Options(schemaEncoding: .portable, pdfAttachments: .default),
+      options: GeminiInteractionsModel.Options(attachments: attachments, schemaEncoding: .reduced),
     )
     let local = OpenAIChatCompletionsModel(
       id: "qwen3:8b",
-      endpoint: .init(baseURL: try #require(URL(string: "http://localhost:11434/v1")), authentication: .none),
+      endpoint: try .openAI(baseURL: #require(URL(string: "http://localhost:11434/v1")), authentication: .none),
       options: OpenAIChatCompletionsModel.Options(
-        schemaEncoding: .portable, usesStrictToolSchemas: false, usesLegacyMaxTokens: true, includesStreamUsage: false,
+        schemaEncoding: .reduced, tools: .init(usesStrictToolSchemas: false),
+        compatibility: .init(extractsTaggedReasoning: true),
       ),
     )
     #expect(gemini.endpointURL.absoluteString == "https://generativelanguage.googleapis.com/v1beta/interactions")
     #expect(local.endpointURL.absoluteString == "http://localhost:11434/v1/chat/completions")
-    #expect(responses.options.pdfAttachments == .default)
+    #expect(responses.options.attachments.pdfAttachments == .default)
     #expect(chat.capabilities.contains(.toolCalling))
 
     let responsesSession = LanguageModelSession(model: responses, instructions: "Answer concisely.")
@@ -142,8 +135,8 @@ struct PublicAPISurfaceTests {
         Attachment(cgImage).label("Receipt photo")
       }
       _ = try await chatSession.respond(to: imagePrompt)
-      _ = try await endpoint.listModels(for: .openAICompatible)
-      _ = try await geminiEndpoint.listModels(for: .geminiNative(apiVersion: .v1beta))
+      _ = try await endpoint.listModels()
+      _ = try await geminiEndpoint.listModels()
     }
   }
 }

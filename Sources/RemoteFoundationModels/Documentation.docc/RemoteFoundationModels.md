@@ -18,7 +18,7 @@ Three protocol adapters conform directly to `LanguageModel` and plug into `Langu
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey(apiKey))
+let endpoint = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
 let model = OpenAIResponsesModel(id: "gpt-5", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
@@ -31,7 +31,7 @@ Use ``GeminiInteractionsModel`` with Google's native Interactions endpoint:
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey(geminiKey))
+let endpoint = RemoteEndpoint.gemini(authentication: .apiKey(geminiKey))
 let model = GeminiInteractionsModel(id: "gemini-2.5-flash", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model)
@@ -40,7 +40,7 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 }
 ```
 
-Explore the topic guides below for protocol and gateway configuration (<doc:ChoosingAProtocol>),
+Explore the topic guides below for typed endpoints and gateway configuration (<doc:ChoosingAProtocol>),
 structured output and tool calling (<doc:StructuredOutputAndTools>), image and opt-in PDF
 attachments (<doc:ImageAndPDFAttachments>), authentication and custom transport
 (<doc:AuthenticationAndTransport>), and error handling and retries (<doc:ErrorHandlingAndRetries>).
@@ -58,9 +58,13 @@ attachments (<doc:ImageAndPDFAttachments>), authentication and custom transport
 ### Endpoints and Model Discovery
 
 - ``RemoteEndpoint``
+- ``OpenAIEndpoint``
+- ``GeminiEndpoint``
+- ``OpenAICompatible``
+- ``GeminiNative``
+- ``GeminiAPIVersion``
 - ``RemoteAuthentication``
 - ``DiscoveredModel``
-- ``ModelDiscoveryProtocol``
 
 ### Language Models and Executors
 
@@ -71,21 +75,30 @@ attachments (<doc:ImageAndPDFAttachments>), authentication and custom transport
 - ``GeminiInteractionsModel``
 - ``GeminiInteractionsModel/Executor``
 
+### Shared Inference Policies
+
+- ``ExecutionPolicy``
+- ``AttachmentPolicy``
+- ``ReasoningReplayScope``
+
 ### OpenAI Options
 
 - ``OpenAIChatCompletionsModel/Options``
 - ``OpenAIResponsesModel/Options``
 - ``OpenAISchemaEncoding``
+- ``OpenAIToolOptions``
+- ``OpenAIChatCompletionsModel/Compatibility``
+- ``OpenAIChatCompletionsModel/ReasoningReplay``
 - ``OpenAIChatCompletionsModel/ReasoningDialect``
 
 ### Gemini Options
 
 - ``GeminiInteractionsModel/Options``
 - ``GeminiInteractionsModel/SchemaEncoding``
-- ``GeminiAPIVersion``
 - ``GeminiInteractionsModel/ThinkingSummaries``
 - ``GeminiInteractionsModel/ImageResolution``
-- ``GeminiInteractionsModel/ImplicitCacheControl``
+- ``GeminiInteractionsModel/CacheWrites``
+- ``GeminiInteractionsModel/FunctionCallArguments``
 
 ### Image and PDF Attachments
 

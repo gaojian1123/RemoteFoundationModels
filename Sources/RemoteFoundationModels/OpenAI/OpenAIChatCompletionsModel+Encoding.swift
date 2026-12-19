@@ -39,19 +39,19 @@ extension OpenAIChatCompletionsModel {
     let messages = encodeMessages(
       from: bridged,
       origin: context.origin,
-      reasoningDialect: options.reasoningDialect,
+      reasoningDialect: options.reasoningReplay.dialect,
       jsonObjectInstruction: jsonObjectInstruction,
     )
     body["messages"] = .array(messages)
     body["stream"] = .bool(true)
 
-    if options.includesStreamUsage {
+    if options.compatibility.includesStreamUsage {
       body["stream_options"] = .object(["include_usage": .bool(true)])
     }
 
     // Token limit
     if let maxTokens = bridged.options.maximumResponseTokens {
-      if options.usesLegacyMaxTokens {
+      if options.compatibility.usesLegacyMaxTokens {
         body["max_tokens"] = .integer(Int64(maxTokens))
       } else {
         body["max_completion_tokens"] = .integer(Int64(maxTokens))
@@ -83,7 +83,7 @@ extension OpenAIChatCompletionsModel {
         fnObj["name"] = .string(tool.name)
         fnObj["description"] = .string(tool.description)
         fnObj["parameters"] = .object(tool.parameters.wireSchema(for: schemaEncoding))
-        if options.usesStrictToolSchemas {
+        if options.tools.usesStrictToolSchemas {
           fnObj["strict"] = .bool(true)
         }
         wireTools.append(
@@ -101,12 +101,12 @@ extension OpenAIChatCompletionsModel {
         body["tool_choice"] = .string("auto")
       }
 
-      if let parallel = options.parallelToolCalls {
+      if let parallel = options.tools.parallelToolCalls {
         body["parallel_tool_calls"] = .bool(parallel)
       }
     }
 
-    return try context.makeRequest(body: body, timeout: options.requestTimeout)
+    return try context.makeRequest(body: body, timeout: options.execution.requestTimeout)
   }
 
   // MARK: - Transcript Encoding
@@ -114,7 +114,7 @@ extension OpenAIChatCompletionsModel {
   private static func encodeMessages(
     from bridged: BridgedGenerationRequest,
     origin: String,
-    reasoningDialect: ReasoningDialect,
+    reasoningDialect: ReasoningDialect?,
     jsonObjectInstruction: String?,
   ) -> [JSONValue] {
     var messages: [JSONValue] = []
@@ -198,7 +198,7 @@ extension OpenAIChatCompletionsModel {
   private static func encodeAssistantTurn(
     _ turn: BridgedGenerationRequest.AssistantTurn,
     origin: String,
-    dialect: ReasoningDialect,
+    dialect: ReasoningDialect?,
   ) -> JSONObject? {
     let joinedText = turn.joinedResponseText
     let toolCalls = turn.toolCalls
@@ -256,17 +256,11 @@ extension OpenAIChatCompletionsModel {
       }
     }
 
-    let effectiveDialect: ReasoningDialect
-    switch dialect {
-    case .auto:
-      effectiveDialect = detectedDialect ?? .notSent
-    default:
-      effectiveDialect = dialect
-    }
+    let effectiveDialect = dialect == .auto ? detectedDialect : dialect
 
-    // Content (prepend verbatim `<think>` block when captured & replaying under `.auto`).
+    // A tagged block can precede structured reasoning in the same streamed message.
     let finalContent: String
-    if dialect == .auto, !taggedVerbatimParts.isEmpty, effectiveDialect == .notSent {
+    if dialect == .auto, !taggedVerbatimParts.isEmpty {
       let prefix = taggedVerbatimParts.joined(separator: "\n")
       finalContent = joinedText.isEmpty ? prefix : "\(prefix)\n\(joinedText)"
     } else {
@@ -286,7 +280,7 @@ extension OpenAIChatCompletionsModel {
 
     // Apply dialect-specific reasoning fields on assistant message.
     switch effectiveDialect {
-    case .notSent, .auto, .googleThoughtSignature:
+    case nil, .auto, .googleThoughtSignature:
       break
     case .reasoningContent:
       let combined =
@@ -310,7 +304,7 @@ extension OpenAIChatCompletionsModel {
     }
 
     // A signature can accompany a textual reasoning dialect on the same message.
-    let replaysSignatures = dialect == .googleThoughtSignature || dialect == .auto
+    let replaysSignatures = turn.allowsReasoningReplay && (dialect == .googleThoughtSignature || dialect == .auto)
     if replaysSignatures, toolCalls.isEmpty, let sig = messageThoughtSignature, !sig.isEmpty {
       msg["extra_content"] = ["google": ["thought_signature": .string(sig)]]
     }

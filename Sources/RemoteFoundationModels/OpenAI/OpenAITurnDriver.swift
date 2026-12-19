@@ -83,24 +83,23 @@ protocol OpenAITurnDecoder: Sendable {
 protocol OpenAIProtocolDialect: Sendable {
   associatedtype Decoder: OpenAITurnDecoder
 
-  var endpointTarget: InferenceEndpointTarget { get }
+  var protocolID: String { get }
   var roundPrefixTag: String { get }
 
   func buildRequest(context: OpenAIRequestBuildContext) throws -> HTTPRequest
-  func makeTurnDecoder(request: LanguageModelExecutorGenerationRequest) -> Decoder
+  func makeTurnDecoder(outputEncoding: OpenAISchemaEncoding?) -> Decoder
 }
 
 /// Configuration bundle driving a single `OpenAITurnDriver` execution.
 struct OpenAITurnDriverConfiguration: Sendable {
-  var baseURL: URL?
+  var executorURL: URL
+  var runtimeURL: URL
   var modelID: String
-  var endpoint: RemoteEndpoint
+  var endpoint: OpenAIEndpoint
   var capabilities: LanguageModelCapabilities
-  var imageEncoding: ImageEncoding
-  var pdfAttachments: PDFAttachmentOptions?
-  var replaysPriorTurnReasoning: Bool
-  var sseIdleTimeout: Duration?
-  var retryPolicy: RetryPolicy
+  var execution: ExecutionPolicy
+  var attachments: AttachmentPolicy
+  var reasoningScope: ReasoningReplayScope?
   var schemaEncoding: OpenAISchemaEncoding
   var tokenUsageObserver: TokenUsageObserver?
 }
@@ -121,19 +120,18 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
 
     // 1. Validate and resolve inference endpoint + unified resolved-endpoint canonical origin once.
     let resolvedEndpoint = try EndpointURLResolver.resolveInference(
-      baseURL: configuration.baseURL,
-      endpoint: configuration.endpoint,
-      target: dialect.endpointTarget,
+      executorURL: configuration.executorURL,
+      runtimeURL: configuration.runtimeURL,
+      protocolID: dialect.protocolID,
       modelID: configuration.modelID,
     )
 
     // 2. Normalize transcript, tool pairing, image/PDF attachments, and options once per turn.
     let bridged = try BridgedGenerationRequest(
       request,
-      imageEncoding: configuration.imageEncoding,
-      pdfAttachments: configuration.pdfAttachments,
+      attachments: configuration.attachments,
       capabilities: configuration.capabilities,
-      replaysPriorTurnReasoning: configuration.replaysPriorTurnReasoning,
+      reasoningScope: configuration.reasoningScope,
     )
 
     // 3. Prepare output and tool JSON Schemas once per turn.
@@ -143,10 +141,10 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     )
 
     let endpoint = configuration.endpoint
-    let authHeaders = try await endpoint.authentication.resolvedHeaders(style: .bearer)
+    let authHeaders = try await endpoint.resolvedAuthenticationHeaders()
     let httpClient = RemoteHTTPClient(
       transport: endpoint.transport,
-      retryPolicy: configuration.retryPolicy,
+      retryPolicy: configuration.execution.retryPolicy,
     )
     let sink = GenerationChannelSink(channel: channel)
 
@@ -166,7 +164,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       try await httpClient.stream(
         httpRequest,
         mode: .sseWithJSONFallback,
-        sseIdleTimeout: configuration.sseIdleTimeout,
+        sseIdleTimeout: configuration.execution.sseIdleTimeout,
       ) { delivery, attempt in
         sink.bind(to: attempt)
         try await consumeDelivery(
@@ -174,7 +172,6 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
           attempt: attempt,
           roundPrefix: roundPrefix,
           origin: resolvedEndpoint.canonicalOrigin,
-          request: request,
           preparedSchemas: preparedSchemas,
           sink: sink,
         )
@@ -190,9 +187,12 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
 
   private struct DeliveryEmissionState {
     let roundPrefix: String
-    let suppressDirectTextStream: Bool
+    let outputEncoding: OpenAISchemaEncoding?
+    var streamedJSON = ""
     var streamedReasoningKeys: Set<String> = []
     let sink: GenerationChannelSink
+
+    var structuredSegmentID: String? { outputEncoding == nil ? nil : roundPrefix }
   }
 
   private nonisolated(nonsending) func consumeDelivery(
@@ -200,17 +200,13 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     attempt: RemoteHTTPAttempt,
     roundPrefix: String,
     origin: String,
-    request: LanguageModelExecutorGenerationRequest,
     preparedSchemas: PreparedTurnSchemas,
     sink: GenerationChannelSink,
   ) async throws {
-    var decoder = dialect.makeTurnDecoder(request: request)
+    let outputEncoding = preparedSchemas.output == nil ? nil : configuration.schemaEncoding
+    var decoder = dialect.makeTurnDecoder(outputEncoding: outputEncoding)
     let isStreaming = delivery.isSSE
-    var emission = DeliveryEmissionState(
-      roundPrefix: roundPrefix,
-      suppressDirectTextStream: preparedSchemas.output != nil && configuration.schemaEncoding == .jsonObject,
-      sink: sink,
-    )
+    var emission = DeliveryEmissionState(roundPrefix: roundPrefix, outputEncoding: outputEncoding, sink: sink)
 
     switch delivery {
     case .sse(let eventStream):
@@ -246,10 +242,8 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     try await finalizeTurn(
       turn,
       isStreaming: isStreaming,
-      roundPrefix: roundPrefix,
       preparedSchemas: preparedSchemas,
-      streamedReasoningKeys: emission.streamedReasoningKeys,
-      sink: sink,
+      emission: emission,
     )
   }
 
@@ -266,8 +260,11 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
         try await state.sink.appendReasoningText(text, entryID: "\(state.roundPrefix)_\(entryKey)")
 
       case .text(let entryKey, let text):
-        guard !state.suppressDirectTextStream, !text.isEmpty else { continue }
-        try await state.sink.appendResponseText(text, entryID: "\(state.roundPrefix)_\(entryKey)")
+        guard state.outputEncoding != .jsonObject, !text.isEmpty else { continue }
+        if state.outputEncoding != nil { state.streamedJSON.append(text) }
+        try await state.sink.appendResponseText(
+          text, entryID: "\(state.roundPrefix)_\(entryKey)", segmentID: state.structuredSegmentID,
+        )
       }
     }
   }
@@ -277,12 +274,12 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
   private nonisolated(nonsending) func finalizeTurn(
     _ turn: OpenAINormalizedTurn,
     isStreaming: Bool,
-    roundPrefix: String,
     preparedSchemas: PreparedTurnSchemas,
-    streamedReasoningKeys: Set<String>,
-    sink: GenerationChannelSink,
+    emission: DeliveryEmissionState,
   ) async throws {
     try Task.checkCancellation()
+    let sink = emission.sink
+    let roundPrefix = emission.roundPrefix
 
     // 1. Premature EOF guard for streaming responses.
     if isStreaming, let prematureEOF = turn.prematureEOFMessage {
@@ -341,7 +338,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     }
 
     // 4. Backfill unstreamed reasoning text, signatures, and metadata.
-    var emittedReasoningKeys = streamedReasoningKeys
+    var emittedReasoningKeys = emission.streamedReasoningKeys
     for item in turn.reasoningItems {
       let entryID = "\(roundPrefix)_\(item.entryKey)"
       if !emittedReasoningKeys.contains(item.entryKey) && !item.visibleText.isEmpty {
@@ -367,8 +364,11 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
         try await sink.appendResponseText(
           finalText, entryID: "\(roundPrefix)_\(last.entryKey)", tokenCount: tokenCount,
         )
-      } else if finalText != rawText, turn.messages.count == 1, let entryID = sink.lastResponseEntryID {
-        try await sink.replaceResponseText(finalText, entryID: entryID, tokenCount: tokenCount)
+      } else if let segmentID = emission.structuredSegmentID, finalText != emission.streamedJSON,
+        let entryID = sink.lastResponseEntryID
+      {
+        // A late snapshot can extend an earlier fragment after a later one has already streamed.
+        try await sink.replaceResponseText(finalText, entryID: entryID, segmentID: segmentID, tokenCount: tokenCount)
       }
     }
 
@@ -376,13 +376,8 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     if sink.didEmitResponseText {
       let messages = streamed ? turn.messages[...] : turn.messages.suffix(1)
       for message in messages where !message.metadata.isEmpty {
-        var metadata = message.metadata
-        if !streamed && turn.messages.count > 1 {
-          // JSON mode emitted one combined answer, not the last wire fragment.
-          metadata.removeValue(forKey: OpenAIReplayMetadata.itemJSON)
-        }
         try await sink.updateResponseMetadata(
-          Self.erasedMetadata(metadata), entryID: "\(roundPrefix)_\(message.entryKey)",
+          Self.erasedMetadata(message.metadata), entryID: "\(roundPrefix)_\(message.entryKey)",
         )
       }
     }

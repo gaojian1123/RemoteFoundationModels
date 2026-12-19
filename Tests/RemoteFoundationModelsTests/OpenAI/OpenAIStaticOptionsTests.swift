@@ -75,6 +75,43 @@ private struct StaticGuidedOutput {
 
 @Suite("OpenAI Static Options")
 struct OpenAIStaticOptionsTests {
+  @Test("Unsupported OpenAI sampling fails before authentication or HTTP", arguments: [true, false])
+  func rejectsUnsupportedSampling(chat: Bool) async throws {
+    let unsupported: [(GenerationOptions, String)] = [
+      (.init(samplingMode: .random(top: 40)), "top-K"),
+      (.init(samplingMode: .random(top: 40, seed: 42)), "top-K"),
+      (.init(samplingMode: .random(probabilityThreshold: 0.9, seed: chat ? UInt64.max : 42)), "seed"),
+    ]
+    let lookups = Mutex(0)
+    let response = try StubHTTPResponse.sseFixture(
+      named: chat ? "openai-chat-basic-stream.sse" : "openai-responses-basic-stream.sse"
+    )
+    let transport = StubHTTPTransport(Array(repeating: response, count: unsupported.count))
+    let endpoint = RemoteEndpoint.openAI(
+      authentication: .apiKey {
+        lookups.withLock { $0 += 1 }
+        return "unused"
+      },
+      transport: transport,
+    )
+    for (options, field) in unsupported {
+      let session =
+        chat
+        ? LanguageModelSession(model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint))
+        : LanguageModelSession(model: OpenAIResponsesModel(id: "test", endpoint: endpoint))
+      do {
+        _ = try await session.respond(to: "Hi", options: options)
+        Issue.record("Expected an unsupported \(field) error")
+      } catch let error as RemoteModelError {
+        guard case .incompatibleEndpoint(nil, _, let message) = error else { throw error }
+        #expect(message.contains(field))
+        #expect(!error.isRetryable)
+      }
+    }
+    #expect(lookups.withLock { $0 } == 0)
+    #expect(transport.recordedRequests.isEmpty)
+  }
+
   @Test("HTTP 400 parameter and schema rejections propagate immediately without automatic stripping or fallback")
   func http400NeverAutoStripsOrFallsBack() async throws {
     let chatTransport = StubHTTPTransport([
@@ -82,7 +119,7 @@ struct OpenAIStaticOptionsTests {
     ])
     let chatModel = OpenAIChatCompletionsModel(
       id: "strict-chat",
-      endpoint: .init(
+      endpoint: try .openAI(
         baseURL: try #require(URL(string: "https://api.example.com/v1")),
         authentication: .apiKey("sk-strict"),
         transport: chatTransport,
@@ -99,25 +136,25 @@ struct OpenAIStaticOptionsTests {
     }
 
     let respTransport = StubHTTPTransport([
-      .json(statusCode: 400, body: #"{"error":{"message":"Unknown parameter: include encrypted_content"}}"#)
+      .json(statusCode: 400, body: #"{"error":{"message":"Unsupported schema in text.format"}}"#)
     ])
     let respModel = OpenAIResponsesModel(
       id: "strict-resp",
-      endpoint: .init(
+      endpoint: try .openAI(
         baseURL: try #require(URL(string: "https://api.example.com/v1")),
         authentication: .apiKey("sk-strict"),
         transport: respTransport,
       ),
     )
     do {
-      _ = try await LanguageModelSession(model: respModel).respond(to: "Hi")
+      _ = try await LanguageModelSession(model: respModel).respond(to: "Hi", generating: StaticGuidedOutput.self)
       Issue.record("Expected failure without automatic retry")
     } catch is RemoteModelError {
       #expect(respTransport.recordedRequests.count == 1)
     }
   }
 
-  @Test("Chat Completions static options configure max_tokens, stream_options, non-strict tools, and portable schemas")
+  @Test("Chat Completions static options configure max_tokens, stream_options, non-strict tools, and reduced schemas")
   func chatStaticOptionsConfigureWirePayload() async throws {
     let okSSE = """
       data: {"choices":[{"index":0,"delta":{"content":"{\\"label\\":\\"ok\\",\\"count\\":3}"},"finish_reason":"stop"}]}
@@ -128,24 +165,24 @@ struct OpenAIStaticOptionsTests {
     let transport = StubHTTPTransport([.stream(chunks: [Data(okSSE.utf8)])])
     let model = OpenAIChatCompletionsModel(
       id: "compat-chat",
-      endpoint: .init(
+      endpoint: try .openAI(
         baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
         authentication: .apiKey { "sk-lazy-key" },
         transport: transport,
       ),
       options: .init(
-        schemaEncoding: .portable,
-        usesStrictToolSchemas: false,
-        usesLegacyMaxTokens: true,
-        includesStreamUsage: false,
-        parallelToolCalls: false,
+        schemaEncoding: .reduced, tools: .init(usesStrictToolSchemas: false, parallelToolCalls: false),
+        compatibility: .init(usesLegacyMaxTokens: true, includesStreamUsage: false),
       ),
     )
     let session = LanguageModelSession(model: model, tools: [StaticProbeTool()])
     let response = try await session.respond(
       to: "Produce item",
       generating: StaticGuidedOutput.self,
-      options: GenerationOptions(temperature: 0.7, maximumResponseTokens: 256, toolCallingMode: .required),
+      options: GenerationOptions(
+        samplingMode: .random(probabilityThreshold: 0.9, seed: 42),
+        temperature: 0.7, maximumResponseTokens: 256, toolCallingMode: .required,
+      ),
     )
     #expect(response.content.label == "ok")
     #expect(response.content.count == 3)
@@ -153,6 +190,8 @@ struct OpenAIStaticOptionsTests {
 
     let body = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
     #expect(body["temperature"] == .double(0.7))
+    #expect(body["top_p"] == .double(0.9))
+    #expect(body["seed"] == .integer(42))
     #expect(body["max_completion_tokens"] == nil)
     #expect(body["max_tokens"] == .integer(256))
     #expect(body["stream"] == .bool(true))
@@ -160,7 +199,7 @@ struct OpenAIStaticOptionsTests {
     #expect(body["parallel_tool_calls"] == .bool(false))
     #expect(body["tool_choice"] == .string("required"))
 
-    // Both output schema and tool parameter schema follow `.portable` (13-keyword subset, no `minimum`/`maximum`).
+    // Both output schema and tool parameter schema follow `.reduced` (13-keyword subset, no `minimum`/`maximum`).
     let outputSchema = try #require(body["response_format"]?["json_schema"]?["schema"]?.objectValue)
     #expect(outputSchema["properties"]?["count"]?["minimum"] == nil)
     #expect(outputSchema["properties"]?["count"]?["description"]?.stringValue?.contains("1") == true)
@@ -173,7 +212,7 @@ struct OpenAIStaticOptionsTests {
   }
 
   @Test(
-    "Responses static options configure includesEncryptedReasoning, replaysItemIDs, non-strict tools, and portable schemas"
+    "Responses preserves item IDs independently of non-strict tools and reduced schemas"
   )
   func responsesStaticOptionsConfigureWirePayload() async throws {
     let toolSSE = """
@@ -202,20 +241,18 @@ struct OpenAIStaticOptionsTests {
     ])
     let model = OpenAIResponsesModel(
       id: "compat-responses",
-      endpoint: .init(
+      endpoint: try .openAI(
         baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
         authentication: .headers { ["api-key": "azure-style-key"] },
         transport: transport,
       ),
-      options: .init(
-        includesEncryptedReasoning: false,
-        replaysItemIDs: false,
-        schemaEncoding: .portable,
-        usesStrictToolSchemas: false,
-      ),
+      options: .init(schemaEncoding: .reduced, tools: .init(usesStrictToolSchemas: false)),
     )
     let session = LanguageModelSession(model: model, tools: [StaticProbeTool()])
-    let result = try await session.respond(to: "Ping venus", generating: StaticGuidedOutput.self)
+    let result = try await session.respond(
+      to: "Ping venus", generating: StaticGuidedOutput.self,
+      options: GenerationOptions(samplingMode: .random(probabilityThreshold: 0.9)),
+    )
     #expect(result.content.label == "venus")
     #expect(result.content.count == 2)
     #expect(transport.recordedRequests.count == 2)
@@ -225,6 +262,8 @@ struct OpenAIStaticOptionsTests {
 
     let req1 = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
     #expect(req1["store"] == .bool(false))
+    #expect(req1["top_p"] == .double(0.9))
+    #expect(req1["seed"] == nil)
     #expect(req1["include"] == nil)
     #expect(req1["stream"] == .bool(true))
     #expect(req1["text"]?["format"]?["schema"]?["properties"]?["count"]?["minimum"] == nil)
@@ -232,12 +271,11 @@ struct OpenAIStaticOptionsTests {
     #expect(toolObj["strict"] == .bool(false))
     #expect(toolObj["parameters"]?["properties"]?["retries"]?["minimum"] == nil)
 
-    // Replayed `function_call` item strips server-assigned `"id"` when `replaysItemIDs == false`.
     let req2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let fcItem = try #require(
       req2["input"]?.arrayValue?.first(where: { $0["type"] == .string("function_call") })?.objectValue
     )
-    #expect(fcItem["id"] == nil)
+    #expect(fcItem["id"] == .string("fc_srv_1"))
     #expect(fcItem["call_id"] == .string("call_r1"))
   }
 
@@ -289,12 +327,12 @@ struct OpenAIStaticOptionsTests {
       let tool = OptionalProbeTool()
       let session: LanguageModelSession
       if index == 2 {
-        let endpoint = RemoteEndpoint(
-          baseURL: RemoteEndpoint.geminiBaseURL, authentication: .none, transport: transport,
+        let endpoint = RemoteEndpoint.gemini(
+          authentication: .none, transport: transport,
         )
         session = LanguageModelSession(model: GeminiInteractionsModel(id: "test", endpoint: endpoint), tools: [tool])
       } else {
-        session = probeSession(chat: index == 0, transport: transport, tool: tool) { _ in }
+        session = try probeSession(chat: index == 0, transport: transport, tool: tool) { _ in }
       }
       await #expect(throws: GeneratedContent.ParsingError.self) {
         _ = try await session.respond(to: "No tools", options: GenerationOptions(toolCallingMode: .disallowed))
@@ -312,7 +350,7 @@ struct OpenAIStaticOptionsTests {
       : #"{"status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":[{"type":"function_call","call_id":"call","name":"probe","arguments":"{}"}]}"#
     let transport = StubHTTPTransport([.json(body: reply), .error(CancellationError())])
     let tool = OptionalProbeTool()
-    let session = probeSession(chat: chat, transport: transport, tool: tool) { _ in }
+    let session = try probeSession(chat: chat, transport: transport, tool: tool) { _ in }
     do {
       _ = try await session.respond(to: "Probe")
       Issue.record("Expected a blocked response")
@@ -332,7 +370,7 @@ struct OpenAIStaticOptionsTests {
       .stream(chunks: [Data("data: \(frame)\n\ndata: [DONE]\n\n".utf8)]), .error(CancellationError()),
     ])
     let tool = OptionalProbeTool()
-    let session = probeSession(chat: chat, transport: transport, tool: tool) { _ in }
+    let session = try probeSession(chat: chat, transport: transport, tool: tool) { _ in }
     do {
       _ = try await session.respond(to: "Probe")
       Issue.record("Expected an incomplete or blocked result")
@@ -363,7 +401,7 @@ struct OpenAIStaticOptionsTests {
       reply, try .sseFixture(named: chat ? "openai-chat-basic-stream.sse" : "openai-responses-basic-stream.sse"),
     ])
     let tool = OptionalProbeTool()
-    let session = probeSession(chat: chat, transport: transport, tool: tool) { _ in
+    let session = try probeSession(chat: chat, transport: transport, tool: tool) { _ in
       Issue.record("An error finish must not publish usage")
     }
     await #expect(throws: RemoteModelError.self) { _ = try await session.respond(to: "Probe") }
@@ -386,7 +424,7 @@ struct OpenAIStaticOptionsTests {
     ])
     let tool = OptionalProbeTool()
     let usage = Mutex<[Int]>([])
-    let session = probeSession(chat: chat, transport: transport, tool: tool) { value in
+    let session = try probeSession(chat: chat, transport: transport, tool: tool) { value in
       usage.withLock { $0.append(value.inputTokens) }
     }
     await #expect(throws: RemoteModelError.self) { _ = try await session.respond(to: "Probe") }
@@ -408,7 +446,7 @@ struct OpenAIStaticOptionsTests {
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
     let tool = OptionalProbeTool()
-    let session = probeSession(chat: false, transport: transport, tool: tool) { _ in }
+    let session = try probeSession(chat: false, transport: transport, tool: tool) { _ in }
     do {
       _ = try await session.respond(to: "Probe")
       Issue.record("Expected the nested provider failure")
@@ -432,7 +470,7 @@ struct OpenAIStaticOptionsTests {
       .stream(chunks: [Data(sse.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
     let tool = OptionalProbeTool()
-    let session = probeSession(chat: false, transport: transport, tool: tool) { _ in }
+    let session = try probeSession(chat: false, transport: transport, tool: tool) { _ in }
     await #expect(throws: RemoteModelError.self) { _ = try await session.respond(to: "Probe") }
     #expect(tool.calls.withLock { $0 } == 0)
     #expect(transport.recordedRequests.count == 1)
@@ -467,7 +505,6 @@ struct OpenAIStaticOptionsTests {
     let (transport, close) = HTTPTransports.makeDedicated()
     defer { close() }
     let usage = Mutex<[Int]>([])
-    let endpoint = RemoteEndpoint(baseURL: server.baseURL, authentication: .none, transport: transport)
     let observer: TokenUsageObserver = { value in
       usage.withLock { $0.append(value.inputTokens) }
       close()
@@ -486,10 +523,12 @@ struct OpenAIStaticOptionsTests {
     }
     await #expect(throws: CancellationError.self) {
       if gemini {
+        let endpoint = try RemoteEndpoint.gemini(baseURL: server.baseURL, authentication: .none, transport: transport)
         let model = GeminiInteractionsModel(id: "test", endpoint: endpoint, tokenUsageObserver: observer)
         try await GeminiInteractionsModel.Executor(configuration: model.executorConfiguration)
           .respond(to: request, model: model, streamingInto: channel)
       } else {
+        let endpoint = try RemoteEndpoint.openAI(baseURL: server.baseURL, authentication: .none, transport: transport)
         let model = OpenAIResponsesModel(id: "test", endpoint: endpoint, tokenUsageObserver: observer)
         try await OpenAIResponsesModel.Executor(configuration: model.executorConfiguration)
           .respond(to: request, model: model, streamingInto: channel)
@@ -513,7 +552,7 @@ struct OpenAIStaticOptionsTests {
       .stream(chunks: [Data(sse.utf8)]), try .sseFixture(named: "openai-chat-basic-stream.sse"),
     ])
     let tool = OptionalProbeTool()
-    let session = probeSession(chat: true, transport: transport, tool: tool) { _ in }
+    let session = try probeSession(chat: true, transport: transport, tool: tool) { _ in }
     await #expect(throws: RemoteModelError.self) { _ = try await session.respond(to: "Probe") }
     #expect(tool.calls.withLock { $0 } == 0)
     #expect(transport.recordedRequests.count == 1)
@@ -544,7 +583,7 @@ struct OpenAIStaticOptionsTests {
         .stream(chunks: [Data(sse.utf8)]),
         try .sseFixture(named: isChat ? "openai-chat-basic-stream.sse" : "openai-responses-basic-stream.sse"),
       ])
-      let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport)
+      let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
       let tool = StaticProbeTool()
       let session =
         isChat
@@ -575,8 +614,8 @@ struct OpenAIStaticOptionsTests {
     transport: StubHTTPTransport,
     tool: OptionalProbeTool,
     observer: @escaping TokenUsageObserver,
-  ) -> LanguageModelSession {
-    let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport)
+  ) throws -> LanguageModelSession {
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
     if chat {
       let model = OpenAIChatCompletionsModel(id: "test", endpoint: endpoint, tokenUsageObserver: observer)
       return LanguageModelSession(model: model, tools: [tool])
@@ -591,7 +630,7 @@ struct OpenAIStaticOptionsTests {
     ])
     let tool = OptionalProbeTool()
     let usage = Mutex<[Int]>([])
-    let session = probeSession(chat: chat, transport: transport, tool: tool) { value in
+    let session = try probeSession(chat: chat, transport: transport, tool: tool) { value in
       usage.withLock { $0.append(value.inputTokens) }
     }
     do {
@@ -632,7 +671,7 @@ struct OpenAIStaticOptionsTests {
     ])
     let tool = OptionalProbeTool()
     let usage = Mutex<[Int]>([])
-    let session = probeSession(chat: chat, transport: transport, tool: tool) { value in
+    let session = try probeSession(chat: chat, transport: transport, tool: tool) { value in
       usage.withLock { $0.append(value.inputTokens) }
     }
     let reply = try await session.respond(to: "Probe")
@@ -669,7 +708,7 @@ struct OpenAIStaticOptionsTests {
       .stream(chunks: [Data(sse.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
     let model = OpenAIResponsesModel(
-      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
     )
     let tool = StaticProbeTool()
     _ = try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Ping mars")
@@ -731,7 +770,7 @@ struct OpenAIStaticOptionsTests {
       .stream(chunks: [Data(sse.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
     let tool = OptionalProbeTool()
-    let session = probeSession(chat: false, transport: transport, tool: tool) { _ in }
+    let session = try probeSession(chat: false, transport: transport, tool: tool) { _ in }
     _ = try await session.respond(to: "Probe")
     #expect(tool.calls.withLock { $0 } == 1)
     try #require(transport.recordedRequests.count == 2)
@@ -776,7 +815,7 @@ struct OpenAIStaticOptionsTests {
       .stream(chunks: [Data(sse.utf8)]), .json(body: #"{"status":"completed","output_text":"12"}"#),
     ])
     let tool = OptionalProbeTool()
-    let session = probeSession(chat: false, transport: transport, tool: tool) { _ in }
+    let session = try probeSession(chat: false, transport: transport, tool: tool) { _ in }
     let result = try await session.respond(to: "Probe", generating: Double.self)
     #expect(result.content == 12)
     let callCount = expected.count { $0 == "f" || $0 == "g" }
@@ -801,7 +840,7 @@ struct OpenAIStaticOptionsTests {
     let chatTransport = StubHTTPTransport([.stream(chunks: [Data(corruptedChatSSE.utf8)])])
     let chatModel = OpenAIChatCompletionsModel(
       id: "broken-stream-chat",
-      endpoint: .init(
+      endpoint: try .openAI(
         baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
         authentication: .apiKey("sk-test"),
         transport: chatTransport,
@@ -838,7 +877,7 @@ struct OpenAIStaticOptionsTests {
     let respTransport = StubHTTPTransport([.stream(chunks: [Data(conflictingRespSSE.utf8)])])
     let respModel = OpenAIResponsesModel(
       id: "broken-stream-resp",
-      endpoint: .init(
+      endpoint: try .openAI(
         baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
         authentication: .apiKey("sk-test"),
         transport: respTransport,
@@ -882,12 +921,12 @@ struct OpenAIStaticOptionsTests {
     ])
     let model = OpenAIResponsesModel(
       id: "gpt-5.2",
-      endpoint: .init(
+      endpoint: try .openAI(
         baseURL: try #require(URL(string: "https://api.example.com/v1")),
         authentication: .apiKey("sk-test"),
         transport: transport,
       ),
-      options: .init(retryPolicy: .init(maxRetries: 2)),
+      options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     let session = LanguageModelSession(model: model, tools: [StaticProbeTool()])
     do {
@@ -899,7 +938,7 @@ struct OpenAIStaticOptionsTests {
   }
 
   @Test(
-    "OpenAI .jsonObject encodes tool parameter schemas as portableSchema and both .portable/.jsonObject reject out-of-range tool arguments"
+    "OpenAI .jsonObject encodes tool parameter schemas as portableSchema and both .reduced/.jsonObject reject out-of-range tool arguments"
   )
   func openAIJSONObjectToolSchemasAndClientSideToolGuideValidation() async throws {
     let baseURL = try #require(URL(string: "https://proxy.example.com/v1"))
@@ -920,13 +959,13 @@ struct OpenAIStaticOptionsTests {
 
       """
 
-    for encoding in [OpenAISchemaEncoding.portable, .jsonObject] {
+    for encoding in [OpenAISchemaEncoding.reduced, .jsonObject] {
       // Chat Completions: tool schema uses portableSchema AND out-of-range tool call fails before invoking tool.
       let chatTool = StaticProbeTool()
       let chatTransport = StubHTTPTransport([.stream(chunks: [Data(chatBadToolSSE.utf8)])])
       let chatModel = OpenAIChatCompletionsModel(
         id: "compat-chat",
-        endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: chatTransport),
+        endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: chatTransport),
         options: .init(schemaEncoding: encoding),
       )
       do {
@@ -947,7 +986,7 @@ struct OpenAIStaticOptionsTests {
       let respTransport = StubHTTPTransport([.stream(chunks: [Data(respBadToolSSE.utf8)])])
       let respModel = OpenAIResponsesModel(
         id: "compat-resp",
-        endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: respTransport),
+        endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: respTransport),
         options: .init(schemaEncoding: encoding),
       )
       do {
@@ -965,7 +1004,7 @@ struct OpenAIStaticOptionsTests {
     }
   }
 
-  @Test("OpenAI portable tool validation rejects large integer below 2^53+1 bound without invoking tool")
+  @Test("OpenAI reduced tool validation rejects large integer below 2^53+1 bound without invoking tool")
   func openAIPortableToolValidationPreservesLargeIntegerPrecision() async throws {
     let badLargeIntSSE = """
       data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_big","type":"function","function":{"name":"large_int_tool","arguments":"{\\"id\\":9007199254740992}"}}]},"finish_reason":"tool_calls"}]}
@@ -977,12 +1016,12 @@ struct OpenAIStaticOptionsTests {
     let transport = StubHTTPTransport([.stream(chunks: [Data(badLargeIntSSE.utf8)])])
     let model = OpenAIChatCompletionsModel(
       id: "compat-chat",
-      endpoint: .init(
+      endpoint: try .openAI(
         baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
         authentication: .apiKey("sk-test"),
         transport: transport,
       ),
-      options: .init(schemaEncoding: .portable),
+      options: .init(schemaEncoding: .reduced),
     )
     do {
       _ = try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Run tool")

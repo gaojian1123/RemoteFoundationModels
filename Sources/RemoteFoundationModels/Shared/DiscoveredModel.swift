@@ -45,11 +45,3 @@ public struct DiscoveredModel: Sendable, Hashable, Codable {
     self.supportsReasoning = supportsReasoning
   }
 }
-
-/// Standard remote discovery protocol family.
-public enum ModelDiscoveryProtocol: Sendable, Hashable, Codable {
-  /// OpenAI-compatible `GET .../models` with smart version-segment normalization and lenient envelopes.
-  case openAICompatible
-  /// Google Gemini native `GET .../{apiVersion}/models?pageSize=1000` with `x-goog-api-key` and `nextPageToken`.
-  case geminiNative(apiVersion: GeminiAPIVersion = .v1beta)
-}

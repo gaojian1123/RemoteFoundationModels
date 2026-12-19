@@ -1,205 +1,66 @@
 import Foundation
+import Synchronization
 import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
 
 @Suite("RemoteEndpoint and DiscoveredModel")
 struct RemoteEndpointTests {
-  private func discoveryURL(_ base: String, for dialect: ModelDiscoveryProtocol) async throws -> URL {
+  @Test(
+    "OpenAI endpoints append to the entire prefix without guessing versions or stripping operations",
+    arguments: [
+      ("", "/"), ("/v1", "/v1/"), ("/Custom//root/", "/Custom//root/"), ("/tenant//", "/tenant//"),
+      ("/gateway/models", "/gateway/models/"), ("/v1/responses", "/v1/responses/"),
+      ("/chat/completions", "/chat/completions/"), ("/a%2Fb/%76%31///", "/a%2Fb/%76%31///"),
+    ],
+  )
+  func openAIPrefix(_ path: String, joined: String) async throws {
     let transport = StubHTTPTransport([.json(body: #"{"data":[]}"#)])
-    let endpoint = RemoteEndpoint(
-      baseURL: try #require(URL(string: base)), authentication: .none, transport: transport,
+    let base = try #require(URL(string: "https://example.test\(path)?tenant=A%2BB#section"))
+    let endpoint = try RemoteEndpoint.openAI(baseURL: base, authentication: .none, transport: transport)
+    _ = try await endpoint.listModels()
+    let catalog = try #require(transport.recordedRequests.first?.url)
+    let chat = OpenAIChatCompletionsModel(id: "chat", endpoint: endpoint)
+    let responses = OpenAIResponsesModel(id: "responses", endpoint: endpoint)
+    #expect(catalog.absoluteString == "https://example.test\(joined)models?tenant=A%2BB")
+    #expect(chat.endpointURL.absoluteString == "https://example.test\(joined)chat/completions?tenant=A%2BB")
+    #expect(responses.endpointURL.absoluteString == "https://example.test\(joined)responses?tenant=A%2BB")
+  }
+
+  @Test("Gemini appends its version and replaces only reserved pagination fields")
+  func geminiCatalogPrefix() async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"models":[],"nextPageToken":" next "}"#),
+      .json(body: #"{"models":[],"nextPageToken":" "}"#),
+    ])
+    let prefix = "https://example.test/v1beta/openai/interactions"
+    let endpoint = try RemoteEndpoint.gemini(
+      baseURL: #require(URL(string: "\(prefix)?foo=bar&pageSize=3&pageToken=stale#frag")),
+      apiVersion: .v1, authentication: .none, transport: transport,
     )
-    _ = try await endpoint.listModels(for: dialect)
-    return try #require(transport.recordedRequests.first?.url)
+    _ = try await endpoint.listModels()
+    let first = "\(prefix)/v1/models?foo=bar&pageSize=1000"
+    #expect(transport.recordedRequests.map(\.url.absoluteString) == [first, "\(first)&pageToken=next"])
   }
 
-  @Test("Normalizes OpenAI-compatible /models URLs without duplicating version segments")
-  func openAISmartURLNormalization() async throws {
-    let cases: [(String, String)] = [
-      ("https://api.openai.com", "https://api.openai.com/v1/models"),
-      ("https://api.openai.com/", "https://api.openai.com/v1/models"),
-      ("https://api.openai.com/v1", "https://api.openai.com/v1/models"),
-      ("https://api.openai.com/v1/", "https://api.openai.com/v1/models"),
-      ("https://api.openai.com/v1/chat/completions", "https://api.openai.com/v1/models"),
-      ("https://api.openai.com/v1/responses", "https://api.openai.com/v1/models"),
-      ("https://example.test/%76%31", "https://example.test/v1/models"),
-      ("https://example.test/acme%2Feast/v1/%72esponses", "https://example.test/acme%2Feast/v1/models"),
-      ("https://ark.cn-beijing.volces.com/api/v3", "https://ark.cn-beijing.volces.com/api/v3/models"),
-      ("https://open.bigmodel.cn/api/paas/v4", "https://open.bigmodel.cn/api/paas/v4/models"),
-      (
-        "https://dashscope.aliyuncs.com/compatible-mode/v1", "https://dashscope.aliyuncs.com/compatible-mode/v1/models",
-      ),
-      ("https://proxy.example.com/openai", "https://proxy.example.com/openai/models"),
-      ("https://gateway.example.com/custom-root", "https://gateway.example.com/custom-root/v1/models"),
-    ]
-
-    for (input, expected) in cases {
-      let resolved = try await discoveryURL(input, for: .openAICompatible)
-      #expect(resolved.absoluteString == expected)
-    }
-  }
-
-  @Test("OpenAI discovery URL accepts dotted versions, preserves query & explicit /models, and strips fragments")
-  func openAIURLNormalizationEdgeCases() async throws {
-    let cases: [(String, String)] = [
-      // Dotted & suffixed strict version segments do not duplicate /v1
-      ("https://api.example.com/v1.0", "https://api.example.com/v1.0/models"),
-      ("https://api.example.com/v2.1beta", "https://api.example.com/v2.1beta/models"),
-      ("https://api.example.com/V1.0/", "https://api.example.com/V1.0/models"),
-      // Malformed version segments are rejected and fall back to appending /v1/models
-      ("https://api.example.com/v.", "https://api.example.com/v./v1/models"),
-      ("https://api.example.com/v1.", "https://api.example.com/v1./v1/models"),
-      ("https://api.example.com/v.1", "https://api.example.com/v.1/v1/models"),
-      ("https://api.example.com/v", "https://api.example.com/v/v1/models"),
-      ("https://api.example.com/vbeta", "https://api.example.com/vbeta/v1/models"),
-      // Preserves query parameters (e.g. Azure api-version) while stripping fragments
-      (
-        "https://my-resource.openai.azure.com/openai?api-version=2024-10-21#docs",
-        "https://my-resource.openai.azure.com/openai/models?api-version=2024-10-21",
-      ),
-      (
-        "https://api.openai.com/v1/chat/completions?api-version=2024-10-21#frag",
-        "https://api.openai.com/v1/models?api-version=2024-10-21",
-      ),
-      ("https://api.openai.com/v1#section", "https://api.openai.com/v1/models"),
-      // Protects explicit /models suffix on non-/v1 gateways
-      ("https://gateway.example.com/custom-gateway/models", "https://gateway.example.com/custom-gateway/models"),
-      (
-        "https://gateway.example.com/custom-gateway/models/?api-version=2024-10-21#top",
-        "https://gateway.example.com/custom-gateway/models?api-version=2024-10-21",
-      ),
-      ("https://gateway.example.com/models", "https://gateway.example.com/models"),
-      // Loop-strips stacked OpenAI suffixes when not already ending in /models
-      ("https://api.openai.com/v1/models/chat/completions", "https://api.openai.com/v1/models"),
-      ("https://api.openai.com/v1/chat/completions/responses", "https://api.openai.com/v1/models"),
-    ]
-
-    for (input, expected) in cases {
-      let resolved = try await discoveryURL(input, for: .openAICompatible)
-      #expect(resolved.absoluteString == expected)
-    }
-  }
-
-  @Test("Gemini discovery URL deduplicates custom stages, trims apiVersion whitespace, and rejects malformed versions")
-  func geminiURLNormalizationEdgeCases() async throws {
-    let cases: [(base: String, apiVersion: GeminiAPIVersion, pageToken: String?, expected: String)] = [
-      (
-        "https://example.test/%76%31%2E0/%69nteractions", .v1beta, nil,
-        "https://example.test/v1.0/models?pageSize=1000",
-      ),
-      // Custom stage deduplication (case-insensitive)
-      (
-        "https://proxy.example.com/custom-stage",
-        .custom("custom-stage"),
-        nil,
-        "https://proxy.example.com/custom-stage/models?pageSize=1000",
-      ),
-      (
-        "https://proxy.example.com/Custom-Stage/models/",
-        .custom("custom-stage"),
-        nil,
-        "https://proxy.example.com/Custom-Stage/models?pageSize=1000",
-      ),
-      // apiVersion trimming of /, spaces, \t, \r, \n and fallback to v1beta
-      (
-        "https://generativelanguage.googleapis.com",
-        .custom(" \t/v1alpha/\r\n "),
-        nil,
-        "https://generativelanguage.googleapis.com/v1alpha/models?pageSize=1000",
-      ),
-      (
-        "https://generativelanguage.googleapis.com",
-        .custom(" / \t\r\n "),
-        nil,
-        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
-      ),
-      // Strict version segments accepted vs malformed version segments rejected
-      (
-        "https://generativelanguage.googleapis.com/v1.0",
-        .v1beta,
-        nil,
-        "https://generativelanguage.googleapis.com/v1.0/models?pageSize=1000",
-      ),
-      (
-        "https://generativelanguage.googleapis.com/v2.1beta",
-        .v1beta,
-        nil,
-        "https://generativelanguage.googleapis.com/v2.1beta/models?pageSize=1000",
-      ),
-      (
-        "https://generativelanguage.googleapis.com/v1.",
-        .v1beta,
-        nil,
-        "https://generativelanguage.googleapis.com/v1./v1beta/models?pageSize=1000",
-      ),
-      (
-        "https://generativelanguage.googleapis.com/v.",
-        .v1beta,
-        nil,
-        "https://generativelanguage.googleapis.com/v./v1beta/models?pageSize=1000",
-      ),
-      (
-        "https://generativelanguage.googleapis.com/v.1",
-        .v1beta,
-        nil,
-        "https://generativelanguage.googleapis.com/v.1/v1beta/models?pageSize=1000",
-      ),
-      (
-        "https://generativelanguage.googleapis.com/v",
-        .v1beta,
-        nil,
-        "https://generativelanguage.googleapis.com/v/v1beta/models?pageSize=1000",
-      ),
-      (
-        "https://generativelanguage.googleapis.com/vbeta",
-        .v1beta,
-        nil,
-        "https://generativelanguage.googleapis.com/vbeta/v1beta/models?pageSize=1000",
-      ),
-      // Keep routing values, replace pagination fields, and strip the fragment.
-      (
-        "https://generativelanguage.googleapis.com/v1beta/openai/interactions?foo=bar&pageSize=3&pageToken=stale#frag",
-        .v1beta,
-        " \t\n ",
-        "https://generativelanguage.googleapis.com/v1beta/models?foo=bar&pageSize=1000",
-      ),
-      (
-        "https://generativelanguage.googleapis.com/v1beta?foo=bar#frag",
-        .v1beta,
-        " page-2-token \n",
-        "https://generativelanguage.googleapis.com/v1beta/models?foo=bar&pageSize=1000&pageToken=page-2-token",
-      ),
-    ]
-
-    for testCase in cases {
-      let token = try JSONEncoder().encode(["nextPageToken": testCase.pageToken])
-      let transport = StubHTTPTransport([
-        .json(body: String(decoding: token, as: UTF8.self)), .json(body: #"{"models":[]}"#),
-      ])
-      let endpoint = RemoteEndpoint(
-        baseURL: try #require(URL(string: testCase.base)), authentication: .none, transport: transport,
-      )
-      _ = try await endpoint.listModels(for: .geminiNative(apiVersion: testCase.apiVersion))
-      let resolved = try #require(transport.recordedRequests.last?.url)
-      #expect(resolved.absoluteString == testCase.expected)
-    }
-  }
-
-  @Test("Rejects invalid discovery destinations before sending credentials")
-  func invalidDestination() async throws {
+  @Test("Both endpoint factories reject invalid URLs without resolving credentials")
+  func invalidDestination() throws {
     let transport = StubHTTPTransport()
-    for base in ["ftp://api.example.com", "https://"] {
-      let endpoint = RemoteEndpoint(
-        baseURL: try #require(URL(string: base)), authentication: .apiKey("test"), transport: transport,
-      )
-      do {
-        _ = try await endpoint.listModels(for: .openAICompatible)
-        Issue.record("Expected an invalid endpoint")
-      } catch let error as RemoteModelError {
-        guard case .incompatibleEndpoint = error else { throw error }
+    let lookups = Mutex(0)
+    let auth = RemoteAuthentication.apiKey {
+      lookups.withLock { $0 += 1 }
+      return "unused"
+    }
+    for base in ["ftp://api.example.com", "https:///v1", "relative/path"] {
+      let url = try #require(URL(string: base))
+      #expect(throws: RemoteModelError.self) {
+        try RemoteEndpoint.openAI(baseURL: url, authentication: auth, transport: transport)
+      }
+      #expect(throws: RemoteModelError.self) {
+        try RemoteEndpoint.gemini(baseURL: url, authentication: auth, transport: transport)
       }
     }
+    #expect(lookups.withLock { $0 } == 0)
     #expect(transport.recordedRequests.isEmpty)
   }
 
@@ -271,10 +132,12 @@ struct RemoteEndpointTests {
     ])
 
     let baseURL = try #require(URL(string: "https://api.example.com/v1"))
-    let endpoint = RemoteEndpoint(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: transport)
+    let endpoint = try RemoteEndpoint.openAI(
+      baseURL: baseURL, authentication: .apiKey("sk-test"), transport: transport,
+    )
 
     // 1. data[]
-    let batch1 = try await endpoint.listModels(for: .openAICompatible, retryPolicy: .disabled)
+    let batch1 = try await endpoint.listModels(retryPolicy: .disabled)
     #expect(batch1.count == 3)
     // Missing capability metadata MUST remain nil (never fake false)
     let deepseek = batch1[0]
@@ -300,14 +163,14 @@ struct RemoteEndpointTests {
     #expect(embedding.id == "text-embedding-3-large")
 
     // 2. models[].slug
-    let batch2 = try await endpoint.listModels(for: .openAICompatible)
+    let batch2 = try await endpoint.listModels()
     #expect(batch2.count == 1)
     #expect(batch2[0].id == "glm-5-vision")
     #expect(batch2[0].displayName == "GLM-5 Vision")
     #expect(batch2[0].supportsVision == true)
 
     // 3. output.models[]
-    let batch3 = try await endpoint.listModels(for: .openAICompatible)
+    let batch3 = try await endpoint.listModels()
     #expect(batch3.count == 1)
     #expect(batch3[0].id == "qwen3-vl-plus")
     #expect(batch3[0].supportsVision == true)
@@ -317,7 +180,7 @@ struct RemoteEndpointTests {
     #expect(batch3[0].maxOutputTokens == 8192)
 
     // 4. Bare array
-    let batch4 = try await endpoint.listModels(for: .openAICompatible)
+    let batch4 = try await endpoint.listModels()
     #expect(batch4.count == 1)
     #expect(batch4[0].id == "local-llama-3")
   }
@@ -328,10 +191,11 @@ struct RemoteEndpointTests {
       .json(body: #"{"data":[{"id":"models/abc"},{"id":"abc"},{"name":"models/xyz"}]}"#),
       .json(body: #"{"models":[{"name":"models/abc","id":null},{"name":"models/xyz"}]}"#),
     ])
-    let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport)
-    let openAI = try await endpoint.listModels(for: .openAICompatible)
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let openAI = try await endpoint.listModels()
     #expect(openAI.map(\.id) == ["models/abc", "abc", "models/xyz"])
-    let gemini = try await endpoint.listModels(for: .geminiNative())
+    let native = RemoteEndpoint.gemini(authentication: .none, transport: transport)
+    let gemini = try await native.listModels()
     #expect(gemini.map(\.id) == ["abc", "xyz"])
     #expect(gemini.first?.displayName == nil)
   }
@@ -347,9 +211,9 @@ struct RemoteEndpointTests {
   )
   func nullIdentifierError(_ payload: String) async throws {
     let transport = StubHTTPTransport([.json(body: payload)])
-    let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport)
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
     do {
-      _ = try await endpoint.listModels(for: .openAICompatible, retryPolicy: .disabled)
+      _ = try await endpoint.listModels(retryPolicy: .disabled)
       Issue.record("Expected the catalog error, not an empty result")
     } catch let error as RemoteModelError {
       #expect(error.statusCode == 503)
@@ -363,11 +227,11 @@ struct RemoteEndpointTests {
       .json(body: #"{"data":[{"id":"one"}],"links":{"next":"?page=2"}}"#),
       .json(body: #"{"data":[{"id":"two"}],"links":{"next":"//other.example/models"}}"#),
     ])
-    let endpoint = RemoteEndpoint(
+    let endpoint = try RemoteEndpoint.openAI(
       baseURL: try #require(URL(string: "https://example.test/v1?tenant=A%2BB")),
       authentication: .none, transport: transport,
     )
-    let models = try await endpoint.listModels(for: .openAICompatible, retryPolicy: .disabled)
+    let models = try await endpoint.listModels(retryPolicy: .disabled)
     #expect(models.map(\.id) == ["one", "two"])
     let location = try #require(transport.recordedRequests.last?.url)
     #expect(location.path == "/v1/models")
@@ -382,7 +246,7 @@ struct RemoteEndpointTests {
   func redirectedCatalog() async throws {
     let server = try await LoopbackHTTPServer.start { request, connection in
       switch request.path {
-      case "/v1/models":
+      case "/models":
         try? await connection.sendResponse(
           statusCode: 302, statusText: "Found", headers: [("Location", "/catalog/p1")],
         )
@@ -397,8 +261,8 @@ struct RemoteEndpointTests {
       }
     }
     defer { server.stop() }
-    let endpoint = RemoteEndpoint(baseURL: server.baseURL, authentication: .none)
-    let models = try await endpoint.listModels(for: .openAICompatible, retryPolicy: .disabled)
+    let endpoint = try RemoteEndpoint.openAI(baseURL: server.baseURL, authentication: .none)
+    let models = try await endpoint.listModels(retryPolicy: .disabled)
     #expect(models.map(\.id) == ["a", "b"])
   }
 
@@ -408,11 +272,11 @@ struct RemoteEndpointTests {
       .json(body: #"{"models":[],"nextPageToken":"one+two"}"#),
       .json(body: #"{"models":[]}"#),
     ])
-    let endpoint = RemoteEndpoint(
+    let endpoint = try RemoteEndpoint.gemini(
       baseURL: try #require(URL(string: "https://example.test?tenant=A%2BB")), authentication: .none,
       transport: transport,
     )
-    _ = try await endpoint.listModels(for: .geminiNative())
+    _ = try await endpoint.listModels()
     #expect(
       transport.recordedRequests.map { $0.url.query(percentEncoded: true) } == [
         "tenant=A%2BB&pageSize=1000", "tenant=A%2BB&pageSize=1000&pageToken=one%2Btwo",
@@ -425,15 +289,16 @@ struct RemoteEndpointTests {
       .json(body: #"{"status":"error","code":503,"message":"Busy","data":[]}"#),
       .json(body: #"{"status":"cancelled","models":[]}"#),
     ])
-    let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport)
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
     do {
-      _ = try await endpoint.listModels(for: .openAICompatible, retryPolicy: .disabled)
+      _ = try await endpoint.listModels(retryPolicy: .disabled)
       Issue.record("Expected catalog failure")
     } catch let error as RemoteModelError {
       #expect(error.statusCode == 503)
     }
+    let native = RemoteEndpoint.gemini(authentication: .none, transport: transport)
     await #expect(throws: CancellationError.self) {
-      _ = try await endpoint.listModels(for: .geminiNative(), retryPolicy: .disabled)
+      _ = try await native.listModels(retryPolicy: .disabled)
     }
   }
 
@@ -453,8 +318,8 @@ struct RemoteEndpointTests {
           ]}
           """#)
     ])
-    let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport)
-    let models = try await endpoint.listModels(for: .openAICompatible)
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let models = try await endpoint.listModels()
     #expect(models.map(\.supportsToolCalling) == [nil, true, false, nil, nil, nil, nil])
     #expect(models.map(\.supportsStructuredOutput) == [nil, true, nil, true, true, nil, false])
     #expect(models.first?.supportsReasoning == nil)
@@ -467,10 +332,10 @@ struct RemoteEndpointTests {
       .json(body: #"{"data":[{"id":"m-2"},{"id":"m-3"}],"has_more":false}"#),
     ])
 
-    let endpoint = RemoteEndpoint(
-      baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("sk-cursor"), transport: transport,
+    let endpoint = RemoteEndpoint.openAI(
+      authentication: .apiKey("sk-cursor"), transport: transport,
     )
-    let models = try await endpoint.listModels(for: .openAICompatible, retryPolicy: .disabled)
+    let models = try await endpoint.listModels(retryPolicy: .disabled)
 
     #expect(models.map(\.id) == ["m-1", "m-2", "m-3"])
     #expect(transport.recordedRequests.count == 2)
@@ -483,11 +348,11 @@ struct RemoteEndpointTests {
       .json(body: #"{"data":[{"id":"one"}],"has_more":true,"last_id":"one"}"#),
       .json(body: #"{"data":[{"id":"two"}],"links":{"next":"https://other.example/models"}}"#),
     ])
-    let endpoint = RemoteEndpoint(
-      baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("test"), transport: transport,
+    let endpoint = RemoteEndpoint.openAI(
+      authentication: .apiKey("test"), transport: transport,
     )
-    let first = try await endpoint.listModels(for: .openAICompatible, requestTimeout: .seconds(-1), maxPages: 0)
-    let next = try await endpoint.listModels(for: .openAICompatible)
+    let first = try await endpoint.listModels(requestTimeout: .seconds(-1), maxPages: 0)
+    let next = try await endpoint.listModels()
     #expect(first.map(\.id) == ["one"])
     #expect(next.map(\.id) == ["two"])
     #expect(transport.recordedRequests.map(\.timeout) == [.zero, .seconds(30)])
@@ -499,8 +364,8 @@ struct RemoteEndpointTests {
     let raw =
       #"{"data":[{"id":"模型\uD83D\uDE00","context_window":9.223372036854776e18,"max_output_tokens":1.0,"thinking":false,"capabilities":{"vision":null}}]}"#
     let transport = StubHTTPTransport([.stream(chunks: Fixtures.chunk(Data(raw.utf8), mode: .singleByte))])
-    let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport)
-    let models = try await endpoint.listModels(for: .openAICompatible)
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let models = try await endpoint.listModels()
     let model = try #require(models.first)
     #expect(model.id == "模型😀")
     #expect(model.contextWindow == nil)
@@ -517,11 +382,11 @@ struct RemoteEndpointTests {
     ],
   )
   func rejectsMalformedJSON(_ raw: String) async throws {
-    let endpoint = RemoteEndpoint(
-      baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: StubHTTPTransport([.json(body: raw)]),
+    let endpoint = RemoteEndpoint.openAI(
+      authentication: .none, transport: StubHTTPTransport([.json(body: raw)]),
     )
     do {
-      _ = try await endpoint.listModels(for: .openAICompatible)
+      _ = try await endpoint.listModels()
       Issue.record("Expected invalid JSON to fail")
     } catch let error as RemoteModelError {
       guard case .incompatibleEndpoint = error else { throw error }
@@ -576,13 +441,11 @@ struct RemoteEndpointTests {
           """#),
     ])
 
-    // Even if caller passes /v1beta/openai, Gemini native strips /openai cleanly.
-    let endpoint = RemoteEndpoint(
-      baseURL: try #require(URL(string: "https://generativelanguage.googleapis.com/v1beta/openai")),
+    let endpoint = RemoteEndpoint.gemini(
       authentication: .apiKey("AIza-secret-key"),
       transport: transport,
     )
-    let models = try await endpoint.listModels(for: .geminiNative(apiVersion: .v1beta), retryPolicy: .disabled)
+    let models = try await endpoint.listModels(retryPolicy: .disabled)
 
     #expect(
       models.map(\.id) == [
@@ -620,21 +483,21 @@ struct RemoteEndpointTests {
       .json(statusCode: 402, body: #"{"error":{"code":"resource_exhausted","message":"Billing required"}}"#),
     ])
 
-    let endpoint = RemoteEndpoint(
+    let endpoint = try RemoteEndpoint.openAI(
       baseURL: try #require(URL(string: "https://vendor.example.com/api/v1")),
       authentication: .apiKey("sk-vendor"),
       extraHeaders: ["X-Vendor-Flag": "1"],
       transport: transport,
     )
 
-    let recovered = try await endpoint.listModels(for: .openAICompatible)
+    let recovered = try await endpoint.listModels()
     #expect(recovered.map(\.id) == ["vendor-model-1"])
     #expect(transport.recordedRequests.count == 2)
     #expect(transport.recordedRequests[0].headers["X-Vendor-Flag"] == "1")
 
     // 402 quotaExceeded must NOT retry
     do {
-      _ = try await endpoint.listModels(for: .openAICompatible)
+      _ = try await endpoint.listModels()
       Issue.record("Expected RemoteModelError.quotaExceeded")
     } catch let error as RemoteModelError {
       #expect(error.isQuotaExhausted == true)
@@ -651,12 +514,12 @@ struct RemoteEndpointTests {
       .error(URLError(.notConnectedToInternet)),
       .error(URLError(.notConnectedToInternet)),
     ])
-    let endpoint = RemoteEndpoint(
-      baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("test"), transport: offlineTransport,
+    let endpoint = RemoteEndpoint.openAI(
+      authentication: .apiKey("test"), transport: offlineTransport,
     )
 
     do {
-      _ = try await endpoint.listModels(for: .openAICompatible, retryPolicy: .init(maxRetries: 1))
+      _ = try await endpoint.listModels(retryPolicy: .init(maxRetries: 1))
       Issue.record("Expected URLError.notConnectedToInternet")
     } catch let urlError as URLError {
       #expect(urlError.code == .notConnectedToInternet)
@@ -666,11 +529,11 @@ struct RemoteEndpointTests {
     let customTransport = StubHTTPTransport([
       .error(CustomTransportFailure())
     ])
-    let custom = RemoteEndpoint(
-      baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: customTransport,
+    let custom = RemoteEndpoint.openAI(
+      authentication: .none, transport: customTransport,
     )
     do {
-      _ = try await custom.listModels(for: .openAICompatible, retryPolicy: .disabled)
+      _ = try await custom.listModels(retryPolicy: .disabled)
       Issue.record("Expected CustomTransportFailure")
     } catch is CustomTransportFailure {
       // expected
@@ -684,7 +547,7 @@ struct RemoteEndpointTests {
       .json(body: #"{"models":[{"name":"models/g1"}]}"#),
     ])
     // 1. Stale differently-cased credential header and lowercase accept in extraHeaders
-    let openAI = RemoteEndpoint(
+    let openAI = try RemoteEndpoint.openAI(
       baseURL: try #require(URL(string: "https://api.example.com/v1")),
       authentication: .apiKey("sk-fresh"),
       extraHeaders: [
@@ -695,16 +558,15 @@ struct RemoteEndpointTests {
       ],
       transport: transport,
     )
-    _ = try await openAI.listModels(for: .openAICompatible)
+    _ = try await openAI.listModels()
 
     // 2. Gemini native stale differently-cased x-goog-api-key overridden by resolved auth
-    let gemini = RemoteEndpoint(
-      baseURL: RemoteEndpoint.geminiBaseURL,
+    let gemini = RemoteEndpoint.gemini(
       authentication: .apiKey("AIza-fresh"),
       extraHeaders: ["X-Goog-Api-Key": "AIza-stale"],
       transport: transport,
     )
-    _ = try await gemini.listModels(for: .geminiNative())
+    _ = try await gemini.listModels()
 
     let reqs = transport.recordedRequests
     #expect(reqs.count == 2)
@@ -731,12 +593,12 @@ struct RemoteEndpointTests {
 
     // 3. Ambiguous differing values for the same lowercased header name in extraHeaders fail before any HTTP call.
     let conflictTransport = StubHTTPTransport()
-    let conflict = RemoteEndpoint(
+    let conflict = try RemoteEndpoint.openAI(
       baseURL: openAI.baseURL, authentication: .apiKey("sk-fresh"),
       extraHeaders: ["X-Tenant": "acme", "x-tenant": "globex"], transport: conflictTransport,
     )
     do {
-      _ = try await conflict.listModels(for: .openAICompatible, retryPolicy: .disabled)
+      _ = try await conflict.listModels(retryPolicy: .disabled)
       Issue.record("Expected RemoteModelError.incompatibleEndpoint for conflicting extraHeaders")
     } catch let error as RemoteModelError {
       if case .incompatibleEndpoint = error {
@@ -761,9 +623,11 @@ struct RemoteEndpointTests {
       ),
       .json(statusCode: 200, body: #"{"data":[{"id":"m1"}]}"#),
     ])
-    let noRetry = RemoteEndpoint(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: noRetryTransport)
+    let noRetry = try RemoteEndpoint.openAI(
+      baseURL: baseURL, authentication: .apiKey("sk-test"), transport: noRetryTransport,
+    )
     do {
-      _ = try await noRetry.listModels(for: .openAICompatible)
+      _ = try await noRetry.listModels()
       Issue.record("Expected RemoteModelError.serverError without retry")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {
@@ -782,8 +646,10 @@ struct RemoteEndpointTests {
       ),
       .json(statusCode: 200, body: #"{"data":[{"id":"recovered-model"}],"error":null}"#),
     ])
-    let retry = RemoteEndpoint(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: retryTransport)
-    let models = try await retry.listModels(for: .openAICompatible)
+    let retry = try RemoteEndpoint.openAI(
+      baseURL: baseURL, authentication: .apiKey("sk-test"), transport: retryTransport,
+    )
+    let models = try await retry.listModels()
     #expect(models.map(\.id) == ["recovered-model"])
     #expect(retryTransport.recordedRequests.count == 2)
   }

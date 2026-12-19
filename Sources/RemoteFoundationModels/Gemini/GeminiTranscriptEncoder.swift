@@ -74,7 +74,7 @@ enum GeminiTranscriptEncoder {
     body["store"] = .bool(false)
     body["stream"] = .bool(true)
 
-    switch options.cacheControl {
+    switch options.cacheWrites {
     case .providerDefault:
       break
     case .off:
@@ -225,7 +225,7 @@ enum GeminiTranscriptEncoder {
           fallbackCounter += 1
         }
 
-      case .toolCall(let call, _):
+      case .toolCall(let call, _, _):
         if let record = extractStepRecord(
           from: call.metadata[GeminiStepMetadata.key],
           expectedOrigin: expectedOrigin,
@@ -368,21 +368,8 @@ enum GeminiTranscriptEncoder {
       case .allowed:
         config["tool_choice"] = .string("auto")
       }
-    }
-
-    if options.streamsFunctionCallArguments {
-      config["stream_function_call_arguments"] = .bool(true)
-    }
-
-    if options.sendsDeprecatedSamplingParameters {
-      if let temperature = requestOptions.sampling.temperature {
-        config["temperature"] = .double(temperature)
-      }
-      if let topK = requestOptions.sampling.topK {
-        config["top_k"] = .integer(Int64(topK))
-      }
-      if let topP = requestOptions.sampling.topP {
-        config["top_p"] = .double(topP)
+      if options.functionCallArguments == .streamingPreview {
+        config["stream_function_call_arguments"] = .bool(true)
       }
     }
 
