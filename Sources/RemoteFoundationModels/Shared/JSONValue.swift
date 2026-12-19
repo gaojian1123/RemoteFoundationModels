@@ -202,8 +202,8 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
   case bool(Bool)
   /// Exact 64-bit signed integer JSON number.
   case integer(Int64)
-  /// Floating-point JSON number.
-  case double(Double)
+  /// Retains the original token when rounding would produce a spurious `Int64`.
+  case double(Double, originalLiteral: String? = nil)
   /// JSON string value.
   case string(String)
   /// Ordered JSON array.
@@ -259,12 +259,12 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
     return nil
   }
 
-  /// Exact `Int64` representation if this value is `.integer` or an integral `.double`.
+  /// Exact `Int64` representation, excluding numbers rounded to an integer.
   var int64Value: Int64? {
     switch self {
     case .integer(let v):
       return v
-    case .double(let v):
+    case .double(let v, nil):
       return Int64(exactly: v)
     default:
       return nil
@@ -281,7 +281,7 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
     switch self {
     case .integer(let v):
       return Double(v)
-    case .double(let v):
+    case .double(let v, _):
       return v
     default:
       return nil
@@ -323,9 +323,12 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
 
   /// Parses UTF-8 RFC 8259 JSON bytes into a `JSONValue`.
   static func parse(_ data: Data) throws -> JSONValue {
-    try validateWireSyntax(data)
+    let quoted = try validateWireSyntax(data)
     do {
-      return try JSONDecoder().decode(Self.self, from: data)
+      let decoder = JSONDecoder()
+      let value = try decoder.decode(Self.self, from: data)
+      guard let quoted else { return value }
+      return value.restoringNumbers(from: try decoder.decode(Self.self, from: quoted))
     } catch let error as DecodingError {
       var failure = JSONParsingError(error)
       // Foundation counts bytes after stripping the optional UTF-8 BOM.
@@ -336,11 +339,34 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
     }
   }
 
-  // JSONDecoder accepts UTF-16/32 and trailing commas even with JSON5 disabled.
-  private static func validateWireSyntax(_ data: Data) throws {
+  // JSONDecoder accepts trailing commas and UTF-16/32, and doesn't expose number tokens.
+  // Only build a second input if a number's Int64 value would change through Double.
+  private static func validateWireSyntax(_ data: Data) throws -> Data? {
     var inString = false
     var escaped = false
     var commaOffset: Int?
+    var numberStart: Int?
+    var quoted = Data()
+    var copiedTo = data.startIndex
+
+    func finishNumber(at end: Int) {
+      guard let start = numberStart else { return }
+      numberStart = nil
+      let token = data[start..<end]
+      // Up to 15 decimal digits without an exponent cannot round across an integer boundary.
+      guard token.count >= 16 || token.contains(UInt8(ascii: "e")) || token.contains(UInt8(ascii: "E")) else { return }
+      let literal = String(decoding: token, as: UTF8.self)
+      guard Int64(literal) == nil, let value = Double(literal), value.magnitude <= 0x1p63, value.rounded() == value
+      else { return }
+      let integer = exactInteger(literal)
+      if let integer, Double(exactly: integer) == value { return }
+      quoted.append(data[copiedTo..<start])
+      quoted.append(UInt8(ascii: "\""))
+      quoted.append(contentsOf: (integer.map(String.init) ?? literal).utf8)
+      quoted.append(UInt8(ascii: "\""))
+      copiedTo = end
+    }
+
     for (offset, byte) in data.enumerated() {
       guard byte != 0 else { throw JSONParsingError("Unexpected NUL in UTF-8 JSON", byteOffset: offset) }
       if inString {
@@ -353,9 +379,19 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
         }
         continue
       }
+      let index = data.startIndex + offset
+      if numberStart != nil {
+        switch byte {
+        case 0x30...0x39, UInt8(ascii: "."), UInt8(ascii: "e"), UInt8(ascii: "E"), UInt8(ascii: "+"), UInt8(ascii: "-"):
+          continue
+        default:
+          finishNumber(at: index)
+        }
+      }
       switch byte {
       case 0x20, 0x09, 0x0A, 0x0D: continue
       case UInt8(ascii: "\""): inString = true
+      case 0x30...0x39, UInt8(ascii: "-"): numberStart = index
       case UInt8(ascii: "}"), UInt8(ascii: "]"):
         if let commaOffset {
           throw JSONParsingError("Trailing comma", byteOffset: commaOffset)
@@ -363,6 +399,49 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
       default: break
       }
       commaOffset = byte == UInt8(ascii: ",") ? offset : nil
+    }
+    finishNumber(at: data.endIndex)
+    guard !quoted.isEmpty else { return nil }
+    quoted.append(data[copiedTo...])
+    return quoted
+  }
+
+  // Move the decimal point using digit counts, never rounded Decimal or Double values.
+  private static func exactInteger(_ token: String) -> Int64? {
+    let parts = token.split(maxSplits: 1, omittingEmptySubsequences: false) { $0 == "e" || $0 == "E" }
+    let mantissa = parts[0]
+    let digits = mantissa.filter(\.isNumber).drop(while: { $0 == "0" })
+    if digits.isEmpty { return 0 }
+    guard let exponent = parts.count == 2 ? Int(parts[1]) : 0 else { return nil }
+    let places = mantissa.firstIndex(of: ".").map { mantissa.distance(from: $0, to: mantissa.endIndex) - 1 } ?? 0
+    let point = digits.count - places
+    guard exponent >= 1 - point, exponent <= 19 - point else { return nil }
+    let width = point + exponent
+    guard digits.dropFirst(width).allSatisfy({ $0 == "0" }) else { return nil }
+    let sign = token.hasPrefix("-") ? "-" : ""
+    let padding = String(repeating: "0", count: max(0, width - digits.count))
+    return Int64(sign + digits.prefix(width) + padding)
+  }
+
+  // Decode the original first so Foundation still checks syntax, selects duplicate keys,
+  // and distinguishes genuine strings from the numbers quoted in the second input.
+  private func restoringNumbers(from quoted: Self) -> Self {
+    if case .string(let token) = quoted, let value = doubleValue {
+      if let integer = Int64(token) { return .integer(integer) }
+      return .double(value, originalLiteral: token)
+    }
+    switch (self, quoted) {
+    case (.object(var object), .object(let copy)):
+      for (key, value) in object {
+        if let original = copy[key] {
+          object[key] = value.restoringNumbers(from: original)
+        }
+      }
+      return .object(object)
+    case (.array(let values), .array(let copy)):
+      return .array(zip(values, copy).map { $0.restoringNumbers(from: $1) })
+    default:
+      return self
     }
   }
 
@@ -393,12 +472,12 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
       return a == b
     case (.integer(let a), .integer(let b)):
       return a == b
-    case (.integer(let a), .double(let b)):
+    case (.integer(let a), .double(let b, nil)):
       return a == Int64(exactly: b)
-    case (.double(let a), .integer(let b)):
+    case (.double(let a, nil), .integer(let b)):
       return Int64(exactly: a) == b
-    case (.double(let a), .double(let b)):
-      return a == b
+    case (.double(let a, let left), .double(let b, let right)):
+      return a == b && left == right
     case (.string(let a), .string(let b)):
       return a == b
     case (.array(let a), .array(let b)):
@@ -436,13 +515,16 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
       self = .bool(boolValue)
     } else if let stringValue = try matching(String.self) {
       self = .string(stringValue)
-    } else if let intValue = try? container.decode(Int64.self),
-      // JSONDecoder can truncate a large fractional number when asked for Int64.
-      (try? container.decode(Decimal.self)) == Decimal(intValue)
-    {
-      self = .integer(intValue)
     } else if let doubleValue = try matching(Double.self) {
-      self = .double(doubleValue)
+      // Decimal can carry every plain Int64 literal, but only parse(_:) can check
+      // the original digits of a fraction. Don't ask Foundation to coerce it to Int64.
+      if (0x1p53...0x1p63).contains(doubleValue.magnitude), let decimal = try? container.decode(Decimal.self),
+        let integer = Int64(decimal.description), Double(integer) == doubleValue
+      {
+        self = .integer(integer)
+      } else {
+        self = Int64(exactly: doubleValue).map(Self.integer) ?? .double(doubleValue)
+      }
     } else if let arrayValue = try matching([JSONValue].self) {
       self = .array(arrayValue)
     } else {
@@ -460,7 +542,7 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
       try container.encode(v)
     case .integer(let v):
       try container.encode(v)
-    case .double(let v):
+    case .double(let v, _):
       try container.encode(v)
     case .string(let v):
       try container.encode(v)
@@ -485,7 +567,9 @@ private struct DeterministicJSONWriter {
       out.append(contentsOf: (v ? "true" : "false").utf8)
     case .integer(let v):
       out.append(contentsOf: String(v).utf8)
-    case .double(let v):
+    case .double(_, .some(let literal)):
+      out.append(contentsOf: literal.utf8)
+    case .double(let v, nil):
       if v.isFinite {
         let normalized = v == 0 ? 0.0 : v
         out.append(contentsOf: String(normalized).utf8)

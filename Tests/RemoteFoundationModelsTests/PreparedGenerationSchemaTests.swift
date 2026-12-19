@@ -1091,6 +1091,7 @@ struct PreparedGenerationSchemaTests {
     let text = #"{"id":9223372036854775807}"#
     let bytes = Data([0xEF, 0xBB, 0xBF]) + Data(text.utf8)
     #expect(try JSONObject.parse(bytes)["id"] == .integer(.max))
+    #expect(try JSONDecoder().decode(JSONObject.self, from: bytes)["id"] == .integer(.max))
     for encoding in [String.Encoding.utf16LittleEndian, .utf16BigEndian, .utf32LittleEndian, .utf32BigEndian] {
       let data = try #require(text.data(using: encoding))
       #expect(throws: JSONParsingError.self) { try JSONObject.parse(data) }
@@ -1240,12 +1241,42 @@ struct PreparedGenerationSchemaTests {
         #"{"id":9007199254740992,"strictID":9007199254740993,"mixedBound":9007199254740993}"#,
         // Decoding this fraction as Int64 can truncate it to the permitted multiple of three.
         #"{"id":9007199254740993,"strictID":9007199254740993.1,"mixedBound":9007199254740993}"#,
+        // Even Decimal rounds the nonzero tail away.
+        #"{"id":9007199254740993,"strictID":9007199254740993.00000000000000000000000000000000000000001,"mixedBound":9007199254740993}"#,
         #"{"id":9007199254740996,"strictID":9007199254740993,"mixedBound":9007199254740993}"#,
         #"{"id":9007199254740993,"strictID":9007199254740992,"mixedBound":9007199254740993}"#,
         #"{"id":9007199254740993,"strictID":9007199254740995,"mixedBound":9007199254740993}"#,
         #"{"id":9007199254740993,"strictID":9007199254740993,"mixedBound":9007199254740992}"#,
       ],
     )
+  }
+
+  @Test("Only mathematically integral decimal and exponent forms satisfy integer schemas")
+  func integerSpellings() throws {
+    let integer = PreparedGenerationSchema(rawJSONObject: ["type": "integer"])
+    try assertSchemaInvariants(
+      integer,
+      validExamples: ["1.0", "-3.00000000000000000000000000000000000000000", "1e3", "0.03e2", "300e-2", "0e-100"],
+      invalidExamples: [
+        "3.00000000000000001", "-3.00000000000000000000000000000000000000001",
+        "300000000000000000000000000000000000000001e-41",
+        "9223372036854775807.00000000000000000000000000000000000000001", "-9223372036854775809",
+      ],
+    )
+  }
+
+  @Test("Exact integer tokens survive nested decoding without changing strings or fractional numbers")
+  func preciseNumberTokens() throws {
+    let longInteger = "9007199254740992" + String(repeating: "0", count: 360) + "e-360"
+    let fraction = "3.00000000000000000000000000000000000000001"
+    let raw = #"{"text":"\"9007199254740993","ids":[\#(longInteger),9223372036854775807.0,\#(fraction)],"ids":[]}"#
+    let decoded = try JSONObject.parse(raw)
+    #expect(decoded["text"]?.stringValue == "\"9007199254740993")
+    #expect(decoded["ids"]?[0] == .integer(9_007_199_254_740_992))
+    #expect(decoded["ids"]?[1] == .integer(.max))
+    #expect(decoded["ids"]?[2]?.encodedString() == fraction)
+    #expect(decoded["ids"]?[2]?.int64Value == nil)
+    try assertSchemaInvariants(PreparedGenerationSchema(rawJSONObject: ["type": "number"]), validExamples: [fraction])
   }
 
   private func verifyOnlyPortableKeywords(

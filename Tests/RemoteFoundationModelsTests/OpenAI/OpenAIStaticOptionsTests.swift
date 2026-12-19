@@ -49,8 +49,7 @@ private final class OptionalProbeTool: Tool, Sendable {
 private final class LargeIntTool: Tool, Sendable {
   let name = "large_int_tool"
   let description = "Accepts a large bounded integer."
-  private let count = Mutex<Int>(0)
-  var callCount: Int { count.withLock { $0 } }
+  let receivedIDs = Mutex<[Int]>([])
 
   @Generable
   struct Arguments {
@@ -59,7 +58,7 @@ private final class LargeIntTool: Tool, Sendable {
   }
 
   func call(arguments: Arguments) async throws -> String {
-    count.withLock { $0 += 1 }
+    receivedIDs.withLock { $0.append(arguments.id) }
     return "\(arguments.id)"
   }
 }
@@ -965,16 +964,24 @@ struct OpenAIStaticOptionsTests {
     }
   }
 
-  @Test("OpenAI portable tool validation rejects large integer below 2^53+1 bound without invoking tool")
-  func openAIPortableToolValidationPreservesLargeIntegerPrecision() async throws {
+  @Test(
+    "OpenAI portable tools reject out-of-range or lossy IDs before invocation",
+    arguments: [
+      "9007199254740992", "9007199254740993", "9007199254740993.0", "9007199254740993e0",
+      "9007199254740993.00000000000000000000000000000000000000001",
+    ],
+  )
+  func openAIPortableToolValidationPreservesLargeIntegerPrecision(id: String) async throws {
     let badLargeIntSSE = """
-      data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_big","type":"function","function":{"name":"large_int_tool","arguments":"{\\"id\\":9007199254740992}"}}]},"finish_reason":"tool_calls"}]}
+      data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_big","type":"function","function":{"name":"large_int_tool","arguments":"{\\"id\\":\(id)}"}}]},"finish_reason":"tool_calls"}]}
 
       data: [DONE]
 
       """
     let tool = LargeIntTool()
-    let transport = StubHTTPTransport([.stream(chunks: [Data(badLargeIntSSE.utf8)])])
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(badLargeIntSSE.utf8)]), try .sseFixture(named: "openai-chat-basic-stream.sse"),
+    ])
     let model = OpenAIChatCompletionsModel(
       id: "compat-chat",
       endpoint: .init(
@@ -986,11 +993,43 @@ struct OpenAIStaticOptionsTests {
     )
     do {
       _ = try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Run tool")
-      Issue.record("Expected GeneratedContent.ParsingError for 9007199254740992 < 9007199254740993")
+      Issue.record("Expected GeneratedContent.ParsingError for \(id)")
     } catch let error as GeneratedContent.ParsingError {
-      #expect(error.rawContent.contains("9007199254740992"))
+      #expect(error.rawContent.contains(id))
       #expect(error.debugDescription.contains("id"))
     }
-    #expect(tool.callCount == 0)
+    #expect(tool.receivedIDs.withLock { $0.isEmpty })
+    #expect(transport.recordedRequests.count == 1)
+  }
+
+  @Test("Exactly representable integers above 2^53 survive tool and structured output delivery")
+  func exactLargeIDDelivery() async throws {
+    let tool = LargeIntTool()
+    let call =
+      #"{"type":"function_call","call_id":"c","name":"large_int_tool","arguments":"{\"id\":9.007199254740994e15}"}"#
+    let transport = StubHTTPTransport([
+      .json(body: #"{"status":"completed","output":[\#(call)]}"#),
+      .json(body: #"{"status":"completed","output_text":"{\"id\":9007199254740994}"}"#),
+    ])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+    )
+    let session = LanguageModelSession(model: model, tools: [tool])
+    let response = try await session.respond(to: "Get ID", generating: LargeIntTool.Arguments.self)
+    #expect(tool.receivedIDs.withLock { $0 } == [9_007_199_254_740_994])
+    #expect(response.content.id == 9_007_199_254_740_994)
+  }
+
+  @Test("Structured output rejects integers that GeneratedContent would round")
+  func inexactStructuredID() async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"status":"completed","output_text":"{\"id\":9007199254740993}"}"#)
+    ])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+    )
+    await #expect(throws: GeneratedContent.ParsingError.self) {
+      _ = try await LanguageModelSession(model: model).respond(to: "Get ID", generating: LargeIntTool.Arguments.self)
+    }
   }
 }
