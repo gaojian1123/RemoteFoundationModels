@@ -1,9 +1,9 @@
 import Foundation
 import FoundationModels
-import Synchronization
-import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
+import Synchronization
+import Testing
 
 @Suite("OpenAIChatCompletionsModel Core")
 struct OpenAIChatCompletionsTests {
@@ -151,7 +151,7 @@ struct OpenAIChatCompletionsTests {
     )
     let session = LanguageModelSession(model: model)
     do {
-      _ = try await session.respond(to: "Hello")
+      try await session.respond(to: "Hello")
       Issue.record("Expected RemoteModelError.streamInterrupted")
     } catch let error as RemoteModelError {
       if case .streamInterrupted = error {
@@ -205,7 +205,7 @@ struct OpenAIChatCompletionsTests {
     )
     let postSession = LanguageModelSession(model: postModel)
     do {
-      _ = try await postSession.respond(to: "Hi again")
+      try await postSession.respond(to: "Hi again")
       Issue.record("Expected failure without retry after visible output")
     } catch is RemoteModelError {
       #expect(postOutputTransport.recordedRequests.count == 1)
@@ -309,8 +309,8 @@ struct OpenAIChatCompletionsTests {
       endpoint: .openAI(authentication: .apiKey("sk-test"), transport: transport),
     )
     let session = LanguageModelSession(model: model)
-    _ = try await session.respond(to: "Blank effort", contextOptions: ContextOptions(reasoningLevel: .custom("  ")))
-    _ = try await session.respond(
+    try await session.respond(to: "Blank effort", contextOptions: ContextOptions(reasoningLevel: .custom("  ")))
+    try await session.respond(
       to: "Trimmed effort",
       contextOptions: ContextOptions(reasoningLevel: .custom("  high  ")),
     )
@@ -409,7 +409,7 @@ struct OpenAIChatCompletionsTests {
       options: .init(execution: .init(sseIdleTimeout: .milliseconds(50), retryPolicy: .init(maxRetries: 2))),
     )
     do {
-      _ = try await LanguageModelSession(model: stalledModel).respond(to: "Hello")
+      try await LanguageModelSession(model: stalledModel).respond(to: "Hello")
       Issue.record("Expected RemoteModelError.serverError without retry")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {
@@ -441,7 +441,7 @@ struct OpenAIChatCompletionsTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2, longestServerWait: .seconds(5)))),
     )
     do {
-      _ = try await LanguageModelSession(model: droppedModel).respond(to: "Hello")
+      try await LanguageModelSession(model: droppedModel).respond(to: "Hello")
       Issue.record("Expected LanguageModelError.rateLimited without retrying trailing network error")
     } catch LanguageModelError.rateLimited(let details) {
       #expect(details.resetDate != nil)
@@ -469,7 +469,7 @@ struct OpenAIChatCompletionsTests {
       options: .init(execution: .init(sseIdleTimeout: .milliseconds(50), retryPolicy: .init(maxRetries: 2))),
     )
     do {
-      _ = try await LanguageModelSession(model: flatSSEModel).respond(to: "Hello")
+      try await LanguageModelSession(model: flatSSEModel).respond(to: "Hello")
       Issue.record("Expected RemoteModelError.serverError(503) for flat untagged SSE error")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {
@@ -494,7 +494,7 @@ struct OpenAIChatCompletionsTests {
       tokenUsageObserver: { _ in Issue.record("An error frame must not report usage") },
     )
     do {
-      _ = try await LanguageModelSession(model: model).respond(to: "Hi")
+      try await LanguageModelSession(model: model).respond(to: "Hi")
       Issue.record("Expected remote error")
     } catch let error as RemoteModelError {
       #expect(error.statusCode == 503)
@@ -520,7 +520,7 @@ struct OpenAIChatCompletionsTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     do {
-      _ = try await LanguageModelSession(model: noRetryModel).respond(to: "Hello")
+      try await LanguageModelSession(model: noRetryModel).respond(to: "Hello")
       Issue.record("Expected RemoteModelError.serverError without retry")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {
@@ -543,7 +543,7 @@ struct OpenAIChatCompletionsTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2, longestServerWait: .seconds(5)))),
     )
     do {
-      _ = try await LanguageModelSession(model: retryAfterModel).respond(to: "Hello")
+      try await LanguageModelSession(model: retryAfterModel).respond(to: "Hello")
       Issue.record("Expected LanguageModelError.rateLimited without retry")
     } catch LanguageModelError.rateLimited(let details) {
       #expect(details.resetDate != nil)
@@ -561,7 +561,7 @@ struct OpenAIChatCompletionsTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     do {
-      _ = try await LanguageModelSession(model: guardModel).respond(to: "Hello")
+      try await LanguageModelSession(model: guardModel).respond(to: "Hello")
       Issue.record("Expected RemoteModelError.streamInterrupted without retry")
     } catch let error as RemoteModelError {
       if case .streamInterrupted(let message) = error {
@@ -584,7 +584,7 @@ struct OpenAIChatCompletionsTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 1))),
     )
     do {
-      _ = try await LanguageModelSession(model: maxRetriesModel).respond(to: "Hello")
+      try await LanguageModelSession(model: maxRetriesModel).respond(to: "Hello")
       Issue.record("Expected RemoteModelError.serverError after exhausting maxRetries")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {
@@ -611,7 +611,7 @@ struct OpenAIChatCompletionsTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     do {
-      _ = try await LanguageModelSession(model: flatDetailModel).respond(to: "Hello")
+      try await LanguageModelSession(model: flatDetailModel).respond(to: "Hello")
       Issue.record("Expected RemoteModelError.serverError for flat detail HTTP 200 envelope")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, let msg) = error {
@@ -644,7 +644,7 @@ struct OpenAIChatCompletionsTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     do {
-      _ = try await LanguageModelSession(model: choiceErrorModel).respond(to: "Hello")
+      try await LanguageModelSession(model: choiceErrorModel).respond(to: "Hello")
       Issue.record("Expected serverError(502) for choice-level error")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, _, _, let msg) = error {
@@ -655,7 +655,7 @@ struct OpenAIChatCompletionsTests {
       }
     }
     do {
-      _ = try await LanguageModelSession(model: choiceErrorModel).respond(to: "Hello")
+      try await LanguageModelSession(model: choiceErrorModel).respond(to: "Hello")
       Issue.record("Expected serverError(503) for message-less type=error envelope")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {

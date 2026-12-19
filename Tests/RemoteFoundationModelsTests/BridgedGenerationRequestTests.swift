@@ -4,6 +4,7 @@ import FoundationModels
 import ImageIO
 import Testing
 import UniformTypeIdentifiers
+
 @testable import RemoteFoundationModels
 
 @Generable
@@ -96,7 +97,86 @@ struct BridgedGenerationRequestTests {
     #expect(results == ["first", "second"])
   }
 
-  @Test("Filters orphaned tool calls and outputs before encoding their attachments")
+  @Test("One result keeps the most recent pending call with the same ID and name")
+  func mostRecentPendingToolCall() throws {
+    let earlier = try GeneratedContent(json: #"{"query":"coffee"}"#)
+    let later = try GeneratedContent(json: #"{"query":"tea"}"#)
+    let request = makeRequest(entries: [
+      .toolCalls(.init([.init(id: "reused", toolName: "lookup", arguments: earlier)])),
+      .toolCalls(.init([.init(id: "reused", toolName: "lookup", arguments: later)])),
+      .toolOutput(.init(id: "reused", toolName: "lookup", segments: [.text(.init(content: "ok"))])),
+    ])
+
+    let turns = try BridgedGenerationRequest(request).turns
+    try #require(turns.count == 2)
+    guard case .assistant(let assistant) = turns[0], case .toolOutput("reused", "lookup", _) = turns[1] else {
+      Issue.record("Expected a lookup followed by its result")
+      return
+    }
+    #expect(assistant.toolCalls.map(\.arguments.jsonString) == [later.jsonString])
+  }
+
+  @Test(
+    "An empty prompt clears pending calls without discarding completed pairs",
+    arguments: [ReasoningReplayScope.currentTurn, .allTurns],
+  )
+  func emptyPromptResetsPendingToolCalls(_ scope: ReasoningReplayScope) throws {
+    let arguments = try GeneratedContent(json: #"{"query":"tea"}"#)
+    let image = try makeCGImage(width: 32, height: 32)
+    let cache = EncodedImageCache()
+    let request = makeRequest(entries: [
+      .toolCalls(
+        .init([
+          .init(id: "done", toolName: "lookup", arguments: arguments),
+          .init(id: "late", toolName: "lookup", arguments: arguments),
+        ])),
+      .toolOutput(.init(id: "done", toolName: "lookup", segments: [.text(.init(content: "ok"))])),
+      .prompt(.init(segments: [])),
+      .toolOutput(
+        .init(id: "late", toolName: "lookup", segments: [.attachment(.init(content: .image(.init(image))))])),
+    ])
+
+    let turns = try BridgedGenerationRequest(request, reasoningScope: scope, imageCache: cache).turns
+    #expect(cache.entryCount == 0)
+    try #require(turns.count == 3)
+    guard case .assistant(let assistant) = turns[0], case .toolOutput("done", "lookup", _) = turns[1],
+      case .prompt(let prompt) = turns[2]
+    else {
+      Issue.record("Expected only the completed pair and the empty prompt")
+      return
+    }
+    #expect(assistant.toolCalls.map(\.id) == ["done"])
+    #expect(prompt.isEmpty)
+  }
+
+  @Test("Parallel calls and their results retain their independent transcript order")
+  func preservesParallelToolOrder() throws {
+    let arguments = try GeneratedContent(json: #"{"query":"tea"}"#)
+    let request = makeRequest(entries: [
+      .toolCalls(
+        .init([
+          .init(id: "a", toolName: "lookup", arguments: arguments),
+          .init(id: "b", toolName: "lookup", arguments: arguments),
+        ])),
+      .toolOutput(.init(id: "b", toolName: "lookup", segments: [.text(.init(content: "B"))])),
+      .toolOutput(.init(id: "a", toolName: "lookup", segments: [.text(.init(content: "A"))])),
+    ])
+
+    let turns = try BridgedGenerationRequest(request).turns
+    try #require(turns.count == 3)
+    guard case .assistant(let assistant) = turns[0],
+      case .toolOutput(let firstID, _, let first) = turns[1],
+      case .toolOutput(let secondID, _, let second) = turns[2]
+    else {
+      Issue.record("Expected parallel calls followed by two results")
+      return
+    }
+    #expect(assistant.toolCalls.map(\.id) == ["a", "b"])
+    #expect([firstID, secondID] == ["b", "a"])
+    #expect([first.plainText, second.plainText] == ["B", "A"])
+  }
+
+  @Test("Filters orphaned calls and results with mismatched IDs or tool names before encoding attachments")
   func filtersOrphanedToolsBeforeEncodingAttachments() throws {
     let pairedArgs = try GeneratedContent(json: #"{"query":"coffee"}"#)
     let orphanArgs = try GeneratedContent(json: #"{"query":"orphan"}"#)
@@ -126,6 +206,7 @@ struct BridgedGenerationRequestTests {
           Transcript.ToolCall(id: "call_orphan", toolName: "lookup", arguments: orphanArgs),
         ])
       ),
+      .toolOutput(.init(id: "call_paired", toolName: "other", segments: orphanOutputSegments)),
       .toolOutput(
         Transcript.ToolOutput(
           id: "call_paired",

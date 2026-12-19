@@ -1,9 +1,9 @@
 import Foundation
 import FoundationModels
-import Synchronization
-import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
+import Synchronization
+import Testing
 
 @Generable
 private struct DiagnosticScore {
@@ -72,7 +72,7 @@ struct AuthenticationTests {
       id: try #require(models.first?.id), endpoint: endpoint,
       options: .init(execution: .init(requestTimeout: .seconds(90))),
     )
-    _ = try await LanguageModelSession(model: model).respond(to: "Hi")
+    try await LanguageModelSession(model: model).respond(to: "Hi")
     let requests = transport.recordedRequests
     #expect(requests.map(\.url.path) == ["/v1/models", "/v1/responses"])
     #expect(requests.map(\.timeout) == [.seconds(7), .seconds(90)])
@@ -107,8 +107,8 @@ struct AuthenticationTests {
     let models = try await endpoint.listModels()
     let model = GeminiInteractionsModel(id: try #require(models.first?.id), endpoint: endpoint)
     let session = LanguageModelSession(model: model)
-    _ = try await session.respond(to: "Continue")
-    _ = try await session.respond(to: "Hello")
+    try await session.respond(to: "Continue")
+    try await session.respond(to: "Hello")
 
     let requests = transport.recordedRequests
     #expect(lookups.withLock { $0 } == 3)
@@ -282,7 +282,7 @@ struct AuthenticationTests {
     #expect(
       GeminiInteractionsModel(id: "test", endpoint: native).executorConfiguration
         == GeminiInteractionsModel(id: "test", endpoint: nativeClean).executorConfiguration)
-    _ = try await LanguageModelSession(model: responses).respond(to: "Hi")
+    try await LanguageModelSession(model: responses).respond(to: "Hi")
     let sent = try #require(transport.recordedRequests.first)
     #expect(sent.url.query == "api-version=2025-04-01")
   }
@@ -331,7 +331,7 @@ struct AuthenticationTests {
         baseURL: try #require(URL(string: address)), authentication: .none, transport: transport,
       )
       let session = LanguageModelSession(model: OpenAIResponsesModel(id: "sample", endpoint: endpoint))
-      _ = try await session.respond(to: "Hello")
+      try await session.respond(to: "Hello")
       let origins = try session.transcript.compactMap { entry -> String? in
         guard case .response(let response) = entry else { return nil }
         return try response.metadata["rfm.origin"]?.value(String.self)
@@ -351,7 +351,7 @@ struct AuthenticationTests {
       id: "test", endpoint: try .openAI(baseURL: baseURL, authentication: .none, transport: transport),
     )
     let session = LanguageModelSession(model: model)
-    _ = try await session.respond(to: "Hello")
+    try await session.respond(to: "Hello")
     let expected = "https://example.test/acme%2Feast/\(route)/responses"
     #expect(model.endpointURL.absoluteString == expected)
     #expect(transport.recordedRequests.first?.url.absoluteString == expected)
@@ -409,7 +409,7 @@ struct AuthenticationTests {
           let model = OpenAIResponsesModel(
             id: "test", endpoint: endpoint, options: .init(execution: .init(retryPolicy: .disabled)),
           )
-          _ = try await LanguageModelSession(model: model).respond(to: "Hi")
+          try await LanguageModelSession(model: model).respond(to: "Hi")
         }
         Issue.record("Expected an error")
       } catch let error as RemoteModelError {
@@ -439,7 +439,7 @@ struct AuthenticationTests {
     let native = RemoteEndpoint.gemini(authentication: .none, transport: transport)
     let gemini = LanguageModelSession(model: GeminiInteractionsModel(id: "test", endpoint: native))
     do {
-      _ = try await chat.respond(to: "Score", generating: DiagnosticScore.self)
+      try await chat.respond(to: "Score", generating: DiagnosticScore.self)
       Issue.record("Expected invalid score")
     } catch let error as GeneratedContent.ParsingError {
       #expect(error.rawContent.contains(marker))
@@ -447,7 +447,7 @@ struct AuthenticationTests {
       #expect(!error.debugDescription.contains(marker))
     }
     do {
-      _ = try await gemini.respond(to: "Call")
+      try await gemini.respond(to: "Call")
       Issue.record("Expected malformed tool arguments")
     } catch let error as GeneratedContent.ParsingError {
       #expect(!error.debugDescription.contains(marker))
@@ -472,7 +472,7 @@ struct AuthenticationTests {
     ]
     for session in sessions {
       do {
-        _ = try await session.respond(to: "Hi")
+        try await session.respond(to: "Hi")
         Issue.record("Expected provider failure")
       } catch let error as RemoteModelError {
         #expect(!error.localizedDescription.contains(marker))
@@ -504,7 +504,7 @@ struct AuthenticationTests {
     ]
     for session in sessions {
       do {
-        _ = try await session.respond(to: "Hi")
+        try await session.respond(to: "Hi")
         Issue.record("Expected the provider's HTTP 503 error")
       } catch let error as RemoteModelError {
         #expect(error.statusCode == 503)
@@ -528,10 +528,10 @@ struct AuthenticationTests {
     let gemini = RemoteEndpoint.gemini(
       authentication: .apiKey("current"), extraHeaders: headers(stale: "X-Goog-Api-Key"), transport: transport,
     )
-    _ = try await LanguageModelSession(model: OpenAIChatCompletionsModel(id: "chat", endpoint: openAI)).respond(
+    try await LanguageModelSession(model: OpenAIChatCompletionsModel(id: "chat", endpoint: openAI)).respond(
       to: "Hi")
-    _ = try await LanguageModelSession(model: OpenAIResponsesModel(id: "responses", endpoint: openAI)).respond(to: "Hi")
-    _ = try await LanguageModelSession(model: GeminiInteractionsModel(id: "gemini", endpoint: gemini)).respond(to: "Hi")
+    try await LanguageModelSession(model: OpenAIResponsesModel(id: "responses", endpoint: openAI)).respond(to: "Hi")
+    try await LanguageModelSession(model: GeminiInteractionsModel(id: "gemini", endpoint: gemini)).respond(to: "Hi")
     let requests = transport.recordedRequests
     try #require(requests.count == 3)
     for request in requests {

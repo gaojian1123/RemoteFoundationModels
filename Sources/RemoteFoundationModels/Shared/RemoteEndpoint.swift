@@ -171,9 +171,17 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
 
   /// Lists models advertised by an OpenAI-compatible or native Gemini directory.
   ///
-  /// Reads up to `maxPages` pages (at least one), deduplicates identifiers, stops on
-  /// repeated page URLs, resolves relative links, and ignores cross-origin links. The timeout and retry
-  /// budget apply to each page independently of inference settings.
+  /// Reads up to `maxPages` pages (at least one), keeping the first model for each identifier.
+  /// The timeout and retry budget apply per page, independently of inference settings.
+  /// Retries don't count toward the page limit.
+  ///
+  /// Even if a page adds no new models, pagination uses the first available hint in this order:
+  /// a nonblank `links.next`, a page token (`nextPageToken` or `next_page_token`), then a cursor
+  /// (`last_id` when `has_more` is true). Relative links resolve against the final URL after redirects.
+  ///
+  /// An unresolvable or cross-origin link stops pagination without falling back to a token or cursor.
+  /// In that case, or when a requested or final URL repeats or the page limit is reached, the method
+  /// returns the models collected so far. The list may be incomplete.
   ///
   /// - Throws: The original error from a credential provider, ``RemoteModelError``,
   ///   underlying transport errors (such as `URLError`), or `CancellationError`.

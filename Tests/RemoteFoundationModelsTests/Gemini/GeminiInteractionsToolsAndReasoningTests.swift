@@ -1,9 +1,9 @@
 import Foundation
 import FoundationModels
-import Synchronization
-import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
+import Synchronization
+import Testing
 
 @Generable
 private struct WeatherArguments {
@@ -239,7 +239,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
       id: "gemini-4-hydrogen", endpoint: .gemini(authentication: .none, transport: transport),
     )
     let session = LanguageModelSession(model: model)
-    _ = try await session.respond(to: "Turn 1")
+    try await session.respond(to: "Turn 1")
     let history = session.transcript
     let visible = history.compactMap { entry -> String? in
       guard case .reasoning(let thought) = entry else { return nil }
@@ -249,11 +249,11 @@ struct GeminiInteractionsToolsAndReasoningTests {
       }.joined()
     }
     #expect(visible == ["SeedFirstSecond"])
-    _ = try await session.respond(to: "Turn 2")
+    try await session.respond(to: "Turn 2")
     let stable = GeminiInteractionsModel(
       id: model.id, endpoint: .gemini(apiVersion: .v1, authentication: .none, transport: transport),
     )
-    _ = try await LanguageModelSession(model: stable, transcript: history).respond(to: "Turn 2")
+    try await LanguageModelSession(model: stable, transcript: history).respond(to: "Turn 2")
 
     let requests = transport.recordedRequests
     try #require(requests.count == 3)
@@ -295,7 +295,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     )
     let session = LanguageModelSession(model: model)
     do {
-      _ = try await session.respond(to: "First")
+      try await session.respond(to: "First")
       #expect(!signed)
     } catch let error as RemoteModelError {
       guard signed, case .incompatibleEndpoint(200, _, let message) = error else { throw error }
@@ -309,7 +309,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     }
     #expect(transport.recordedRequests.count == 1)
     if !signed {
-      _ = try await session.respond(to: "Next")
+      try await session.respond(to: "Next")
       let next = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
       let thought = try #require(next["input"]?.arrayValue?.first { $0["type"] == .string("thought") })
       #expect(thought["summary"]?[0]?["uri"] == .string("https://cdn.example.test/image"))
@@ -332,15 +332,15 @@ struct GeminiInteractionsToolsAndReasoningTests {
 
     var disallowedOptions = GenerationOptions()
     disallowedOptions.toolCallingMode = .disallowed
-    _ = try await session.respond(to: Prompt("No tools"), options: disallowedOptions)
+    try await session.respond(to: Prompt("No tools"), options: disallowedOptions)
 
     var allowedOptions = GenerationOptions()
     allowedOptions.toolCallingMode = .allowed
-    _ = try await session.respond(to: Prompt("Allowed tools"), options: allowedOptions)
+    try await session.respond(to: Prompt("Allowed tools"), options: allowedOptions)
 
     var requiredOptions = GenerationOptions()
     requiredOptions.toolCallingMode = .required
-    _ = try await session.respond(to: Prompt("Required tools"), options: requiredOptions)
+    try await session.respond(to: Prompt("Required tools"), options: requiredOptions)
 
     #expect(transport.recordedRequests.count == 3)
 
@@ -411,7 +411,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
       endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
     )
     let session = LanguageModelSession(model: model, transcript: transcript)
-    _ = try await session.respond(to: Prompt("Summarize"))
+    try await session.respond(to: Prompt("Summarize"))
 
     let body = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
     let inputSteps = try #require(body["input"]?.arrayValue)
@@ -431,7 +431,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     let model = GeminiInteractionsModel(
       id: "test", endpoint: .gemini(authentication: .none, transport: transport),
     )
-    _ = try await LanguageModelSession(model: model, tools: [ForecastTool()]).respond(to: "Weather")
+    try await LanguageModelSession(model: model, tools: [ForecastTool()]).respond(to: "Weather")
     try #require(transport.recordedRequests.count == 2)
     let next = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let thought = try #require(next["input"]?.arrayValue?.first { $0["type"] == .string("thought") })
@@ -552,7 +552,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     )
     let session = LanguageModelSession(model: model, tools: [OptionalForecastTool(counter: calls)])
     await #expect(throws: GeneratedContent.ParsingError.self) {
-      _ = try await session.respond(to: "Weather")
+      try await session.respond(to: "Weather")
     }
     #expect(calls.count == 0)
     #expect(usage.withLock { $0 } == [20])
@@ -577,7 +577,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
       id: "test", endpoint: .gemini(authentication: .none, transport: transport),
     )
     let session = LanguageModelSession(model: model, tools: [OptionalForecastTool(counter: counter)])
-    await #expect(throws: GeneratedContent.ParsingError.self) { _ = try await session.respond(to: "Weather") }
+    await #expect(throws: GeneratedContent.ParsingError.self) { try await session.respond(to: "Weather") }
     #expect(counter.count == 0)
   }
 
@@ -603,9 +603,9 @@ struct GeminiInteractionsToolsAndReasoningTests {
     )
     let session = LanguageModelSession(model: model, tools: [ForecastTool()])
     if status == "cancelled" {
-      await #expect(throws: CancellationError.self) { _ = try await session.respond(to: "Weather") }
+      await #expect(throws: CancellationError.self) { try await session.respond(to: "Weather") }
     } else {
-      await #expect(throws: RemoteModelError.self) { _ = try await session.respond(to: "Weather") }
+      await #expect(throws: RemoteModelError.self) { try await session.respond(to: "Weather") }
     }
     #expect(usage.withLock { $0.isEmpty })
   }
@@ -629,7 +629,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
       id: "test", endpoint: .gemini(authentication: .none, transport: transport),
     )
     let session = LanguageModelSession(model: model, tools: [ForecastTool(counter: counter)])
-    await #expect(throws: RemoteModelError.self) { _ = try await session.respond(to: "Weather") }
+    await #expect(throws: RemoteModelError.self) { try await session.respond(to: "Weather") }
     #expect(counter.count == 0)
     #expect(transport.recordedRequests.count == 1)
   }
@@ -662,7 +662,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     let response = try await session.respond(to: "Weather")
     #expect(response.content == "Recovered")
     #expect(counter.count == 0)
-    _ = try await session.respond(to: "Next")
+    try await session.respond(to: "Next")
     try #require(transport.recordedRequests.count == 3)
     let next = try TestJSON.parse(try #require(transport.recordedRequests[2].body))
     let steps = try #require(next["input"]?.arrayValue?.filter { $0["type"] == .string("model_output") })
@@ -692,10 +692,51 @@ struct GeminiInteractionsToolsAndReasoningTests {
       tokenUsageObserver: { value in usage.withLock { $0.append(value) } },
     )
     let session = LanguageModelSession(model: model, tools: [ForecastTool(counter: counter)])
-    await #expect(throws: RemoteModelError.self) { _ = try await session.respond(to: "Weather") }
+    await #expect(throws: RemoteModelError.self) { try await session.respond(to: "Weather") }
     #expect(counter.count == 0)
     #expect(usage.withLock { $0 } == [.init(inputTokens: 50, outputTokens: 20, reasoningTokens: 12)])
     #expect(transport.recordedRequests.count == 2)
+  }
+
+  @Test(
+    "A pending tool permits a continuation retry, but prior text or reasoning prevents it",
+    arguments: [
+      nil,
+      #"{"type":"model_output","text":"Partial answer"}"#,
+      #"{"type":"thought","summary":[{"type":"text","text":"Checking the forecast"}]}"#,
+    ],
+  )
+  func continuationRetryBarrier(_ outputStep: String?) async throws {
+    let call = #"{"type":"function_call","name":"get_forecast","id":"call","arguments":{"days":2}}"#
+    let steps = [outputStep, call].compactMap { $0 }.joined(separator: ",")
+    let first = """
+      {"status":"requires_continuation","continuation_token":"more","steps":[\(steps)],
+       "usage":{"total_input_tokens":50,"total_output_tokens":8,"total_thought_tokens":12}}
+      """
+    let transport = StubHTTPTransport([
+      .json(body: first),
+      .json(statusCode: 503, headers: ["Retry-After": "0"], body: #"{"error":{"message":"Busy"}}"#),
+      .json(body: #"{"status":"failed","code":503,"message":"Still busy","usage":{"total_input_tokens":999}}"#),
+    ])
+    let counter = ForecastCallCounter()
+    let usage = Mutex<[RemoteTokenUsage]>([])
+    let model = GeminiInteractionsModel(
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
+      options: .init(execution: .init(retryPolicy: .init(maxRetries: 1)), maxContinuations: 1),
+      tokenUsageObserver: { value in usage.withLock { $0.append(value) } },
+    )
+    let session = LanguageModelSession(model: model, tools: [ForecastTool(counter: counter)])
+
+    let error = try await #require(throws: RemoteModelError.self) { _ = try await session.respond(to: "Weather") }
+    #expect(error.statusCode == 503)
+    #expect(counter.count == 0)
+    #expect(usage.withLock { $0 } == [.init(inputTokens: 50, outputTokens: 20, reasoningTokens: 12)])
+    let tokens = try transport.recordedRequests.map { try TestJSON.parse(try #require($0.body))["continuation_token"] }
+    if outputStep == nil {
+      #expect(tokens == [nil, .string("more"), .string("more")])
+    } else {
+      #expect(tokens == [nil, .string("more")])
+    }
   }
 
   @Test("Continuation exhaustion keeps prose and usage but discards pending tools")
@@ -758,7 +799,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     )
     let oobSession = LanguageModelSession(model: oobModel, tools: [ForecastTool(counter: oobCounter)])
     do {
-      _ = try await oobSession.respond(to: Prompt("100 day forecast"))
+      try await oobSession.respond(to: Prompt("100 day forecast"))
       Issue.record("Expected GeneratedContent.ParsingError for out-of-range tool arguments")
     } catch let error as GeneratedContent.ParsingError {
       #expect(error.rawContent.contains(days))

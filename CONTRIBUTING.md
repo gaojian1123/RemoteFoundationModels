@@ -22,6 +22,8 @@ All changes must preserve these package-level invariants (enforced automatically
 
 This repository uses the Swift toolchain's built-in `swift format` with `.swift-format` at the repository root (2-space indentation, 120-character line width, strict documentation and safety rules) and `Tests/.swift-format` (which relaxes `NeverForceUnwrap`, `NeverUseForceTry`, and `NeverUseImplicitlyUnwrappedOptionals` in test code).
 
+Each `rules` dictionary replaces the built-in rules rather than extending them. Both files include the Swift Format 6.4.4 defaults plus the project overrides. When upgrading the toolchain, compare `swift format dump-configuration` with `swift format dump-configuration --effective` in the root and in `Tests/` to keep both lists current.
+
 Format all Swift files in-place before committing:
 
 ```bash

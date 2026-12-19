@@ -1,8 +1,8 @@
 import Foundation
-import Synchronization
-import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
+import Synchronization
+import Testing
 
 @Suite("Built-in HTTP transports", .timeLimit(.minutes(1)))
 struct HTTPTransportsTests {
@@ -268,7 +268,7 @@ struct HTTPTransportsTests {
     let transport = dedicated.transport
     let open = try await transport.send(HTTPRequest(url: server.baseURL.appendingPathComponent("open")))
     var chunks = open.chunks.makeAsyncIterator()
-    _ = try #require(try await chunks.next())
+    try #require(try await chunks.next() != nil)
     let pending = Task {
       try await transport.send(
         HTTPRequest(url: server.baseURL.appendingPathComponent("pending"), timeout: .seconds(10)))

@@ -1,9 +1,9 @@
 import Foundation
 import FoundationModels
-import Synchronization
-import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
+import Synchronization
+import Testing
 
 @Generable
 private struct StructuredReceipt {
@@ -137,7 +137,7 @@ struct GeminiInteractionsStructuredOutputTests {
     let session = LanguageModelSession(model: model)
 
     do {
-      _ = try await session.respond(to: Prompt("Extract"), generating: StructuredReceipt.self)
+      try await session.respond(to: Prompt("Extract"), generating: StructuredReceipt.self)
       Issue.record("Expected RemoteModelError.httpError(statusCode: 400)")
     } catch let error as RemoteModelError {
       #expect(error.statusCode == 400)
@@ -179,7 +179,7 @@ struct GeminiInteractionsStructuredOutputTests {
     let session = LanguageModelSession(model: model)
 
     do {
-      _ = try await session.respond(to: Prompt("Extract"), generating: StructuredReceipt.self)
+      try await session.respond(to: Prompt("Extract"), generating: StructuredReceipt.self)
       Issue.record("Expected GeneratedContent.ParsingError")
     } catch let error as GeneratedContent.ParsingError {
       #expect(error.rawContent.contains("99"))
@@ -229,7 +229,7 @@ struct GeminiInteractionsStructuredOutputTests {
     let session = LanguageModelSession(model: model)
 
     await #expect(throws: GeneratedContent.ParsingError.self) {
-      _ = try await session.respond(to: Prompt("Extract"), generating: StructuredReceipt.self)
+      try await session.respond(to: Prompt("Extract"), generating: StructuredReceipt.self)
     }
     let recorded = observedUsage.withLock { $0 }
     #expect(
@@ -308,7 +308,7 @@ struct GeminiInteractionsStructuredOutputTests {
     )
     let session = LanguageModelSession(model: model)
     do {
-      _ = try await session.respond(to: Prompt("Extract"), generating: StructuredReceipt.self)
+      try await session.respond(to: Prompt("Extract"), generating: StructuredReceipt.self)
       Issue.record("Expected GeneratedContent.ParsingError")
     } catch is GeneratedContent.ParsingError {
       // expected

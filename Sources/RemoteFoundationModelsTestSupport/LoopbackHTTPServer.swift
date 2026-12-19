@@ -310,9 +310,7 @@ public final class LoopbackHTTPServer: Sendable {
       switch newState {
       case .failed, .cancelled:
         wrapper?.markDisconnected()
-        _ = self?.state.withLock { state in
-          state.connections.removeValue(forKey: id)
-        }
+        self?.state.withLock { $0.connections[id] = nil }
       default:
         break
       }
@@ -442,8 +440,8 @@ public final class LoopbackHTTPServer: Sendable {
   }
 }
 
-private extension Data {
-  func containsChunkedTerminator() -> Bool {
+extension Data {
+  fileprivate func containsChunkedTerminator() -> Bool {
     range(of: Data("0\r\n\r\n".utf8)) != nil
   }
 }

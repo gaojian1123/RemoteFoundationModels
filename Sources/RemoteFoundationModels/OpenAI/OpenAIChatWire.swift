@@ -191,11 +191,6 @@ struct OpenAIChatToolCallAssembler: Sendable {
     var index: Int
     var order: Int
 
-    init(index: Int, order: Int) {
-      self.index = index
-      self.order = order
-    }
-
     static func < (lhs: Place, rhs: Place) -> Bool {
       if lhs.index != rhs.index {
         return lhs.index < rhs.index
@@ -451,7 +446,7 @@ struct OpenRouterReasoningDetailsMerger: Sendable {
       let type = obj["type"]?.stringValue ?? ""
       let format = obj["format"]?.stringValue?.lowercased() ?? ""
       if type == "reasoning.text",
-        (format == "anthropic-claude-v1" || format == "google-gemini-v1")
+        format == "anthropic-claude-v1" || format == "google-gemini-v1"
       {
         let sig = obj["signature"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return !sig.isEmpty

@@ -1,8 +1,8 @@
 import Foundation
 import FoundationModels
-import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
+import Testing
 
 @Suite("Gemini Interactions configuration")
 struct GeminiInteractionsConfigurationTests {
@@ -22,7 +22,7 @@ struct GeminiInteractionsConfigurationTests {
     )
     let models = try await endpoint.listModels()
     let model = GeminiInteractionsModel(id: try #require(models.first?.id), endpoint: endpoint)
-    _ = try await LanguageModelSession(model: model).respond(to: "Hi")
+    try await LanguageModelSession(model: model).respond(to: "Hi")
 
     let requests = transport.recordedRequests
     try #require(requests.count == 2)
@@ -50,7 +50,7 @@ struct GeminiInteractionsConfigurationTests {
       try GeminiInteractionsModel.Executor(configuration: model.executorConfiguration)
     }
     await #expect(throws: RemoteModelError.self) {
-      _ = try await LanguageModelSession(model: model).respond(to: "Hi")
+      try await LanguageModelSession(model: model).respond(to: "Hi")
     }
     #expect(transport.recordedRequests.isEmpty)
   }

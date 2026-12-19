@@ -1,7 +1,7 @@
 import Foundation
 import FoundationModels
-import Testing
 import RemoteFoundationModels
+import Testing
 
 private enum ResponsesGatewayLiveSmokeEnvironment {
   static var isEnabled: Bool {
