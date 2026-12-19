@@ -540,6 +540,49 @@ struct OpenAIResponsesTests {
       ])
   }
 
+  @Test(
+    "Only displayed structured fragments survive pruning every tool call",
+    arguments: [OpenAISchemaEncoding.normalized, .reduced], ["final_answer", "commentary"],
+  )
+  func displayedFragmentsAfterToolPruning(_ encoding: OpenAISchemaEncoding, phase: String) async throws {
+    let round = #"""
+      {"status":"completed","output_text":"12","output":[
+        {"type":"message","id":"first","phase":"\#(phase)","content":[{"type":"output_text","text":"1"}]},
+        {"type":"message","id":"second","phase":"\#(phase)","content":[{"type":"output_text","text":"2"}]},
+        {"type":"function_call","id":"fc","call_id":"c","name":"lookup_stock","arguments":"{\"sku\":\"TEA\"}"}
+      ]}
+      """#
+    let transport = StubHTTPTransport([
+      .json(body: round), .json(body: #"{"status":"completed","output_text":"42"}"#),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
+      options: .init(schemaEncoding: encoding),
+    )
+    let session = LanguageModelSession(model: model, tools: [StockLookupTool()])
+    _ = try await session.respond(to: "Stock", generating: Double.self)
+    let interrupted = Transcript(
+      entries: session.transcript.prefix { entry in
+        if case .toolOutput = entry { return false }
+        return true
+      })
+    _ = try await LanguageModelSession(model: model, transcript: interrupted).respond(to: "Next")
+
+    let requests = transport.recordedRequests
+    try #require(requests.count == 3)
+    let paired = try TestJSON.parse(try #require(requests[1].body))
+    #expect(paired["input"]?.arrayValue?.compactMap { $0["id"]?.stringValue } == ["first", "second", "fc"])
+    let replay = try TestJSON.parse(try #require(requests[2].body))
+    let items = try #require(replay["input"]?.arrayValue?.filter { $0["role"] != .string("user") })
+    if phase == "final_answer" {
+      #expect(items.compactMap { $0["id"]?.stringValue } == ["first", "second"])
+      #expect(items.compactMap { $0["content"]?[0]?["text"]?.stringValue }.joined() == "12")
+    } else {
+      #expect(items.isEmpty)
+    }
+  }
+
   @Test("Held and visible Responses citations do not persist private URL components")
   func replayCitationURLs() async throws {
     let citation =

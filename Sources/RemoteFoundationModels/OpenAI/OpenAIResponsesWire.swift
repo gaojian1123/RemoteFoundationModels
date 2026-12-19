@@ -103,6 +103,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
   private(set) var usage: RemoteTokenUsage = .zero
   private(set) var fallbackOutputText: String = ""
+  var hasEmittedText: Bool { itemsByIndex.values.contains { $0.emittedTextBytes > 0 } }
   private(set) var seenCompleted: Bool = false
   private(set) var seenDoneSentinel: Bool = false
   private(set) var incompleteReason: String?

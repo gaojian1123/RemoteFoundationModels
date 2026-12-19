@@ -221,10 +221,11 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       }
 
       var messages = Self.buildMessages(from: accumulator, origin: origin)
+      // Tool rounds only retain a response entry when text reached the generation channel.
+      let displaysResponse = toolCalls.isEmpty || (outputEncoding != .jsonObject && accumulator.hasEmittedText)
       let displayedKeys: Set<String>
       if let structuredEntryKey, var last = messages.last {
-        // One channel entry holds the JSON value. Its last wire item carries the other snapshots.
-        displayedKeys = outputEncoding == .jsonObject && !toolCalls.isEmpty ? [] : [last.entryKey]
+        displayedKeys = displaysResponse ? [last.entryKey] : []
         last.entryKey = structuredEntryKey
         if messages.count > 1 { last.text = messages.map(\.text).joined() }
         messages = [last]
@@ -234,10 +235,10 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       let heldMessages = accumulator.extractHeldMessages(excluding: displayedKeys)
       if !heldMessages.isEmpty {
         let encoded = JSONValue.array(heldMessages).encodedString()
-        if let first = toolCalls.indices.first {
-          toolCalls[first].metadata[OpenAIReplayMetadata.heldMessagesJSON] = encoded
-        } else if let last = messages.indices.last {
+        if displaysResponse, let last = messages.indices.last {
           messages[last].metadata[OpenAIReplayMetadata.heldMessagesJSON] = encoded
+        } else if let first = toolCalls.indices.first {
+          toolCalls[first].metadata[OpenAIReplayMetadata.heldMessagesJSON] = encoded
         }
       }
       let refusals = accumulator.extractRefusals()
