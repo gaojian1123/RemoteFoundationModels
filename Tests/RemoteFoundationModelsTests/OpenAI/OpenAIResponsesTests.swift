@@ -414,8 +414,11 @@ struct OpenAIResponsesTests {
     #expect(items.compactMap { $0["content"]?[0]?["text"]?.stringValue } == expectedTexts)
   }
 
-  @Test("JSON object display combines text but replay retains individual ordered items", arguments: [true, false])
-  func combinedJSONReplay(streaming: Bool) async throws {
+  @Test(
+    "Guided generation combines split strings but replays individual ordered items",
+    arguments: [OpenAISchemaEncoding.normalized, .reduced, .jsonObject], ["buffered", "stream", "late"],
+  )
+  func combinedJSONReplay(_ encoding: OpenAISchemaEncoding, delivery: String) async throws {
     let output = #"""
       [
         {"type":"message","role":"assistant","id":"note","phase":"commentary","content":[{"type":"output_text","text":"Checking"}]},
@@ -425,19 +428,28 @@ struct OpenAIResponsesTests {
       ]
       """#.replacingOccurrences(of: "\n", with: "")
     let first = #"{"status":"completed","output":\#(output)}"#
-    let event = "data: {\"type\":\"response.completed\",\"response\":\(first)}\n\n"
+    let prefix = delivery == "late" ? "T" : "Te"
+    let event = #"""
+      data: {"type":"response.output_text.delta","output_index":1,"item_id":"m1","phase":"final_answer","delta":"{\"title\":\"\#(prefix)"}
+
+      data: {"type":"response.output_text.delta","output_index":3,"item_id":"m2","phase":"final_answer","delta":"a\",\"rating\":4}"}
+
+      data: {"type":"response.completed","response":\#(first)}
+
+      """#
     let transport = StubHTTPTransport([
-      streaming ? .stream(chunks: [Data(event.utf8)]) : .json(body: first),
+      delivery == "buffered" ? .json(body: first) : .stream(chunks: [Data(event.utf8)]),
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
     let endpoint = try RemoteEndpoint.openAI(authentication: .none, transport: transport)
-    let options = OpenAIResponsesModel.Options(schemaEncoding: .jsonObject, reasoningScope: .allTurns)
+    let options = OpenAIResponsesModel.Options(schemaEncoding: encoding, reasoningScope: .allTurns)
     let session = LanguageModelSession(model: OpenAIResponsesModel(id: "test", endpoint: endpoint, options: options))
-    let review = try await session.respond(to: "Review", generating: ResponsesReview.self)
+    let review = try await session.streamResponse(to: "Review", generating: ResponsesReview.self).collect()
     #expect(review.content.title == "Tea")
     #expect(review.content.rating == 4)
     let history = session.transcript
+    #expect(history.count { if case .response = $0 { true } else { false } } == 1)
     _ = try await session.respond(to: "Next")
     let other = OpenAIResponsesModel(id: "other", endpoint: endpoint, options: options)
     _ = try await LanguageModelSession(model: other, transcript: history).respond(to: "Next")
@@ -452,6 +464,30 @@ struct OpenAIResponsesTests {
     #expect(visible[0]["id"] == nil)
     let text = try #require(visible[0]["content"]?[0]?["text"]?.stringValue)
     #expect(try TestJSON.parse(Data(text.utf8)) == .object(["title": .string("Tea"), "rating": .integer(4)]))
+  }
+
+  @Test("Replay retains an empty message whose ID appears only in output_item.added")
+  func addedOnlyEmptyMessage() async throws {
+    let events = """
+      data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"empty","role":"assistant","content":[]}}
+
+      data: {"type":"response.output_text.delta","output_index":1,"item_id":"visible","delta":"OK"}
+
+      data: {"type":"response.completed","response":{"status":"completed"}}
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(events.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let model = OpenAIResponsesModel(id: "test", endpoint: try .openAI(authentication: .none, transport: transport))
+    let session = LanguageModelSession(model: model)
+    let answer = try await session.respond(to: "First")
+    #expect(answer.content == "OK")
+    _ = try await session.respond(to: "Next")
+    let replay = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let messages = try #require(replay["input"]?.arrayValue?.filter { $0["role"] == .string("assistant") })
+    #expect(messages.compactMap { $0["id"]?.stringValue } == ["empty", "visible"])
+    #expect(messages.first?["content"] == .array([]))
   }
 
   @Test("JSON replay keeps tool-round messages once even if the first parallel call is pruned")

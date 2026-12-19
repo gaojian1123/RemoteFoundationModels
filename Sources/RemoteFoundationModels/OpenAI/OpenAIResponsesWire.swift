@@ -61,7 +61,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     }
 
     var messageSnapshot: JSONObject? {
-      guard doneItem != nil || !text.isEmpty else { return nil }
+      guard doneItem != nil || itemID != nil || !text.isEmpty else { return nil }
       var item = doneItem ?? JSONObject()
       item["type"] = "message"
       item["role"] = "assistant"
@@ -82,9 +82,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
           content.append(["type": "output_text", "text": .string(text)])
         }
       }
-      if !content.isEmpty {
-        item["content"] = EndpointURLResolver.redactingReplayURLs(in: .array(content))
-      }
+      item["content"] = EndpointURLResolver.redactingReplayURLs(in: .array(content))
       return item
     }
   }

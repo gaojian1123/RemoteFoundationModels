@@ -60,7 +60,7 @@ enum EndpointURLResolver {
     components.percentEncodedQueryItems = existing + (components.percentEncodedQueryItems ?? [])
   }
 
-  /// Prepare the separator for appending paths without interpreting or decoding the prefix.
+  /// Validate the address and leave all path separators intact for `URL.appending(path:)`.
   static func requestPrefix(_ baseURL: URL) throws -> URL {
     guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: true),
       let scheme = components.scheme?.lowercased(), scheme == "https" || scheme == "http",
@@ -72,9 +72,6 @@ enum EndpointURLResolver {
       )
     }
     components.fragment = nil
-    var path = components.percentEncodedPath
-    while path.last == "/" { path.removeLast() }
-    components.percentEncodedPath = path
     guard let prefix = components.url else {
       throw RemoteModelError.incompatibleEndpoint(message: "Unable to construct the request prefix.")
     }

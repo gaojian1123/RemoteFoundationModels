@@ -121,7 +121,7 @@ let response = try await session.respond(
 <summary>Protocol-specific wire behavior & advanced options</summary>
 
 - **OpenAI Responses (`OpenAIResponsesModel.Options`)**:
-  - Replays same-origin encrypted reasoning and item IDs without requesting the legacy `include` field. A combined `.jsonObject` answer retains individual messages and their order for replay.
+  - Replays same-origin encrypted reasoning and item IDs without requesting the legacy `include` field. All schema encodings combine structured output into one result while retaining individual messages in order for replay.
   - Suppresses intermediate `commentary` phase messages during `@Generable` guided generation.
 - **OpenAI Chat Completions (`OpenAIChatCompletionsModel.Options`)**:
   - Collision-safe parallel tool call assembly even when gateways reuse `index: 0`.
@@ -222,6 +222,8 @@ let response = try await session.respond(to: "What's the weather in Tokyo?")
 Before invoking `Tool.call(arguments:)`, all three adapters wait for a successful tool round, check that the tool is enabled for the current turn, and validate its assembled arguments against the original `@Guide` schema. Complete arguments or a Gemini `step.stop` event alone cannot trigger a tool. Disabled tools and constraint violations throw `GeneratedContent.ParsingError`; malformed OpenAI tool JSON throws `RemoteModelError.incompatibleEndpoint`.
 
 Each result pairs with one earlier call by tool name and ID. Unmatched calls and results are removed before encoding. The OpenAI adapters default to current-turn reasoning, including tool rounds. Chat applies that scope to tool signatures without dropping previous calls or results. To include previous turns, choose `reasoningReplay: .replay(scope: .allTurns)` on Chat or `reasoningScope: .allTurns` on Responses. Native Gemini always retains same-origin thoughts across turns.
+
+Keep transcripts separate for each account and tenant. Replay identity excludes credentials, headers and URL queries, and treats equivalent path spellings such as `/a` and `/%61` as the same route.
 
 ### Native Image & Opt-In PDF Attachments
 

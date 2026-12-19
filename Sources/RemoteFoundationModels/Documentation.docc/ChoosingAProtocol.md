@@ -34,6 +34,7 @@ Both factories require an HTTP(S) address with a host. Invalid addresses throw `
 | --- | --- | --- |
 | `https://example.test` | Chat | `/chat/completions` |
 | `https://example.test/team/v1/` | Responses | `/team/v1/responses` |
+| `https://example.test/tenant//` | Responses | `/tenant//responses` |
 | `https://example.test/v1/responses` | Responses | `/v1/responses/responses` |
 | `https://example.test/a%2Fb?tenant=A%2BB` | Gemini discovery, `.v1` | `/a%2Fb/v1/models?tenant=A%2BB&pageSize=1000` |
 | `https://example.test/proxy/v1` | Gemini Interactions, `.v1beta` | `/proxy/v1/v1beta/interactions` |

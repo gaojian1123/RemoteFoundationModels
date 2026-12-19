@@ -8,16 +8,16 @@ import RemoteFoundationModelsTestSupport
 struct GeminiInteractionsConfigurationTests {
   @Test(
     "Discovery and inference use the same explicit version and opaque prefix",
-    arguments: [GeminiAPIVersion.v1, .v1beta],
+    arguments: [GeminiAPIVersion.v1, .v1beta], ["/", "//"],
   )
-  func sharedVersion(_ version: GeminiAPIVersion) async throws {
+  func sharedVersion(_ version: GeminiAPIVersion, trailing: String) async throws {
     let transport = StubHTTPTransport([
       .json(body: #"{"models":[{"name":"models/selected"}]}"#),
       try .sseFixture(named: "gemini-text-streaming.sse"),
     ])
-    let prefix = "https://proxy.example.com:8443/a%2Fb//c"
+    let prefix = "https://proxy.example.com:8443/a%2Fb//c\(trailing)"
     let endpoint = try RemoteEndpoint.gemini(
-      baseURL: #require(URL(string: "\(prefix)/?tenant=A%2BB#fragment")), apiVersion: version,
+      baseURL: #require(URL(string: "\(prefix)?tenant=A%2BB#fragment")), apiVersion: version,
       authentication: .apiKey("test"), transport: transport,
     )
     let models = try await endpoint.listModels()
@@ -26,8 +26,8 @@ struct GeminiInteractionsConfigurationTests {
 
     let requests = transport.recordedRequests
     try #require(requests.count == 2)
-    #expect(requests[0].url.absoluteString == "\(prefix)/\(version.rawValue)/models?tenant=A%2BB&pageSize=1000")
-    #expect(model.endpointURL.absoluteString == "\(prefix)/\(version.rawValue)/interactions?tenant=A%2BB")
+    #expect(requests[0].url.absoluteString == "\(prefix)\(version.rawValue)/models?tenant=A%2BB&pageSize=1000")
+    #expect(model.endpointURL.absoluteString == "\(prefix)\(version.rawValue)/interactions?tenant=A%2BB")
     #expect(requests[1].url == model.endpointURL)
     #expect(requests.allSatisfy { $0.headers["x-goog-api-key"] == "test" })
   }

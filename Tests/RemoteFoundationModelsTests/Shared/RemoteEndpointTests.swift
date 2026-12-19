@@ -8,20 +8,23 @@ import RemoteFoundationModelsTestSupport
 struct RemoteEndpointTests {
   @Test(
     "OpenAI endpoints append to the entire prefix without guessing versions or stripping operations",
-    arguments: ["", "/v1", "/Custom//root", "/gateway/models", "/v1/responses", "/chat/completions", "/a%2Fb/%76%31"],
+    arguments: [
+      ("", "/"), ("/v1", "/v1/"), ("/Custom//root/", "/Custom//root/"), ("/tenant//", "/tenant//"),
+      ("/gateway/models", "/gateway/models/"), ("/v1/responses", "/v1/responses/"),
+      ("/chat/completions", "/chat/completions/"), ("/a%2Fb/%76%31///", "/a%2Fb/%76%31///"),
+    ],
   )
-  func openAIPrefix(_ path: String) async throws {
+  func openAIPrefix(_ path: String, joined: String) async throws {
     let transport = StubHTTPTransport([.json(body: #"{"data":[]}"#)])
-    let prefix = "https://example.test\(path)"
-    let base = try #require(URL(string: "\(prefix)///?tenant=A%2BB#section"))
+    let base = try #require(URL(string: "https://example.test\(path)?tenant=A%2BB#section"))
     let endpoint = try RemoteEndpoint.openAI(baseURL: base, authentication: .none, transport: transport)
     _ = try await endpoint.listModels()
     let catalog = try #require(transport.recordedRequests.first?.url)
     let chat = OpenAIChatCompletionsModel(id: "chat", endpoint: endpoint)
     let responses = OpenAIResponsesModel(id: "responses", endpoint: endpoint)
-    #expect(catalog.absoluteString == "\(prefix)/models?tenant=A%2BB")
-    #expect(chat.endpointURL.absoluteString == "\(prefix)/chat/completions?tenant=A%2BB")
-    #expect(responses.endpointURL.absoluteString == "\(prefix)/responses?tenant=A%2BB")
+    #expect(catalog.absoluteString == "https://example.test\(joined)models?tenant=A%2BB")
+    #expect(chat.endpointURL.absoluteString == "https://example.test\(joined)chat/completions?tenant=A%2BB")
+    #expect(responses.endpointURL.absoluteString == "https://example.test\(joined)responses?tenant=A%2BB")
   }
 
   @Test("Gemini appends its version and replaces only reserved pagination fields")

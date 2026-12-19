@@ -11,7 +11,7 @@ struct TaggedReasoningSplitter: Sendable {
   private enum State: Sendable {
     case opening(buffer: String)
     case inside(openTag: String, closeTag: String, lookahead: String)
-    case closed
+    case closed(pendingLiteral: String?)
     case answer
   }
 
@@ -35,10 +35,12 @@ struct TaggedReasoningSplitter: Sendable {
       prefix = buffer
     case .inside(let openTag, _, let lookahead) where capturedVerbatimBlock == openTag:
       prefix = openTag + lookahead
-      capturedVerbatimBlock = ""
+    case .closed(let literal?):
+      prefix = literal
     default:
       return ""
     }
+    capturedVerbatimBlock = ""
     state = .answer
     return prefix
   }
@@ -52,11 +54,13 @@ struct TaggedReasoningSplitter: Sendable {
       out.answerDelta = chunk
       return out
 
-    case .closed:
+    case .closed(let pendingLiteral):
       let trimmedLeading = dropLeadingWhitespace(chunk)
       if !trimmedLeading.isEmpty {
         state = .answer
         out.answerDelta = trimmedLeading
+      } else if let pendingLiteral {
+        state = .closed(pendingLiteral: pendingLiteral + chunk)
       }
       return out
 
@@ -101,9 +105,10 @@ struct TaggedReasoningSplitter: Sendable {
           out.reasoningDelta += thoughtPart
           capturedVerbatimBlock += thoughtPart
         }
+        let isEmpty = capturedVerbatimBlock == openTag
         capturedVerbatimBlock += closeTag
         let remainder = String(combined[range.upperBound...])
-        state = .closed
+        state = .closed(pendingLiteral: isEmpty ? capturedVerbatimBlock : nil)
         if !remainder.isEmpty {
           let sub = feed(remainder)
           out.reasoningDelta += sub.reasoningDelta

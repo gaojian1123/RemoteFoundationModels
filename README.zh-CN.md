@@ -121,7 +121,7 @@ let response = try await session.respond(
 <summary>各协议线级行为与高级选项</summary>
 
 - **OpenAI Responses（`OpenAIResponsesModel.Options`）**：
-  - 不再显式请求旧的 `include` 字段，仍回放同源加密推理和服务端返回的条目 ID。`.jsonObject` 对外展示一份合并答案，回放时保留各条原始消息及其顺序。
+  - 不再显式请求旧的 `include` 字段，仍回放同源加密推理和服务端返回的条目 ID。三种 Schema 编码均将结构化输出合并为一份结果，回放时保留各条原始消息及其顺序。
   - 在 `@Generable` 引导式结构化生成期间自动抑制中间 `commentary` 阶段消息。
 - **OpenAI Chat Completions（`OpenAIChatCompletionsModel.Options`）**：
   - 抗冲突的并行工具调用拼装，即使第三方网关复用 `index: 0` 也能准确还原。
@@ -222,6 +222,8 @@ let response = try await session.respond(to: "What's the weather in Tokyo?")
 在调用 `Tool.call(arguments:)` 之前，三个适配器都会等待工具轮次成功结束，确认本轮已启用该工具，并在客户端按原始 `@Guide` Schema 校验拼装后的调用参数。仅收到完整参数或 Gemini 的 `step.stop` 事件不会触发工具。工具未启用或参数违反约束时抛出 `GeneratedContent.ParsingError`，OpenAI 工具 JSON 格式损坏时抛出 `RemoteModelError.incompatibleEndpoint`。
 
 每个结果按工具名和 ID 与之前的一次调用配对，编码前自动移除未配对的调用和结果。两个 OpenAI 模型默认保留当前轮推理，包括本轮的多次工具调用。Chat 的回放范围也适用于工具签名，不会因此删除此前的工具调用或结果。要回放之前的用户轮次，Chat 设置 `reasoningReplay: .replay(scope: .allTurns)`，Responses 设置 `reasoningScope: .allTurns`。原生 Gemini 始终回放所有同源思考步骤。
+
+请为不同账号和租户分别保存对话记录。回放身份不包含凭据、请求头或 URL 查询参数，并将 `/a` 与 `/%61` 这样的等价路径视为同一路由。
 
 ### 原生图像与可选内联 PDF 附件
 

@@ -140,7 +140,9 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
   struct TurnDecoder: OpenAITurnDecoder {
     private var accumulator: OpenAIResponsesSSEAccumulator
-    private let combinesJSON: Bool
+    private let outputEncoding: OpenAISchemaEncoding?
+
+    private var structuredEntryKey: String? { outputEncoding == nil ? nil : "resp_structured" }
 
     var isTerminal: Bool {
       accumulator.seenCompleted || accumulator.incompleteReason != nil || accumulator.seenDoneSentinel
@@ -148,7 +150,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
     init(outputEncoding: OpenAISchemaEncoding?) {
       self.accumulator = OpenAIResponsesSSEAccumulator(suppressesCommentaryForStructuredOutput: outputEncoding != nil)
-      self.combinesJSON = outputEncoding == .jsonObject
+      self.outputEncoding = outputEncoding
     }
 
     mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
@@ -156,7 +158,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       if let errorPayload = accumulator.wireErrorPayload {
         throw attempt.decodeEmbeddedError(from: errorPayload)
       }
-      return Self.mapEmissions(emissions)
+      return mapEmissions(emissions)
     }
 
     mutating func finishSSE() -> [OpenAITurnDelta] {
@@ -168,7 +170,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       if let errorPayload = accumulator.wireErrorPayload {
         throw attempt.decodeEmbeddedError(from: errorPayload)
       }
-      return Self.mapEmissions(emissions)
+      return mapEmissions(emissions)
     }
 
     func finalize(isStreaming: Bool, origin: String) -> OpenAINormalizedTurn {
@@ -219,12 +221,16 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       }
 
       var messages = Self.buildMessages(from: accumulator, origin: origin)
-      if combinesJSON, messages.count > 1, var last = messages.last {
-        // The boundary may fall inside a JSON string or number. Only its display text is combined.
-        last.text = messages.map(\.text).joined()
+      let displayedKeys: Set<String>
+      if let structuredEntryKey, var last = messages.last {
+        // One channel entry holds the JSON value. Its last wire item carries the other snapshots.
+        displayedKeys = outputEncoding == .jsonObject && !toolCalls.isEmpty ? [] : [last.entryKey]
+        last.entryKey = structuredEntryKey
+        if messages.count > 1 { last.text = messages.map(\.text).joined() }
         messages = [last]
+      } else {
+        displayedKeys = Set(messages.map(\.entryKey))
       }
-      let displayedKeys = combinesJSON && !toolCalls.isEmpty ? [] : Set(messages.map(\.entryKey))
       let heldMessages = accumulator.extractHeldMessages(excluding: displayedKeys)
       if !heldMessages.isEmpty {
         let encoded = JSONValue.array(heldMessages).encodedString()
@@ -247,13 +253,13 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       )
     }
 
-    private static func mapEmissions(_ emissions: [OpenAIResponsesSSEAccumulator.Emission]) -> [OpenAITurnDelta] {
+    private func mapEmissions(_ emissions: [OpenAIResponsesSSEAccumulator.Emission]) -> [OpenAITurnDelta] {
       emissions.map { emission in
         switch emission {
         case .reasoningDelta(let outputIndex, let text):
           .reasoning(entryKey: "reasoning_\(outputIndex)", text: text)
         case .textDelta(let entryID, let text):
-          .text(entryKey: entryID, text: text)
+          .text(entryKey: structuredEntryKey ?? entryID, text: text)
         }
       }
     }

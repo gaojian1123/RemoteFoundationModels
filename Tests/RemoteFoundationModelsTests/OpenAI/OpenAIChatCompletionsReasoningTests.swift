@@ -102,16 +102,21 @@ struct OpenAIChatCompletionsReasoningTests {
       #""reasoning":"first""#,
       #""reasoning_details":[{"type":"reasoning.text","text":"first"}]"#,
     ],
-    ["<thi", "<think>"],
+    [
+      ("<thi", "nk>literal</think>Done"),
+      ("<think>", "literal</think>Done"),
+      ("<think></think>", "Done"),
+      ("<thinking></thinking>  ", "Done"),
+    ],
   )
-  func lateStructuredReasoning(_ field: String, prefix: String) async throws {
-    let literal = "<think>literal</think>Done"
+  func lateStructuredReasoning(_ field: String, fragments: (String, String)) async throws {
+    let (prefix, suffix) = fragments
     let events = """
       data: {"choices":[{"delta":{"content":"\(prefix)"}}]}
 
       data: {"choices":[{"delta":{\(field)}}]}
 
-      data: {"choices":[{"delta":{"reasoning":"second","content":"\(literal.dropFirst(prefix.count))"},"finish_reason":"stop"}]}
+      data: {"choices":[{"delta":{"reasoning":"second","content":"\(suffix)"},"finish_reason":"stop"}]}
 
       data: [DONE]
 
@@ -122,7 +127,7 @@ struct OpenAIChatCompletionsReasoningTests {
       options: .init(compatibility: .init(extractsTaggedReasoning: true)),
     )
     let answer = try await LanguageModelSession(model: model).respond(to: "Keep literal tags")
-    #expect(answer.content == literal)
+    #expect(answer.content == prefix + suffix)
   }
 
   @Test("Structured reasoning cannot split the closing tag of an already emitted thought")

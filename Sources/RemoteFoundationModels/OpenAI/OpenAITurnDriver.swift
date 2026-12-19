@@ -187,9 +187,12 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
 
   private struct DeliveryEmissionState {
     let roundPrefix: String
-    let suppressDirectTextStream: Bool
+    let outputEncoding: OpenAISchemaEncoding?
+    var streamedJSON = ""
     var streamedReasoningKeys: Set<String> = []
     let sink: GenerationChannelSink
+
+    var structuredSegmentID: String? { outputEncoding == nil ? nil : roundPrefix }
   }
 
   private nonisolated(nonsending) func consumeDelivery(
@@ -203,11 +206,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     let outputEncoding = preparedSchemas.output == nil ? nil : configuration.schemaEncoding
     var decoder = dialect.makeTurnDecoder(outputEncoding: outputEncoding)
     let isStreaming = delivery.isSSE
-    var emission = DeliveryEmissionState(
-      roundPrefix: roundPrefix,
-      suppressDirectTextStream: outputEncoding == .jsonObject,
-      sink: sink,
-    )
+    var emission = DeliveryEmissionState(roundPrefix: roundPrefix, outputEncoding: outputEncoding, sink: sink)
 
     switch delivery {
     case .sse(let eventStream):
@@ -243,10 +242,8 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     try await finalizeTurn(
       turn,
       isStreaming: isStreaming,
-      roundPrefix: roundPrefix,
       preparedSchemas: preparedSchemas,
-      streamedReasoningKeys: emission.streamedReasoningKeys,
-      sink: sink,
+      emission: emission,
     )
   }
 
@@ -263,8 +260,11 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
         try await state.sink.appendReasoningText(text, entryID: "\(state.roundPrefix)_\(entryKey)")
 
       case .text(let entryKey, let text):
-        guard !state.suppressDirectTextStream, !text.isEmpty else { continue }
-        try await state.sink.appendResponseText(text, entryID: "\(state.roundPrefix)_\(entryKey)")
+        guard state.outputEncoding != .jsonObject, !text.isEmpty else { continue }
+        if state.outputEncoding != nil { state.streamedJSON.append(text) }
+        try await state.sink.appendResponseText(
+          text, entryID: "\(state.roundPrefix)_\(entryKey)", segmentID: state.structuredSegmentID,
+        )
       }
     }
   }
@@ -274,12 +274,12 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
   private nonisolated(nonsending) func finalizeTurn(
     _ turn: OpenAINormalizedTurn,
     isStreaming: Bool,
-    roundPrefix: String,
     preparedSchemas: PreparedTurnSchemas,
-    streamedReasoningKeys: Set<String>,
-    sink: GenerationChannelSink,
+    emission: DeliveryEmissionState,
   ) async throws {
     try Task.checkCancellation()
+    let sink = emission.sink
+    let roundPrefix = emission.roundPrefix
 
     // 1. Premature EOF guard for streaming responses.
     if isStreaming, let prematureEOF = turn.prematureEOFMessage {
@@ -338,7 +338,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     }
 
     // 4. Backfill unstreamed reasoning text, signatures, and metadata.
-    var emittedReasoningKeys = streamedReasoningKeys
+    var emittedReasoningKeys = emission.streamedReasoningKeys
     for item in turn.reasoningItems {
       let entryID = "\(roundPrefix)_\(item.entryKey)"
       if !emittedReasoningKeys.contains(item.entryKey) && !item.visibleText.isEmpty {
@@ -364,8 +364,11 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
         try await sink.appendResponseText(
           finalText, entryID: "\(roundPrefix)_\(last.entryKey)", tokenCount: tokenCount,
         )
-      } else if finalText != rawText, turn.messages.count == 1, let entryID = sink.lastResponseEntryID {
-        try await sink.replaceResponseText(finalText, entryID: entryID, tokenCount: tokenCount)
+      } else if let segmentID = emission.structuredSegmentID, finalText != emission.streamedJSON,
+        let entryID = sink.lastResponseEntryID
+      {
+        // A late snapshot can extend an earlier fragment after a later one has already streamed.
+        try await sink.replaceResponseText(finalText, entryID: entryID, segmentID: segmentID, tokenCount: tokenCount)
       }
     }
 
