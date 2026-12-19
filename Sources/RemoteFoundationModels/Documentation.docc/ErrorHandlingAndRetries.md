@@ -32,7 +32,7 @@ URL errors retain their error code and a redacted failing URL when available, no
 Many providers return HTTP 429 for both temporary rate limits and exhausted billing balances. `RemoteFoundationModels` **always classifies quota exhaustion before HTTP 429 rate limiting**:
 
 - HTTP 402, `insufficient_quota`, `RESOURCE_EXHAUSTED`, `credit_balance_exhausted`, `billing_hard_limit_reached`, `*_spend_limit_exceeded`, and equivalent billing payloads map to ``RemoteModelError/quotaExceeded(statusCode:providerCode:message:)`` (``RemoteModelError/isQuotaExhausted`` is `true`, ``RemoteModelError/isRetryable`` is `false`).
-- Depleted accounts therefore fail fast on the first attempt instead of burning retry budgets.
+- Google also uses `RESOURCE_EXHAUSTED` for throttling. An explicit `RATE_LIMIT_EXCEEDED` reason makes that signal retryable unless the response also reports depletion, such as `insufficient_quota` in the message. Depleted accounts fail on the first attempt.
 
 ### Pre-Commit Retries and the Committed Output Barrier
 

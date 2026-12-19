@@ -692,9 +692,9 @@ extension RemoteHTTPClient {
       let words = loweredMessage.split { !$0.isLetter && !$0.isNumber && $0 != "_" }
       for word in words where word.contains("_") { signals.insert(String(word)) }
     }
-    if !signals.isDisjoint(with: quotaExactCodes) {
-      return !loweredCodes.contains("rate_limit_exceeded")
-    }
+    // Google also uses RESOURCE_EXHAUSTED for temporary throttling.
+    if loweredCodes.contains("rate_limit_exceeded") { signals.remove("resource_exhausted") }
+    if !signals.isDisjoint(with: quotaExactCodes) { return true }
     if signals.contains(where: {
       $0.hasSuffix("_spend_limit_exceeded") || $0.contains("quota_exhausted") || $0.contains("billing_disabled")
     }) {

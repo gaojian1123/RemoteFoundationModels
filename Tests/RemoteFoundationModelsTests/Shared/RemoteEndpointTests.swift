@@ -23,6 +23,8 @@ struct RemoteEndpointTests {
       ("https://api.openai.com/v1/", "https://api.openai.com/v1/models"),
       ("https://api.openai.com/v1/chat/completions", "https://api.openai.com/v1/models"),
       ("https://api.openai.com/v1/responses", "https://api.openai.com/v1/models"),
+      ("https://example.test/%76%31", "https://example.test/v1/models"),
+      ("https://example.test/acme%2Feast/v1/%72esponses", "https://example.test/acme%2Feast/v1/models"),
       ("https://ark.cn-beijing.volces.com/api/v3", "https://ark.cn-beijing.volces.com/api/v3/models"),
       ("https://open.bigmodel.cn/api/paas/v4", "https://open.bigmodel.cn/api/paas/v4/models"),
       (
@@ -82,6 +84,10 @@ struct RemoteEndpointTests {
   @Test("Gemini discovery URL deduplicates custom stages, trims apiVersion whitespace, and rejects malformed versions")
   func geminiURLNormalizationEdgeCases() async throws {
     let cases: [(base: String, apiVersion: GeminiAPIVersion, pageToken: String?, expected: String)] = [
+      (
+        "https://example.test/%76%31%2E0/%69nteractions", .v1beta, nil,
+        "https://example.test/v1.0/models?pageSize=1000",
+      ),
       // Custom stage deduplication (case-insensitive)
       (
         "https://proxy.example.com/custom-stage",

@@ -511,6 +511,14 @@ struct RemoteHTTPClientTests {
     "Quota classification survives redaction and never publishes opaque error bodies",
     arguments: [
       ("application/json", #"{"message":"You exceeded your current quota"}"#),
+      (
+        "application/json",
+        #"{"error":{"code":"rate_limit_exceeded","message":"insufficient_quota: You exceeded your current quota"}}"#,
+      ),
+      (
+        "application/json",
+        #"{"error":{"code":"rate_limit_exceeded","status":"RESOURCE_EXHAUSTED","message":"Credit balance is too low"}}"#,
+      ),
       ("text/plain", "insufficient_quota: private-body"),
       ("text/plain", "credit_balance_exhausted: private-body"),
       ("text/event-stream", "event: error\ndata: insufficient_quota: private-body\n\n"),

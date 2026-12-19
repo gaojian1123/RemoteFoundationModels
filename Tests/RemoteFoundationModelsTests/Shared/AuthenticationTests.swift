@@ -289,9 +289,12 @@ struct AuthenticationTests {
     }
   }
 
-  @Test("An escaped slash is part of the tenant name, not a path separator")
-  func escapedEndpointPath() async throws {
-    let baseURL = try #require(URL(string: "https://example.test/acme%2Feast/v1"))
+  @Test(
+    "Inference recognizes escaped routes without splitting an escaped tenant name",
+    arguments: ["v1", "%76%31", "v1/%72esponses"],
+  )
+  func escapedEndpointPath(_ route: String) async throws {
+    let baseURL = try #require(URL(string: "https://example.test/acme%2Feast/\(route)"))
     let transport = StubHTTPTransport([try .sseFixture(named: "openai-responses-basic-stream.sse")])
     let model = OpenAIResponsesModel(
       id: "test", endpoint: .init(baseURL: baseURL, authentication: .none, transport: transport),

@@ -61,7 +61,14 @@ enum EndpointURLResolver {
 
   private static func normalizedEscapes(_ path: String) -> String {
     guard path.contains("%") else { return path }
-    return path.replacing(/%[0-9a-fA-F]{2}/) { $0.0.uppercased() }
+    // Only RFC 3986 unreserved bytes are interchangeable with their literal characters.
+    return path.replacing(/%[0-9a-fA-F]{2}/) { match in
+      let escape = String(match.0)
+      guard let decoded = escape.removingPercentEncoding, decoded.wholeMatch(of: /[A-Za-z0-9._~-]/) != nil else {
+        return escape.uppercased()
+      }
+      return decoded
+    }
   }
 
   // Re-encoding an existing query can turn %2B into a form-encoded space.
@@ -186,10 +193,9 @@ enum EndpointURLResolver {
     components.fragment = nil
 
     // An escaped slash belongs to its segment and must not change the destination.
-    var segments = components.percentEncodedPath
+    var segments = normalizedEscapes(components.percentEncodedPath)
       .split(separator: "/")
       .map(String.init)
-      .filter { !$0.isEmpty }
 
     switch target {
     case .openAIChatCompletions:

@@ -21,6 +21,8 @@ Create a ``RemoteEndpoint`` with an explicit `baseURL`. Use ``RemoteEndpoint/ope
 - **OpenAI adapters and discovery** recognize existing version or stage segments (`v1`, `v1.0`, `v2`, `v1beta`, `openai`, `beta`, `compatible-mode`) and append `/v1` only when none is present. Passing an already-resolved path ending in `/chat/completions`, `/responses`, or `/models` is also accepted cleanly.
 - **Gemini Interactions and native discovery** strip trailing `/interactions`, `/openai`, or `/models` suffixes, reuse an explicit version segment if already present in `baseURL`, and otherwise append ``GeminiInteractionsModel/Options/apiVersion`` (default ``GeminiAPIVersion/v1beta``). Both preserve routing queries. Discovery manages `pageSize` and `pageToken` itself.
 
+Discovery and inference recognize percent-encoded unreserved characters, so `/%76%31/%72esponses` resolves like `/v1/responses`. An encoded slash (`%2F`) stays inside its path segment.
+
 Inspect ``OpenAIResponsesModel/endpointURL``, ``OpenAIChatCompletionsModel/endpointURL``, or ``GeminiInteractionsModel/endpointURL`` to verify the resolved target URL. Invalid non-HTTP(S) or hostless URLs throw ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` when initializing the executor or starting a turn.
 
 ### Local and OpenAI-Compatible Chat Completions Servers
