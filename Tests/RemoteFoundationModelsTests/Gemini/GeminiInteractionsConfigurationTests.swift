@@ -4,251 +4,110 @@ import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
 
-@Suite("GeminiInteractions Configuration & URL Normalization")
+@Suite("Gemini Interactions configuration")
 struct GeminiInteractionsConfigurationTests {
-  @Test("Resolves interactions endpoint URLs without duplicating version segments or /interactions")
-  func resolvesInteractionsURLs() throws {
-    let cases: [(base: String, version: GeminiAPIVersion, expected: String)] = [
-      (
-        "https://generativelanguage.googleapis.com",
-        .v1beta,
-        "https://generativelanguage.googleapis.com/v1beta/interactions",
-      ),
-      (
-        "https://generativelanguage.googleapis.com/",
-        .v1beta,
-        "https://generativelanguage.googleapis.com/v1beta/interactions",
-      ),
-      (
-        "https://generativelanguage.googleapis.com/v1beta",
-        .v1beta,
-        "https://generativelanguage.googleapis.com/v1beta/interactions",
-      ),
-      (
-        "https://generativelanguage.googleapis.com/v1beta/",
-        .v1beta,
-        "https://generativelanguage.googleapis.com/v1beta/interactions",
-      ),
-      (
-        "https://generativelanguage.googleapis.com/v1",
-        .v1beta,
-        "https://generativelanguage.googleapis.com/v1/interactions",
-      ),
-      (
-        "https://generativelanguage.googleapis.com",
-        .v1,
-        "https://generativelanguage.googleapis.com/v1/interactions",
-      ),
-      (
-        "https://generativelanguage.googleapis.com/v1alpha/interactions/",
-        .v1beta,
-        "https://generativelanguage.googleapis.com/v1alpha/interactions",
-      ),
-      (
-        "https://generativelanguage.googleapis.com/v1beta/interactions",
-        .v1beta,
-        "https://generativelanguage.googleapis.com/v1beta/interactions",
-      ),
-      (
-        "https://generativelanguage.googleapis.com/v1beta/openai/",
-        .v1beta,
-        "https://generativelanguage.googleapis.com/v1beta/interactions",
-      ),
-      (
-        "https://proxy.example.com:8443/gemini?foo=bar#frag",
-        .custom("v2beta"),
-        "https://proxy.example.com:8443/gemini/v2beta/interactions?foo=bar",
-      ),
-      (
-        "https://proxy.example.com/custom-stage",
-        .custom("custom-stage"),
-        "https://proxy.example.com/custom-stage/interactions",
-      ),
-    ]
-
-    for testCase in cases {
-      let baseURL = try #require(URL(string: testCase.base))
-      let model = GeminiInteractionsModel(
-        id: "gemini-3-flash",
-        endpoint: .init(baseURL: baseURL, authentication: .apiKey("gm-key")),
-        options: .init(apiVersion: testCase.version),
-      )
-      #expect(model.endpointURL.absoluteString == testCase.expected)
-    }
-  }
-
-  @Test("Executor init fails fast on invalid baseURL schemes, missing hosts, or blank modelID")
-  func executorInitValidatesBaseURLAndModelID() throws {
-    let invalidURLs = [
-      "ftp://generativelanguage.googleapis.com",
-      "https:///v1beta",
-      "v1beta/interactions",
-    ]
-
-    for raw in invalidURLs {
-      let url = try #require(URL(string: raw))
-      let invalidModel = GeminiInteractionsModel(
-        id: "gemini-3-flash",
-        endpoint: .init(baseURL: url, authentication: .none),
-      )
-      do {
-        _ = try GeminiInteractionsModel.Executor(configuration: invalidModel.executorConfiguration)
-        Issue.record("Expected RemoteModelError.incompatibleEndpoint for '\(raw)'")
-      } catch let error as RemoteModelError {
-        if case .incompatibleEndpoint(let statusCode, _, _) = error {
-          #expect(statusCode == nil)
-        } else {
-          Issue.record("Expected incompatibleEndpoint for '\(raw)', got \(error)")
-        }
-      } catch {
-        Issue.record("Expected RemoteModelError for '\(raw)', got \(error)")
-      }
-    }
-
-    for blankModelID in ["", "   \n\t  "] {
-      let blankModel = GeminiInteractionsModel(
-        id: blankModelID,
-        endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .none),
-      )
-      do {
-        _ = try GeminiInteractionsModel.Executor(configuration: blankModel.executorConfiguration)
-        Issue.record("Expected RemoteModelError.incompatibleEndpoint for blank modelID")
-      } catch let error as RemoteModelError {
-        if case .incompatibleEndpoint(let statusCode, _, _) = error {
-          #expect(statusCode == nil)
-        } else {
-          Issue.record("Expected incompatibleEndpoint for blank modelID, got \(error)")
-        }
-      } catch {
-        Issue.record("Expected RemoteModelError for blank modelID, got \(error)")
-      }
-    }
-  }
-
-  @Test("Respond rejects invalid baseURL and blank modelID before issuing any network request")
-  func respondValidatesBaseURLAndModelID() async throws {
-    let invalidURL = try #require(URL(string: "ftp://generativelanguage.googleapis.com"))
-    let invalidURLTransport = StubHTTPTransport()
-    let invalidURLModel = GeminiInteractionsModel(
-      id: "gemini-3-flash",
-      endpoint: .init(baseURL: invalidURL, authentication: .apiKey("gm-key"), transport: invalidURLTransport),
+  @Test(
+    "Discovery and inference use the same explicit version and opaque prefix",
+    arguments: [GeminiAPIVersion.v1, .v1beta], ["/", "//"],
+  )
+  func sharedVersion(_ version: GeminiAPIVersion, trailing: String) async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"models":[{"name":"models/selected"}]}"#),
+      try .sseFixture(named: "gemini-text-streaming.sse"),
+    ])
+    let prefix = "https://proxy.example.com:8443/a%2Fb//c\(trailing)"
+    let endpoint = try RemoteEndpoint.gemini(
+      baseURL: #require(URL(string: "\(prefix)?tenant=A%2BB#fragment")), apiVersion: version,
+      authentication: .apiKey("test"), transport: transport,
     )
-    let invalidURLSession = LanguageModelSession(model: invalidURLModel)
+    let models = try await endpoint.listModels()
+    let model = GeminiInteractionsModel(id: try #require(models.first?.id), endpoint: endpoint)
+    _ = try await LanguageModelSession(model: model).respond(to: "Hi")
+
+    let requests = transport.recordedRequests
+    try #require(requests.count == 2)
+    #expect(requests[0].url.absoluteString == "\(prefix)\(version.rawValue)/models?tenant=A%2BB&pageSize=1000")
+    #expect(model.endpointURL.absoluteString == "\(prefix)\(version.rawValue)/interactions?tenant=A%2BB")
+    #expect(requests[1].url == model.endpointURL)
+    #expect(requests.allSatisfy { $0.headers["x-goog-api-key"] == "test" })
+  }
+
+  @Test("An existing version, operation or OpenAI suffix is part of the supplied Gemini prefix")
+  func opaquePrefix() throws {
+    for prefix in ["proxy/v1", "v1beta", "v1beta/interactions", "v1beta/openai", "models", "%76%31/%69nteractions"] {
+      let base = "https://example.test/\(prefix)"
+      let endpoint = try RemoteEndpoint.gemini(baseURL: #require(URL(string: base)), authentication: .none)
+      let model = GeminiInteractionsModel(id: "model", endpoint: endpoint)
+      #expect(model.endpointURL.absoluteString == "\(base)/v1beta/interactions")
+    }
+  }
+
+  @Test("Invalid model IDs fail before any request", arguments: ["", "   \n\t  "])
+  func blankModelID(_ id: String) async throws {
+    let transport = StubHTTPTransport()
+    let model = GeminiInteractionsModel(id: id, endpoint: .gemini(authentication: .none, transport: transport))
+    #expect(throws: RemoteModelError.self) {
+      try GeminiInteractionsModel.Executor(configuration: model.executorConfiguration)
+    }
+    await #expect(throws: RemoteModelError.self) {
+      _ = try await LanguageModelSession(model: model).respond(to: "Hi")
+    }
+    #expect(transport.recordedRequests.isEmpty)
+  }
+
+  @Test("A v1 endpoint rejects preview streaming even with a v1beta-looking proxy prefix")
+  func previewOnStableEndpoint() throws {
+    let transport = StubHTTPTransport()
+    let endpoint = try RemoteEndpoint.gemini(
+      baseURL: #require(URL(string: "https://proxy.example/v1beta")), apiVersion: .v1,
+      authentication: .none, transport: transport,
+    )
+    let model = GeminiInteractionsModel(
+      id: "gemini-4-hydrogen", endpoint: endpoint, options: .init(functionCallArguments: .streamingPreview),
+    )
     do {
-      _ = try await invalidURLSession.respond(to: Prompt("Hello"))
-      Issue.record("Expected RemoteModelError.incompatibleEndpoint for invalid baseURL")
+      _ = try GeminiInteractionsModel.Executor(configuration: model.executorConfiguration)
+      Issue.record("Expected preview configuration to be rejected at executor creation")
     } catch let error as RemoteModelError {
-      if case .incompatibleEndpoint(let statusCode, _, _) = error {
-        #expect(statusCode == nil)
-      } else {
-        Issue.record("Expected incompatibleEndpoint, got \(error)")
-      }
-    } catch {
-      Issue.record("Expected RemoteModelError, got \(error)")
+      guard case .incompatibleEndpoint(nil, _, let message) = error else { throw error }
+      #expect(message.contains("v1beta"))
     }
-    #expect(invalidURLTransport.recordedRequests.isEmpty)
-
-    for blankModelID in ["", "   \n\t  "] {
-      let transport = StubHTTPTransport()
-      let model = GeminiInteractionsModel(
-        id: blankModelID,
-        endpoint: .init(
-          baseURL: RemoteEndpoint.geminiBaseURL,
-          authentication: .apiKey("gm-key"),
-          transport: transport,
-        ),
-      )
-      let session = LanguageModelSession(model: model)
-      do {
-        _ = try await session.respond(to: Prompt("Hello"))
-        Issue.record("Expected RemoteModelError.incompatibleEndpoint for blank modelID")
-      } catch let error as RemoteModelError {
-        if case .incompatibleEndpoint(let statusCode, _, _) = error {
-          #expect(statusCode == nil)
-        } else {
-          Issue.record("Expected incompatibleEndpoint, got \(error)")
-        }
-      } catch {
-        Issue.record("Expected RemoteModelError, got \(error)")
-      }
-      #expect(transport.recordedRequests.isEmpty)
-    }
+    #expect(transport.recordedRequests.isEmpty)
   }
 
-  @Test("Gemini defaults to v1beta and excludes endpoint access settings from executor configuration")
+  @Test("Executor identity includes the version, model and options but not runtime access")
   func defaultsAndKeylessConfiguration() {
-    let options = GeminiInteractionsModel.Options.default
-    #expect(options == GeminiInteractionsModel.Options())
-    #expect(options.apiVersion == .v1beta)
-    #expect(options.cacheControl == .providerDefault)
-    #expect(options.thinkingSummaries == .auto)
-    #expect(options.imageResolution == .providerDefault)
-    #expect(options.maxContinuations == 4)
-    #expect(options.replaysPriorTurnReasoning == false)
-    #expect(options.sendsDeprecatedSamplingParameters == false)
-    #expect(options.streamsFunctionCallArguments == false)
-    #expect(options.schemaEncoding == .strict)
-    #expect(options.requestTimeout == .seconds(120))
-    #expect(options.sseIdleTimeout == .seconds(60))
-    #expect(options.pdfAttachments == nil)
+    var options = GeminiInteractionsModel.Options(maxContinuations: -3)
+    #expect(options.maxContinuations == 0)
+    options.maxContinuations = -7
+    #expect(options.maxContinuations == 0)
+    options.attachments.pdfAttachments = .init(maxTotalBytes: 2048)
 
-    // Clamping and nil normalization hold across initialization and mutation.
-    var mutated = GeminiInteractionsModel.Options(
-      maxContinuations: -3,
-      requestTimeout: .seconds(-5),
-      sseIdleTimeout: .zero,
+    let model = GeminiInteractionsModel(
+      id: "sample", endpoint: .gemini(authentication: .apiKey("key-A")), options: options,
     )
-    #expect(mutated.maxContinuations == 0)
-    #expect(mutated.requestTimeout == .zero)
-    #expect(mutated.sseIdleTimeout == nil)
-    mutated.maxContinuations = -7
-    mutated.requestTimeout = .seconds(-1)
-    mutated.sseIdleTimeout = .milliseconds(-10)
-    #expect(mutated.maxContinuations == 0)
-    #expect(mutated.requestTimeout == .zero)
-    #expect(mutated.sseIdleTimeout == nil)
-    #expect(GeminiInteractionsModel.Options(sseIdleTimeout: nil).sseIdleTimeout == nil)
-
-    #expect(RemoteEndpoint.geminiBaseURL.absoluteString == "https://generativelanguage.googleapis.com")
-    #expect(GeminiInteractionsModel.defaultCapabilities.contains(.vision))
-    #expect(GeminiInteractionsModel.defaultCapabilities.contains(.guidedGeneration))
-    #expect(GeminiInteractionsModel.defaultCapabilities.contains(.reasoning))
-    #expect(GeminiInteractionsModel.defaultCapabilities.contains(.toolCalling))
-
-    let customOptions = GeminiInteractionsModel.Options(pdfAttachments: .init(maxTotalBytes: 2048))
-    let modelA = GeminiInteractionsModel(
-      id: "gemini-2.5-flash",
-      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("secret-key-A")),
-      options: customOptions,
-    )
-    let modelB = GeminiInteractionsModel(
-      id: "gemini-2.5-flash",
-      endpoint: .init(
-        baseURL: RemoteEndpoint.geminiBaseURL,
-        authentication: .apiKey("secret-key-B"),
-        extraHeaders: ["X-Trace-ID": "trace-1"],
+    let differentAccess = GeminiInteractionsModel(
+      id: model.id,
+      endpoint: .gemini(
+        apiVersion: .v1beta, authentication: .apiKey("key-B"), extraHeaders: ["X-Trace-ID": "sample"],
         transport: StubHTTPTransport(),
       ),
-      options: customOptions,
-      tokenUsageObserver: { _ in },
+      options: options, tokenUsageObserver: { _ in },
     )
-    #expect(modelA.endpoint.baseURL == RemoteEndpoint.geminiBaseURL)
-    #expect(modelA.id == "gemini-2.5-flash")
-    #expect(modelA.options == customOptions)
-    #expect(modelA.capabilities.contains(.vision))
-    #expect(modelA.capabilities.contains(.guidedGeneration))
-    #expect(modelA.capabilities.contains(.reasoning))
-    #expect(modelA.capabilities.contains(.toolCalling))
-
-    let differentModel = GeminiInteractionsModel(
-      id: "gemini-2.5-pro",
-      endpoint: modelA.endpoint,
-      options: customOptions,
+    let stable = GeminiInteractionsModel(
+      id: model.id, endpoint: .gemini(apiVersion: .v1, authentication: .none), options: options,
     )
-    let defaultModel = GeminiInteractionsModel(id: modelA.id, endpoint: modelA.endpoint)
-    #expect(modelA.executorConfiguration == modelB.executorConfiguration)
-    #expect(modelA.executorConfiguration.hashValue == modelB.executorConfiguration.hashValue)
-    #expect(modelA.executorConfiguration != differentModel.executorConfiguration)
-    #expect(modelA.executorConfiguration != defaultModel.executorConfiguration)
+    let other = GeminiInteractionsModel(id: "other", endpoint: model.endpoint, options: options)
+    let defaults = GeminiInteractionsModel(id: model.id, endpoint: model.endpoint)
+    #expect(model.endpoint.apiVersion == .v1beta)
+    #expect(model.endpointURL.absoluteString == "https://generativelanguage.googleapis.com/v1beta/interactions")
+    #expect(model.capabilities.contains(.vision))
+    #expect(model.capabilities.contains(.guidedGeneration))
+    #expect(model.capabilities.contains(.reasoning))
+    #expect(model.capabilities.contains(.toolCalling))
+    #expect(Set([model.executorConfiguration, differentAccess.executorConfiguration]).count == 1)
+    #expect(model.executorConfiguration != stable.executorConfiguration)
+    #expect(model.executorConfiguration != other.executorConfiguration)
+    #expect(model.executorConfiguration != defaults.executorConfiguration)
   }
 }

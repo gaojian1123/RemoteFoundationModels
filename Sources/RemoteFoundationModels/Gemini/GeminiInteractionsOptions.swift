@@ -1,13 +1,21 @@
 extension GeminiInteractionsModel {
-  /// Controls implicit server-side prefix caching for Gemini Interactions.
-  public enum ImplicitCacheControl: String, Sendable, Hashable, Codable {
+  /// Controls implicit prefix cache writes independently of conversation storage.
+  public enum CacheWrites: String, Sendable, Hashable, Codable {
     /// Omits `"cache_control"`, delegating to the provider default.
     case providerDefault
-    /// Explicitly emits `"cache_control": "off"` to disable server-side implicit prefix caching.
+    /// Request no new writes for this turn while still allowing reads of cached prefixes.
     case off
 
-    /// Default policy delegating prefix caching to the provider (`.providerDefault`).
-    public static let `default`: ImplicitCacheControl = .providerDefault
+    /// Leave cache writes to the provider.
+    public static let `default`: CacheWrites = .providerDefault
+  }
+
+  /// How to request function arguments from Gemini.
+  public enum FunctionCallArguments: String, Sendable, Hashable, Codable {
+    /// Omit the streaming parameter.
+    case providerDefault
+    /// Request argument fragments for active functions on `v1beta` only.
+    case streamingPreview
   }
 
   /// Controls `generation_config.thinking_summaries` on Gemini Interactions requests.
@@ -51,19 +59,18 @@ extension GeminiInteractionsModel {
   /// outputs and tool call arguments.
   public enum SchemaEncoding: String, Sendable, Hashable, Codable {
     /// Full normalized JSON Schema for both `response_format.schema` and tool parameters.
-    case strict
-    /// 13-keyword universal JSON Schema subset folding unsupported `@Guide` constraints into
-    /// `description` prose for both `response_format.schema` and tool parameters.
-    case portable
+    case normalized
+    /// Send a reduced set of keywords, folding selected constraints into `description` hints.
+    case reduced
 
-    /// Default schema encoding (`.strict`).
-    public static let `default`: SchemaEncoding = .strict
+    /// Default schema encoding (`.normalized`).
+    public static let `default`: SchemaEncoding = .normalized
 
     var preparedEncoding: PreparedGenerationSchema.Encoding {
       switch self {
-      case .strict:
+      case .normalized:
         .strict
-      case .portable:
+      case .reduced:
         .portable
       }
     }
@@ -71,10 +78,14 @@ extension GeminiInteractionsModel {
 
   /// Pure-value protocol options for `GeminiInteractionsModel` (zero credentials or closures).
   public struct Options: Sendable, Hashable {
-    /// API version segment appended when the base URL omits one (default: `.v1beta`).
-    public var apiVersion: GeminiAPIVersion
-    /// Implicit server-side prefix caching control (default: `.providerDefault`; `.off` emits `"cache_control": "off"`).
-    public var cacheControl: ImplicitCacheControl
+    /// Inference timeouts and retries.
+    public var execution: ExecutionPolicy
+    /// Local image encoding and opt-in PDF input.
+    public var attachments: AttachmentPolicy
+    /// Wire encoding for structured output and tool parameters.
+    public var schemaEncoding: SchemaEncoding
+    /// Whether to request that the service skip new prefix cache writes.
+    public var cacheWrites: CacheWrites
     /// Controls `generation_config.thinking_summaries` (default: `.auto`).
     public var thinkingSummaries: ThinkingSummaries
     /// Controls inline image `resolution` (default: `.providerDefault`).
@@ -84,67 +95,31 @@ extension GeminiInteractionsModel {
     public var maxContinuations: Int {
       didSet { maxContinuations = max(0, maxContinuations) }
     }
-    /// Whether to replay prior-turn `thought` steps before the last `user_input` (default: `false`).
-    public var replaysPriorTurnReasoning: Bool
-    /// Opt-in escape hatch to emit deprecated `temperature`, `top_p`, and `top_k` sampling fields
-    /// for legacy Gemini 2.5 models (default: `false`).
-    public var sendsDeprecatedSamplingParameters: Bool
-    /// Opt-in flag to emit `v1beta`-only `stream_function_call_arguments: true` (default: `false`, omitted).
-    public var streamsFunctionCallArguments: Bool
-    /// Wire encoding strategy for structured output and tool parameter schemas (default: `.strict`).
-    public var schemaEncoding: SchemaEncoding
-    /// Per-request HTTP timeout duration passed to ``HTTPTransport`` (default: 120 seconds, clamped
-    /// to `>= .zero`).
-    public var requestTimeout: Duration {
-      didSet { requestTimeout = max(.zero, requestTimeout) }
-    }
-    /// Maximum idle duration between dispatched SSE frames before aborting the stream
-    /// (default: 60 seconds; `nil` or non-positive values disable the watchdog; ignores
-    /// `: keep-alive` comments).
-    public var sseIdleTimeout: Duration? {
-      didSet { sseIdleTimeout = Duration.normalizedPositiveTimeout(sseIdleTimeout) }
-    }
-    /// Pre-commit retry policy for transient failures (default: ``RetryPolicy/default``).
-    public var retryPolicy: RetryPolicy
-    /// Cross-platform `CoreGraphics`/`ImageIO` image encoder settings (default: ``ImageEncoding/default``).
-    public var imageEncoding: ImageEncoding
-    /// Opt-in inline PDF attachment configuration (disabled by default when `nil`).
-    public var pdfAttachments: PDFAttachmentOptions?
+    /// Opt in to streaming function arguments without changing when a tool may run.
+    public var functionCallArguments: FunctionCallArguments
 
     /// Default Gemini Interactions options.
     public static let `default` = Options()
 
     /// Creates pure-value protocol options for ``GeminiInteractionsModel`` with clamped bounds.
     public init(
-      apiVersion: GeminiAPIVersion = .v1beta,
-      cacheControl: ImplicitCacheControl = .providerDefault,
+      execution: ExecutionPolicy = .default,
+      attachments: AttachmentPolicy = .default,
+      schemaEncoding: SchemaEncoding = .default,
+      cacheWrites: CacheWrites = .providerDefault,
       thinkingSummaries: ThinkingSummaries = .auto,
       imageResolution: ImageResolution = .providerDefault,
       maxContinuations: Int = 4,
-      replaysPriorTurnReasoning: Bool = false,
-      sendsDeprecatedSamplingParameters: Bool = false,
-      streamsFunctionCallArguments: Bool = false,
-      schemaEncoding: SchemaEncoding = .strict,
-      requestTimeout: Duration = .seconds(120),
-      sseIdleTimeout: Duration? = .seconds(60),
-      retryPolicy: RetryPolicy = .default,
-      imageEncoding: ImageEncoding = .default,
-      pdfAttachments: PDFAttachmentOptions? = nil,
+      functionCallArguments: FunctionCallArguments = .providerDefault,
     ) {
-      self.apiVersion = apiVersion
-      self.cacheControl = cacheControl
+      self.execution = execution
+      self.attachments = attachments
+      self.schemaEncoding = schemaEncoding
+      self.cacheWrites = cacheWrites
       self.thinkingSummaries = thinkingSummaries
       self.imageResolution = imageResolution
       self.maxContinuations = max(0, maxContinuations)
-      self.replaysPriorTurnReasoning = replaysPriorTurnReasoning
-      self.sendsDeprecatedSamplingParameters = sendsDeprecatedSamplingParameters
-      self.streamsFunctionCallArguments = streamsFunctionCallArguments
-      self.schemaEncoding = schemaEncoding
-      self.requestTimeout = max(.zero, requestTimeout)
-      self.sseIdleTimeout = Duration.normalizedPositiveTimeout(sseIdleTimeout)
-      self.retryPolicy = retryPolicy
-      self.imageEncoding = imageEncoding
-      self.pdfAttachments = pdfAttachments
+      self.functionCallArguments = functionCallArguments
     }
   }
 }

@@ -15,8 +15,7 @@ extension OpenAIResponsesModel {
     var body = JSONObject()
     body["model"] = .string(configuration.id)
     body["store"] = .bool(false)
-
-    if options.includesEncryptedReasoning {
+    if options.requestsEncryptedReasoning {
       body["include"] = .array([.string("reasoning.encrypted_content")])
     }
 
@@ -43,7 +42,7 @@ extension OpenAIResponsesModel {
       }
     }
 
-    let inputItems = encodeInput(from: bridged, origin: context.origin, options: options)
+    let inputItems = encodeInput(from: bridged, origin: context.origin)
     if let instructions = bridged.joinedInstructions(appending: jsonObjectInstruction), !instructions.isEmpty {
       body["instructions"] = .string(instructions)
     }
@@ -75,9 +74,8 @@ extension OpenAIResponsesModel {
         toolObj["name"] = .string(tool.name)
         toolObj["description"] = .string(tool.description)
         toolObj["parameters"] = .object(tool.parameters.wireSchema(for: schemaEncoding))
-        // CRITICAL: OpenAI Responses defaults omitted `strict` to `true`, so explicitly pass `false`
-        // when operating in non-strict mode!
-        toolObj["strict"] = .bool(options.usesStrictToolSchemas)
+        // Omission lets Responses normalize compatible tools into strict mode.
+        toolObj["strict"] = .bool(options.tools.usesStrictToolSchemas)
         wireTools.append(.object(toolObj))
       }
       body["tools"] = .array(wireTools)
@@ -89,12 +87,12 @@ extension OpenAIResponsesModel {
         body["tool_choice"] = .string("auto")
       }
 
-      if let parallel = options.parallelToolCalls {
+      if let parallel = options.tools.parallelToolCalls {
         body["parallel_tool_calls"] = .bool(parallel)
       }
     }
 
-    return try context.makeRequest(body: body, timeout: options.requestTimeout)
+    return try context.makeRequest(body: body, timeout: options.execution.requestTimeout)
   }
 
   // MARK: - Transcript Encoding & Ordered Replay
@@ -109,7 +107,6 @@ extension OpenAIResponsesModel {
   private static func encodeInput(
     from bridged: BridgedGenerationRequest,
     origin: String,
-    options: Options,
   ) -> [JSONValue] {
     var inputItems: [JSONValue] = []
 
@@ -128,7 +125,7 @@ extension OpenAIResponsesModel {
           ]))
 
       case .assistant(let assistantTurn):
-        let encodedItems = encodeAssistantTurn(assistantTurn, origin: origin, options: options)
+        let encodedItems = encodeAssistantTurn(assistantTurn, origin: origin)
         inputItems.append(contentsOf: encodedItems)
 
       case .toolOutput(let id, _, let content):
@@ -171,12 +168,11 @@ extension OpenAIResponsesModel {
   private static func encodeAssistantTurn(
     _ assistantTurn: BridgedGenerationRequest.AssistantTurn,
     origin: String,
-    options: Options,
   ) -> [JSONValue] {
     var records: [OrderedOutputRecord] = []
 
-    func appendCommentary(from metadata: [String: GeneratedContent], fallbackOrder: Int) {
-      guard let json = OpenAIReplayMetadata.string(for: OpenAIReplayMetadata.heldCommentaryJSON, in: metadata),
+    func appendHeldMessages(from metadata: [String: GeneratedContent], fallbackOrder: Int) {
+      guard let json = OpenAIReplayMetadata.string(for: OpenAIReplayMetadata.heldMessagesJSON, in: metadata),
         let items = try? JSONValue.parse(json).arrayValue
       else { return }
       for record in items {
@@ -239,7 +235,7 @@ extension OpenAIResponsesModel {
         let baseOrder =
           OpenAIReplayMetadata.int(for: OpenAIReplayMetadata.outputOrder, in: response.metadata) ?? transcriptIndex
 
-        if sameOrigin { appendCommentary(from: response.metadata, fallbackOrder: baseOrder) }
+        if sameOrigin { appendHeldMessages(from: response.metadata, fallbackOrder: baseOrder) }
 
         let itemObj: JSONObject
         if sameOrigin,
@@ -269,7 +265,7 @@ extension OpenAIResponsesModel {
             isReasoning: false,
           ))
 
-      case .toolCall(let call, let transcriptIndex):
+      case .toolCall(let call, let transcriptIndex, let roundMetadata):
         let sameOrigin = OpenAIReplayMetadata.matchesOrigin(call.metadata, expectedOrigin: origin)
         var itemObj = JSONObject()
         if sameOrigin,
@@ -288,7 +284,9 @@ extension OpenAIResponsesModel {
         itemObj["arguments"] = .string(rawArgs ?? call.arguments.jsonString)
         let wireOrder =
           OpenAIReplayMetadata.int(for: OpenAIReplayMetadata.outputOrder, in: call.metadata) ?? transcriptIndex
-        if sameOrigin { appendCommentary(from: call.metadata, fallbackOrder: wireOrder) }
+        if let roundMetadata, OpenAIReplayMetadata.matchesOrigin(roundMetadata, expectedOrigin: origin) {
+          appendHeldMessages(from: roundMetadata, fallbackOrder: wireOrder)
+        }
         records.append(
           OrderedOutputRecord(
             sequenceIndex: records.count,
@@ -312,12 +310,6 @@ extension OpenAIResponsesModel {
       trimmed.removeLast()
     }
 
-    return trimmed.map { record in
-      var item = record.item
-      if !options.replaysItemIDs {
-        item.removeValue(forKey: "id")
-      }
-      return .object(item)
-    }
+    return trimmed.map { .object($0.item) }
   }
 }

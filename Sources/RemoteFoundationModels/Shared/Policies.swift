@@ -1,39 +1,67 @@
 import Foundation
 
-/// REST API version path segment used by Google Gemini endpoints (such as
-/// ``GeminiInteractionsModel`` and ``ModelDiscoveryProtocol/geminiNative(apiVersion:)``).
-public enum GeminiAPIVersion: Sendable, Hashable, Codable {
-  /// Default REST path segment (`v1beta`) used by Google Gemini endpoints.
-  ///
-  /// The `v1beta` segment identifies Google's REST URL routing path rather than API maturity;
-  /// the Gemini Interactions API is generally available (GA) while remaining served under
-  /// `/v1beta/interactions`.
+/// Request, event and pre-commit retry budgets for remote inference.
+public struct ExecutionPolicy: Sendable, Hashable {
+  /// Timeout passed to the transport for each HTTP request, clamped to zero or greater.
+  public var requestTimeout: Duration {
+    didSet { requestTimeout = max(.zero, requestTimeout) }
+  }
+  /// Maximum wait for a complete SSE event, ignoring comments and disabled by `nil` or nonpositive values.
+  public var sseIdleTimeout: Duration? {
+    didSet { sseIdleTimeout = Duration.normalizedPositiveTimeout(sseIdleTimeout) }
+  }
+  /// Transient failure budget before any output is committed.
+  public var retryPolicy: RetryPolicy
+
+  /// The default inference budgets: 120 seconds per request and 60 seconds between events.
+  public static let `default` = ExecutionPolicy()
+
+  /// Creates execution budgets independent of model discovery and continuation limits.
+  public init(
+    requestTimeout: Duration = .seconds(120),
+    sseIdleTimeout: Duration? = .seconds(60),
+    retryPolicy: RetryPolicy = .default,
+  ) {
+    self.requestTimeout = max(.zero, requestTimeout)
+    self.sseIdleTimeout = Duration.normalizedPositiveTimeout(sseIdleTimeout)
+    self.retryPolicy = retryPolicy
+  }
+}
+
+/// Local image encoding and permission to send unmodified PDF attachments.
+public struct AttachmentPolicy: Sendable, Hashable {
+  /// How to normalize and encode images before sending them.
+  public var imageEncoding: ImageEncoding
+  /// Aggregate PDF budget, or `nil` to disable PDF input.
+  public var pdfAttachments: PDFAttachmentOptions?
+
+  /// Uses the default image encoder and disables PDF attachments.
+  public static let `default` = AttachmentPolicy()
+
+  /// Configures image encoding and optional inline PDF input.
+  public init(imageEncoding: ImageEncoding = .default, pdfAttachments: PDFAttachmentOptions? = nil) {
+    self.imageEncoding = imageEncoding
+    self.pdfAttachments = pdfAttachments
+  }
+}
+
+/// Which same-origin reasoning entries and tool call signatures to replay.
+public enum ReasoningReplayScope: String, Sendable, Hashable, Codable {
+  /// Retain reasoning from the current user prompt through its tool rounds.
+  case currentTurn
+  /// Also retain reasoning from earlier user turns.
+  case allTurns
+}
+
+/// REST path version selected once for a native Gemini endpoint.
+public enum GeminiAPIVersion: String, Sendable, Hashable, Codable {
+  /// Default Gemini REST version, including preview features.
   case v1beta
   /// Stable Gemini REST API segment (`v1`).
   case v1
-  /// Alpha Gemini REST API segment (`v1alpha`).
-  case v1alpha
-  /// Custom version segment supplied by the caller.
-  case custom(String)
 
   /// Default API version segment (`.v1beta`).
   public static let `default`: GeminiAPIVersion = .v1beta
-
-  /// Normalized path segment string without leading or trailing slashes (falling back to
-  /// `"v1beta"` when a custom segment is empty or whitespace/slash-only).
-  public var pathSegment: String {
-    switch self {
-    case .v1beta:
-      return "v1beta"
-    case .v1:
-      return "v1"
-    case .v1alpha:
-      return "v1alpha"
-    case .custom(let raw):
-      let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: "/ \t\r\n"))
-      return trimmed.isEmpty ? "v1beta" : trimmed
-    }
-  }
 }
 
 extension Duration {

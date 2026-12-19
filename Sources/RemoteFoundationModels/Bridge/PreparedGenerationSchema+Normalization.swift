@@ -1,7 +1,7 @@
 import Foundation
 
 extension PreparedGenerationSchema {
-  /// The 13 universal structural keywords retained by `portableSchema`.
+  /// Structural keywords retained by the reduced schema encoding.
   static let portableKeywords: Set<String> = [
     "$defs",
     "$ref",

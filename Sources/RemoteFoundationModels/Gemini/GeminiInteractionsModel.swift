@@ -18,7 +18,8 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
     /// Opaque, keyless `Sendable & Hashable` executor configuration obtained from
     /// ``GeminiInteractionsModel/executorConfiguration``.
     public struct Configuration: Sendable, Hashable {
-      let baseURL: URL?
+      let executorURL: URL
+      let apiVersion: GeminiAPIVersion
       let id: String
       let options: Options
     }
@@ -31,14 +32,20 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
     /// Creates and validates an executor from a model's opaque configuration.
     ///
     /// - Throws: ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` if
-    ///   the endpoint's ``RemoteEndpoint/baseURL`` is not an `http`/`https` URL with a non-empty
-    ///   host or if ``GeminiInteractionsModel/id`` is empty or whitespace-only.
+    ///   the model ID is blank or the endpoint doesn't support the requested preview mode.
     public init(configuration: Configuration) throws {
-      try EndpointURLResolver.validate(baseURL: configuration.baseURL, modelID: configuration.id)
+      try EndpointURLResolver.validate(modelID: configuration.id)
+      if configuration.options.functionCallArguments == .streamingPreview, configuration.apiVersion != .v1beta {
+        throw RemoteModelError.incompatibleEndpoint(
+          message: "The function argument streaming preview requires a v1beta Gemini endpoint."
+        )
+      }
       self.configuration = configuration
     }
 
     /// Streams a generation request to the Gemini Interactions endpoint and emits results into `channel`.
+    ///
+    /// Explicit `temperature` and `samplingMode` are unsupported and rejected before authentication.
     public nonisolated(nonsending) func respond(
       to request: LanguageModelExecutorGenerationRequest,
       model: GeminiInteractionsModel,
@@ -48,23 +55,27 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
 
       let options = configuration.options
       let resolvedEndpoint = try EndpointURLResolver.resolveInference(
-        baseURL: configuration.baseURL,
-        endpoint: model.endpoint,
-        target: .geminiInteractions(apiVersion: options.apiVersion),
+        executorURL: configuration.executorURL,
+        runtimeURL: model.endpointURL,
+        protocolID: "gemini-interactions",
         modelID: configuration.id,
       )
+      if request.generationOptions.temperature != nil || request.generationOptions.samplingMode != nil {
+        throw RemoteModelError.incompatibleEndpoint(
+          message: "Gemini Interactions doesn't support explicit temperature or samplingMode. Omit both options."
+        )
+      }
       let bridged = try BridgedGenerationRequest(
         request,
-        imageEncoding: options.imageEncoding,
-        pdfAttachments: options.pdfAttachments,
+        attachments: options.attachments,
         capabilities: model.capabilities,
-        replaysPriorTurnReasoning: options.replaysPriorTurnReasoning,
+        reasoningScope: .allTurns,
       )
       let preparedSchemas = try PreparedTurnSchemas(
         schema: bridged.schema,
         tools: bridged.options.effectiveTools,
       )
-      let authHeaders = try await model.endpoint.authentication.resolvedHeaders(style: .googleAPIKey)
+      let authHeaders = try await model.endpoint.resolvedAuthenticationHeaders()
       let requestHeaders = try authHeaders.mergedRequestHeaders(
         defaults: [
           ("Accept", "text/event-stream")
@@ -76,7 +87,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
       )
       let httpClient = RemoteHTTPClient(
         transport: model.endpoint.transport,
-        retryPolicy: options.retryPolicy,
+        retryPolicy: options.execution.retryPolicy,
       )
       let sink = GenerationChannelSink(channel: channel)
       let translator = GeminiStreamTranslator(
@@ -108,14 +119,14 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
             url: resolvedEndpoint.url,
             headers: requestHeaders,
             body: body.encodedData(),
-            timeout: options.requestTimeout,
+            timeout: options.execution.requestTimeout,
             sensitiveHeaderNames: authHeaders.sensitiveHeaderNames,
           )
 
           let hopOutcome = try await httpClient.stream(
             httpRequest,
             mode: .sseWithJSONFallback,
-            sseIdleTimeout: options.sseIdleTimeout,
+            sseIdleTimeout: options.execution.sseIdleTimeout,
             initiallyCommitted: translator.hasCommittedOutput,
           ) { delivery, attempt in
             try await translator.process(delivery, attempt: attempt)
@@ -183,7 +194,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
   /// Model identifier at the remote endpoint.
   public let id: String
   /// Remote endpoint used for inference.
-  public let endpoint: RemoteEndpoint
+  public let endpoint: GeminiEndpoint
   /// Gemini Interactions protocol options.
   public let options: Options
   /// Capabilities exposed to `FoundationModels` for this model instance.
@@ -192,25 +203,20 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
 
   /// Pure-value executor configuration required by `LanguageModel`.
   public var executorConfiguration: Executor.Configuration {
-    Executor.Configuration(baseURL: endpoint.executorBaseURL, id: id, options: options)
+    Executor.Configuration(
+      executorURL: endpoint.api.interactions.executorURL, apiVersion: endpoint.apiVersion, id: id, options: options,
+    )
   }
 
-  /// Resolved `POST .../{version}/interactions` endpoint URL for this model.
-  ///
-  /// Returns ``RemoteEndpoint/baseURL`` unchanged if the base URL is invalid; invalid base URLs throw
-  /// ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` when initializing
-  /// ``Executor`` or executing a turn.
+  /// The supplied prefix with the endpoint's API version and `interactions` appended.
   public var endpointURL: URL {
-    EndpointURLResolver.resolve(
-      baseURL: endpoint.baseURL,
-      target: .geminiInteractions(apiVersion: options.apiVersion),
-    )
+    endpoint.api.interactions.url
   }
 
   /// Creates a native Google Gemini Interactions `LanguageModel`.
   public init(
     id: String,
-    endpoint: RemoteEndpoint,
+    endpoint: GeminiEndpoint,
     options: Options = .default,
     capabilities: LanguageModelCapabilities = Self.defaultCapabilities,
     tokenUsageObserver: TokenUsageObserver? = nil,
@@ -226,14 +232,14 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
   ///
   /// Returns `true` for image types (`UTType.image`) when ``capabilities`` contains `.vision`,
   /// and for PDF types (`UTType.pdf`) when ``capabilities`` contains `.vision` and
-  /// ``Options/pdfAttachments`` has ``PDFAttachmentOptions/maxTotalBytes``
+  /// ``AttachmentPolicy/pdfAttachments`` has ``PDFAttachmentOptions/maxTotalBytes``
   /// of at least `5` bytes (the mandatory `%PDF-` header length).
   @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
   public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
     BridgedGenerationRequest.supportsDataAttachmentType(
       type,
       capabilities: capabilities,
-      pdfAttachments: options.pdfAttachments,
+      pdfAttachments: options.attachments.pdfAttachments,
     )
   }
 }

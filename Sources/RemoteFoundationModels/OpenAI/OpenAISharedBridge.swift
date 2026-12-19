@@ -92,7 +92,8 @@ enum OpenAIReplayMetadata {
   static let encryptedContent = "rfm.encrypted_content"
   static let phase = "rfm.phase"
   static let outputOrder = "rfm.output_order"
-  static let heldCommentaryJSON = "rfm.held_commentary_json"
+  // Keep the persisted key for transcripts that only held commentary.
+  static let heldMessagesJSON = "rfm.held_commentary_json"
 
   static func string(for key: String, in metadata: [String: GeneratedContent]) -> String? {
     guard let value = metadata[key],

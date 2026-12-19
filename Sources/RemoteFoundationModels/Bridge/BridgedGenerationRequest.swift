@@ -106,10 +106,12 @@ struct BridgedGenerationRequest: Sendable {
     enum Item: Sendable {
       case reasoning(Transcript.Reasoning, plainText: String, transcriptIndex: Int)
       case response(Transcript.Response, plainText: String, transcriptIndex: Int)
-      case toolCall(Transcript.ToolCall, transcriptIndex: Int)
+      case toolCall(Transcript.ToolCall, transcriptIndex: Int, roundMetadata: [String: GeneratedContent]?)
     }
 
     let items: [Item]
+    /// Some dialects attach reasoning signatures to tool calls rather than reasoning entries.
+    let allowsReasoningReplay: Bool
 
     var joinedResponseText: String {
       items.compactMap { item -> String? in
@@ -129,7 +131,7 @@ struct BridgedGenerationRequest: Sendable {
 
     var toolCalls: [Transcript.ToolCall] {
       items.compactMap { item -> Transcript.ToolCall? in
-        guard case .toolCall(let call, _) = item else { return nil }
+        guard case .toolCall(let call, _, _) = item else { return nil }
         return call
       }
     }
@@ -159,7 +161,6 @@ struct BridgedGenerationRequest: Sendable {
     struct Sampling: Sendable, Equatable {
       let temperature: Double?
       let topP: Double?
-      let topK: Int?
       let seed: Int64?
     }
 
@@ -185,7 +186,7 @@ struct BridgedGenerationRequest: Sendable {
       }
     }
 
-    init(request: LanguageModelExecutorGenerationRequest) {
+    init(request: LanguageModelExecutorGenerationRequest) throws {
       let mode = request.generationOptions.toolCallingMode
       if request.enabledToolDefinitions.isEmpty || mode?.kind == .disallowed {
         self.effectiveTools = []
@@ -207,7 +208,6 @@ struct BridgedGenerationRequest: Sendable {
 
       var temperature = request.generationOptions.temperature
       var topP: Double?
-      var topK: Int?
       var seed: Int64?
       if let samplingMode = request.generationOptions.samplingMode {
         switch samplingMode.kind {
@@ -218,18 +218,20 @@ struct BridgedGenerationRequest: Sendable {
         case .randomProbabilityThreshold(let threshold, let rawSeed):
           topP = threshold
           if let rawSeed {
-            seed = Int64(min(rawSeed, UInt64(Int64.max)))
+            guard let exactSeed = Int64(exactly: rawSeed) else {
+              throw RemoteModelError.incompatibleEndpoint(message: "The sampling seed must fit in Int64.")
+            }
+            seed = exactSeed
           }
-        case .randomTopK(let k, let rawSeed):
-          topK = k
-          if let rawSeed {
-            seed = Int64(min(rawSeed, UInt64(Int64.max)))
-          }
+        case .randomTopK:
+          throw RemoteModelError.incompatibleEndpoint(
+            message: "This adapter doesn't support top-K sampling. Omit samplingMode or use a probability threshold."
+          )
         @unknown default:
           break
         }
       }
-      self.sampling = Sampling(temperature: temperature, topP: topP, topK: topK, seed: seed)
+      self.sampling = Sampling(temperature: temperature, topP: topP, seed: seed)
       self.maximumResponseTokens = request.generationOptions.maximumResponseTokens
     }
   }
@@ -281,27 +283,30 @@ struct BridgedGenerationRequest: Sendable {
 
   init(
     _ request: LanguageModelExecutorGenerationRequest,
-    imageEncoding: ImageEncoding = .default,
-    pdfAttachments: PDFAttachmentOptions? = nil,
+    attachments: AttachmentPolicy = .default,
     capabilities: LanguageModelCapabilities = LanguageModelCapabilities([.vision]),
-    replaysPriorTurnReasoning: Bool = false,
+    reasoningScope: ReasoningReplayScope? = .currentTurn,
     imageCache: EncodedImageCache = .shared,
   ) throws {
+    self.options = try Options(request: request)
     let preScan = PreScan(transcript: request.transcript)
+    var allowsReasoningReplay =
+      reasoningScope == .allTurns || (reasoningScope == .currentTurn && preScan.lastPromptIndex == nil)
 
     var instructionParts: [String] = []
     var turns: [Turn] = []
     var pendingAssistantItems: [AssistantTurn.Item] = []
     var attachmentEncoder = AttachmentEncoder(
-      imageEncoding: imageEncoding,
-      pdfAttachments: pdfAttachments,
+      imageEncoding: attachments.imageEncoding,
+      pdfAttachments: attachments.pdfAttachments,
       capabilities: capabilities,
       imageCache: imageCache,
     )
 
     func flushPendingAssistant() {
       guard !pendingAssistantItems.isEmpty else { return }
-      turns.append(.assistant(AssistantTurn(items: pendingAssistantItems)))
+      turns.append(
+        .assistant(AssistantTurn(items: pendingAssistantItems, allowsReasoningReplay: allowsReasoningReplay)))
       pendingAssistantItems.removeAll(keepingCapacity: true)
     }
 
@@ -321,6 +326,7 @@ struct BridgedGenerationRequest: Sendable {
 
       case .prompt(let prompt):
         flushPendingAssistant()
+        if index == preScan.lastPromptIndex { allowsReasoningReplay = reasoningScope != nil }
         let content = try attachmentEncoder.encodeContent(
           from: prompt.segments,
           allowsPDFs: true,
@@ -329,9 +335,7 @@ struct BridgedGenerationRequest: Sendable {
         turns.append(.prompt(content))
 
       case .reasoning(let reasoning):
-        if !replaysPriorTurnReasoning, let lastPromptIndex = preScan.lastPromptIndex, index <= lastPromptIndex {
-          continue
-        }
+        guard allowsReasoningReplay else { continue }
         let text = try Self.plainText(from: reasoning.segments, sourceEntry: entry)
         pendingAssistantItems.append(.reasoning(reasoning, plainText: text, transcriptIndex: index))
 
@@ -341,8 +345,11 @@ struct BridgedGenerationRequest: Sendable {
 
       case .toolCalls(let calls):
         guard let paired = preScan.pairedCalls[index] else { continue }
+        // Round-wide replay data lives on the first call, even if only a later call has a result.
+        var roundMetadata = calls.first?.metadata
         for (offset, call) in calls.enumerated() where paired.contains(offset) {
-          pendingAssistantItems.append(.toolCall(call, transcriptIndex: index))
+          pendingAssistantItems.append(.toolCall(call, transcriptIndex: index, roundMetadata: roundMetadata))
+          roundMetadata = nil
         }
 
       case .toolOutput(let output):
@@ -368,7 +375,6 @@ struct BridgedGenerationRequest: Sendable {
     self.instructions = instructionParts.isEmpty ? nil : instructionParts.joined(separator: "\n\n")
     self.turns = turns
     self.schema = request.schema
-    self.options = Options(request: request)
   }
 
   /// Returns top-level aggregated instructions optionally followed by `extra` separated by `"\n\n"`.
@@ -614,7 +620,7 @@ struct BridgedGenerationRequest: Sendable {
         throw LanguageModelError.unsupportedTranscriptContent(
           .init(
             unsupportedContent: [sourceEntry],
-            debugDescription: "PDF attachments are disabled; configure pdfAttachments to opt in.",
+            debugDescription: "PDF attachments are disabled; configure attachments.pdfAttachments to opt in.",
           )
         )
       }

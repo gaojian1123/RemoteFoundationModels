@@ -4,19 +4,19 @@ Reuse an endpoint for discovery and inference, observe token usage, and choose w
 
 ## Overview
 
-``RemoteEndpoint`` holds the base URL, credentials, additional headers, and transport. You can share it across models without sharing their timeouts, retry budgets, or protocol options.
+``RemoteEndpoint`` holds the base URL, credentials, additional headers, and transport for one protocol family. Share an ``OpenAIEndpoint`` across Responses and Chat Completions, or a ``GeminiEndpoint`` across native Interactions models. Each model retains independent inference policies.
 
 ```swift
-let endpoint = RemoteEndpoint(
+let endpoint = try RemoteEndpoint.openAI(
   baseURL: proxyURL,
   authentication: .apiKey { try await tokenStore.currentToken() },
   extraHeaders: ["X-Tenant-ID": tenant]
 )
-let available = try await endpoint.listModels(for: .openAICompatible)
+let available = try await endpoint.listModels()
 let model = OpenAIResponsesModel(id: "gpt-5", endpoint: endpoint)
 ```
 
-Executor configurations are opaque `Hashable & Sendable` values. Credentials, additional headers, transports, callbacks, and URL user information, query, and fragment are not part of executor identity. Routing queries such as `api-version` come from the runtime endpoint. A direct executor call rejects a model with a different scheme, host, or effective port before looking up credentials. Store application preferences separately from model options.
+Executor configurations are opaque `Hashable & Sendable` values. The operation address, including the native Gemini version, participates in identity. Credentials, additional headers, transports, callbacks, and URL user information, query, and fragment do not. Routing queries such as `api-version` come from the runtime endpoint only when the operation paths match. A direct executor call rejects a model with a different scheme, host, or effective port before looking up credentials. Store application preferences separately from model options.
 
 ### Authentication
 
@@ -47,7 +47,7 @@ let model = OpenAIResponsesModel(
 )
 ```
 
-Responses and Gemini Interactions send `"store": false`. Gemini's implicit prefix cache is separate: use ``GeminiInteractionsModel/Options/cacheControl`` to request `.off`.
+Responses and Gemini Interactions send `"store": false`. Gemini's implicit prefix cache is separate: set ``GeminiInteractionsModel/Options/cacheWrites`` to `.off` to request no new writes. This doesn't prevent reads of cached prefixes or guarantee zero retention.
 
 ### Borrow or own a transport
 
@@ -57,7 +57,7 @@ To isolate an account, keep the closure returned by ``HTTPTransports/makeDedicat
 
 ```swift
 let dedicated = HTTPTransports.makeDedicated()
-let endpoint = RemoteEndpoint(
+let endpoint = try RemoteEndpoint.openAI(
   baseURL: proxyURL,
   authentication: .apiKey(token),
   transport: dedicated.transport

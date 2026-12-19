@@ -13,7 +13,7 @@
 - **Architecture, invariants, toolchain, or transport seams** → read [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/adr/](docs/adr/) before editing.
 - **Naming domain concepts, options, or protocol terms** → consult [GLOSSARY.md](GLOSSARY.md).
 - **Reviewing diffs or code quality** → apply every rule in [CODING_STANDARDS.md](CODING_STANDARDS.md).
-- **Pre-`1.0` (`0.x`) API evolution** → prefer clean, cohesive public APIs over retaining compatibility shims or deprecated aliases; apply the `breaking-change` label (from [.github/release.yml](.github/release.yml)) on breaking PRs (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+- **Pre-`1.0` (`0.x`) API evolution** → allow breaking redesigns in minor releases. Update callers, tests, and examples together. Document only the current API in READMEs, DocC, and PR descriptions. Omit migration notes, old-to-new mappings, compatibility shims, and deprecated aliases unless the user explicitly requests them. Label breaking PRs `breaking-change` (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 - **Ready pull requests** → fill out [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md), select matching release label(s) from [.github/release.yml](.github/release.yml), and apply or update them via GitHub REST API (`POST` to add, `DELETE .../labels/<label>` to remove stale labels):
   ```bash
   gh api repos/gaojian1123/RemoteFoundationModels/issues/<PR_NUMBER>/labels \

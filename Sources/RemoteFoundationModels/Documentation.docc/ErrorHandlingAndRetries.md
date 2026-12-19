@@ -19,7 +19,9 @@ Inspect ``RemoteModelError/statusCode``, ``RemoteModelError/providerCode``, ``Re
 
 ### Model Discovery Error Contract
 
-``RemoteEndpoint/listModels(for:requestTimeout:retryPolicy:maxPages:)`` does not translate failures to `LanguageModelError`. Instead it throws:
+The official endpoint factories don't throw. When you pass `baseURL`, both factories validate the HTTP(S) address but don't check whether the server supports the path. Inspect the model's `endpointURL` to see the full request URL.
+
+``RemoteEndpoint/listModels(requestTimeout:retryPolicy:maxPages:)`` does not translate failures to `LanguageModelError`. Instead it throws:
 
 - ``RemoteModelError`` (for example `.unauthorized`, `.quotaExceeded`, `.incompatibleEndpoint`, `.serverError`, or `.httpError`),
 - the transport error (such as `URLError(.timedOut)` or a custom ``HTTPTransport`` error), or
@@ -42,10 +44,10 @@ Many providers return HTTP 429 for both temporary rate limits and exhausted bill
 - **Server retry directives**: Backoff respects `Retry-After` (delta seconds or HTTP-date), `retry-after-ms`, and Google RPC `google.rpc.RetryInfo` (`retryDelay`). If the requested wait exceeds ``RetryPolicy/longestServerWait``, the adapter fails fast even if the error body is interrupted or the server asks for a retry. An explicit `x-should-retry: false` header disables retries; `x-should-retry: true` allows retrying an HTTP status error before commit (except `CancellationError` and `quotaExceeded`).
 - **Strict cancellation**: `CancellationError` (and cancelled `URLError`s when `Task.isCancelled` is true) is never retried and always propagates promptly.
 
-Set ``RetryPolicy/disabled`` on model options or pass `retryPolicy: .disabled` to `listModels` to turn off automatic retries.
+Set `options.execution.retryPolicy = .disabled` or pass `retryPolicy: .disabled` to `listModels` to turn off automatic retries. ``ExecutionPolicy/requestTimeout`` defaults to 120 seconds per inference request, not a deadline across retries or continuations. Discovery defaults to 30 seconds per request.
 
 ### Frame-Level SSE Idle Watchdog and Continuation Hops
 
-- **SSE idle watchdog**: Across all three streaming inference models and **any** ``HTTPTransport``, a `ContinuousClock` watchdog enforces `sseIdleTimeout` (default `60` seconds on ``OpenAIResponsesModel/Options``, ``OpenAIChatCompletionsModel/Options``, and ``GeminiInteractionsModel/Options``; set `nil` to disable the watchdog). The timer resets only when a complete SSE frame is dispatched—`: keep-alive` comments do not keep a stalled stream alive indefinitely. Watchdog expiry raises `LanguageModelError.timeout`, while premature stream EOF raises ``RemoteModelError/streamInterrupted(message:)``.
+- **SSE idle watchdog**: Across all three adapters and any ``HTTPTransport``, ``ExecutionPolicy/sseIdleTimeout`` defaults to 60 seconds. Set it to `nil` or a nonpositive duration to disable it. The timer resets only on a complete SSE event, not `: keep-alive` comments. Watchdog expiry raises `LanguageModelError.timeout`, while premature stream EOF raises ``RemoteModelError/streamInterrupted(message:)``.
 - **Bounded error reads**: The client reads at most 64 KiB of a non-2xx response from any transport, then cancels the transfer. Built-in transports enforce this limit even when used directly.
 - **Gemini continuation hops**: `interaction.completed` ends a hop without waiting for the connection to close. When ``GeminiInteractionsModel`` receives `requires_continuation` with a continuation token, ``GeminiInteractionsModel/Executor`` automatically issues follow-up stateless hops up to ``GeminiInteractionsModel/Options/maxContinuations`` (default `4`). The adapter accumulates partial JSON across hops. If continuation is still required after exhausting `maxContinuations`, structured-output requests notify ``TokenUsageObserver`` and throw `GeneratedContent.ParsingError`, while free-text turns keep any accumulated prose and usage without executing pending tools.
