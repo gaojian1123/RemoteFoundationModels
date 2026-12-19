@@ -1279,6 +1279,31 @@ struct PreparedGenerationSchemaTests {
     try assertSchemaInvariants(PreparedGenerationSchema(rawJSONObject: ["type": "number"]), validExamples: [fraction])
   }
 
+  @Test("Schema equality compares retained fractions by value without rounding", arguments: [16, 40])
+  func retainedFractionEquality(zeroCount: Int) throws {
+    let zeros = String(repeating: "0", count: zeroCount)
+    let original = "3.\(zeros)1"
+    let equivalent = [original + "0", "3\(zeros)1e-\(zeroCount + 1)", "0.3\(zeros)10E+1"]
+    let distinct = ["3", "3.\(zeros)2", "-\(original)"]
+    let value = try JSONValue.parse(original)
+    let constraints: [JSONObject] = [["const": value], ["enum": .array([value])]]
+    for constraint in constraints {
+      try assertSchemaInvariants(
+        PreparedGenerationSchema(rawJSONObject: constraint),
+        validExamples: equivalent,
+        invalidExamples: distinct,
+      )
+    }
+    try assertSchemaInvariants(
+      PreparedGenerationSchema(rawJSONObject: ["type": "array", "uniqueItems": true]),
+      validExamples: distinct.map { "[\(original),\($0)]" },
+      invalidExamples: equivalent.map { "[\(original),\($0)]" },
+    )
+    for token in equivalent {
+      #expect(try JSONValue.parse(token).encodedString() == token)
+    }
+  }
+
   private func verifyOnlyPortableKeywords(
     _ node: JSONObject,
     sourceLocation: SourceLocation = #_sourceLocation,

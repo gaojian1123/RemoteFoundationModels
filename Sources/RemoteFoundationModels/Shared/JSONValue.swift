@@ -406,21 +406,26 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
     return quoted
   }
 
-  // Move the decimal point using digit counts, never rounded Decimal or Double values.
-  private static func exactInteger(_ token: String) -> Int64? {
+  // Represent the value as signed significant digits times a power of ten, without rounding.
+  private static func normalizedDecimal(_ token: String) -> (sign: String, digits: Substring, exponent: Int)? {
     let parts = token.split(maxSplits: 1, omittingEmptySubsequences: false) { $0 == "e" || $0 == "E" }
     let mantissa = parts[0]
     let digits = mantissa.filter(\.isNumber).drop(while: { $0 == "0" })
-    if digits.isEmpty { return 0 }
+    if digits.isEmpty { return ("", "0", 0) }
     guard let exponent = parts.count == 2 ? Int(parts[1]) : 0 else { return nil }
     let places = mantissa.firstIndex(of: ".").map { mantissa.distance(from: $0, to: mantissa.endIndex) - 1 } ?? 0
-    let point = digits.count - places
-    guard exponent >= 1 - point, exponent <= 19 - point else { return nil }
-    let width = point + exponent
-    guard digits.dropFirst(width).allSatisfy({ $0 == "0" }) else { return nil }
-    let sign = token.hasPrefix("-") ? "-" : ""
-    let padding = String(repeating: "0", count: max(0, width - digits.count))
-    return Int64(sign + digits.prefix(width) + padding)
+    let zeros = digits.reversed().prefix { $0 == "0" }.count
+    let (power, overflow) = exponent.addingReportingOverflow(zeros - places)
+    guard !overflow else { return nil }
+    return (token.hasPrefix("-") ? "-" : "", digits.dropLast(zeros), power)
+  }
+
+  private static func exactInteger(_ token: String) -> Int64? {
+    guard let number = normalizedDecimal(token),
+      number.exponent >= 0, number.exponent <= 19 - number.digits.count
+    else { return nil }
+    let padding = String(repeating: "0", count: number.exponent)
+    return Int64(number.sign + number.digits + padding)
   }
 
   // Decode the original first so Foundation still checks syntax, selects duplicate keys,
@@ -477,7 +482,12 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
     case (.double(let a, nil), .integer(let b)):
       return Int64(exactly: a) == b
     case (.double(let a, let left), .double(let b, let right)):
-      return a == b && left == right
+      guard a == b else { return false }
+      if left == right { return true }
+      guard let lhs = left.flatMap(Self.normalizedDecimal), let rhs = right.flatMap(Self.normalizedDecimal) else {
+        return false
+      }
+      return lhs == rhs
     case (.string(let a), .string(let b)):
       return a == b
     case (.array(let a), .array(let b)):
