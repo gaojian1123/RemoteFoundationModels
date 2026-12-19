@@ -25,7 +25,7 @@
 
 | 模型 | 端点 | 默认认证头 | 适用场景 |
 | --- | --- | --- | --- |
-| `OpenAIResponsesModel` | `POST .../responses` | `Authorization: Bearer` | 现代 OpenAI 模型（`gpt-5`、推理模型）及支持 Responses API 的网关 |
+| `OpenAIResponsesModel` | `POST .../responses` | `Authorization: Bearer` | OpenAI 推理模型及支持 Responses API 的网关 |
 | `OpenAIChatCompletionsModel` | `POST .../chat/completions` | `Authorization: Bearer` | OpenAI 兼容网关与本地服务（OpenRouter、Azure、Ollama、vLLM、LM Studio） |
 | `GeminiInteractionsModel` | `POST .../{version}/interactions` | `x-goog-api-key` | 通过原生 Interactions API 访问 Google Gemini 模型 |
 
@@ -37,15 +37,17 @@
 
 ## 安装
 
+`main` 分支的示例可能使用尚未发布的 API。如果安装的是[正式版](https://github.com/gaojian1123/RemoteFoundationModels/releases)，请在 GitHub 上切换到对应标签，按该版本的 README 操作。
+
 ### Swift Package Manager（`Package.swift`）
 
-将 `<latest-release>` 替换为 [Releases](https://github.com/gaojian1123/RemoteFoundationModels/releases)（或上方徽章）中的最新版本号：
+要运行 `main` 分支上的示例，请使用以下配置：
 
 ```swift
 dependencies: [
   .package(
     url: "https://github.com/gaojian1123/RemoteFoundationModels.git",
-    .upToNextMinor(from: "<latest-release>")
+    branch: "main"
   ),
 ],
 targets: [
@@ -59,7 +61,7 @@ targets: [
 ```
 
 > [!NOTE]
-> `RemoteFoundationModels` 目前处于 `1.0` 之前（`0.x`）阶段。次版本（`0.x.0`）可能包含破坏性公开 API 变更，修订版本（`0.x.y`）保持源码兼容。使用 `.upToNextMinor(from: "<latest-release>")` 可避免意外跨次版本升级；若希望 SwiftPM 在 `0.x` 次版本间解析至 `< 1.0.0`，可使用 `from: "<latest-release>"`。
+> 安装正式版时，将 `branch: "main"` 换成 `.upToNextMinor(from: "<release-tag>")`，并填入所选版本号。`1.0` 之前的次版本可能包含破坏性 API 变更，修订版本保持源码兼容。
 
 ### Xcode
 
@@ -69,9 +71,11 @@ targets: [
 https://github.com/gaojian1123/RemoteFoundationModels.git
 ```
 
+运行开发版示例时选择 **Branch**（`main`）；安装正式版时选择 **Up to Next Minor Version**，填入所选版本号。
+
 ## 快速开始
 
-所有适配器均遵循 `FoundationModels.LanguageModel`，可直接传入 `LanguageModelSession`。通过工厂方法选择协议族，再传入模型 ID，无需先查询目录。省略 `baseURL` 即使用官方端点，不需要 `try`。Swift 自动推断泛型；需要显式声明类型时，用 `OpenAIEndpoint` 或 `GeminiEndpoint`。
+所有适配器均遵循 `FoundationModels.LanguageModel`，可直接传入 `LanguageModelSession`。通过工厂方法选择协议族，再传入当前账号可用的模型 ID，无需先查询目录。省略 `baseURL` 即使用官方端点，不需要 `try`。Swift 自动推断泛型；需要显式声明类型时，用 `OpenAIEndpoint` 或 `GeminiEndpoint`。
 
 ### OpenAI Responses（`OpenAIResponsesModel`）
 
@@ -80,7 +84,8 @@ import FoundationModels
 import RemoteFoundationModels
 
 let endpoint = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
-let model = OpenAIResponsesModel(id: "gpt-5", endpoint: endpoint)
+let responsesID = "gpt-6.2-sol"
+let model = OpenAIResponsesModel(id: responsesID, endpoint: endpoint)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
 let response = try await session.respond(to: Prompt("Summarize the latest meeting notes."))
@@ -93,7 +98,7 @@ import FoundationModels
 import RemoteFoundationModels
 
 let endpoint = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
-let model = OpenAIChatCompletionsModel(id: "gpt-4.1", endpoint: endpoint)
+let model = OpenAIChatCompletionsModel(id: "gpt-5.4-mini", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model)
 for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about Swift.")) {
@@ -108,7 +113,7 @@ import FoundationModels
 import RemoteFoundationModels
 
 let endpoint = RemoteEndpoint.gemini(authentication: .apiKey(geminiKey))
-let model = GeminiInteractionsModel(id: "gemini-2.5-flash", endpoint: endpoint)
+let model = GeminiInteractionsModel(id: "gemini-3.5-flash-lite", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
 let response = try await session.respond(
@@ -117,25 +122,7 @@ let response = try await session.respond(
 )
 ```
 
-<details>
-<summary>各协议线级行为与高级选项</summary>
-
-- **OpenAI Responses（`OpenAIResponsesModel.Options`）**：
-  - 回放同源加密推理和服务端返回的条目 ID。对于 [Meta](https://dev.meta.ai/docs/protocols/responses#reasoning-items) 等要求显式请求加密推理的服务，设置 `requestsEncryptedReasoning: true` 即可发送 `include: ["reasoning.encrypted_content"]`。三种 Schema 编码均将结构化输出合并为一份结果，回放时保留各条原始消息及其顺序。
-  - 在 `@Generable` 引导式结构化生成期间自动抑制中间 `commentary` 阶段消息。
-- **OpenAI Chat Completions（`OpenAIChatCompletionsModel.Options`）**：
-  - 抗冲突的并行工具调用拼装，即使第三方网关复用 `index: 0` 也能准确还原。
-  - 默认将 `<think>` 和 `<thinking>` 当作正文。开启 `compatibility.extractsTaggedReasoning` 后，仅在缺失结构化推理字段时拆分开头的标签块。出站的 `reasoning_content`、`reasoning`、`reasoning_details` 和 Google 思考签名由 `reasoningReplay` 单独控制。
-- **Google Gemini Interactions（`GeminiInteractionsModel.Options`）**：
-  - 模型发现和推理共享端点指定的版本，默认 `.v1beta`，也可选 `.v1`。
-  - 采用原生 `steps` SSE 协议（`interaction.created`、`step.start`、`step.delta`、`step.stop`、`interaction.completed`、`requires_action`、`requires_continuation`，续传跳数受 `maxContinuations` 限制，默认 `4`）。
-  - 回放所有同源 `thought` 步骤，包括前几轮的记录、独立的文本与图片摘要块，以及没有摘要的签名。`thinkingSummaries` 控制摘要，`ContextOptions.reasoningLevel` 控制推理强度。
-  - 显式传入 `temperature` 或 `samplingMode` 会在读取凭据前抛错。仍可设置 token 上限、工具调用模式和推理强度。
-  - `functionCallArguments: .streamingPreview` 仅适用于 `.v1beta` 和支持该预览功能的模型。只有本轮启用函数才请求参数分片；仍需参数通过校验且本轮成功才交付工具。
-  - 将 Gemini 独立的思考计数映射到 Apple 包含式输出口径（`output.totalTokenCount = total_output_tokens + total_thought_tokens`，`output.reasoningTokenCount = total_thought_tokens`）；纯工具轮次（`requires_action`）将用量挂载到 `.toolCalls`（必要时回退至 `.reasoning`）。
-  - `cacheWrites: .off` 请求本轮不新增隐式前缀缓存，不阻止读取已有缓存。
-
-</details>
+各协议的差异详见[网关与 Gemini 选项](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md)、[工具调用与推理回放](Sources/RemoteFoundationModels/Documentation.docc/StructuredOutputAndTools.md)和 [Token 用量](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md#usage-and-privacy)。
 
 ## 使用指南
 
@@ -153,7 +140,7 @@ let options = OpenAIResponsesModel.Options(
 )
 ```
 
-两个 OpenAI 模型都不支持 Top-K 采样（`.random(top:seed:)`），均支持 Top-P。只有 Chat 接受种子，且数值不能超过 `Int64.max`。不支持的组合会在读取凭据前抛出 `RemoteModelError.incompatibleEndpoint`，不会忽略 K、改用 Top-P 或擅自修改种子。
+两个 OpenAI 适配器都不支持 Top-K 采样（`.random(top:seed:)`），均支持 Top-P。只有 Chat 接受种子，且数值不能超过 `Int64.max`。Gemini Interactions 不接受显式设置的 `temperature` 和 `samplingMode`。不支持的组合会在读取凭据前抛出 `RemoteModelError.incompatibleEndpoint`。
 
 ### 结构化输出（`@Generable` 与 `@Guide`）
 
@@ -233,7 +220,7 @@ let response = try await session.respond(to: prompt)
 
 ```swift
 let pdfModel = OpenAIResponsesModel(
-  id: "gpt-5",
+  id: responsesID,
   endpoint: .openAI(authentication: .apiKey(apiKey)),
   options: .init(attachments: .init(pdfAttachments: .default)) // 10 MiB 原始字节总量上限
 )
@@ -249,6 +236,9 @@ let pdfModel = OpenAIResponsesModel(
 只配置目标服务实际需要的差异。例如，服务器在正文中输出思考标签，且不强制执行工具参数 Schema：
 
 ```swift
+import Foundation
+import RemoteFoundationModels
+
 let local = try RemoteEndpoint.openAI(baseURL: URL(string: "http://localhost:11434/v1")!, authentication: .none)
 let localModel = OpenAIChatCompletionsModel(
   id: "qwen3:8b",
@@ -271,7 +261,7 @@ let gatewayResponses = OpenAIResponsesModel(
 )
 ```
 
-下文的 `ResponsesGatewayLiveSmokeTests` 只覆盖单次文本请求。请在目标网关上单独确认多轮推理和工具回放行为。
+[Responses 网关冒烟测试](CONTRIBUTING.md#live-smoke-tests)只覆盖单次文本请求。请在目标网关上单独确认多轮推理和工具回放行为。
 
 ### 模型发现
 
@@ -293,28 +283,7 @@ let geminiModels = try await gemini.listModels(maxPages: 5)
 
 `RemoteEndpoint` 持有认证凭据、非敏感的 `extraHeaders` 和传输。各模型内嵌的 `Options` 只描述推理行为，不作为设置持久化格式。`Executor.Configuration` 是不透明的 `Hashable & Sendable` 纯值，**不包含认证凭据、请求头或闭包**。URL 的用户信息、查询参数和片段不参与执行器身份。直接调用执行器时，若模型端点不同源，会在解析凭据前拒绝请求。
 
-```swift
-// 静态 API Key（自动映射为 `Authorization: Bearer` 或 `x-goog-api-key`）
-RemoteAuthentication.apiKey("...")
-
-// 按需从钥匙串或密钥库读取密钥
-RemoteAuthentication.apiKey {
-  try await secretStore.loadAPIKey()
-}
-
-// 自定义单个认证请求头（静态或异步，如 Azure OpenAI 的 `api-key`）
-RemoteAuthentication.headers(["api-key": key])
-RemoteAuthentication.headers { ["api-key": try await secretStore.loadAzureKey()] }
-
-// 多请求头代理网关认证（静态或异步）
-RemoteAuthentication.headers(["X-Gateway-Token": token, "X-Tenant-ID": tenant])
-RemoteAuthentication.headers {
-  ["X-Gateway-Token": try await secretStore.loadToken(), "X-Tenant-ID": tenant]
-}
-
-// 本地无认证服务（Ollama、vLLM、LM Studio）
-RemoteAuthentication.none
-```
+静态密钥、动态令牌、自定义请求头及本地免认证服务的用法见[认证示例](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md#authentication)。
 
 使用 `.apiKey(provider:)` 或 `.headers(provider:)` 时，每次目录查询或每轮推理只读取一次凭据。翻页、重试和 Gemini 续传会复用本次凭据，下一次查询或推理时再重新读取。
 
@@ -340,7 +309,7 @@ let endpoint = try RemoteEndpoint.openAI(
   transport: dedicated.transport
 )
 let model = OpenAIResponsesModel(
-  id: "gpt-5",
+  id: responsesID,
   endpoint: endpoint,
   tokenUsageObserver: { usage in
     print(
@@ -355,20 +324,7 @@ dedicated.close()
 
 端点默认借用 `HTTPTransports.shared`。独立传输提供单独的 `close` 闭包。关闭后，在途请求和正在读取的响应流会被取消，已排队的字节和事件不再交付。此后发送请求也会抛出 `CancellationError`，其他传输不受影响。
 
-自定义传输只需要实现 `HTTPTransport.send(_:)`。例如，添加追踪头后可以直接转交给共享传输，不必缓存流式响应：
-
-```swift
-import Foundation
-import RemoteFoundationModels
-
-struct TracingTransport: HTTPTransport {
-  func send(_ request: HTTPRequest) async throws -> HTTPResponse {
-    var traced = request
-    traced.headers["X-Request-ID"] = UUID().uuidString
-    return try await HTTPTransports.shared.send(traced)
-  }
-}
-```
+实现 `HTTPTransport.send(_:)` 即可[添加请求追踪或接入自定义网络栈](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md#custom-transport)。
 
 `HTTPResponse` 提供异步字节流和取消能力。库负责收集模型目录、解析推理事件，最多读取 64 KiB 的 HTTP 错误正文。只有真实 SSE 事件才会重置等待超时（`execution.sseIdleTimeout`，默认 60 秒），`: keep-alive` 注释不会重置计时。
 
@@ -383,7 +339,7 @@ struct TracingTransport: HTTPTransport {
 
 ## 错误处理与重试
 
-推理适配器按 `FoundationModels` 语义或结构化远端诊断信息报告错误。模型发现只抛出 `RemoteModelError`、底层传输错误（如 `URLError`）或 `CancellationError`：
+推理适配器将远端错误映射为下表中的类型。模型发现直接抛出 `RemoteModelError`、底层传输错误（如 `URLError`）或 `CancellationError`。如果凭据提供方抛出错误，推理和模型发现都会将其原样传递给调用方。
 
 | 层级 | 错误类型 | 说明 |
 | --- | --- | --- |
@@ -391,56 +347,17 @@ struct TracingTransport: HTTPTransport {
 | **结构化 `RemoteModelError`** | `missingCredentials`、`unauthorized`、`forbidden`、`quotaExceeded`、`incompatibleEndpoint`、`streamInterrupted`、`redirectRefused`、`authenticationChallengeCancelled`、`networkUnavailable`、`serverError`、`httpError` | 提供 `statusCode`、`providerCode`、`retryAfter`、`isRetryable` 与 `isQuotaExhausted`。 |
 
 关键可靠性保证：
-- **配额耗尽优先于限流**：`RemoteModelError.quotaExceeded`（HTTP 402、`insufficient_quota`、`RESOURCE_EXHAUSTED`、消费上限等）**始终优先于 HTTP 429 分类**，确保欠费/额度耗尽账户快速失败而不会无效重试。
+- **配额耗尽优先于限流**：遇到 HTTP 402、`insufficient_quota` 或消费上限等配额耗尽信号时，立即抛出 `RemoteModelError.quotaExceeded`。如果 HTTP 429 仅表示临时限流，适配器仍可自动重试。详见[配额与限流的判定规则](Sources/RemoteFoundationModels/Documentation.docc/ErrorHandlingAndRetries.md#quota-exhaustion-precedence)。
 - **仅在提交屏障前重试**：`RetryPolicy`（默认 `maxRetries: 2`，带指数退避、抖动与 `longestServerWait: .seconds(30)`）**仅在已提交输出屏障（committed output barrier）之前生效**——一旦向调用方产出首个可见文本、推理或工具调用事件，后续错误将立即透传而不再重试。
 
 ## 文档与参与贡献
 
 - **API 参考文档（DocC）**：[Swift Package Index Documentation](https://swiftpackageindex.com/gaojian1123/RemoteFoundationModels/documentation)
+- **验证**：[本地检查](CONTRIBUTING.md#verification)默认不访问外部服务。[实网冒烟测试](CONTRIBUTING.md#live-smoke-tests)需显式启用。
 - **架构与不变式**：[CONTRIBUTING.md](CONTRIBUTING.md) 与 [架构决策记录（ADR）](docs/adr/)
 - **领域术语表**：[GLOSSARY.md](GLOSSARY.md)
 - **安全政策**：[SECURITY.md](SECURITY.md)
 - **行为准则**：[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
-
-### 本地验证
-
-运行离线测试套件（100% 离线，零网络请求）或完整门禁验证（静态检查、严格 `swift format`、离线单测、Release 构建及 DocC `--warnings-as-errors`）：
-
-```bash
-swift test
-./scripts/check.sh
-```
-
-<details>
-<summary>运行可选的实网冒烟测试（Live Smoke Tests）</summary>
-
-`Tests/RemoteFoundationModelsTests/Live/` 下的实网测试带有 `@Tag(.liveNetwork)` 标记，默认跳过。需显式设置 `RFM_LIVE_TESTS=1` 启用：
-
-```bash
-# OpenAI Chat Completions & Responses + listModels + 图像附件
-RFM_LIVE_TESTS=1 \
-RFM_LIVE_OPENAI_API_KEY="sk-..." \
-swift test --filter OpenAILiveSmokeTests
-
-# Google Gemini Interactions + 原生 listModels + 图像附件
-RFM_LIVE_TESTS=1 \
-RFM_LIVE_GEMINI_API_KEY="AIza..." \
-RFM_LIVE_GEMINI_MODEL="gemini-2.5-flash" \
-swift test --filter GeminiLiveSmokeTests
-
-# 第三方 / 本地 OpenAI Responses 网关（OpenRouter、Ollama、vLLM）
-# 本地无认证服务可省略 RFM_LIVE_RESPONSES_API_KEY（自动使用 .none，绝不会回退到 RFM_LIVE_OPENAI_API_KEY）
-RFM_LIVE_TESTS=1 \
-RFM_LIVE_RESPONSES_BASE_URL="http://localhost:11434/v1" \
-RFM_LIVE_RESPONSES_MODEL="qwen3:8b" \
-swift test --filter ResponsesGatewayLiveSmokeTests
-```
-
-可选环境变量覆盖：`RFM_LIVE_OPENAI_BASE_URL`、`RFM_LIVE_OPENAI_MODEL`、`RFM_LIVE_GEMINI_BASE_URL`、`RFM_LIVE_GEMINI_MODEL`、`RFM_LIVE_RESPONSES_API_KEY`。
-
-OpenAI 和 Responses 的自定义地址需包含完整 API 前缀（包括所需的 `/v1`）。Gemini 请传入不带 API 版本的服务根地址或代理前缀。
-
-</details>
 
 ## 许可证
 

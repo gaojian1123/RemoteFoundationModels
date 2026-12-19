@@ -7,7 +7,8 @@ internal import FoundationModels
 /// `guardrailViolation`, `refusal`, `unsupportedTranscriptContent`) to Apple `LanguageModelError`
 /// and surface all other remote or transport failures as `RemoteModelError`. Model discovery
 /// stays independent of `FoundationModels` and throws `RemoteModelError`, transport errors (such as
-/// `URLError`), or `CancellationError` directly.
+/// `URLError`), or `CancellationError` directly. Both operations propagate errors thrown
+/// by credential providers unchanged.
 public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Sendable, Hashable {
   /// Authentication credentials were missing or empty when constructing the request.
   case missingCredentials(message: String)

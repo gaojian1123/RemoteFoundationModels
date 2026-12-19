@@ -31,7 +31,7 @@ body:
     attributes:
       label: Provider / Gateway & Model ID
       description: Optional. Include the endpoint vendor/gateway and model ID if applicable.
-      placeholder: "e.g., api.openai.com (gpt-4.1), generativelanguage.googleapis.com (gemini-2.5-flash), Ollama, OpenRouter"
+      placeholder: "e.g., Ollama (qwen3:8b)"
     validations:
       required: false
 

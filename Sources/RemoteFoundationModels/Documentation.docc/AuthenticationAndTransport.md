@@ -13,7 +13,7 @@ let endpoint = try RemoteEndpoint.openAI(
   extraHeaders: ["X-Tenant-ID": tenant]
 )
 let available = try await endpoint.listModels()
-let model = OpenAIResponsesModel(id: "gpt-5", endpoint: endpoint)
+let model = OpenAIResponsesModel(id: responsesID, endpoint: endpoint)
 ```
 
 Executor configurations are opaque `Hashable & Sendable` values. The operation address, including the native Gemini version, participates in identity. Credentials, additional headers, transports, callbacks, and URL user information, query, and fragment do not. Routing queries such as `api-version` come from the runtime endpoint only when the operation paths match. A direct executor call rejects a model with a different scheme, host, or effective port before looking up credentials. Store application preferences separately from model options.
@@ -22,7 +22,7 @@ Executor configurations are opaque `Hashable & Sendable` values. The operation a
 
 Use ``RemoteAuthentication/apiKey(_:)`` for the protocol's standard header: `Authorization: Bearer` for OpenAI or `x-goog-api-key` for Gemini. Keep long-lived provider keys on your backend when distributing an app.
 
-``RemoteAuthentication/apiKey(provider:)`` and ``RemoteAuthentication/headers(provider:)`` call the provider once when preparing a catalog lookup or inference turn. All pages, retries, and Gemini continuation hops in that operation reuse the same credentials. The next lookup or turn calls the provider again.
+``RemoteAuthentication/apiKey(provider:)`` and ``RemoteAuthentication/headers(provider:)`` call the provider once when preparing a catalog lookup or inference turn. If the provider throws, its error propagates unchanged before any request is sent. All pages, retries, and Gemini continuation hops in that operation reuse the same credentials. The next lookup or turn calls the provider again.
 
 ```swift
 let standard = RemoteAuthentication.apiKey(key)
@@ -37,17 +37,19 @@ The endpoint marks authentication headers as sensitive. Use `extraHeaders` only 
 
 ### Usage and privacy
 
-Pass a ``TokenUsageObserver`` to a model to receive ``RemoteTokenUsage`` for completed attempts, including output that subsequently fails client-side validation. Failed or cancelled attempts do not contribute usage. If a Gemini continuation fails, the observer still receives the total from previously completed hops once. Output tokens include reasoning tokens.
+Pass a ``TokenUsageObserver`` to a model to receive ``RemoteTokenUsage`` for completed attempts, including output that subsequently fails client-side validation. Failed or cancelled attempts do not contribute usage. If a Gemini continuation fails, the observer still receives the total from previously completed hops once.
 
 ```swift
 let model = OpenAIResponsesModel(
-  id: "gpt-5",
+  id: responsesID,
   endpoint: endpoint,
   tokenUsageObserver: { usage in
     print("Input: \(usage.inputTokens), output: \(usage.outputTokens)")
   }
 )
 ```
+
+Output tokens already include reasoning tokens. Gemini reports them separately, so the adapter sets `output.totalTokenCount` to `total_output_tokens + total_thought_tokens` and `output.reasoningTokenCount` to `total_thought_tokens`. For `requires_action` or a tool-only turn, it attaches usage to `.toolCalls`, falling back to `.reasoning` if there is no tool-call entry.
 
 Responses and Gemini Interactions send `"store": false`. Gemini's implicit prefix cache is separate: set ``GeminiInteractionsModel/Options/cacheWrites`` to `.off` to request no new writes. This doesn't prevent reads of cached prefixes or guarantee zero retention.
 

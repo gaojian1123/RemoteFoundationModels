@@ -8,7 +8,7 @@ Choose a protocol family, set the endpoint URL and configure model-specific beha
 
 | Adapter | Endpoint | Default Auth Header | Typical Targets |
 | --- | --- | --- | --- |
-| ``OpenAIResponsesModel`` | `POST .../responses` | `Authorization: Bearer` | Modern OpenAI models (`gpt-5`, reasoning models) and Responses-capable gateways |
+| ``OpenAIResponsesModel`` | `POST .../responses` | `Authorization: Bearer` | OpenAI reasoning models and Responses-compatible gateways |
 | ``OpenAIChatCompletionsModel`` | `POST .../chat/completions` | `Authorization: Bearer` | OpenAI-compatible gateways and local servers (OpenRouter, Azure, Ollama, vLLM, LM Studio) |
 | ``GeminiInteractionsModel`` | `POST .../{version}/interactions` | `x-goog-api-key` | Google Gemini models via the native Interactions `steps` SSE protocol |
 
@@ -71,7 +71,7 @@ let azure = try RemoteEndpoint.openAI(
   baseURL: azureDeploymentBaseURL,
   authentication: .headers { ["api-key": try await secretStore.loadAzureKey()] }
 )
-let azureModel = OpenAIChatCompletionsModel(id: "gpt-4.1", endpoint: azure)
+let azureModel = OpenAIChatCompletionsModel(id: deploymentName, endpoint: azure)
 ```
 
 ``OpenAIResponsesModel`` always sends `"store": false` and never emits `previous_response_id` or `conversation`. [OpenAI](https://developers.openai.com/api/docs/guides/reasoning#preserve-reasoning-without-stored-responses) returns encrypted reasoning items by default in stateless mode. [Meta's Responses API](https://dev.meta.ai/docs/protocols/responses#reasoning-items) requires `include: ["reasoning.encrypted_content"]` to return that state.

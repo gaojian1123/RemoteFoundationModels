@@ -18,7 +18,7 @@ Confirm all applicable package invariants from [CONTRIBUTING.md](https://github.
 
 ## Verification
 
-- [ ] Ran `./scripts/check.sh` locally on macOS 27+ / Xcode 27+ (or `./scripts/check.sh --lint` if OS 27 toolchain is unavailable, noting what remains unverified).
+- [ ] Ran `./scripts/check.sh` locally on macOS 27+ / Xcode 27.2+ (or `./scripts/check.sh --lint` if that toolchain is unavailable, noting what remains unverified).
 - [ ] Formatted Swift changes with `./scripts/format.sh`.
 - [ ] Added or updated deterministic offline tests for new or fixed behavior.
 - [ ] *(Optional — wire/provider changes)* Ran gated live smoke tests (`RFM_LIVE_TESTS=1`) against affected provider(s).

@@ -175,8 +175,8 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
   /// repeated page URLs, resolves relative links, and ignores cross-origin links. The timeout and retry
   /// budget apply to each page independently of inference settings.
   ///
-  /// - Throws: ``RemoteModelError``, underlying transport errors (such as `URLError`), or
-  ///   `CancellationError`.
+  /// - Throws: The original error from a credential provider, ``RemoteModelError``,
+  ///   underlying transport errors (such as `URLError`), or `CancellationError`.
   public func listModels(
     requestTimeout: Duration = .seconds(30),
     retryPolicy: RetryPolicy = .default,

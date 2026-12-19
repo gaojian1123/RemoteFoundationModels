@@ -33,7 +33,7 @@ private enum OpenAILiveSmokeEnvironment {
   static var modelID: String {
     let raw = (ProcessInfo.processInfo.environment["RFM_LIVE_OPENAI_MODEL"] ?? "")
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    return raw.isEmpty ? "gpt-4.1-mini" : raw
+    return raw.isEmpty ? "gpt-5.4-mini" : raw
   }
 
   static func makeSolidRedImage() throws -> CGImage {

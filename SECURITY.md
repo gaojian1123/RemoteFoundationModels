@@ -2,12 +2,7 @@
 
 ## Supported Versions
 
-Security fixes are provided for the latest `0.x` minor release of `RemoteFoundationModels`.
-
-| Version | Supported |
-| ------- | --------- |
-| Latest `0.x` minor | Yes |
-| Earlier `0.x` minors | No |
+Only the latest `0.x` minor release of `RemoteFoundationModels` receives security fixes.
 
 ## Reporting a Vulnerability
 
