@@ -25,7 +25,7 @@ Plug any supported remote model straight into `LanguageModelSession` using the s
 
 | Model | Endpoint | Default Auth Header | Best For |
 | --- | --- | --- | --- |
-| `OpenAIResponsesModel` | `POST .../responses` | `Authorization: Bearer` | Modern OpenAI models (`gpt-5`, reasoning models) and Responses-capable gateways |
+| `OpenAIResponsesModel` | `POST .../responses` | `Authorization: Bearer` | OpenAI reasoning models and Responses-compatible gateways |
 | `OpenAIChatCompletionsModel` | `POST .../chat/completions` | `Authorization: Bearer` | OpenAI-compatible gateways & local servers (OpenRouter, Azure, Ollama, vLLM, LM Studio) |
 | `GeminiInteractionsModel` | `POST .../{version}/interactions` | `x-goog-api-key` | Google Gemini models via the native Interactions API |
 
@@ -37,15 +37,17 @@ Plug any supported remote model straight into `LanguageModelSession` using the s
 
 ## Installation
 
+The examples on `main` may use unreleased APIs. If you install a [release](https://github.com/gaojian1123/RemoteFoundationModels/releases), select its tag on GitHub and follow the README at that tag.
+
 ### Swift Package Manager (`Package.swift`)
 
-Replace `<latest-release>` with the latest tag from [Releases](https://github.com/gaojian1123/RemoteFoundationModels/releases) (or the badge above):
+To try the examples on `main`:
 
 ```swift
 dependencies: [
   .package(
     url: "https://github.com/gaojian1123/RemoteFoundationModels.git",
-    .upToNextMinor(from: "<latest-release>")
+    branch: "main"
   ),
 ],
 targets: [
@@ -59,7 +61,7 @@ targets: [
 ```
 
 > [!NOTE]
-> `RemoteFoundationModels` is currently pre-`1.0` (`0.x`). Minor releases (`0.x.0`) may include breaking API changes while patch releases (`0.x.y`) remain source-compatible. Pinning with `.upToNextMinor(from: "<latest-release>")` avoids unintended minor upgrades; use `from: "<latest-release>"` if you want SwiftPM to resolve across `0.x` minors up to `< 1.0.0`.
+> For a release, replace `branch: "main"` with `.upToNextMinor(from: "<release-tag>")` using your chosen version. Before `1.0`, minor releases may break source compatibility; patch releases remain compatible.
 
 ### Xcode
 
@@ -69,9 +71,11 @@ Open **File → Add Package Dependencies...** and enter:
 https://github.com/gaojian1123/RemoteFoundationModels.git
 ```
 
+Choose **Branch** (`main`) for the development examples or **Up to Next Minor Version** starting at your chosen release.
+
 ## Quick Start
 
-Every adapter conforms to `FoundationModels.LanguageModel`. Pick a protocol family, then supply the model ID. Omit `baseURL` to use the official endpoint without `try`. Swift infers the generic argument; use `OpenAIEndpoint` or `GeminiEndpoint` when spelling out the type. Discovery is optional.
+Every adapter conforms to `FoundationModels.LanguageModel`. Pick a protocol family, then supply a model ID available to your account. Omit `baseURL` to use the official endpoint without `try`. Swift infers the generic argument; use `OpenAIEndpoint` or `GeminiEndpoint` when spelling out the type. Discovery is optional.
 
 ### OpenAI Responses (`OpenAIResponsesModel`)
 
@@ -80,7 +84,8 @@ import FoundationModels
 import RemoteFoundationModels
 
 let endpoint = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
-let model = OpenAIResponsesModel(id: "gpt-5", endpoint: endpoint)
+let responsesID = "gpt-6.2-sol"
+let model = OpenAIResponsesModel(id: responsesID, endpoint: endpoint)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
 let response = try await session.respond(to: Prompt("Summarize the latest meeting notes."))
@@ -93,7 +98,7 @@ import FoundationModels
 import RemoteFoundationModels
 
 let endpoint = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
-let model = OpenAIChatCompletionsModel(id: "gpt-4.1", endpoint: endpoint)
+let model = OpenAIChatCompletionsModel(id: "gpt-5.4-mini", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model)
 for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about Swift.")) {
@@ -108,7 +113,7 @@ import FoundationModels
 import RemoteFoundationModels
 
 let endpoint = RemoteEndpoint.gemini(authentication: .apiKey(geminiKey))
-let model = GeminiInteractionsModel(id: "gemini-2.5-flash", endpoint: endpoint)
+let model = GeminiInteractionsModel(id: "gemini-3.5-flash-lite", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
 let response = try await session.respond(
@@ -117,25 +122,7 @@ let response = try await session.respond(
 )
 ```
 
-<details>
-<summary>Protocol-specific wire behavior & advanced options</summary>
-
-- **OpenAI Responses (`OpenAIResponsesModel.Options`)**:
-  - Replays same-origin encrypted reasoning and item IDs. For servers such as [Meta](https://dev.meta.ai/docs/protocols/responses#reasoning-items), set `requestsEncryptedReasoning: true` to request `include: ["reasoning.encrypted_content"]`. All schema encodings combine structured output into one result while retaining individual messages in order for replay.
-  - Suppresses intermediate `commentary` phase messages during `@Generable` guided generation.
-- **OpenAI Chat Completions (`OpenAIChatCompletionsModel.Options`)**:
-  - Collision-safe parallel tool call assembly even when gateways reuse `index: 0`.
-  - Treats `<think>` and `<thinking>` as literal text by default. Enable `compatibility.extractsTaggedReasoning` to split leading blocks when structured reasoning is absent. `reasoningReplay` independently controls outgoing `reasoning_content`, `reasoning`, `reasoning_details` and Google thought signatures.
-- **Google Gemini Interactions (`GeminiInteractionsModel.Options`)**:
-  - Discovery and Interactions use the same endpoint version (`.v1beta` by default, or `.v1`).
-  - Uses the native `steps` SSE protocol (`interaction.created`, `step.start`, `step.delta`, `step.stop`, `interaction.completed`, `requires_action`, `requires_continuation` bounded by `maxContinuations`, default `4`).
-  - Replays all same-origin `thought` steps, including earlier turns, separate text and image summary blocks, and signatures with no summary. `thinkingSummaries` and `ContextOptions.reasoningLevel` control different things.
-  - Rejects explicit `temperature` and `samplingMode` before authentication. Token limits, tool selection and reasoning level remain available.
-  - `functionCallArguments: .streamingPreview` requires `.v1beta` and a supporting model. Only turns with active functions request fragments. Tools still wait for validated arguments and successful completion.
-  - Maps Gemini's separate thought counter to Apple's inclusive output convention (`output.totalTokenCount = total_output_tokens + total_thought_tokens`, `output.reasoningTokenCount = total_thought_tokens`). Pure tool turns (`requires_action`) attach usage to `.toolCalls` (falling back to `.reasoning`).
-  - `cacheWrites: .off` requests no new implicit cache writes. It doesn't prevent reads of existing cached prefixes.
-
-</details>
+For protocol-specific details, see [gateway and Gemini options](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md), [tool calls and reasoning replay](Sources/RemoteFoundationModels/Documentation.docc/StructuredOutputAndTools.md), and [token usage](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md#usage-and-privacy).
 
 ## Usage Guides
 
@@ -153,7 +140,7 @@ let options = OpenAIResponsesModel.Options(
 )
 ```
 
-Both OpenAI adapters reject top-K sampling (`.random(top:seed:)`) before authentication. Both accept top-P; only Chat accepts a seed, which must fit in `Int64`. Unsupported requests throw `RemoteModelError.incompatibleEndpoint` rather than dropping the count, substituting top-P or changing the seed.
+Both OpenAI adapters reject top-K sampling (`.random(top:seed:)`) and accept top-P. Only Chat accepts a seed, which must fit in `Int64`. Gemini Interactions rejects explicit `temperature` and `samplingMode`. Unsupported combinations throw `RemoteModelError.incompatibleEndpoint` before authentication.
 
 ### Structured Output (`@Generable` & `@Guide`)
 
@@ -233,7 +220,7 @@ Inline PDF prompt attachments (`UTType.pdf` via `Transcript.DataAttachment` / `D
 
 ```swift
 let pdfModel = OpenAIResponsesModel(
-  id: "gpt-5",
+  id: "gpt-6.2-sol",
   endpoint: .openAI(authentication: .apiKey(apiKey)),
   options: .init(attachments: .init(pdfAttachments: .default)) // 10 MiB aggregate raw byte limit
 )
@@ -249,6 +236,9 @@ Key validation and privacy characteristics:
 Configure only the differences your server needs. For example, if a server emits tagged reasoning and doesn't enforce strict tool schemas:
 
 ```swift
+import Foundation
+import RemoteFoundationModels
+
 let local = try RemoteEndpoint.openAI(baseURL: URL(string: "http://localhost:11434/v1")!, authentication: .none)
 let localModel = OpenAIChatCompletionsModel(
   id: "qwen3:8b",
@@ -271,7 +261,7 @@ let gatewayResponses = OpenAIResponsesModel(
 )
 ```
 
-The gated `ResponsesGatewayLiveSmokeTests` checks a single prompt, not multi-turn compatibility. Verify reasoning and tool replay separately on your gateway.
+The [Responses gateway smoke test](CONTRIBUTING.md#live-smoke-tests) checks a single prompt. Verify multi-turn reasoning and tool replay separately on your gateway.
 
 ### Model Discovery
 
@@ -293,28 +283,7 @@ Use `DiscoveredModel.id`, not the display name, to select a model. OpenAI-compat
 
 `RemoteEndpoint` holds credentials, nonsecret `extraHeaders`, and a transport. Each model's nested `Options` describes inference behavior, not a persisted settings format. Its `Executor.Configuration` is an opaque `Hashable & Sendable` value with **no credentials, request headers, or closures**. URL user information, query, and fragment stay out of executor identity. Direct executor calls reject a model from another HTTP origin before resolving credentials.
 
-```swift
-// Static API key (mapped automatically to `Authorization: Bearer` or `x-goog-api-key`)
-RemoteAuthentication.apiKey("...")
-
-// Load the key from a secret store on demand
-RemoteAuthentication.apiKey {
-  try await secretStore.loadAPIKey()
-}
-
-// Custom single header (static or async, e.g. Azure OpenAI `api-key`)
-RemoteAuthentication.headers(["api-key": key])
-RemoteAuthentication.headers { ["api-key": try await secretStore.loadAzureKey()] }
-
-// Multi-header proxy gateway authentication (static or async)
-RemoteAuthentication.headers(["X-Gateway-Token": token, "X-Tenant-ID": tenant])
-RemoteAuthentication.headers {
-  ["X-Gateway-Token": try await secretStore.loadToken(), "X-Tenant-ID": tenant]
-}
-
-// Local unauthenticated servers (Ollama, vLLM, LM Studio)
-RemoteAuthentication.none
-```
+See [authentication examples](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md#authentication) for static keys, rotating tokens, custom headers, and local servers without authentication.
 
 `.apiKey(provider:)` and `.headers(provider:)` resolve credentials once per catalog lookup or inference turn. Pagination, retries, and Gemini continuation hops reuse those credentials. The next lookup or turn calls the provider again.
 
@@ -340,7 +309,7 @@ let endpoint = try RemoteEndpoint.openAI(
   transport: dedicated.transport
 )
 let model = OpenAIResponsesModel(
-  id: "gpt-5",
+  id: "gpt-6.2-sol",
   endpoint: endpoint,
   tokenUsageObserver: { usage in
     print(
@@ -355,20 +324,7 @@ dedicated.close()
 
 Endpoints borrow `HTTPTransports.shared` by default. A dedicated transport has a separate `close` closure. Closing it cancels pending sends and active reads, including queued bytes and events, permanently rejects future sends with `CancellationError`, and does not affect other transports.
 
-To customize networking, implement just `HTTPTransport.send(_:)`. For example, a wrapper can delegate to the shared transport without buffering streaming responses:
-
-```swift
-import Foundation
-import RemoteFoundationModels
-
-struct TracingTransport: HTTPTransport {
-  func send(_ request: HTTPRequest) async throws -> HTTPResponse {
-    var traced = request
-    traced.headers["X-Request-ID"] = UUID().uuidString
-    return try await HTTPTransports.shared.send(traced)
-  }
-}
-```
+Implement `HTTPTransport.send(_:)` to [add tracing or use a custom network stack](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md#custom-transport).
 
 `HTTPResponse` supplies asynchronous byte chunks and cancellation. The library collects discovery pages, parses inference streams, and reads at most 64 KiB of an HTTP error body. The SSE idle timeout (`execution.sseIdleTimeout`, 60 seconds by default) resets only on actual events, not `: keep-alive` comments.
 
@@ -383,7 +339,7 @@ To report a security issue privately, see [SECURITY.md](SECURITY.md).
 
 ## Error Handling & Retries
 
-Inference adapters map failures to native `FoundationModels` errors or structured remote diagnostics. Model discovery throws `RemoteModelError`, underlying transport errors such as `URLError`, or `CancellationError`:
+Inference adapters map remote failures to the errors below. Model discovery reports `RemoteModelError`, underlying transport errors such as `URLError`, or `CancellationError` directly. Both operations propagate errors thrown by credential providers unchanged.
 
 | Layer | Error Types | Notes |
 | --- | --- | --- |
@@ -391,56 +347,17 @@ Inference adapters map failures to native `FoundationModels` errors or structure
 | **Structured `RemoteModelError`** | `missingCredentials`, `unauthorized`, `forbidden`, `quotaExceeded`, `incompatibleEndpoint`, `streamInterrupted`, `redirectRefused`, `authenticationChallengeCancelled`, `networkUnavailable`, `serverError`, `httpError` | Exposes `statusCode`, `providerCode`, `retryAfter`, `isRetryable`, and `isQuotaExhausted`. |
 
 Key reliability guarantees:
-- **Quota before throttling**: `RemoteModelError.quotaExceeded` (HTTP 402, `insufficient_quota`, `RESOURCE_EXHAUSTED`, spend limits) is **always classified before HTTP 429** so depleted accounts fail fast instead of retrying.
+- **Quota before throttling**: Depleted accounts (HTTP 402, `insufficient_quota`, spend limits) fail immediately with `RemoteModelError.quotaExceeded`. A temporary rate limit can be retryable even when both cases use HTTP 429. See [quota classification](Sources/RemoteFoundationModels/Documentation.docc/ErrorHandlingAndRetries.md#quota-exhaustion-precedence).
 - **Pre-commit retries only**: `RetryPolicy` (default `maxRetries: 2` with exponential backoff, jitter, and `longestServerWait: .seconds(30)`) applies **only before the committed output barrier** (the first caller-visible text, reasoning, or tool-call event); once output begins, errors propagate immediately without retrying.
 
 ## Documentation & Contributing
 
 - **API Reference (DocC)**: [Swift Package Index Documentation](https://swiftpackageindex.com/gaojian1123/RemoteFoundationModels/documentation)
+- **Verification**: [Local checks](CONTRIBUTING.md#verification) use no external services by default. [Live smoke tests](CONTRIBUTING.md#live-smoke-tests) are opt-in.
 - **Architecture & Invariants**: [CONTRIBUTING.md](CONTRIBUTING.md) and [Architecture Decision Records](docs/adr/)
 - **Domain Glossary**: [GLOSSARY.md](GLOSSARY.md)
 - **Security Policy**: [SECURITY.md](SECURITY.md)
 - **Code of Conduct**: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
-
-### Local Verification
-
-Run the offline test suite (100% offline, zero network calls) or the full verification suite (static guardrails, strict `swift format`, offline tests, Release build, and DocC `--warnings-as-errors`):
-
-```bash
-swift test
-./scripts/check.sh
-```
-
-<details>
-<summary>Running optional gated live smoke tests</summary>
-
-Live tests under `Tests/RemoteFoundationModelsTests/Live/` are tagged with `@Tag(.liveNetwork)` and skipped by default. Enable them explicitly with `RFM_LIVE_TESTS=1`:
-
-```bash
-# OpenAI Chat Completions & Responses + listModels + image attachment
-RFM_LIVE_TESTS=1 \
-RFM_LIVE_OPENAI_API_KEY="sk-..." \
-swift test --filter OpenAILiveSmokeTests
-
-# Google Gemini Interactions + native listModels + image attachment
-RFM_LIVE_TESTS=1 \
-RFM_LIVE_GEMINI_API_KEY="AIza..." \
-RFM_LIVE_GEMINI_MODEL="gemini-2.5-flash" \
-swift test --filter GeminiLiveSmokeTests
-
-# Third-party / local OpenAI Responses gateway (OpenRouter, Ollama, vLLM)
-# Omit RFM_LIVE_RESPONSES_API_KEY for unauthenticated local servers (uses .none; never falls back to RFM_LIVE_OPENAI_API_KEY)
-RFM_LIVE_TESTS=1 \
-RFM_LIVE_RESPONSES_BASE_URL="http://localhost:11434/v1" \
-RFM_LIVE_RESPONSES_MODEL="qwen3:8b" \
-swift test --filter ResponsesGatewayLiveSmokeTests
-```
-
-Optional overrides: `RFM_LIVE_OPENAI_BASE_URL`, `RFM_LIVE_OPENAI_MODEL`, `RFM_LIVE_GEMINI_BASE_URL`, `RFM_LIVE_GEMINI_MODEL`, `RFM_LIVE_RESPONSES_API_KEY`.
-
-Use full API prefixes for the OpenAI and Responses overrides, including `/v1` if required. Use the service root or proxy prefix without the API version for Gemini.
-
-</details>
 
 ## License
 

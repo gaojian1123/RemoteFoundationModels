@@ -24,7 +24,7 @@ private enum GeminiLiveSmokeEnv {
   static var modelID: String {
     let custom = ProcessInfo.processInfo.environment["RFM_LIVE_GEMINI_MODEL"]?
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    return (custom?.isEmpty == false) ? custom! : "gemini-2.5-flash"
+    return (custom?.isEmpty == false) ? custom! : "gemini-3.5-flash-lite"
   }
 
   static var baseURL: URL {

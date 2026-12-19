@@ -12,8 +12,12 @@ Remote inference calls can fail due to semantic model limits, schema validation 
 
 | Layer | Error Types | Typical Causes |
 | --- | --- | --- |
-| **Apple `FoundationModels` & Swift Concurrency** | `LanguageModelError.rateLimited`, `.timeout`, `.contextSizeExceeded`, `.guardrailViolation`, `.refusal`, `.unsupportedTranscriptContent`, `GeneratedContent.ParsingError`, `CancellationError` | HTTP 429 / throttling, request, gateway, or SSE idle watchdog timeouts, context window overflow, safety/content filters, model refusals, invalid transcript/PDF attachments, `@Guide` or truncated structured-output/tool-argument JSON, task cancellation |
-| **Structured ``RemoteModelError``** | ``RemoteModelError/missingCredentials(message:)``, ``RemoteModelError/unauthorized(statusCode:providerCode:message:)``, ``RemoteModelError/forbidden(statusCode:providerCode:message:)``, ``RemoteModelError/quotaExceeded(statusCode:providerCode:message:)``, ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)``, ``RemoteModelError/streamInterrupted(message:)``, ``RemoteModelError/redirectRefused(originalURL:redirectedURL:statusCode:)``, ``RemoteModelError/authenticationChallengeCancelled(authenticationMethod:host:)``, ``RemoteModelError/networkUnavailable(message:)``, ``RemoteModelError/serverError(statusCode:providerCode:retryAfter:message:)``, ``RemoteModelError/httpError(statusCode:providerCode:retryAfter:message:)`` | Missing/invalid credentials, billing or quota exhaustion, bad base URL / 404 / malformed response or tool JSON, premature mid-stream EOF or statusless stream error, refused redirects, cancelled TLS/auth challenges, connectivity loss, 5xx or unclassified HTTP errors |
+| **Apple `FoundationModels` & Swift Concurrency** | `LanguageModelError.rateLimited`, `.timeout`, `.contextSizeExceeded`, `.guardrailViolation`, `.refusal`, `.unsupportedTranscriptContent`, `GeneratedContent.ParsingError`, `CancellationError` | HTTP 429 / throttling, request, gateway, or SSE idle watchdog timeouts, context window overflow, safety/content filters, model refusals, invalid transcript/PDF attachments, `@Guide` violations, truncated structured output, task cancellation |
+| **Structured ``RemoteModelError``** | ``RemoteModelError/missingCredentials(message:)``, ``RemoteModelError/unauthorized(statusCode:providerCode:message:)``, ``RemoteModelError/forbidden(statusCode:providerCode:message:)``, ``RemoteModelError/quotaExceeded(statusCode:providerCode:message:)``, ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)``, ``RemoteModelError/streamInterrupted(message:)``, ``RemoteModelError/redirectRefused(originalURL:redirectedURL:statusCode:)``, ``RemoteModelError/authenticationChallengeCancelled(authenticationMethod:host:)``, ``RemoteModelError/networkUnavailable(message:)``, ``RemoteModelError/serverError(statusCode:providerCode:retryAfter:message:)``, ``RemoteModelError/httpError(statusCode:providerCode:retryAfter:message:)`` | Missing/invalid credentials, billing or quota exhaustion, bad base URL / 404 / malformed response, premature mid-stream EOF or statusless stream error, refused redirects, cancelled TLS/auth challenges, connectivity loss, 5xx or unclassified HTTP errors |
+
+Malformed tool argument JSON throws `RemoteModelError.incompatibleEndpoint` on Chat Completions and Responses, but `GeneratedContent.ParsingError` on Gemini Interactions. Valid JSON that violates the tool's schema throws `GeneratedContent.ParsingError` on all three adapters.
+
+Before dispatch, inference can also propagate an error thrown by a credential provider or an ``ImageEncodingError`` from preparing an attachment.
 
 Inspect ``RemoteModelError/statusCode``, ``RemoteModelError/providerCode``, ``RemoteModelError/retryAfter``, ``RemoteModelError/isRetryable``, and ``RemoteModelError/isQuotaExhausted`` for structured telemetry and user-facing recovery logic.
 
@@ -23,18 +27,19 @@ The official endpoint factories don't throw. When you pass `baseURL`, both facto
 
 ``RemoteEndpoint/listModels(requestTimeout:retryPolicy:maxPages:)`` does not translate failures to `LanguageModelError`. Instead it throws:
 
+- the original error thrown by a credential provider,
 - ``RemoteModelError`` (for example `.unauthorized`, `.quotaExceeded`, `.incompatibleEndpoint`, `.serverError`, or `.httpError`),
 - the transport error (such as `URLError(.timedOut)` or a custom ``HTTPTransport`` error), or
 - `CancellationError`.
 
-URL errors retain their error code and a redacted failing URL when available, not arbitrary diagnostic metadata. A refused redirect from a built-in transport carries only the sanitized source and destination URLs. The client removes private URL components and exact echoes of resolved authentication values (including the token without its `Bearer` prefix) from provider messages and error codes. An unparseable HTTP error body produces a status-based message instead of a snippet that may echo input. Treat diagnostics as sensitive: a provider can still quote parts of a prompt or credential.
+When the transport throws a `URLError`, the client retains its error code and a redacted failing URL when available, not arbitrary diagnostic metadata. A refused redirect from a built-in transport carries only the sanitized source and destination URLs. The client removes private URL components and exact echoes of resolved authentication values (including the token without its `Bearer` prefix) from provider messages and error codes. An unparseable HTTP error body produces a status-based message instead of a snippet that may echo input. Treat diagnostics as sensitive: a provider can still quote parts of a prompt or credential.
 
 ### Quota Exhaustion Precedence
 
 Many providers return HTTP 429 for both temporary rate limits and exhausted billing balances. `RemoteFoundationModels` **always classifies quota exhaustion before HTTP 429 rate limiting**:
 
-- HTTP 402, `insufficient_quota`, `RESOURCE_EXHAUSTED`, `credit_balance_exhausted`, `billing_hard_limit_reached`, `*_spend_limit_exceeded`, and equivalent billing payloads map to ``RemoteModelError/quotaExceeded(statusCode:providerCode:message:)`` (``RemoteModelError/isQuotaExhausted`` is `true`, ``RemoteModelError/isRetryable`` is `false`).
-- Google also uses `RESOURCE_EXHAUSTED` for throttling. An explicit `RATE_LIMIT_EXCEEDED` reason makes that signal retryable unless the response also reports depletion, such as `insufficient_quota` in the message. Depleted accounts fail on the first attempt.
+- HTTP 402, `insufficient_quota`, `credit_balance_exhausted`, `billing_hard_limit_reached`, `*_spend_limit_exceeded`, and equivalent billing payloads map to ``RemoteModelError/quotaExceeded(statusCode:providerCode:message:)`` (``RemoteModelError/isQuotaExhausted`` is `true`, ``RemoteModelError/isRetryable`` is `false`).
+- Google uses `RESOURCE_EXHAUSTED` for both cases. The adapter treats it as quota exhaustion unless `RATE_LIMIT_EXCEEDED` indicates temporary throttling. A separate depletion signal such as `insufficient_quota` still takes precedence.
 
 ### Pre-Commit Retries and the Committed Output Barrier
 

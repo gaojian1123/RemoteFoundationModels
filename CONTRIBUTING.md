@@ -38,6 +38,8 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 
 ## Verification
 
+By default, `swift test` uses stubs and a local loopback HTTP server. It needs no API keys and doesn't contact external services.
+
 Run the full check suite locally before opening a pull request (static guardrails + self-tests, strict `swift format lint`, offline tests, Release build, and DocC `--warnings-as-errors`):
 
 ```bash
@@ -52,12 +54,27 @@ To run only the fast cross-platform static guardrails (including self-tests) and
 
 Individual stages can also be run with `--self-test`, `--test`, `--release`, or `--docc`.
 
-To run optional live smoke tests against real endpoints (skipped by default):
+### Live smoke tests
+
+The [live suites](Tests/RemoteFoundationModelsTests/Live/) use `.tags(.liveNetwork)` and run only when `RFM_LIVE_TESTS=1` and the required settings are present. They make real requests and may incur charges. For OpenAI or Gemini, set `RFM_LIVE_OPENAI_API_KEY` or `RFM_LIVE_GEMINI_API_KEY` in your environment, respectively.
 
 ```bash
-RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_API_KEY="..." swift test --filter OpenAILiveSmokeTests
-RFM_LIVE_TESTS=1 RFM_LIVE_GEMINI_API_KEY="..." swift test --filter GeminiLiveSmokeTests
+# Chat Completions, Responses, model discovery, and image input
+RFM_LIVE_TESTS=1 swift test --filter OpenAILiveSmokeTests
+
+# Gemini Interactions, structured output, model discovery, and image input
+RFM_LIVE_TESTS=1 swift test --filter GeminiLiveSmokeTests
+
+# A single stateless Responses prompt on a third-party or local gateway
+RFM_LIVE_TESTS=1 \
+RFM_LIVE_RESPONSES_BASE_URL="http://localhost:11434/v1" \
+RFM_LIVE_RESPONSES_MODEL="qwen3:8b" \
+swift test --filter ResponsesGatewayLiveSmokeTests
 ```
+
+- **OpenAI**: Override the model with `RFM_LIVE_OPENAI_MODEL` and the full API prefix with `RFM_LIVE_OPENAI_BASE_URL`. Include `/v1` if the server requires it.
+- **Gemini**: Override the model with `RFM_LIVE_GEMINI_MODEL` and the service root or proxy prefix with `RFM_LIVE_GEMINI_BASE_URL`. Omit the API version; the endpoint appends it.
+- **Responses gateway**: Both `RFM_LIVE_RESPONSES_BASE_URL` (full API prefix) and `RFM_LIVE_RESPONSES_MODEL` are required. Set `RFM_LIVE_RESPONSES_API_KEY` only if the gateway needs authentication. A missing or blank key selects `.none`; the suite never falls back to `RFM_LIVE_OPENAI_API_KEY`.
 
 ## Versioning & API Stability
 

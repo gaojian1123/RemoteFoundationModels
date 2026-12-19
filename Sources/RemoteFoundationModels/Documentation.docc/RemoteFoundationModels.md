@@ -19,7 +19,8 @@ import FoundationModels
 import RemoteFoundationModels
 
 let endpoint = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
-let model = OpenAIResponsesModel(id: "gpt-5", endpoint: endpoint)
+let responsesID = "gpt-6.2-sol"
+let model = OpenAIResponsesModel(id: responsesID, endpoint: endpoint)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
 let response = try await session.respond(to: Prompt("Explain Swift structured concurrency."))
@@ -32,18 +33,13 @@ import FoundationModels
 import RemoteFoundationModels
 
 let endpoint = RemoteEndpoint.gemini(authentication: .apiKey(geminiKey))
-let model = GeminiInteractionsModel(id: "gemini-2.5-flash", endpoint: endpoint)
+let model = GeminiInteractionsModel(id: "gemini-3.5-flash-lite", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model)
 for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about Swift.")) {
   print(snapshot.content)
 }
 ```
-
-Explore the topic guides below for typed endpoints and gateway configuration (<doc:ChoosingAProtocol>),
-structured output and tool calling (<doc:StructuredOutputAndTools>), image and opt-in PDF
-attachments (<doc:ImageAndPDFAttachments>), authentication and custom transport
-(<doc:AuthenticationAndTransport>), and error handling and retries (<doc:ErrorHandlingAndRetries>).
 
 ## Topics
 

@@ -54,7 +54,7 @@ Inline PDF prompt attachments (`UTType.pdf` via `Transcript.DataAttachment`) are
 
 ```swift
 let model = OpenAIResponsesModel(
-  id: "gpt-5",
+  id: "gpt-6.2-sol",
   endpoint: .openAI(authentication: .apiKey(apiKey)),
   options: .init(attachments: .init(pdfAttachments: .default))
 )

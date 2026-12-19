@@ -821,7 +821,7 @@ run_docc() {
     return 0
   fi
   if ! command -v xcodebuild >/dev/null 2>&1; then
-    echo "FAILED [docc]: 'xcodebuild' is not available (requires Xcode 27+ on macOS)." >&2
+    echo "FAILED [docc]: 'xcodebuild' is not available (requires Xcode 27.2+ on macOS)." >&2
     return 1
   fi
 

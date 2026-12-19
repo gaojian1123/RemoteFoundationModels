@@ -183,8 +183,8 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
   /// In that case, or when a requested or final URL repeats or the page limit is reached, the method
   /// returns the models collected so far. The list may be incomplete.
   ///
-  /// - Throws: ``RemoteModelError``, underlying transport errors (such as `URLError`), or
-  ///   `CancellationError`.
+  /// - Throws: The original error from a credential provider, ``RemoteModelError``,
+  ///   underlying transport errors (such as `URLError`), or `CancellationError`.
   public func listModels(
     requestTimeout: Duration = .seconds(30),
     retryPolicy: RetryPolicy = .default,
