@@ -129,8 +129,8 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     var protocolID: String { "responses" }
     var roundPrefixTag: String { "r" }
 
-    func buildRequest(context: OpenAIRequestBuildContext) throws -> HTTPRequest {
-      try OpenAIResponsesModel.buildRequest(context: context, configuration: configuration)
+    func buildRequestBody(context: OpenAIRequestBuildContext) -> JSONObject {
+      OpenAIResponsesModel.buildRequestBody(context: context, configuration: configuration)
     }
 
     func makeTurnDecoder(outputEncoding: OpenAISchemaEncoding?) -> TurnDecoder {

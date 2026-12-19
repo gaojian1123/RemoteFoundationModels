@@ -125,8 +125,8 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     var protocolID: String { "chat_completions" }
     var roundPrefixTag: String { "c" }
 
-    func buildRequest(context: OpenAIRequestBuildContext) throws -> HTTPRequest {
-      try OpenAIChatCompletionsModel.buildRequest(context: context, configuration: configuration)
+    func buildRequestBody(context: OpenAIRequestBuildContext) -> JSONObject {
+      OpenAIChatCompletionsModel.buildRequestBody(context: context, configuration: configuration)
     }
 
     func makeTurnDecoder(outputEncoding: OpenAISchemaEncoding?) -> TurnDecoder {

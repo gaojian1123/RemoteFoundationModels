@@ -1,30 +1,11 @@
 import Foundation
 import FoundationModels
 
-/// Immutable per-turn context passed into `OpenAIProtocolDialect.buildRequest(context:)`.
+/// Per-turn input to the dialect's request body encoder.
 struct OpenAIRequestBuildContext: Sendable {
-  var endpointURL: URL
-  var origin: String
-  var authHeaders: ResolvedAuthenticationHeaders
-  var extraHeaders: [String: String]
-  var bridged: BridgedGenerationRequest
-  var preparedSchemas: PreparedTurnSchemas
-
-  func makeRequest(body: JSONObject, timeout: Duration) throws -> HTTPRequest {
-    let headers = try authHeaders.mergedRequestHeaders(
-      defaults: [("Accept", "text/event-stream")],
-      extraHeaders: extraHeaders,
-      requiredHeaders: [("Content-Type", "application/json")],
-    )
-    return HTTPRequest(
-      method: "POST",
-      url: endpointURL,
-      headers: headers,
-      body: body.encodedData(),
-      timeout: timeout,
-      sensitiveHeaderNames: authHeaders.sensitiveHeaderNames,
-    )
-  }
+  let origin: String
+  let bridged: BridgedGenerationRequest
+  let preparedSchemas: PreparedTurnSchemas
 }
 
 /// Incremental delta yielded by an `OpenAITurnDecoder` during SSE or unary JSON ingestion.
@@ -86,7 +67,7 @@ protocol OpenAIProtocolDialect: Sendable {
   var protocolID: String { get }
   var roundPrefixTag: String { get }
 
-  func buildRequest(context: OpenAIRequestBuildContext) throws -> HTTPRequest
+  func buildRequestBody(context: OpenAIRequestBuildContext) -> JSONObject
   func makeTurnDecoder(outputEncoding: OpenAISchemaEncoding?) -> Decoder
 }
 
@@ -141,7 +122,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     )
 
     let endpoint = configuration.endpoint
-    let authHeaders = try await endpoint.resolvedAuthenticationHeaders()
+    let headers = try await endpoint.prepareHeaders(for: .inference)
     let httpClient = RemoteHTTPClient(
       transport: endpoint.transport,
       retryPolicy: configuration.execution.retryPolicy,
@@ -149,14 +130,15 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     let sink = GenerationChannelSink(channel: channel)
 
     let buildContext = OpenAIRequestBuildContext(
-      endpointURL: resolvedEndpoint.url,
       origin: resolvedEndpoint.canonicalOrigin,
-      authHeaders: authHeaders,
-      extraHeaders: endpoint.extraHeaders,
       bridged: bridged,
       preparedSchemas: preparedSchemas,
     )
-    let httpRequest = try dialect.buildRequest(context: buildContext)
+    let body = dialect.buildRequestBody(context: buildContext)
+    let httpRequest = headers.makeRequest(
+      method: "POST", url: resolvedEndpoint.url, body: body.encodedData(),
+      timeout: configuration.execution.requestTimeout,
+    )
     let roundPrefix =
       "\(request.id.uuidString)_\(dialect.roundPrefixTag)\(request.transcript.count)_\(UUID().uuidString.prefix(8))"
 

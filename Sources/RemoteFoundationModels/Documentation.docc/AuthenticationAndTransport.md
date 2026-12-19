@@ -20,7 +20,9 @@ Executor configurations are opaque `Hashable & Sendable` values. The operation a
 
 ### Authentication
 
-Use ``RemoteAuthentication/apiKey(_:)`` for the protocol's standard header: `Authorization: Bearer` for OpenAI or `x-goog-api-key` for Gemini. Its asynchronous form resolves a credential when preparing a turn or catalog lookup. Keep long-lived provider keys on your backend when distributing an app.
+Use ``RemoteAuthentication/apiKey(_:)`` for the protocol's standard header: `Authorization: Bearer` for OpenAI or `x-goog-api-key` for Gemini. Keep long-lived provider keys on your backend when distributing an app.
+
+``RemoteAuthentication/apiKey(provider:)`` and ``RemoteAuthentication/headers(provider:)`` call the provider once when preparing a catalog lookup or inference turn. All pages, retries, and Gemini continuation hops in that operation reuse the same credentials. The next lookup or turn calls the provider again.
 
 ```swift
 let standard = RemoteAuthentication.apiKey(key)

@@ -4,10 +4,10 @@ import FoundationModels
 extension OpenAIChatCompletionsModel {
   // MARK: - Request Builder
 
-  static func buildRequest(
+  static func buildRequestBody(
     context: OpenAIRequestBuildContext,
     configuration: Executor.Configuration,
-  ) throws -> HTTPRequest {
+  ) -> JSONObject {
     let options = configuration.options
     let bridged = context.bridged
     let schemaEncoding = options.schemaEncoding.preparedEncoding
@@ -106,7 +106,7 @@ extension OpenAIChatCompletionsModel {
       }
     }
 
-    return try context.makeRequest(body: body, timeout: options.execution.requestTimeout)
+    return body
   }
 
   // MARK: - Transcript Encoding
