@@ -13,7 +13,7 @@ let endpoint = try RemoteEndpoint.openAI(
   extraHeaders: ["X-Tenant-ID": tenant]
 )
 let available = try await endpoint.listModels()
-let model = OpenAIResponsesModel(id: responsesID, endpoint: endpoint)
+let model = OpenAIResponsesModel(id: "gpt-6.2-sol", endpoint: endpoint)
 ```
 
 Executor configurations are opaque `Hashable & Sendable` values. The operation address, including the native Gemini version, participates in identity. Credentials, additional headers, transports, callbacks, and URL user information, query, and fragment do not. Routing queries such as `api-version` come from the runtime endpoint only when the operation paths match. A direct executor call rejects a model with a different scheme, host, or effective port before looking up credentials. Store application preferences separately from model options.
@@ -41,7 +41,7 @@ Pass a ``TokenUsageObserver`` to a model to receive ``RemoteTokenUsage`` for com
 
 ```swift
 let model = OpenAIResponsesModel(
-  id: responsesID,
+  id: "gpt-6.2-sol",
   endpoint: endpoint,
   tokenUsageObserver: { usage in
     print("Input: \(usage.inputTokens), output: \(usage.outputTokens)")

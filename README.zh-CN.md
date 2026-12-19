@@ -220,7 +220,7 @@ let response = try await session.respond(to: prompt)
 
 ```swift
 let pdfModel = OpenAIResponsesModel(
-  id: responsesID,
+  id: "gpt-6.2-sol",
   endpoint: .openAI(authentication: .apiKey(apiKey)),
   options: .init(attachments: .init(pdfAttachments: .default)) // 10 MiB 原始字节总量上限
 )
@@ -309,7 +309,7 @@ let endpoint = try RemoteEndpoint.openAI(
   transport: dedicated.transport
 )
 let model = OpenAIResponsesModel(
-  id: responsesID,
+  id: "gpt-6.2-sol",
   endpoint: endpoint,
   tokenUsageObserver: { usage in
     print(
