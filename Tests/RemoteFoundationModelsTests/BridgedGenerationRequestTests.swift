@@ -4,6 +4,7 @@ import FoundationModels
 import ImageIO
 import Testing
 import UniformTypeIdentifiers
+
 @testable import RemoteFoundationModels
 
 @Generable

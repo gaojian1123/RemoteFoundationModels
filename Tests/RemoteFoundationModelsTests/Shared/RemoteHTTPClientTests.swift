@@ -1,9 +1,10 @@
 import Foundation
 import FoundationModels
+import RemoteFoundationModelsTestSupport
 import Synchronization
 import Testing
+
 @testable import RemoteFoundationModels
-import RemoteFoundationModelsTestSupport
 
 private struct SampleDomainError: Error, Equatable, Sendable {
   var code: String
@@ -893,13 +894,12 @@ struct RemoteHTTPClientTests {
     ])
     let cNoRetry = RemoteHTTPClient(transport: tNoRetry, retryPolicy: .default, clock: virtualClock.clock)
     do {
-      _ = try await cNoRetry.stream(makeRequest()) { delivery, attempt in
-        guard case .sse(let events) = delivery else { return "" }
+      try await cNoRetry.stream(makeRequest()) { delivery, attempt in
+        guard case .sse(let events) = delivery else { return }
         for try await event in events {
           let obj = try JSONObject.parse(event.data)
           throw attempt.decodeEmbeddedError(from: obj)
         }
-        return ""
       }
       Issue.record("Expected streamInterrupted failure")
     } catch let failure as RemoteHTTPFailure {
@@ -1171,7 +1171,7 @@ struct RemoteHTTPClientTests {
       .stream(statusCode: 500, headers: HTTPHeaders(["Content-Type": "text/plain"]), chunks: hugeErrorChunks)
     ])
     do {
-      _ = try await RemoteHTTPClient(transport: tHugeErr, retryPolicy: .disabled).stream(makeRequest()) { _, _ in "" }
+      try await RemoteHTTPClient(transport: tHugeErr, retryPolicy: .disabled).stream(makeRequest()) { _, _ in }
       Issue.record("Expected 500 failure")
     } catch let failure as RemoteHTTPFailure {
       #expect(failure.statusCode == 500)
@@ -1209,9 +1209,9 @@ struct RemoteHTTPClientTests {
     ])
     let cCommitted = RemoteHTTPClient(transport: tCommitted, retryPolicy: .default, clock: virtualClock.clock)
     do {
-      _ = try await cCommitted.stream(makeRequest()) { delivery, attempt in
+      try await cCommitted.stream(makeRequest()) { delivery, attempt in
         #expect(attempt.isCommitted == false)
-        guard case .sse(let events) = delivery else { return "" }
+        guard case .sse(let events) = delivery else { return }
         for try await _ in events {
           attempt.markCommitted()
           #expect(attempt.isCommitted == true)
@@ -1222,7 +1222,6 @@ struct RemoteHTTPClientTests {
             hadCommittedOutput: false,
           )
         }
-        return ""
       }
       Issue.record("Expected failure")
     } catch let failure as RemoteHTTPFailure {
@@ -1238,7 +1237,7 @@ struct RemoteHTTPClientTests {
     ])
     let cInitial = RemoteHTTPClient(transport: tInitial, retryPolicy: .default, clock: virtualClock.clock)
     do {
-      _ = try await cInitial.stream(makeRequest(), initiallyCommitted: true) { _, _ in "" }
+      try await cInitial.stream(makeRequest(), initiallyCommitted: true) { _, _ in }
       Issue.record("Expected 503 without retry")
     } catch let failure as RemoteHTTPFailure {
       #expect(failure.hadCommittedOutput == true)
@@ -1254,12 +1253,11 @@ struct RemoteHTTPClientTests {
     ])
     let cDomain = RemoteHTTPClient(transport: tDomain, retryPolicy: .default, clock: virtualClock.clock)
     do {
-      _ = try await cDomain.stream(makeRequest()) { delivery, _ in
-        guard case .sse(let events) = delivery else { return "" }
+      try await cDomain.stream(makeRequest()) { delivery, _ in
+        guard case .sse(let events) = delivery else { return }
         for try await _ in events {
           throw SampleDomainError(code: "schema_mismatch")
         }
-        return ""
       }
       Issue.record("Expected SampleDomainError")
     } catch let error as SampleDomainError {
@@ -1275,7 +1273,7 @@ struct RemoteHTTPClientTests {
       clock: virtualClock.clock,
     )
     do {
-      _ = try await cConsumerCancel.stream(makeRequest()) { _, _ in
+      try await cConsumerCancel.stream(makeRequest()) { _, _ in
         throw CancellationError()
       }
       Issue.record("Expected CancellationError")
@@ -1298,12 +1296,8 @@ struct RemoteHTTPClientTests {
 
     let task1 = Task {
       try await client1.stream(makeRequest(), sseIdleTimeout: .milliseconds(200)) { delivery, _ in
-        guard case .sse(let events) = delivery else { return 0 }
-        var count = 0
-        for try await _ in events {
-          count += 1
-        }
-        return count
+        guard case .sse(let events) = delivery else { return }
+        for try await _ in events {}
       }
     }
 
@@ -1324,7 +1318,7 @@ struct RemoteHTTPClientTests {
     clock1.advance(by: .milliseconds(50))
 
     do {
-      _ = try await task1.value
+      try await task1.value
       Issue.record("Expected idle timeout")
     } catch let failure as RemoteHTTPFailure {
       if case .timeout = failure.classification {
@@ -1455,13 +1449,12 @@ struct RemoteHTTPClientTests {
     let (committedSignal, committedCont) = AsyncStream<Void>.makeStream()
     let postCommitTask = Task {
       try await clientPostCommit.stream(makeRequest(), sseIdleTimeout: .milliseconds(100)) { delivery, attempt in
-        guard case .sse(let events) = delivery else { return "" }
+        guard case .sse(let events) = delivery else { return }
         for try await _ in events {
           attempt.markCommitted()
           committedCont.yield()
           committedCont.finish()
         }
-        return ""
       }
     }
 
@@ -1469,11 +1462,11 @@ struct RemoteHTTPClientTests {
     await clockPostCommit.waitForWatchdogSleep(count: 1)
     controlPostCommit.yield("data: first-token\n\n")
     var committedIter = committedSignal.makeAsyncIterator()
-    _ = await committedIter.next()
+    await committedIter.next()
     clockPostCommit.advance(by: .milliseconds(100))
 
     do {
-      _ = try await postCommitTask.value
+      try await postCommitTask.value
       Issue.record("Expected post-commit timeout failure")
     } catch let failure as RemoteHTTPFailure {
       if case .timeout = failure.classification {
@@ -1501,10 +1494,9 @@ struct RemoteHTTPClientTests {
 
     let raceTask = Task {
       try await clientRace.stream(makeRequest(), sseIdleTimeout: .milliseconds(100)) { delivery, _ in
-        guard case .sse(let events) = delivery else { return "" }
+        guard case .sse(let events) = delivery else { return }
         do {
           for try await _ in events {}
-          return ""
         } catch {
           // Watchdog has already set didTimeOut = true; wait until outer task is cancelled, then rethrow timeout error.
           sawTimeoutCont.yield()
@@ -1520,13 +1512,13 @@ struct RemoteHTTPClientTests {
     clockRace.advance(by: .milliseconds(100))
 
     var sawIter = sawTimeoutStream.makeAsyncIterator()
-    _ = await sawIter.next()
+    await sawIter.next()
     raceTask.cancel()
     allowRethrowCont.yield()
     allowRethrowCont.finish()
 
     do {
-      _ = try await raceTask.value
+      try await raceTask.value
       Issue.record("Expected CancellationError to beat didTimeOut")
     } catch is CancellationError {
       // expected
@@ -1682,7 +1674,7 @@ struct RemoteHTTPClientTests {
     }
 
     do {
-      _ = try await client.stream(makeRequest(), sseIdleTimeout: .milliseconds(100)) { delivery, _ in
+      try await client.stream(makeRequest(), sseIdleTimeout: .milliseconds(100)) { delivery, _ in
         guard case .sse(let events) = delivery else { return }
         for try await _ in events {}
       }
@@ -1734,7 +1726,7 @@ struct RemoteHTTPClientTests {
     let startInstant = ContinuousClock.now
     var timedOut = false
     do {
-      _ = try await client.stream(
+      try await client.stream(
         HTTPRequest(
           method: "POST",
           url: keepAliveServer.baseURL.appendingPathComponent("sse-keepalive"),
@@ -1927,7 +1919,7 @@ struct RemoteHTTPClientTests {
 
     let client = RemoteHTTPClient(retryPolicy: .disabled)
     do {
-      _ = try await client.stream(request) { _, _ in }
+      try await client.stream(request) { _, _ in }
       Issue.record("Expected bounded RemoteHTTPFailure")
     } catch let failure as RemoteHTTPFailure {
       #expect(failure.statusCode == 500)
@@ -2032,13 +2024,12 @@ struct RemoteHTTPClientTests {
     ])
     let c200Guard = RemoteHTTPClient(transport: t200ShouldRetry, retryPolicy: policy, clock: virtualClock.clock)
     do {
-      _ = try await c200Guard.stream(makeRequest()) { delivery, attempt in
-        guard case .sse(let events) = delivery else { return "" }
+      try await c200Guard.stream(makeRequest()) { delivery, attempt in
+        guard case .sse(let events) = delivery else { return }
         for try await event in events {
           let obj = try JSONObject.parse(event.data)
           throw attempt.decodeEmbeddedError(from: obj)
         }
-        return ""
       }
       Issue.record("Expected non-retryable embedded error without retry")
     } catch let failure as RemoteHTTPFailure {
@@ -2074,12 +2065,11 @@ struct RemoteHTTPClientTests {
     ])
     let c200NoRetry = RemoteHTTPClient(transport: t200NoRetry, retryPolicy: policy, clock: virtualClock.clock)
     do {
-      _ = try await c200NoRetry.stream(makeRequest()) { delivery, attempt in
-        guard case .sse(let events) = delivery else { return "" }
+      try await c200NoRetry.stream(makeRequest()) { delivery, attempt in
+        guard case .sse(let events) = delivery else { return }
         for try await event in events {
           throw attempt.decodeEmbeddedError(from: try JSONObject.parse(event.data))
         }
-        return ""
       }
       Issue.record("Expected embedded overloaded failure without retry when x-should-retry: false")
     } catch let failure as RemoteHTTPFailure {
@@ -2105,16 +2095,15 @@ struct RemoteHTTPClientTests {
     let cTimeoutNoRetry = RemoteHTTPClient(transport: tTimeoutNoRetry, retryPolicy: policy, clock: virtualClock.clock)
     let timeoutTask = Task {
       try await cTimeoutNoRetry.stream(makeRequest(), sseIdleTimeout: .milliseconds(100)) { delivery, _ in
-        guard case .sse(let events) = delivery else { return "" }
+        guard case .sse(let events) = delivery else { return }
         for try await _ in events {}
-        return ""
       }
     }
     try await timeoutController.waitUntilAttached()
     await virtualClock.waitForWatchdogSleep(count: 1)
     virtualClock.advance(by: .milliseconds(100))
     do {
-      _ = try await timeoutTask.value
+      try await timeoutTask.value
       Issue.record("Expected idle timeout without retry when x-should-retry: false")
     } catch let failure as RemoteHTTPFailure {
       #expect(failure.shouldRetryHeader == false)
@@ -2133,10 +2122,9 @@ struct RemoteHTTPClientTests {
     ])
     let cDropNoRetry = RemoteHTTPClient(transport: tDropNoRetry, retryPolicy: policy, clock: virtualClock.clock)
     do {
-      _ = try await cDropNoRetry.stream(makeRequest()) { delivery, _ in
-        guard case .sse(let events) = delivery else { return "" }
+      try await cDropNoRetry.stream(makeRequest()) { delivery, _ in
+        guard case .sse(let events) = delivery else { return }
         for try await _ in events {}
-        return ""
       }
       Issue.record("Expected networkUnavailable without retry when x-should-retry: false")
     } catch let failure as RemoteHTTPFailure {

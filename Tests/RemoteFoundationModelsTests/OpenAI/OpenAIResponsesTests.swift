@@ -2,11 +2,11 @@ import CoreGraphics
 import Foundation
 import FoundationModels
 import ImageIO
+import RemoteFoundationModels
+import RemoteFoundationModelsTestSupport
 import Synchronization
 import Testing
 import UniformTypeIdentifiers
-import RemoteFoundationModels
-import RemoteFoundationModelsTestSupport
 
 @Generable
 private struct ResponsesReview {
@@ -180,7 +180,7 @@ struct OpenAIResponsesTests {
     )
     let session = LanguageModelSession(model: model)
     do {
-      _ = try await session.respond(to: "Go")
+      try await session.respond(to: "Go")
       Issue.record("Expected RemoteModelError.streamInterrupted")
     } catch let error as RemoteModelError {
       if case .streamInterrupted = error {
@@ -273,7 +273,7 @@ struct OpenAIResponsesTests {
       tools: [StockLookupTool()],
       transcript: session.transcript,
     )
-    _ = try await foreignSession.respond(to: "Check again")
+    try await foreignSession.respond(to: "Check again")
     let foreignBody = try TestJSON.parse(try #require(foreignTransport.recordedRequests[0].body))
     let foreignInput = try #require(foreignBody["input"]?.arrayValue)
     #expect(!foreignInput.contains(where: { $0["type"] == .string("reasoning") }))
@@ -318,7 +318,7 @@ struct OpenAIResponsesTests {
     let session = LanguageModelSession(model: model)
     let answer = try await session.respond(to: "Hi")
     #expect(answer.content == "👩‍💻!")
-    _ = try await session.respond(to: "Next")
+    try await session.respond(to: "Next")
     try #require(transport.recordedRequests.count == 2)
     let replay = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let messages = try #require(replay["input"]?.arrayValue?.filter { $0["role"] == .string("assistant") })
@@ -370,8 +370,8 @@ struct OpenAIResponsesTests {
       id: "test", endpoint: .openAI(authentication: .none, transport: transport),
     )
     let session = LanguageModelSession(model: model)
-    _ = try await session.respond(to: "Hi")
-    _ = try await session.respond(to: "Next")
+    try await session.respond(to: "Hi")
+    try await session.respond(to: "Next")
     try #require(transport.recordedRequests.count == 2)
     let body = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let messages = try #require(body["input"]?.arrayValue?.filter { $0["role"] == .string("assistant") })
@@ -412,8 +412,8 @@ struct OpenAIResponsesTests {
       options: .init(reasoningScope: .allTurns),
     )
     let session = LanguageModelSession(model: model)
-    _ = try await session.respond(to: "First")
-    _ = try await session.respond(to: "Next")
+    try await session.respond(to: "First")
+    try await session.respond(to: "Next")
     try #require(transport.recordedRequests.count == 2)
     let replay = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let items = try #require(replay["input"]?.arrayValue?.filter { $0["role"] != .string("user") })
@@ -459,9 +459,9 @@ struct OpenAIResponsesTests {
     #expect(review.content.rating == 4)
     let history = session.transcript
     #expect(history.count { if case .response = $0 { true } else { false } } == 1)
-    _ = try await session.respond(to: "Next")
+    try await session.respond(to: "Next")
     let other = OpenAIResponsesModel(id: "other", endpoint: endpoint, options: options)
-    _ = try await LanguageModelSession(model: other, transcript: history).respond(to: "Next")
+    try await LanguageModelSession(model: other, transcript: history).respond(to: "Next")
     let requests = transport.recordedRequests
     try #require(requests.count == 3)
     let same = try TestJSON.parse(try #require(requests[1].body))
@@ -492,7 +492,7 @@ struct OpenAIResponsesTests {
     let session = LanguageModelSession(model: model)
     let answer = try await session.respond(to: "First")
     #expect(answer.content == "OK")
-    _ = try await session.respond(to: "Next")
+    try await session.respond(to: "Next")
     let replay = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
     let messages = try #require(replay["input"]?.arrayValue?.filter { $0["role"] == .string("assistant") })
     #expect(messages.compactMap { $0["id"]?.stringValue } == ["empty", "visible"])
@@ -533,7 +533,7 @@ struct OpenAIResponsesTests {
         if case .toolOutput(let output) = entry { return output.id != "c" }
         return true
       })
-    _ = try await LanguageModelSession(model: model, transcript: partial).respond(to: "Next")
+    try await LanguageModelSession(model: model, transcript: partial).respond(to: "Next")
     let requests = transport.recordedRequests
     try #require(requests.count == 3)
     let toolRound = try TestJSON.parse(try #require(requests[1].body))
@@ -570,13 +570,13 @@ struct OpenAIResponsesTests {
       options: .init(schemaEncoding: encoding),
     )
     let session = LanguageModelSession(model: model, tools: [StockLookupTool()])
-    _ = try await session.respond(to: "Stock", generating: Double.self)
+    try await session.respond(to: "Stock", generating: Double.self)
     let interrupted = Transcript(
       entries: session.transcript.prefix { entry in
         if case .toolOutput = entry { return false }
         return true
       })
-    _ = try await LanguageModelSession(model: model, transcript: interrupted).respond(to: "Next")
+    try await LanguageModelSession(model: model, transcript: interrupted).respond(to: "Next")
 
     let requests = transport.recordedRequests
     try #require(requests.count == 3)
@@ -629,9 +629,9 @@ struct OpenAIResponsesTests {
       }.joined()
     }
     #expect(displayed == (encoding == .jsonObject ? [] : ["123"]))
-    _ = try await session.respond(to: "Next")
+    try await session.respond(to: "Next")
     let other = OpenAIResponsesModel(id: "other", endpoint: endpoint, options: options)
-    _ = try await LanguageModelSession(model: other, transcript: history).respond(to: "Next")
+    try await LanguageModelSession(model: other, transcript: history).respond(to: "Next")
 
     let requests = transport.recordedRequests
     try #require(requests.count == 4)
@@ -665,11 +665,11 @@ struct OpenAIResponsesTests {
       options: .init(schemaEncoding: .jsonObject),
     )
     let session = LanguageModelSession(model: model)
-    _ = try await session.respond(to: "Number", generating: Double.self)
+    try await session.respond(to: "Number", generating: Double.self)
     for case .response(let response) in session.transcript {
       #expect(!response.metadata.values.contains { $0.jsonString.contains("private-") })
     }
-    _ = try await session.respond(to: "Next")
+    try await session.respond(to: "Next")
     let replay = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
     let urls = replay["input"]?.arrayValue?.compactMap { $0["content"]?[0]?["annotations"]?[0]?["url"]?.stringValue }
     #expect(urls == ["https://docs.example.test/path", "https://docs.example.test/path"])
@@ -709,7 +709,7 @@ struct OpenAIResponsesTests {
     let model = OpenAIResponsesModel(
       id: "test", endpoint: .openAI(authentication: .none, transport: transport),
     )
-    _ = try await LanguageModelSession(model: model, tools: [StockLookupTool()]).respond(to: "Stock?")
+    try await LanguageModelSession(model: model, tools: [StockLookupTool()]).respond(to: "Stock?")
     try #require(transport.recordedRequests.count == 2)
     let request = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let replay = try #require(request["input"]?.arrayValue?.first { $0["type"] == .string("reasoning") })
@@ -737,7 +737,7 @@ struct OpenAIResponsesTests {
     let session = LanguageModelSession(model: model)
     let result = try await session.respond(to: "Number", generating: Double.self)
     #expect(result.content == 12)
-    _ = try await session.respond(to: "Next")
+    try await session.respond(to: "Next")
     try #require(transport.recordedRequests.count == 2)
     let next = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let items = try #require(next["input"]?.arrayValue)
@@ -810,7 +810,7 @@ struct OpenAIResponsesTests {
     #expect(req1["text"]?["format"]?["strict"] == .bool(true))
 
     // Verify Turn 2 replays the held commentary message before the final assistant message on same origin
-    _ = try await session.respond(to: "Tell me more")
+    try await session.respond(to: "Tell me more")
     let req2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let req2Input = try #require(req2["input"]?.arrayValue)
     let commentaryItems = req2Input.filter { $0["phase"] == .string("commentary") }
@@ -898,7 +898,7 @@ struct OpenAIResponsesTests {
       "Inspect receipt."
       Attachment(cgImage).label("Front side")
     }
-    _ = try await session.respond(to: prompt)
+    try await session.respond(to: prompt)
 
     #expect(transport.recordedRequests.count == 1)
     let body = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
@@ -941,7 +941,7 @@ struct OpenAIResponsesTests {
           transport: dataTransport,
         ),
       )
-      _ = try await LanguageModelSession(model: dataModel, transcript: dataTranscript).respond(to: "Go")
+      try await LanguageModelSession(model: dataModel, transcript: dataTranscript).respond(to: "Go")
       let dataBody = try TestJSON.parse(try #require(dataTransport.recordedRequests[0].body))
       let firstInputParts = try #require(dataBody["input"]?.arrayValue?.first?["content"]?.arrayValue)
       #expect(firstInputParts.contains(where: { $0["type"] == .string("input_image") }))
@@ -987,7 +987,7 @@ struct OpenAIResponsesTests {
       ),
       options: .init(reasoningScope: .allTurns),
     )
-    _ = try await LanguageModelSession(model: cleanModel, transcript: transcript).respond(to: "Next")
+    try await LanguageModelSession(model: cleanModel, transcript: transcript).respond(to: "Next")
     let cleanBody = try TestJSON.parse(try #require(cleanTransport.recordedRequests[0].body))
     #expect(cleanBody["store"] == .bool(false))
     let cleanInput = try #require(cleanBody["input"]?.arrayValue)
@@ -1032,7 +1032,7 @@ struct OpenAIResponsesTests {
     )
     let session = LanguageModelSession(model: model)
     do {
-      _ = try await session.respond(to: "Parse", generating: ResponsesReview.self)
+      try await session.respond(to: "Parse", generating: ResponsesReview.self)
       Issue.record("Expected GeneratedContent.ParsingError")
     } catch is GeneratedContent.ParsingError {
       // expected
@@ -1078,7 +1078,7 @@ struct OpenAIResponsesTests {
       options: .init(reasoningScope: .allTurns),
     )
     let session1 = LanguageModelSession(model: model1, tools: [StockLookupTool()])
-    _ = try await session1.respond(to: "Stock for A-42?")
+    try await session1.respond(to: "Stock for A-42?")
 
     let transport2 = StubHTTPTransport([.stream(chunks: [Data(turn2Answer.utf8)])])
     let model2 = OpenAIResponsesModel(
@@ -1193,8 +1193,8 @@ struct OpenAIResponsesTests {
       endpoint: .openAI(authentication: .apiKey("sk-resp"), transport: transport),
     )
     let session = LanguageModelSession(model: model)
-    _ = try await session.respond(to: "Blank effort", contextOptions: ContextOptions(reasoningLevel: .custom("  \t ")))
-    _ = try await session.respond(
+    try await session.respond(to: "Blank effort", contextOptions: ContextOptions(reasoningLevel: .custom("  \t ")))
+    try await session.respond(
       to: "Trimmed effort",
       contextOptions: ContextOptions(reasoningLevel: .custom("  xhigh  ")),
     )
@@ -1218,7 +1218,7 @@ struct OpenAIResponsesTests {
       ),
     )
     let session = LanguageModelSession(model: model)
-    _ = try await session.respond(to: "Hello")
+    try await session.respond(to: "Hello")
 
     let originValues = session.transcript.compactMap { entry -> String? in
       guard case .response(let resp) = entry else { return nil }
@@ -1255,7 +1255,7 @@ struct OpenAIResponsesTests {
     #expect(clampedLimitModel.options.attachments.pdfAttachments?.maxTotalBytes == 1)
     #expect(try await clampedLimitModel.supportsDataAttachmentType(.pdf) == false)
     do {
-      _ = try await LanguageModelSession(model: clampedLimitModel).respond(
+      try await LanguageModelSession(model: clampedLimitModel).respond(
         to: Prompt { Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes)) }
       )
       Issue.record("Expected LanguageModelError.unsupportedTranscriptContent for clamped 1-byte limit")
@@ -1288,7 +1288,7 @@ struct OpenAIResponsesTests {
     let pdfOnlyPrompt = Prompt {
       Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes))
     }
-    _ = try await LanguageModelSession(model: pdfModel).respond(to: pdfOnlyPrompt)
+    try await LanguageModelSession(model: pdfModel).respond(to: pdfOnlyPrompt)
 
     let cgImage = try makeResponsesTestImage()
     let mixedPrompt = Prompt {
@@ -1297,8 +1297,8 @@ struct OpenAIResponsesTests {
       Attachment(cgImage).label("Receipt scan")
       Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytesB))
     }
-    _ = try await LanguageModelSession(model: pdfModel).respond(to: mixedPrompt)
-    _ = try await LanguageModelSession(model: pdfModel).respond(to: "Plain text only")
+    try await LanguageModelSession(model: pdfModel).respond(to: mixedPrompt)
+    try await LanguageModelSession(model: pdfModel).respond(to: "Plain text only")
 
     #expect(transport.recordedRequests.count == 3)
 
@@ -1454,7 +1454,7 @@ struct OpenAIResponsesTests {
       options: .init(execution: .init(retryPolicy: .disabled)),
     )
     do {
-      _ = try await LanguageModelSession(model: strictPrivacyModel).respond(to: "Hello")
+      try await LanguageModelSession(model: strictPrivacyModel).respond(to: "Hello")
       Issue.record("Expected RemoteModelError.httpError when gateway rejects store: false")
     } catch let error as RemoteModelError {
       if case .httpError(let statusCode, _, _, _) = error {
@@ -1496,7 +1496,7 @@ struct OpenAIResponsesTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2, longestServerWait: .seconds(5)))),
     )
     do {
-      _ = try await LanguageModelSession(model: rateModel).respond(to: "Go")
+      try await LanguageModelSession(model: rateModel).respond(to: "Go")
       Issue.record("Expected LanguageModelError.rateLimited")
     } catch LanguageModelError.rateLimited(let details) {
       #expect(details.resetDate != nil)
@@ -1523,7 +1523,7 @@ struct OpenAIResponsesTests {
       options: .init(execution: .init(sseIdleTimeout: .milliseconds(50), retryPolicy: .init(maxRetries: 2))),
     )
     do {
-      _ = try await LanguageModelSession(model: noRetryModel).respond(to: "Go")
+      try await LanguageModelSession(model: noRetryModel).respond(to: "Go")
       Issue.record("Expected RemoteModelError.serverError without retry")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {
@@ -1556,7 +1556,7 @@ struct OpenAIResponsesTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2, longestServerWait: .seconds(5)))),
     )
     do {
-      _ = try await LanguageModelSession(model: droppedModel).respond(to: "Go")
+      try await LanguageModelSession(model: droppedModel).respond(to: "Go")
       Issue.record("Expected LanguageModelError.rateLimited before trailing transport error")
     } catch LanguageModelError.rateLimited(let details) {
       #expect(details.resetDate != nil)
@@ -1586,7 +1586,7 @@ struct OpenAIResponsesTests {
         tokenUsageObserver: { value in usage.withLock { $0.append(value) } },
       )
       do {
-        _ = try await LanguageModelSession(model: model).respond(to: "Hi")
+        try await LanguageModelSession(model: model).respond(to: "Hi")
         Issue.record("Expected rejection of outer \(outer), nested \(inner)")
       } catch is CancellationError {
         #expect(cancelled)
@@ -1608,7 +1608,7 @@ struct OpenAIResponsesTests {
       options: .init(execution: .init(retryPolicy: .disabled)),
     )
     do {
-      _ = try await LanguageModelSession(model: model).respond(to: "Hi")
+      try await LanguageModelSession(model: model).respond(to: "Hi")
       Issue.record("Expected the provider's HTTP 503 error")
     } catch let error as RemoteModelError {
       #expect(error.statusCode == 503)
@@ -1637,7 +1637,7 @@ struct OpenAIResponsesTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     do {
-      _ = try await LanguageModelSession(model: noRetryModel).respond(to: "Go")
+      try await LanguageModelSession(model: noRetryModel).respond(to: "Go")
       Issue.record("Expected RemoteModelError.serverError without retry")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {
@@ -1660,7 +1660,7 @@ struct OpenAIResponsesTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2, longestServerWait: .seconds(5)))),
     )
     do {
-      _ = try await LanguageModelSession(model: retryAfterModel).respond(to: "Go")
+      try await LanguageModelSession(model: retryAfterModel).respond(to: "Go")
       Issue.record("Expected LanguageModelError.rateLimited without retry")
     } catch LanguageModelError.rateLimited(let details) {
       #expect(details.resetDate != nil)
@@ -1678,7 +1678,7 @@ struct OpenAIResponsesTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     do {
-      _ = try await LanguageModelSession(model: guardModel).respond(to: "Go")
+      try await LanguageModelSession(model: guardModel).respond(to: "Go")
       Issue.record("Expected RemoteModelError.streamInterrupted without retry")
     } catch let error as RemoteModelError {
       if case .streamInterrupted(let message) = error {
@@ -1701,7 +1701,7 @@ struct OpenAIResponsesTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 1))),
     )
     do {
-      _ = try await LanguageModelSession(model: maxRetriesModel).respond(to: "Go")
+      try await LanguageModelSession(model: maxRetriesModel).respond(to: "Go")
       Issue.record("Expected RemoteModelError.serverError after exhausting maxRetries")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {
@@ -1729,7 +1729,7 @@ struct OpenAIResponsesTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     do {
-      _ = try await LanguageModelSession(model: bareErrorModel).respond(to: "Go")
+      try await LanguageModelSession(model: bareErrorModel).respond(to: "Go")
       Issue.record("Expected RemoteModelError.serverError for bare HTTP 200 error envelope")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, let msg) = error {
@@ -1755,7 +1755,7 @@ struct OpenAIResponsesTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2, longestServerWait: .seconds(5)))),
     )
     do {
-      _ = try await LanguageModelSession(model: flatDetailModel).respond(to: "Go")
+      try await LanguageModelSession(model: flatDetailModel).respond(to: "Go")
       Issue.record("Expected LanguageModelError.rateLimited for flat detail envelope")
     } catch LanguageModelError.rateLimited(let details) {
       #expect(details.resetDate != nil)
@@ -1778,7 +1778,7 @@ struct OpenAIResponsesTests {
       options: .init(execution: .init(sseIdleTimeout: .milliseconds(50), retryPolicy: .init(maxRetries: 2))),
     )
     do {
-      _ = try await LanguageModelSession(model: bareSSEModel).respond(to: "Go")
+      try await LanguageModelSession(model: bareSSEModel).respond(to: "Go")
       Issue.record("Expected RemoteModelError.serverError for untyped SSE error frame")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {
@@ -1804,7 +1804,7 @@ struct OpenAIResponsesTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     do {
-      _ = try await LanguageModelSession(model: plainTextSSEModel).respond(to: "Go")
+      try await LanguageModelSession(model: plainTextSSEModel).respond(to: "Go")
       Issue.record("Expected RemoteModelError.streamInterrupted for plain-text error SSE")
     } catch let error as RemoteModelError {
       if case .streamInterrupted(let message) = error {
@@ -1841,7 +1841,7 @@ struct OpenAIResponsesTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     await #expect(throws: CancellationError.self) {
-      _ = try await LanguageModelSession(model: cancelledSSEModel).respond(to: "Go")
+      try await LanguageModelSession(model: cancelledSSEModel).respond(to: "Go")
     }
     #expect(cancelledSSETransport.recordedRequests.count == 1)
 
@@ -1858,7 +1858,7 @@ struct OpenAIResponsesTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     await #expect(throws: CancellationError.self) {
-      _ = try await LanguageModelSession(model: cancelledUnaryModel).respond(to: "Go")
+      try await LanguageModelSession(model: cancelledUnaryModel).respond(to: "Go")
     }
     #expect(cancelledUnaryTransport.recordedRequests.count == 1)
 
@@ -1874,7 +1874,7 @@ struct OpenAIResponsesTests {
     )
     for _ in 0..<2 {
       do {
-        _ = try await LanguageModelSession(model: minimalErrorModel).respond(to: "Go")
+        try await LanguageModelSession(model: minimalErrorModel).respond(to: "Go")
         Issue.record("Expected serverError(503) for minimal HTTP 200 error envelope")
       } catch let error as RemoteModelError {
         if case .serverError(let statusCode, let providerCode, _, _) = error {

@@ -1,10 +1,10 @@
 import Foundation
 import FoundationModels
-import Synchronization
-import Testing
 // Verifies single-import public API ergonomics for all OpenAI public types without `@testable`.
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
+import Synchronization
+import Testing
 
 private final class StaticProbeTool: Tool, Sendable {
   let name = "ping_tool"
@@ -99,7 +99,7 @@ struct OpenAIStaticOptionsTests {
         ? LanguageModelSession(model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint))
         : LanguageModelSession(model: OpenAIResponsesModel(id: "test", endpoint: endpoint))
       do {
-        _ = try await session.respond(to: "Hi", options: options)
+        try await session.respond(to: "Hi", options: options)
         Issue.record("Expected an unsupported \(field) error")
       } catch let error as RemoteModelError {
         guard case .incompatibleEndpoint(nil, _, let message) = error else { throw error }
@@ -125,7 +125,7 @@ struct OpenAIStaticOptionsTests {
       ),
     )
     do {
-      _ = try await LanguageModelSession(model: chatModel).respond(
+      try await LanguageModelSession(model: chatModel).respond(
         to: "Hi",
         options: GenerationOptions(maximumResponseTokens: 64),
       )
@@ -146,7 +146,7 @@ struct OpenAIStaticOptionsTests {
       ),
     )
     do {
-      _ = try await LanguageModelSession(model: respModel).respond(to: "Hi", generating: StaticGuidedOutput.self)
+      try await LanguageModelSession(model: respModel).respond(to: "Hi", generating: StaticGuidedOutput.self)
       Issue.record("Expected failure without automatic retry")
     } catch is RemoteModelError {
       #expect(respTransport.recordedRequests.count == 1)
@@ -334,7 +334,7 @@ struct OpenAIStaticOptionsTests {
         session = try probeSession(chat: index == 0, transport: transport, tool: tool) { _ in }
       }
       await #expect(throws: GeneratedContent.ParsingError.self) {
-        _ = try await session.respond(to: "No tools", options: GenerationOptions(toolCallingMode: .disallowed))
+        try await session.respond(to: "No tools", options: GenerationOptions(toolCallingMode: .disallowed))
       }
       #expect(tool.calls.withLock { $0 } == 0)
       #expect(transport.recordedRequests.count == 1)
@@ -351,7 +351,7 @@ struct OpenAIStaticOptionsTests {
     let tool = OptionalProbeTool()
     let session = try probeSession(chat: chat, transport: transport, tool: tool) { _ in }
     do {
-      _ = try await session.respond(to: "Probe")
+      try await session.respond(to: "Probe")
       Issue.record("Expected a blocked response")
     } catch LanguageModelError.guardrailViolation {
       #expect(tool.calls.withLock { $0 } == 0)
@@ -371,7 +371,7 @@ struct OpenAIStaticOptionsTests {
     let tool = OptionalProbeTool()
     let session = try probeSession(chat: chat, transport: transport, tool: tool) { _ in }
     do {
-      _ = try await session.respond(to: "Probe")
+      try await session.respond(to: "Probe")
       Issue.record("Expected an incomplete or blocked result")
     } catch LanguageModelError.guardrailViolation where !chat {
       #expect(!chat)
@@ -403,7 +403,7 @@ struct OpenAIStaticOptionsTests {
     let session = try probeSession(chat: chat, transport: transport, tool: tool) { _ in
       Issue.record("An error finish must not publish usage")
     }
-    await #expect(throws: RemoteModelError.self) { _ = try await session.respond(to: "Probe") }
+    await #expect(throws: RemoteModelError.self) { try await session.respond(to: "Probe") }
     #expect(tool.calls.withLock { $0 } == 0)
     #expect(transport.recordedRequests.count == 1)
   }
@@ -426,7 +426,7 @@ struct OpenAIStaticOptionsTests {
     let session = try probeSession(chat: chat, transport: transport, tool: tool) { value in
       usage.withLock { $0.append(value.inputTokens) }
     }
-    await #expect(throws: RemoteModelError.self) { _ = try await session.respond(to: "Probe") }
+    await #expect(throws: RemoteModelError.self) { try await session.respond(to: "Probe") }
     #expect(usage.withLock { $0 } == (status == "incomplete" ? [20] : []))
     #expect(tool.calls.withLock { $0 } == 0)
     #expect(transport.recordedRequests.count == 1)
@@ -447,7 +447,7 @@ struct OpenAIStaticOptionsTests {
     let tool = OptionalProbeTool()
     let session = try probeSession(chat: false, transport: transport, tool: tool) { _ in }
     do {
-      _ = try await session.respond(to: "Probe")
+      try await session.respond(to: "Probe")
       Issue.record("Expected the nested provider failure")
     } catch let error as RemoteModelError {
       #expect(error.statusCode == 503)
@@ -470,7 +470,7 @@ struct OpenAIStaticOptionsTests {
     ])
     let tool = OptionalProbeTool()
     let session = try probeSession(chat: false, transport: transport, tool: tool) { _ in }
-    await #expect(throws: RemoteModelError.self) { _ = try await session.respond(to: "Probe") }
+    await #expect(throws: RemoteModelError.self) { try await session.respond(to: "Probe") }
     #expect(tool.calls.withLock { $0 } == 0)
     #expect(transport.recordedRequests.count == 1)
   }
@@ -552,7 +552,7 @@ struct OpenAIStaticOptionsTests {
     ])
     let tool = OptionalProbeTool()
     let session = try probeSession(chat: true, transport: transport, tool: tool) { _ in }
-    await #expect(throws: RemoteModelError.self) { _ = try await session.respond(to: "Probe") }
+    await #expect(throws: RemoteModelError.self) { try await session.respond(to: "Probe") }
     #expect(tool.calls.withLock { $0 } == 0)
     #expect(transport.recordedRequests.count == 1)
   }
@@ -588,7 +588,7 @@ struct OpenAIStaticOptionsTests {
         isChat
         ? LanguageModelSession(model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint), tools: [tool])
         : LanguageModelSession(model: OpenAIResponsesModel(id: "test", endpoint: endpoint), tools: [tool])
-      _ = try await session.respond(to: "Ping")
+      try await session.respond(to: "Ping")
       #expect(tool.callCount == 1)
     }
   }
@@ -633,7 +633,7 @@ struct OpenAIStaticOptionsTests {
       usage.withLock { $0.append(value.inputTokens) }
     }
     do {
-      _ = try await session.respond(to: "Probe")
+      try await session.respond(to: "Probe")
       Issue.record("Expected invalid tool arguments")
     } catch RemoteModelError.incompatibleEndpoint(let status, _, _) {
       #expect(status == 200)
@@ -710,7 +710,7 @@ struct OpenAIStaticOptionsTests {
       id: "test", endpoint: .openAI(authentication: .none, transport: transport),
     )
     let tool = StaticProbeTool()
-    _ = try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Ping mars")
+    try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Ping mars")
     #expect(tool.callCount == 1)
     try #require(transport.recordedRequests.count == 2)
     let replay = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
@@ -741,7 +741,7 @@ struct OpenAIStaticOptionsTests {
       .stream(chunks: [Data(sse.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
     let tool = OptionalProbeTool()
-    _ = try await probeSession(chat: false, transport: transport, tool: tool) { _ in }.respond(to: "Probe")
+    try await probeSession(chat: false, transport: transport, tool: tool) { _ in }.respond(to: "Probe")
     #expect(tool.calls.withLock { $0 } == 2)
     try #require(transport.recordedRequests.count == 2)
     let replay = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
@@ -770,7 +770,7 @@ struct OpenAIStaticOptionsTests {
     ])
     let tool = OptionalProbeTool()
     let session = try probeSession(chat: false, transport: transport, tool: tool) { _ in }
-    _ = try await session.respond(to: "Probe")
+    try await session.respond(to: "Probe")
     #expect(tool.calls.withLock { $0 } == 1)
     try #require(transport.recordedRequests.count == 2)
     let body = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
@@ -846,7 +846,7 @@ struct OpenAIStaticOptionsTests {
       ),
     )
     do {
-      _ = try await LanguageModelSession(model: chatModel, tools: [StaticProbeTool()]).respond(to: "Ping mars")
+      try await LanguageModelSession(model: chatModel, tools: [StaticProbeTool()]).respond(to: "Ping mars")
       Issue.record("Expected RemoteModelError.incompatibleEndpoint(200)")
     } catch let error as RemoteModelError {
       if case .incompatibleEndpoint(let status, _, _) = error {
@@ -883,7 +883,7 @@ struct OpenAIStaticOptionsTests {
       ),
     )
     do {
-      _ = try await LanguageModelSession(model: respModel, tools: [StaticProbeTool()]).respond(to: "Ping earth")
+      try await LanguageModelSession(model: respModel, tools: [StaticProbeTool()]).respond(to: "Ping earth")
       Issue.record("Expected RemoteModelError.incompatibleEndpoint(200)")
     } catch let error as RemoteModelError {
       if case .incompatibleEndpoint(let status, _, _) = error {
@@ -929,7 +929,7 @@ struct OpenAIStaticOptionsTests {
     )
     let session = LanguageModelSession(model: model, tools: [StaticProbeTool()])
     do {
-      _ = try await session.respond(to: "Think directly")
+      try await session.respond(to: "Think directly")
       Issue.record("Expected transport failure without retry after immediate reasoning commit")
     } catch is RemoteModelError {
       #expect(transport.recordedRequests.count == 1)
@@ -968,7 +968,7 @@ struct OpenAIStaticOptionsTests {
         options: .init(schemaEncoding: encoding),
       )
       do {
-        _ = try await LanguageModelSession(model: chatModel, tools: [chatTool]).respond(to: "Ping mars")
+        try await LanguageModelSession(model: chatModel, tools: [chatTool]).respond(to: "Ping mars")
         Issue.record("Expected GeneratedContent.ParsingError for Chat Completions \(encoding)")
       } catch let error as GeneratedContent.ParsingError {
         #expect(error.rawContent.contains("99"))
@@ -989,7 +989,7 @@ struct OpenAIStaticOptionsTests {
         options: .init(schemaEncoding: encoding),
       )
       do {
-        _ = try await LanguageModelSession(model: respModel, tools: [respTool]).respond(to: "Ping venus")
+        try await LanguageModelSession(model: respModel, tools: [respTool]).respond(to: "Ping venus")
         Issue.record("Expected GeneratedContent.ParsingError for Responses \(encoding)")
       } catch let error as GeneratedContent.ParsingError {
         #expect(error.rawContent.contains("99"))
@@ -1031,7 +1031,7 @@ struct OpenAIStaticOptionsTests {
       options: .init(schemaEncoding: .reduced),
     )
     do {
-      _ = try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Run tool")
+      try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Run tool")
       Issue.record("Expected GeneratedContent.ParsingError for \(id)")
     } catch let error as GeneratedContent.ParsingError {
       #expect(error.rawContent.contains(id))
@@ -1068,7 +1068,7 @@ struct OpenAIStaticOptionsTests {
       id: "test", endpoint: .openAI(authentication: .none, transport: transport),
     )
     await #expect(throws: GeneratedContent.ParsingError.self) {
-      _ = try await LanguageModelSession(model: model).respond(to: "Get ID", generating: LargeIntTool.Arguments.self)
+      try await LanguageModelSession(model: model).respond(to: "Get ID", generating: LargeIntTool.Arguments.self)
     }
   }
 }

@@ -1,8 +1,8 @@
 import Foundation
 import FoundationModels
-import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
+import Testing
 import UniformTypeIdentifiers
 
 @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
@@ -80,7 +80,7 @@ func assertPDFRejectionsDispatchZeroRequests<Model: LanguageModel>(
         LanguageModelSession(model: modelCase)
       }
     do {
-      _ = try await session.respond(to: promptCase)
+      try await session.respond(to: promptCase)
       Issue.record("Expected LanguageModelError.unsupportedTranscriptContent", sourceLocation: sourceLocation)
     } catch LanguageModelError.unsupportedTranscriptContent(let details) {
       #expect(details.unsupportedContent.count == 1, sourceLocation: sourceLocation)

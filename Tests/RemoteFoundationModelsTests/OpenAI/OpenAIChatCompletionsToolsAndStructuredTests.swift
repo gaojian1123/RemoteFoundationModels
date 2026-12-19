@@ -1,11 +1,11 @@
 import CoreGraphics
 import Foundation
 import FoundationModels
+import RemoteFoundationModels
+import RemoteFoundationModelsTestSupport
 import Synchronization
 import Testing
 import UniformTypeIdentifiers
-import RemoteFoundationModels
-import RemoteFoundationModelsTestSupport
 
 @Generable
 private struct ChatReceiptSummary {
@@ -88,7 +88,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
 
     // Verify `.disallowed` omits `tools` and `tool_choice` completely
     let disallowedOptions = GenerationOptions(toolCallingMode: .disallowed)
-    _ = try await session.respond(to: "No tools now", options: disallowedOptions)
+    try await session.respond(to: "No tools now", options: disallowedOptions)
     let req3Body = try TestJSON.parse(try #require(transport.recordedRequests[2].body))
     #expect(req3Body["tools"] == nil)
     #expect(req3Body["tool_choice"] == nil)
@@ -117,7 +117,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let model = OpenAIChatCompletionsModel(
       id: "test", endpoint: .openAI(authentication: .none, transport: transport),
     )
-    _ = try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Coffee and tea")
+    try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Coffee and tea")
     #expect(tool.calls.withLock { $0.sorted() } == ["coffee", "tea"])
   }
 
@@ -241,7 +241,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       ),
     )
     do {
-      _ = try await LanguageModelSession(model: errorModel).respond(
+      try await LanguageModelSession(model: errorModel).respond(
         to: "Parse receipt",
         generating: ChatReceiptSummary.self,
       )
@@ -269,7 +269,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     )
     let violationSession = LanguageModelSession(model: violationModel)
     do {
-      _ = try await violationSession.respond(to: "Parse", generating: ChatReceiptSummary.self)
+      try await violationSession.respond(to: "Parse", generating: ChatReceiptSummary.self)
       Issue.record("Expected GeneratedContent.ParsingError on @Guide violation")
     } catch let error as GeneratedContent.ParsingError {
       #expect(error.rawContent.contains("42"))
@@ -400,7 +400,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     )
     let failSession = LanguageModelSession(model: failModel)
     do {
-      _ = try await failSession.respond(to: "Extract", generating: ChatReceiptSummary.self)
+      try await failSession.respond(to: "Extract", generating: ChatReceiptSummary.self)
       Issue.record("Expected GeneratedContent.ParsingError when @Guide range is violated")
     } catch let error as GeneratedContent.ParsingError {
       #expect(error.rawContent.contains("99"))
@@ -435,7 +435,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     )
     let session = LanguageModelSession(model: model)
     do {
-      _ = try await session.respond(to: "Parse", generating: ChatReceiptSummary.self)
+      try await session.respond(to: "Parse", generating: ChatReceiptSummary.self)
       Issue.record("Expected GeneratedContent.ParsingError")
     } catch is GeneratedContent.ParsingError {
       // expected
@@ -491,7 +491,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       ),
       options: .init(attachments: .init(imageEncoding: .losslessPNG)),
     )
-    _ = try await LanguageModelSession(model: pngModel).respond(to: prompt)
+    try await LanguageModelSession(model: pngModel).respond(to: prompt)
     let pngReqBody = try TestJSON.parse(try #require(pngTransport.recordedRequests[0].body))
     let pngUserMsg = try #require(
       pngReqBody["messages"]?.arrayValue?.first(where: { $0["role"] == .string("user") })?.objectValue)
@@ -518,7 +518,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     ])
     let rejectSession = LanguageModelSession(model: rejectModel, transcript: badTranscript)
     do {
-      _ = try await rejectSession.respond(to: "Go")
+      try await rejectSession.respond(to: "Go")
       Issue.record("Expected LanguageModelError.unsupportedTranscriptContent")
     } catch LanguageModelError.unsupportedTranscriptContent {
       #expect(rejectTransport.recordedRequests.isEmpty)
@@ -570,7 +570,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let pdfOnlyPrompt = Prompt {
       Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes))
     }
-    _ = try await LanguageModelSession(model: model).respond(to: pdfOnlyPrompt)
+    try await LanguageModelSession(model: model).respond(to: pdfOnlyPrompt)
 
     // 2. Mixed prompt preserves text, trimmed label, PDF, and image order.
     let cgImage = try makeSampleCGImage(width: 32, height: 16)
@@ -579,7 +579,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes)).label("  Policy PDF  ")
       Attachment(cgImage).label("Chart")
     }
-    _ = try await LanguageModelSession(model: model).respond(to: mixedPrompt)
+    try await LanguageModelSession(model: model).respond(to: mixedPrompt)
 
     #expect(transport.recordedRequests.count == 2)
 
@@ -638,7 +638,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       ),
     )
     do {
-      _ = try await LanguageModelSession(model: refusalModel).respond(to: "Blocked")
+      try await LanguageModelSession(model: refusalModel).respond(to: "Blocked")
       Issue.record("Expected LanguageModelError.refusal")
     } catch LanguageModelError.refusal(let details) {
       #expect(details.debugDescription.contains("Cannot assist with that."))
@@ -659,7 +659,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       ),
     )
     do {
-      _ = try await LanguageModelSession(model: filterModel).respond(to: "Filtered")
+      try await LanguageModelSession(model: filterModel).respond(to: "Filtered")
       Issue.record("Expected LanguageModelError.guardrailViolation")
     } catch LanguageModelError.guardrailViolation {
       // expected
@@ -682,7 +682,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     do {
-      _ = try await LanguageModelSession(model: quotaModel).respond(to: "Quota check")
+      try await LanguageModelSession(model: quotaModel).respond(to: "Quota check")
       Issue.record("Expected RemoteModelError.quotaExceeded")
     } catch let error as RemoteModelError {
       #expect(error.isQuotaExhausted == true)

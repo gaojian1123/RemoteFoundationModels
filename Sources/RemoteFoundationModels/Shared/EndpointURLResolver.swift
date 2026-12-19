@@ -131,7 +131,7 @@ enum EndpointURLResolver {
     case .object(let object):
       var result = JSONObject()
       for (key, field) in object {
-        if (key == "url" || key == "uri"), let address = field.stringValue {
+        if key == "url" || key == "uri", let address = field.stringValue {
           guard let url = URL(string: address) else {
             result[key] = "<invalid URL>"
             continue

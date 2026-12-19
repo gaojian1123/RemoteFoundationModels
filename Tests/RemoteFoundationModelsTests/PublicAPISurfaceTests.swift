@@ -1,8 +1,8 @@
 import CoreGraphics
 import Foundation
 import FoundationModels
-import Testing
 import RemoteFoundationModels
+import Testing
 
 private struct ConsumerTransport: HTTPTransport {
   func send(_ request: HTTPRequest) async throws -> HTTPResponse {
@@ -115,11 +115,11 @@ struct PublicAPISurfaceTests {
     let toolSession = LanguageModelSession(model: responses, tools: [ReadmeWeatherTool()])
     // Compile-check the session calls without performing network I/O.
     let _: @Sendable (CGImage) async throws -> Void = { cgImage in
-      _ = try await responsesSession.respond(to: Prompt("Summarize the latest meeting notes."))
+      try await responsesSession.respond(to: Prompt("Summarize the latest meeting notes."))
       for try await snapshot in chatSession.streamResponse(to: Prompt("Write a haiku about Swift.")) {
         _ = snapshot.content
       }
-      _ = try await geminiSession.respond(
+      try await geminiSession.respond(
         to: Prompt("Explain structured concurrency in one paragraph."),
         contextOptions: ContextOptions(reasoningLevel: .moderate),
       )
@@ -129,12 +129,12 @@ struct PublicAPISurfaceTests {
       for try await partial in responsesSession.streamResponse(to: prompt, generating: ReadmeReceiptSummary.self) {
         _ = partial.content.merchant
       }
-      _ = try await toolSession.respond(to: "What's the weather in Tokyo?")
+      try await toolSession.respond(to: "What's the weather in Tokyo?")
       let imagePrompt = Prompt {
         "Extract line items from this receipt."
         Attachment(cgImage).label("Receipt photo")
       }
-      _ = try await chatSession.respond(to: imagePrompt)
+      try await chatSession.respond(to: imagePrompt)
       _ = try await endpoint.listModels()
       _ = try await geminiEndpoint.listModels()
     }
