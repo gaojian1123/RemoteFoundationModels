@@ -195,6 +195,35 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     #expect(body["continuation_token"] == .string("next"))
   }
 
+  @Test("Before output, a 503 retries only the continuation and reports completed usage once")
+  func retriesUncommittedContinuation() async throws {
+    let transport = StubHTTPTransport([
+      .json(
+        body:
+          #"{"status":"requires_continuation","continuation_token":"next","usage":{"total_input_tokens":10,"total_thought_tokens":2}}"#
+      ),
+      .json(statusCode: 503, headers: ["Retry-After": "0"], body: #"{"error":{"message":"Busy"}}"#),
+      .json(
+        body:
+          #"{"status":"completed","steps":[{"type":"model_output","text":"Done"}],"usage":{"total_input_tokens":4,"total_output_tokens":3}}"#
+      ),
+    ])
+    let usage = Mutex<[RemoteTokenUsage]>([])
+    let model = GeminiInteractionsModel(
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
+      options: .init(execution: .init(retryPolicy: .init(maxRetries: 1)), maxContinuations: 1),
+      tokenUsageObserver: { value in usage.withLock { $0.append(value) } },
+    )
+
+    let reply = try await LanguageModelSession(model: model).respond(to: "Continue")
+    #expect(reply.content == "Done")
+    #expect(reply.usage.input.totalTokenCount == 14)
+    #expect(reply.usage.output.totalTokenCount == 5)
+    #expect(usage.withLock { $0 } == [.init(inputTokens: 14, outputTokens: 5, reasoningTokens: 2)])
+    let tokens = try transport.recordedRequests.map { try TestJSON.parse(try #require($0.body))["continuation_token"] }
+    #expect(tokens == [nil, .string("next"), .string("next")])
+  }
+
   @Test("Respects maxContinuations == 0: finishes free-text gracefully and throws ParsingError for structured output")
   func maxContinuationsDisabledBehavior() async throws {
     // Free-text finishes gracefully with accumulated partial text and 1 request

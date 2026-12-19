@@ -698,6 +698,47 @@ struct GeminiInteractionsToolsAndReasoningTests {
     #expect(transport.recordedRequests.count == 2)
   }
 
+  @Test(
+    "A pending tool permits a continuation retry, but prior text or reasoning prevents it",
+    arguments: [
+      nil,
+      #"{"type":"model_output","text":"Partial answer"}"#,
+      #"{"type":"thought","summary":[{"type":"text","text":"Checking the forecast"}]}"#,
+    ],
+  )
+  func continuationRetryBarrier(_ outputStep: String?) async throws {
+    let call = #"{"type":"function_call","name":"get_forecast","id":"call","arguments":{"days":2}}"#
+    let steps = [outputStep, call].compactMap { $0 }.joined(separator: ",")
+    let first = """
+      {"status":"requires_continuation","continuation_token":"more","steps":[\(steps)],
+       "usage":{"total_input_tokens":50,"total_output_tokens":8,"total_thought_tokens":12}}
+      """
+    let transport = StubHTTPTransport([
+      .json(body: first),
+      .json(statusCode: 503, headers: ["Retry-After": "0"], body: #"{"error":{"message":"Busy"}}"#),
+      .json(body: #"{"status":"failed","code":503,"message":"Still busy","usage":{"total_input_tokens":999}}"#),
+    ])
+    let counter = ForecastCallCounter()
+    let usage = Mutex<[RemoteTokenUsage]>([])
+    let model = GeminiInteractionsModel(
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
+      options: .init(execution: .init(retryPolicy: .init(maxRetries: 1)), maxContinuations: 1),
+      tokenUsageObserver: { value in usage.withLock { $0.append(value) } },
+    )
+    let session = LanguageModelSession(model: model, tools: [ForecastTool(counter: counter)])
+
+    let error = try await #require(throws: RemoteModelError.self) { _ = try await session.respond(to: "Weather") }
+    #expect(error.statusCode == 503)
+    #expect(counter.count == 0)
+    #expect(usage.withLock { $0 } == [.init(inputTokens: 50, outputTokens: 20, reasoningTokens: 12)])
+    let tokens = try transport.recordedRequests.map { try TestJSON.parse(try #require($0.body))["continuation_token"] }
+    if outputStep == nil {
+      #expect(tokens == [nil, .string("more"), .string("more")])
+    } else {
+      #expect(tokens == [nil, .string("more")])
+    }
+  }
+
   @Test("Continuation exhaustion keeps prose and usage but discards pending tools")
   func exhaustedProseAndTool() async throws {
     let reply =
