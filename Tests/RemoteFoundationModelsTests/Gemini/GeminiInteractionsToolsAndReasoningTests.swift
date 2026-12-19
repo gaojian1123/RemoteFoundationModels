@@ -111,7 +111,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     let tool = GetWeatherTool(recorder: recorder)
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
     )
     let session = LanguageModelSession(
       model: model,
@@ -236,7 +236,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
       try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
     ])
     let model = GeminiInteractionsModel(
-      id: "gemini-4-hydrogen", endpoint: try .gemini(authentication: .none, transport: transport),
+      id: "gemini-4-hydrogen", endpoint: .gemini(authentication: .none, transport: transport),
     )
     let session = LanguageModelSession(model: model)
     _ = try await session.respond(to: "Turn 1")
@@ -251,7 +251,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     #expect(visible == ["SeedFirstSecond"])
     _ = try await session.respond(to: "Turn 2")
     let stable = GeminiInteractionsModel(
-      id: model.id, endpoint: try .gemini(apiVersion: .v1, authentication: .none, transport: transport),
+      id: model.id, endpoint: .gemini(apiVersion: .v1, authentication: .none, transport: transport),
     )
     _ = try await LanguageModelSession(model: stable, transcript: history).respond(to: "Turn 2")
 
@@ -290,7 +290,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     ])
     let usage = Mutex<[Int]>([])
     let model = GeminiInteractionsModel(
-      id: "test", endpoint: try .gemini(authentication: .none, transport: transport),
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
       tokenUsageObserver: { value in usage.withLock { $0.append(value.inputTokens) } },
     )
     let session = LanguageModelSession(model: model)
@@ -325,7 +325,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
       options: .init(functionCallArguments: .streamingPreview),
     )
     let session = LanguageModelSession(model: model, tools: [GetWeatherTool()])
@@ -408,7 +408,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
     )
     let session = LanguageModelSession(model: model, transcript: transcript)
     _ = try await session.respond(to: Prompt("Summarize"))
@@ -429,7 +429,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
       #"{"status":"requires_action","steps":[{"type":"thought","signature":"signed","summary":\#(summary)},{"type":"function_call","id":"c","name":"get_forecast","arguments":{"days":2}}]}"#
     let transport = StubHTTPTransport([.json(body: first), try .sseFixture(named: "gemini-tool-final-answer.sse")])
     let model = GeminiInteractionsModel(
-      id: "test", endpoint: try .gemini(authentication: .none, transport: transport),
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
     )
     _ = try await LanguageModelSession(model: model, tools: [ForecastTool()]).respond(to: "Weather")
     try #require(transport.recordedRequests.count == 2)
@@ -470,7 +470,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     let recorder = WeatherCallRecorder()
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
     )
     let session = LanguageModelSession(model: model, tools: [GetWeatherTool(recorder: recorder)])
     let response = try await session.respond(to: Prompt("Weather in Paris"))
@@ -511,7 +511,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
 
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
       options: .init(schemaEncoding: .reduced),
     )
     let session = LanguageModelSession(model: model, tools: [ForecastTool()])
@@ -547,7 +547,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     let calls = ForecastCallCounter()
     let usage = Mutex<[Int]>([])
     let model = GeminiInteractionsModel(
-      id: "test", endpoint: try .gemini(authentication: .none, transport: transport),
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
       tokenUsageObserver: { value in usage.withLock { $0.append(value.inputTokens) } },
     )
     let session = LanguageModelSession(model: model, tools: [OptionalForecastTool(counter: calls)])
@@ -574,7 +574,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     ])
     let counter = ForecastCallCounter()
     let model = GeminiInteractionsModel(
-      id: "test", endpoint: try .gemini(authentication: .none, transport: transport),
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
     )
     let session = LanguageModelSession(model: model, tools: [OptionalForecastTool(counter: counter)])
     await #expect(throws: GeneratedContent.ParsingError.self) { _ = try await session.respond(to: "Weather") }
@@ -597,7 +597,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     let transport = StubHTTPTransport([.stream(chunks: [Data(sse.utf8)])])
     let usage = Mutex<[Int]>([])
     let model = GeminiInteractionsModel(
-      id: "test", endpoint: try .gemini(authentication: .none, transport: transport),
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
       options: .init(execution: .init(retryPolicy: .disabled)),
       tokenUsageObserver: { value in usage.withLock { $0.append(value.inputTokens) } },
     )
@@ -626,7 +626,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     let transport = StubHTTPTransport([reply, try .sseFixture(named: "gemini-text-streaming.sse")])
     let counter = ForecastCallCounter()
     let model = GeminiInteractionsModel(
-      id: "test", endpoint: try .gemini(authentication: .none, transport: transport),
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
     )
     let session = LanguageModelSession(model: model, tools: [ForecastTool(counter: counter)])
     await #expect(throws: RemoteModelError.self) { _ = try await session.respond(to: "Weather") }
@@ -655,7 +655,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     ])
     let counter = ForecastCallCounter()
     let model = GeminiInteractionsModel(
-      id: "test", endpoint: try .gemini(authentication: .none, transport: transport),
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 1))),
     )
     let session = LanguageModelSession(model: model, tools: [ForecastTool(counter: counter)])
@@ -687,7 +687,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     let counter = ForecastCallCounter()
     let usage = Mutex<[RemoteTokenUsage]>([])
     let model = GeminiInteractionsModel(
-      id: "test", endpoint: try .gemini(authentication: .none, transport: transport),
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
       options: .init(execution: .init(retryPolicy: .disabled)),
       tokenUsageObserver: { value in usage.withLock { $0.append(value) } },
     )
@@ -705,7 +705,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     let transport = StubHTTPTransport([.json(body: reply)])
     let counter = ForecastCallCounter()
     let model = GeminiInteractionsModel(
-      id: "test", endpoint: try .gemini(authentication: .none, transport: transport),
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
       options: .init(maxContinuations: 0),
     )
     let result = try await LanguageModelSession(model: model, tools: [ForecastTool(counter: counter)])
@@ -746,7 +746,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     let oobTransport = StubHTTPTransport([response])
     let oobModel = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(
+      endpoint: .gemini(
         authentication: .apiKey("gm-key"),
         transport: oobTransport,
       ),

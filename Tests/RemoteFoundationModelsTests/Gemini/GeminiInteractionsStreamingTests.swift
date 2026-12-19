@@ -18,7 +18,7 @@ struct GeminiInteractionsStreamingTests {
 
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-test-secret"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-test-secret"), transport: transport),
       options: .init(functionCallArguments: .streamingPreview),
     )
 
@@ -89,7 +89,7 @@ struct GeminiInteractionsStreamingTests {
   func rejectsExplicitSampling() async throws {
     let lookups = Mutex(0)
     let transport = StubHTTPTransport()
-    let endpoint = try RemoteEndpoint.gemini(
+    let endpoint = RemoteEndpoint.gemini(
       authentication: .apiKey {
         lookups.withLock { $0 += 1 }
         return "unused"
@@ -125,7 +125,7 @@ struct GeminiInteractionsStreamingTests {
 
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(apiVersion: .v1, authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(apiVersion: .v1, authentication: .apiKey("gm-key"), transport: transport),
       options: .init(cacheWrites: .off, thinkingSummaries: .none),
     )
 
@@ -185,7 +185,7 @@ struct GeminiInteractionsStreamingTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
     )
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(to: Prompt("Hello"))
@@ -220,7 +220,7 @@ struct GeminiInteractionsStreamingTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
       options: .init(execution: .init(retryPolicy: .disabled)),
     )
     let session = LanguageModelSession(model: model)

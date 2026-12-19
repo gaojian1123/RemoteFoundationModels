@@ -71,7 +71,7 @@ https://github.com/gaojian1123/RemoteFoundationModels.git
 
 ## Quick Start
 
-Every adapter conforms to `FoundationModels.LanguageModel`. Pick a protocol family with a throwing factory, then supply the model ID. Discovery is optional. Swift infers the generic argument; use `OpenAIEndpoint` or `GeminiEndpoint` when spelling out the type.
+Every adapter conforms to `FoundationModels.LanguageModel`. Pick a protocol family, then supply the model ID. Omit `baseURL` to use the official endpoint without `try`. Swift infers the generic argument; use `OpenAIEndpoint` or `GeminiEndpoint` when spelling out the type. Discovery is optional.
 
 ### OpenAI Responses (`OpenAIResponsesModel`)
 
@@ -79,7 +79,7 @@ Every adapter conforms to `FoundationModels.LanguageModel`. Pick a protocol fami
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = try RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
+let endpoint = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
 let model = OpenAIResponsesModel(id: "gpt-5", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
@@ -92,7 +92,7 @@ let response = try await session.respond(to: Prompt("Summarize the latest meetin
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = try RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
+let endpoint = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
 let model = OpenAIChatCompletionsModel(id: "gpt-4.1", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model)
@@ -107,7 +107,7 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = try RemoteEndpoint.gemini(authentication: .apiKey(geminiKey))
+let endpoint = RemoteEndpoint.gemini(authentication: .apiKey(geminiKey))
 let model = GeminiInteractionsModel(id: "gemini-2.5-flash", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
@@ -139,9 +139,9 @@ let response = try await session.respond(
 
 ## Migrating endpoints and options
 
-This is a breaking change with no compatibility layer. Replace `RemoteEndpoint(...)` with `try RemoteEndpoint.openAI(...)` or `try RemoteEndpoint.gemini(...)`. Select the **protocol**, not the provider: Google's OpenAI-compatible route uses `.openAI(...)`, not `.gemini(...)`. Replace `listModels(for: ...)` with `listModels()`.
+This is a breaking change with no compatibility layer. Replace `RemoteEndpoint(...)` with `RemoteEndpoint.openAI(...)` or `RemoteEndpoint.gemini(...)`. Use `try` only when passing `baseURL` explicitly. Select the **protocol**, not the provider: Google's OpenAI-compatible route uses `.openAI(...)`, not `.gemini(...)`. Replace `listModels(for: ...)` with `listModels()`.
 
-**Check the model's `endpointURL` before switching over.** Both factories validate the HTTP(S) address at creation, but never interpret, reject or deduplicate path suffixes. They preserve proxy prefixes and routing queries. Update stored URLs yourself:
+**Check the model's `endpointURL` before switching over.** Both factories validate a supplied HTTP(S) address at creation, but never interpret, reject or deduplicate path suffixes. They preserve proxy prefixes and routing queries. Update stored URLs yourself:
 
 | Intended request | `baseURL` | Factory |
 | --- | --- | --- |
@@ -246,7 +246,7 @@ Inline PDF prompt attachments (`UTType.pdf` via `Transcript.DataAttachment` / `D
 ```swift
 let pdfModel = OpenAIResponsesModel(
   id: "gpt-5",
-  endpoint: try .openAI(authentication: .apiKey(apiKey)),
+  endpoint: .openAI(authentication: .apiKey(apiKey)),
   options: .init(attachments: .init(pdfAttachments: .default)) // 10 MiB aggregate raw byte limit
 )
 ```
@@ -290,10 +290,10 @@ The gated `ResponsesGatewayLiveSmokeTests` checks a single prompt, not multi-tur
 List an OpenAI-compatible or native Gemini catalog using the same endpoint as inference. Each lookup has its own request timeout, retry policy, and page limit (20 by default).
 
 ```swift
-let openAI = try RemoteEndpoint.openAI(authentication: .apiKey(openAIKey))
+let openAI = RemoteEndpoint.openAI(authentication: .apiKey(openAIKey))
 let openAIModels = try await openAI.listModels()
 
-let gemini = try RemoteEndpoint.gemini(apiVersion: .v1beta, authentication: .apiKey(geminiKey))
+let gemini = RemoteEndpoint.gemini(apiVersion: .v1beta, authentication: .apiKey(geminiKey))
 let geminiModels = try await gemini.listModels(maxPages: 5)
 ```
 

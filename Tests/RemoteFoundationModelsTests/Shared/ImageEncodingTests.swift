@@ -96,7 +96,7 @@ struct ImageEncodingTests {
     ])
     let model = OpenAIResponsesModel(
       id: "gpt-5",
-      endpoint: try .openAI(
+      endpoint: .openAI(
         authentication: .apiKey("sk-img-test"), transport: transport,
       ),
       options: .init(attachments: .init(imageEncoding: encoding)),
@@ -514,7 +514,7 @@ struct ImageEncodingTests {
           let transport = StubHTTPTransport()
           let model = OpenAIResponsesModel(
             id: "gpt-5",
-            endpoint: try .openAI(
+            endpoint: .openAI(
               authentication: .apiKey("sk-test"), transport: transport,
             ),
             options: .init(attachments: .init(imageEncoding: encoding)),

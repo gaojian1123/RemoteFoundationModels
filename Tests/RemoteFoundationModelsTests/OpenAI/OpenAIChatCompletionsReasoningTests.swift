@@ -123,7 +123,7 @@ struct OpenAIChatCompletionsReasoningTests {
       """
     let transport = StubHTTPTransport([.stream(chunks: [Data(events.utf8)])])
     let model = OpenAIChatCompletionsModel(
-      id: "test", endpoint: try .openAI(authentication: .none, transport: transport),
+      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
       options: .init(compatibility: .init(extractsTaggedReasoning: true)),
     )
     let answer = try await LanguageModelSession(model: model).respond(to: "Keep literal tags")
@@ -142,7 +142,7 @@ struct OpenAIChatCompletionsReasoningTests {
       """
     let transport = StubHTTPTransport([.stream(chunks: [Data(events.utf8)])])
     let model = OpenAIChatCompletionsModel(
-      id: "test", endpoint: try .openAI(authentication: .none, transport: transport),
+      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
       options: .init(compatibility: .init(extractsTaggedReasoning: true)),
     )
     let session = LanguageModelSession(model: model)
@@ -316,7 +316,7 @@ struct OpenAIChatCompletionsReasoningTests {
       #"{"choices":[{"message":{"content":"Done","reasoning":"Explanation","extra_content":{"google":{"thought_signature":"same-origin"}}},"finish_reason":"stop"}]}"#
     let transport = StubHTTPTransport([.json(body: first), try .sseFixture(named: "openai-chat-basic-stream.sse")])
     let model = OpenAIChatCompletionsModel(
-      id: "test", endpoint: try .openAI(authentication: .none, transport: transport),
+      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
       options: .init(reasoningReplay: .replay(scope: .allTurns)),
     )
     let session = LanguageModelSession(model: model)
@@ -336,7 +336,7 @@ struct OpenAIChatCompletionsReasoningTests {
       #"{"choices":[{"message":{\#(reasoning)"extra_content":{"google":{"thought_signature":"same-origin"}},"tool_calls":[{"id":"price","function":{"name":"lookup_price","arguments":"{\"item\":\"mocha\"}"}}]},"finish_reason":"tool_calls"}]}"#
     let transport = StubHTTPTransport([.json(body: body), try .sseFixture(named: "openai-chat-basic-stream.sse")])
     let model = OpenAIChatCompletionsModel(
-      id: "test", endpoint: try .openAI(authentication: .none, transport: transport),
+      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
     )
     _ = try await LanguageModelSession(model: model, tools: [EchoPriceTool()]).respond(to: "Price?")
     try #require(transport.recordedRequests.count == 2)
@@ -361,7 +361,7 @@ struct OpenAIChatCompletionsReasoningTests {
     let answer = #"{"choices":[{"message":{"content":"Done"},"finish_reason":"stop"}]}"#
     let transport = StubHTTPTransport([.json(body: call), .json(body: answer), .json(body: answer)])
     let model = OpenAIChatCompletionsModel(
-      id: "test", endpoint: try .openAI(authentication: .none, transport: transport),
+      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
       options: .init(reasoningReplay: replay),
     )
     let session = LanguageModelSession(model: model, tools: [EchoPriceTool()])
@@ -453,7 +453,7 @@ struct OpenAIChatCompletionsReasoningTests {
     ])
     let openaiModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(
+      endpoint: .openAI(
         authentication: .apiKey("sk-oa"),
         transport: openaiTransport,
       ),

@@ -45,7 +45,7 @@ struct GeminiInteractionsStructuredOutputTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
     )
     let session = LanguageModelSession(model: model)
 
@@ -93,7 +93,7 @@ struct GeminiInteractionsStructuredOutputTests {
 
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
       options: .init(execution: .init(retryPolicy: .disabled), schemaEncoding: .reduced),
     )
     let session = LanguageModelSession(model: model, tools: [ReceiptLookupTool()])
@@ -131,7 +131,7 @@ struct GeminiInteractionsStructuredOutputTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
       options: .init(execution: .init(retryPolicy: .disabled)),
     )
     let session = LanguageModelSession(model: model)
@@ -174,7 +174,7 @@ struct GeminiInteractionsStructuredOutputTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
     )
     let session = LanguageModelSession(model: model)
 
@@ -221,7 +221,7 @@ struct GeminiInteractionsStructuredOutputTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
       tokenUsageObserver: { usage in
         observedUsage.withLock { $0.append(usage) }
       },
@@ -264,7 +264,7 @@ struct GeminiInteractionsStructuredOutputTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
     )
     let session = LanguageModelSession(model: model, tools: [ReceiptLookupTool()])
     let response = try await session.respond(
@@ -301,7 +301,7 @@ struct GeminiInteractionsStructuredOutputTests {
     let transport = StubHTTPTransport([.json(body: invalidJSON)])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
       tokenUsageObserver: { usage in
         observedUsage.withLock { $0.append(usage) }
       },

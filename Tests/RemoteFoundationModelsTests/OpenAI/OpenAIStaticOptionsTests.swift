@@ -87,7 +87,7 @@ struct OpenAIStaticOptionsTests {
       named: chat ? "openai-chat-basic-stream.sse" : "openai-responses-basic-stream.sse"
     )
     let transport = StubHTTPTransport(Array(repeating: response, count: unsupported.count))
-    let endpoint = try RemoteEndpoint.openAI(
+    let endpoint = RemoteEndpoint.openAI(
       authentication: .apiKey {
         lookups.withLock { $0 += 1 }
         return "unused"
@@ -327,7 +327,7 @@ struct OpenAIStaticOptionsTests {
       let tool = OptionalProbeTool()
       let session: LanguageModelSession
       if index == 2 {
-        let endpoint = try RemoteEndpoint.gemini(
+        let endpoint = RemoteEndpoint.gemini(
           authentication: .none, transport: transport,
         )
         session = LanguageModelSession(model: GeminiInteractionsModel(id: "test", endpoint: endpoint), tools: [tool])
@@ -583,7 +583,7 @@ struct OpenAIStaticOptionsTests {
         .stream(chunks: [Data(sse.utf8)]),
         try .sseFixture(named: isChat ? "openai-chat-basic-stream.sse" : "openai-responses-basic-stream.sse"),
       ])
-      let endpoint = try RemoteEndpoint.openAI(authentication: .none, transport: transport)
+      let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
       let tool = StaticProbeTool()
       let session =
         isChat
@@ -615,7 +615,7 @@ struct OpenAIStaticOptionsTests {
     tool: OptionalProbeTool,
     observer: @escaping TokenUsageObserver,
   ) throws -> LanguageModelSession {
-    let endpoint = try RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
     if chat {
       let model = OpenAIChatCompletionsModel(id: "test", endpoint: endpoint, tokenUsageObserver: observer)
       return LanguageModelSession(model: model, tools: [tool])
@@ -708,7 +708,7 @@ struct OpenAIStaticOptionsTests {
       .stream(chunks: [Data(sse.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
     let model = OpenAIResponsesModel(
-      id: "test", endpoint: try .openAI(authentication: .none, transport: transport),
+      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
     )
     let tool = StaticProbeTool()
     _ = try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Ping mars")

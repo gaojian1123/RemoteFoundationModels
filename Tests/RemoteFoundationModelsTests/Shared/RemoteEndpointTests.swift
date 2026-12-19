@@ -191,10 +191,10 @@ struct RemoteEndpointTests {
       .json(body: #"{"data":[{"id":"models/abc"},{"id":"abc"},{"name":"models/xyz"}]}"#),
       .json(body: #"{"models":[{"name":"models/abc","id":null},{"name":"models/xyz"}]}"#),
     ])
-    let endpoint = try RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
     let openAI = try await endpoint.listModels()
     #expect(openAI.map(\.id) == ["models/abc", "abc", "models/xyz"])
-    let native = try RemoteEndpoint.gemini(authentication: .none, transport: transport)
+    let native = RemoteEndpoint.gemini(authentication: .none, transport: transport)
     let gemini = try await native.listModels()
     #expect(gemini.map(\.id) == ["abc", "xyz"])
     #expect(gemini.first?.displayName == nil)
@@ -211,7 +211,7 @@ struct RemoteEndpointTests {
   )
   func nullIdentifierError(_ payload: String) async throws {
     let transport = StubHTTPTransport([.json(body: payload)])
-    let endpoint = try RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
     do {
       _ = try await endpoint.listModels(retryPolicy: .disabled)
       Issue.record("Expected the catalog error, not an empty result")
@@ -289,14 +289,14 @@ struct RemoteEndpointTests {
       .json(body: #"{"status":"error","code":503,"message":"Busy","data":[]}"#),
       .json(body: #"{"status":"cancelled","models":[]}"#),
     ])
-    let endpoint = try RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
     do {
       _ = try await endpoint.listModels(retryPolicy: .disabled)
       Issue.record("Expected catalog failure")
     } catch let error as RemoteModelError {
       #expect(error.statusCode == 503)
     }
-    let native = try RemoteEndpoint.gemini(authentication: .none, transport: transport)
+    let native = RemoteEndpoint.gemini(authentication: .none, transport: transport)
     await #expect(throws: CancellationError.self) {
       _ = try await native.listModels(retryPolicy: .disabled)
     }
@@ -318,7 +318,7 @@ struct RemoteEndpointTests {
           ]}
           """#)
     ])
-    let endpoint = try RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
     let models = try await endpoint.listModels()
     #expect(models.map(\.supportsToolCalling) == [nil, true, false, nil, nil, nil, nil])
     #expect(models.map(\.supportsStructuredOutput) == [nil, true, nil, true, true, nil, false])
@@ -332,7 +332,7 @@ struct RemoteEndpointTests {
       .json(body: #"{"data":[{"id":"m-2"},{"id":"m-3"}],"has_more":false}"#),
     ])
 
-    let endpoint = try RemoteEndpoint.openAI(
+    let endpoint = RemoteEndpoint.openAI(
       authentication: .apiKey("sk-cursor"), transport: transport,
     )
     let models = try await endpoint.listModels(retryPolicy: .disabled)
@@ -348,7 +348,7 @@ struct RemoteEndpointTests {
       .json(body: #"{"data":[{"id":"one"}],"has_more":true,"last_id":"one"}"#),
       .json(body: #"{"data":[{"id":"two"}],"links":{"next":"https://other.example/models"}}"#),
     ])
-    let endpoint = try RemoteEndpoint.openAI(
+    let endpoint = RemoteEndpoint.openAI(
       authentication: .apiKey("test"), transport: transport,
     )
     let first = try await endpoint.listModels(requestTimeout: .seconds(-1), maxPages: 0)
@@ -364,7 +364,7 @@ struct RemoteEndpointTests {
     let raw =
       #"{"data":[{"id":"模型\uD83D\uDE00","context_window":9.223372036854776e18,"max_output_tokens":1.0,"thinking":false,"capabilities":{"vision":null}}]}"#
     let transport = StubHTTPTransport([.stream(chunks: Fixtures.chunk(Data(raw.utf8), mode: .singleByte))])
-    let endpoint = try RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
     let models = try await endpoint.listModels()
     let model = try #require(models.first)
     #expect(model.id == "模型😀")
@@ -382,7 +382,7 @@ struct RemoteEndpointTests {
     ],
   )
   func rejectsMalformedJSON(_ raw: String) async throws {
-    let endpoint = try RemoteEndpoint.openAI(
+    let endpoint = RemoteEndpoint.openAI(
       authentication: .none, transport: StubHTTPTransport([.json(body: raw)]),
     )
     do {
@@ -441,7 +441,7 @@ struct RemoteEndpointTests {
           """#),
     ])
 
-    let endpoint = try RemoteEndpoint.gemini(
+    let endpoint = RemoteEndpoint.gemini(
       authentication: .apiKey("AIza-secret-key"),
       transport: transport,
     )
@@ -514,7 +514,7 @@ struct RemoteEndpointTests {
       .error(URLError(.notConnectedToInternet)),
       .error(URLError(.notConnectedToInternet)),
     ])
-    let endpoint = try RemoteEndpoint.openAI(
+    let endpoint = RemoteEndpoint.openAI(
       authentication: .apiKey("test"), transport: offlineTransport,
     )
 
@@ -529,7 +529,7 @@ struct RemoteEndpointTests {
     let customTransport = StubHTTPTransport([
       .error(CustomTransportFailure())
     ])
-    let custom = try RemoteEndpoint.openAI(
+    let custom = RemoteEndpoint.openAI(
       authentication: .none, transport: customTransport,
     )
     do {
@@ -561,7 +561,7 @@ struct RemoteEndpointTests {
     _ = try await openAI.listModels()
 
     // 2. Gemini native stale differently-cased x-goog-api-key overridden by resolved auth
-    let gemini = try RemoteEndpoint.gemini(
+    let gemini = RemoteEndpoint.gemini(
       authentication: .apiKey("AIza-fresh"),
       extraHeaders: ["X-Goog-Api-Key": "AIza-stale"],
       transport: transport,

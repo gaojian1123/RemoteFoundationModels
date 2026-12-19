@@ -18,7 +18,7 @@ Three protocol adapters conform directly to `LanguageModel` and plug into `Langu
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = try RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
+let endpoint = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
 let model = OpenAIResponsesModel(id: "gpt-5", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
@@ -31,7 +31,7 @@ Use ``GeminiInteractionsModel`` with Google's native Interactions endpoint:
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = try RemoteEndpoint.gemini(authentication: .apiKey(geminiKey))
+let endpoint = RemoteEndpoint.gemini(authentication: .apiKey(geminiKey))
 let model = GeminiInteractionsModel(id: "gemini-2.5-flash", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model)

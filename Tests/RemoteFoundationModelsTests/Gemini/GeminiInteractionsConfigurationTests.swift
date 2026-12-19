@@ -45,7 +45,7 @@ struct GeminiInteractionsConfigurationTests {
   @Test("Invalid model IDs fail before any request", arguments: ["", "   \n\t  "])
   func blankModelID(_ id: String) async throws {
     let transport = StubHTTPTransport()
-    let model = GeminiInteractionsModel(id: id, endpoint: try .gemini(authentication: .none, transport: transport))
+    let model = GeminiInteractionsModel(id: id, endpoint: .gemini(authentication: .none, transport: transport))
     #expect(throws: RemoteModelError.self) {
       try GeminiInteractionsModel.Executor(configuration: model.executorConfiguration)
     }
@@ -76,7 +76,7 @@ struct GeminiInteractionsConfigurationTests {
   }
 
   @Test("Executor identity includes the version, model and options but not runtime access")
-  func defaultsAndKeylessConfiguration() throws {
+  func defaultsAndKeylessConfiguration() {
     var options = GeminiInteractionsModel.Options(maxContinuations: -3)
     #expect(options.maxContinuations == 0)
     options.maxContinuations = -7
@@ -84,18 +84,18 @@ struct GeminiInteractionsConfigurationTests {
     options.attachments.pdfAttachments = .init(maxTotalBytes: 2048)
 
     let model = GeminiInteractionsModel(
-      id: "sample", endpoint: try .gemini(authentication: .apiKey("key-A")), options: options,
+      id: "sample", endpoint: .gemini(authentication: .apiKey("key-A")), options: options,
     )
     let differentAccess = GeminiInteractionsModel(
       id: model.id,
-      endpoint: try .gemini(
+      endpoint: .gemini(
         apiVersion: .v1beta, authentication: .apiKey("key-B"), extraHeaders: ["X-Trace-ID": "sample"],
         transport: StubHTTPTransport(),
       ),
       options: options, tokenUsageObserver: { _ in },
     )
     let stable = GeminiInteractionsModel(
-      id: model.id, endpoint: try .gemini(apiVersion: .v1, authentication: .none), options: options,
+      id: model.id, endpoint: .gemini(apiVersion: .v1, authentication: .none), options: options,
     )
     let other = GeminiInteractionsModel(id: "other", endpoint: model.endpoint, options: options)
     let defaults = GeminiInteractionsModel(id: model.id, endpoint: model.endpoint)

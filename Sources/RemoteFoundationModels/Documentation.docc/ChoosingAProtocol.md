@@ -15,17 +15,19 @@ Choose a protocol family, migrate custom URL prefixes and configure model-specif
 The generic parameter of ``RemoteEndpoint`` identifies a protocol family, not a provider. Swift infers the type from the factory. For stored properties and return types use ``OpenAIEndpoint`` (`RemoteEndpoint<OpenAICompatible>`) or ``GeminiEndpoint`` (`RemoteEndpoint<GeminiNative>`). The two OpenAI models accept the former; native Interactions accepts only the latter. Even a Google-hosted **OpenAI-compatible** route uses the OpenAI factory.
 
 ```swift
-let openAI = try RemoteEndpoint.openAI(authentication: .apiKey(openAIKey))
+let openAI = RemoteEndpoint.openAI(authentication: .apiKey(openAIKey))
 let chat = OpenAIChatCompletionsModel(id: chatID, endpoint: openAI)
 let responses = OpenAIResponsesModel(id: responsesID, endpoint: openAI)
 
-let gemini = try RemoteEndpoint.gemini(apiVersion: .v1, authentication: .apiKey(geminiKey))
+let gemini = RemoteEndpoint.gemini(apiVersion: .v1, authentication: .apiKey(geminiKey))
 let interactions = GeminiInteractionsModel(id: geminiID, endpoint: gemini)
 ```
 
 ### Supply an opaque path prefix
 
-Both factories require an HTTP(S) address with a host. Invalid addresses throw ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` at creation, before credentials are resolved. The factories join paths at a slash, preserve encoded path components and routing queries, and drop the fragment. They **never** infer a version from a host or path, or remove a version or operation suffix.
+Omit `baseURL` to use the official endpoint without `try`, including when selecting a Gemini version. Passing `baseURL` explicitly selects the throwing overload, even if the URL happens to be the official address. It requires an HTTP(S) address with a host and throws ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` at creation, before credentials are resolved.
+
+The factories join paths at a slash, preserve encoded path components and routing queries, and drop the fragment. They **never** infer a version from a host or path, or remove a version or operation suffix.
 
 - **OpenAI-compatible**: The default prefix is `https://api.openai.com/v1`. Any custom `baseURL` replaces that entire prefix. The adapter appends only `models`, `responses`, or `chat/completions`.
 - **Native Gemini**: The default root is `https://generativelanguage.googleapis.com`. The endpoint appends the selected ``GeminiAPIVersion`` (`.v1beta` by default or `.v1`), then `models` or `interactions`. The version applies to both operations.
@@ -43,7 +45,7 @@ Inspect the model's nonthrowing `endpointURL` before deploying. A prefix ending 
 
 ### Migrating existing configurations
 
-Replace `RemoteEndpoint(baseURL:authentication:...)` with `try RemoteEndpoint.openAI(...)` or `try RemoteEndpoint.gemini(...)`. Remove the operation from a previously complete URL. Include any required OpenAI version in the prefix; move a native Gemini version to the factory argument. For example, to keep `/team/v1/interactions`, pass `/team` and `.v1`.
+Replace `RemoteEndpoint(baseURL:authentication:...)` with `RemoteEndpoint.openAI(authentication:)` or `RemoteEndpoint.gemini(authentication:)` for official addresses. For a custom address, use `try RemoteEndpoint.openAI(baseURL: prefix, authentication: auth)` or `try RemoteEndpoint.gemini(baseURL: root, authentication: auth)`. Remove the operation from a previously complete URL. Include any required OpenAI version in the prefix; move a native Gemini version to the factory argument. For example, to keep `/team/v1/interactions`, pass `/team` and `.v1`.
 
 Only `.v1` and `.v1beta` are supported on native Gemini. There is no replacement for `.v1alpha` or `.custom`. If your app persists URLs, `ModelDiscoveryProtocol` values or encoded enum cases, migrate them explicitly. The library doesn't reinterpret old settings.
 

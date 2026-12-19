@@ -47,7 +47,7 @@ private struct ReadmeWeatherTool: Tool {
 struct PublicAPISurfaceTests {
   @Test("A send-only transport supplies a catalog whose identifiers work across model constructors")
   func consumerTransport() async throws {
-    let endpoint = try RemoteEndpoint.openAI(authentication: .none, transport: ConsumerTransport())
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: ConsumerTransport())
     let models = try await endpoint.listModels(requestTimeout: .seconds(15), retryPolicy: .disabled)
     let selected = try #require(models.first)
     #expect(selected.id == "consumer-model")
@@ -60,7 +60,7 @@ struct PublicAPISurfaceTests {
 
   @Test("Runtime credentials, headers, transports and observers do not participate in executor identity")
   func keylessConfigurations() throws {
-    let first = try RemoteEndpoint.openAI(authentication: .apiKey("test"), extraHeaders: ["X-Tenant": "a"])
+    let first = RemoteEndpoint.openAI(authentication: .apiKey("test"), extraHeaders: ["X-Tenant": "a"])
     let second = try RemoteEndpoint.openAI(
       baseURL: first.baseURL, authentication: .headers { ["api-key": "other"] }, extraHeaders: ["X-Tenant": "b"],
       transport: ConsumerTransport(),
@@ -81,7 +81,7 @@ struct PublicAPISurfaceTests {
 
   @Test("README model, discovery and session examples compile without importing test support")
   func readmeExamples() throws {
-    let endpoint = try RemoteEndpoint.openAI(authentication: .apiKey("test"))
+    let endpoint = RemoteEndpoint.openAI(authentication: .apiKey("test"))
     let attachments = AttachmentPolicy(pdfAttachments: .default)
     let responses = OpenAIResponsesModel(
       id: "gpt-5", endpoint: endpoint,
@@ -91,7 +91,7 @@ struct PublicAPISurfaceTests {
       },
     )
     let chat = OpenAIChatCompletionsModel(id: "gpt-4.1", endpoint: endpoint)
-    let geminiEndpoint = try RemoteEndpoint.gemini(authentication: .apiKey { "test" })
+    let geminiEndpoint = RemoteEndpoint.gemini(authentication: .apiKey { "test" })
     let gemini = GeminiInteractionsModel(
       id: "gemini-2.5-flash", endpoint: geminiEndpoint,
       options: GeminiInteractionsModel.Options(attachments: attachments, schemaEncoding: .reduced),

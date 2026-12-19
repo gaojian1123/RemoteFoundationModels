@@ -22,7 +22,7 @@ struct AuthenticationTests {
     ]
     for (authentication, credentials) in cases {
       let transport = StubHTTPTransport([.json(body: #"{"data":[{"id":"example"}]}"#)])
-      let endpoint = try RemoteEndpoint.openAI(
+      let endpoint = RemoteEndpoint.openAI(
         authentication: authentication,
         extraHeaders: ["X-Trace": "sample"], transport: transport,
       )
@@ -45,7 +45,7 @@ struct AuthenticationTests {
       .headers(["X-Token": "a", "x-token": "b"]), .headers { ["X-Token": "a", "x-token": "b"] },
     ]
     for authentication in invalid {
-      let endpoint = try RemoteEndpoint.openAI(authentication: authentication, transport: transport)
+      let endpoint = RemoteEndpoint.openAI(authentication: authentication, transport: transport)
       do {
         _ = try await endpoint.listModels()
         Issue.record("Expected missing credentials")
@@ -63,7 +63,7 @@ struct AuthenticationTests {
       .json(body: #"{"data":[{"id":"selected"}]}"#),
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
-    let endpoint = try RemoteEndpoint.openAI(
+    let endpoint = RemoteEndpoint.openAI(
       authentication: .headers { ["X-Token": "current"] },
       extraHeaders: ["X-Tenant": "tenant", "x-token": "stale"], transport: transport,
     )
@@ -365,7 +365,7 @@ struct AuthenticationTests {
       (embedded, 401, "Incorrect API key provided"),
     ]
     for (reply, status, detail) in cases {
-      let endpoint = try RemoteEndpoint.openAI(
+      let endpoint = RemoteEndpoint.openAI(
         authentication: discovery ? .headers { ["X-Token": marker] } : .apiKey { marker },
         transport: StubHTTPTransport([reply]),
       )
@@ -401,9 +401,9 @@ struct AuthenticationTests {
       .json(
         body: #"{"status":"requires_action","steps":[{"type":"function_call","name":"\#(address)","arguments":[]}]}"#),
     ])
-    let endpoint = try RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
     let chat = LanguageModelSession(model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint))
-    let native = try RemoteEndpoint.gemini(authentication: .none, transport: transport)
+    let native = RemoteEndpoint.gemini(authentication: .none, transport: transport)
     let gemini = LanguageModelSession(model: GeminiInteractionsModel(id: "test", endpoint: native))
     do {
       _ = try await chat.respond(to: "Score", generating: DiagnosticScore.self)
@@ -430,8 +430,8 @@ struct AuthenticationTests {
       : "Gateway error: https://\(marker)@api.example.test/path?key=\(marker)#\(marker)"
     let payload = Data("event: error\ndata: \(message)\n\n".utf8)
     let transport = StubHTTPTransport(Array(repeating: .stream(chunks: [payload]), count: 3))
-    let endpoint = try RemoteEndpoint.openAI(authentication: .none, transport: transport)
-    let native = try RemoteEndpoint.gemini(authentication: .none, transport: transport)
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let native = RemoteEndpoint.gemini(authentication: .none, transport: transport)
     let sessions = [
       LanguageModelSession(model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint)),
       LanguageModelSession(model: OpenAIResponsesModel(id: "test", endpoint: endpoint)),
@@ -458,8 +458,8 @@ struct AuthenticationTests {
     let reply: StubHTTPResponse =
       streaming ? .stream(chunks: [Data("data: \(message)\n\n".utf8)]) : .json(body: message)
     let transport = StubHTTPTransport(Array(repeating: reply, count: 3))
-    let endpoint = try RemoteEndpoint.openAI(authentication: .none, transport: transport)
-    let native = try RemoteEndpoint.gemini(authentication: .none, transport: transport)
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let native = RemoteEndpoint.gemini(authentication: .none, transport: transport)
     let execution = ExecutionPolicy(retryPolicy: .disabled)
     let sessions = [
       LanguageModelSession(
@@ -489,10 +489,10 @@ struct AuthenticationTests {
     func headers(stale: String) -> [String: String] {
       [stale: "old", "content-type": "text/plain", "accept": "application/json", "X-Trace": "sample"]
     }
-    let openAI = try RemoteEndpoint.openAI(
+    let openAI = RemoteEndpoint.openAI(
       authentication: .apiKey("current"), extraHeaders: headers(stale: "authorization"), transport: transport,
     )
-    let gemini = try RemoteEndpoint.gemini(
+    let gemini = RemoteEndpoint.gemini(
       authentication: .apiKey("current"), extraHeaders: headers(stale: "X-Goog-Api-Key"), transport: transport,
     )
     _ = try await LanguageModelSession(model: OpenAIChatCompletionsModel(id: "chat", endpoint: openAI)).respond(

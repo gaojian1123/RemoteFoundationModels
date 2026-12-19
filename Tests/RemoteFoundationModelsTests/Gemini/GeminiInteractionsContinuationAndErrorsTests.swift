@@ -22,7 +22,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
 
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(
+      endpoint: .gemini(
         authentication: .apiKey("gm-key"),
         extraHeaders: ["X-Trace-ID": "both-hops", "X-Goog-API-Key": "ignored", "content-type": "text/plain"],
         transport: transport,
@@ -71,7 +71,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
         ))
     }
     let model = GeminiInteractionsModel(
-      id: "test", endpoint: try .gemini(authentication: .none, transport: transport),
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
     )
     let response = try await LanguageModelSession(model: model).respond(
       to: Prompt("Greeting"), generating: ContinuationPayload.self,
@@ -93,7 +93,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       .json(body: #"{"status":"completed","steps":[{"type":"model_output","text":"\#(values.1)"}]}"#),
     ])
     let model = GeminiInteractionsModel(
-      id: "test", endpoint: try .gemini(authentication: .none, transport: transport),
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
     )
     let response = try await LanguageModelSession(model: model).respond(to: "Number", generating: Double.self)
     #expect(response.content == values.2)
@@ -109,7 +109,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       .json(body: #"{"status":"completed","steps":[{"type":"model_output","text":"\#(placeholder)"}]}"#),
     ])
     let model = GeminiInteractionsModel(
-      id: "test", endpoint: try .gemini(authentication: .none, transport: transport),
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
     )
     let result = try await LanguageModelSession(model: model).respond(
       to: "Greet", generating: ContinuationPayload.self,
@@ -124,7 +124,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       streaming ? .stream(chunks: [Data("event: interaction.completed\ndata: \(body)\n\n".utf8)]) : .json(body: body)
     let transport = StubHTTPTransport([reply])
     let model = GeminiInteractionsModel(
-      id: "test", endpoint: try .gemini(authentication: .none, transport: transport),
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
       options: .init(execution: .init(retryPolicy: .disabled)),
     )
     do {
@@ -142,7 +142,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     let body = withStatus ? #"{"type":"error","status":402}"# : #"{"type":"error"}"#
     let transport = StubHTTPTransport([.json(body: body)])
     let model = GeminiInteractionsModel(
-      id: "test", endpoint: try .gemini(authentication: .none, transport: transport),
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
       options: .init(execution: .init(retryPolicy: .disabled)),
     )
     do {
@@ -163,7 +163,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       try .sseFixture(named: "gemini-text-streaming.sse"),
     ])
     let model = GeminiInteractionsModel(
-      id: "test", endpoint: try .gemini(authentication: .none, transport: transport),
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
     )
     await #expect(throws: CancellationError.self) {
       _ = try await LanguageModelSession(model: model).respond(to: "Greet")
@@ -184,7 +184,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
     let totals = Mutex<[Int]>([])
     let model = GeminiInteractionsModel(
-      id: "test", endpoint: try .gemini(authentication: .none, transport: transport),
+      id: "test", endpoint: .gemini(authentication: .none, transport: transport),
       tokenUsageObserver: { value in totals.withLock { $0.append(value.inputTokens) } },
     )
     let result = try await LanguageModelSession(model: model).respond(to: "Continue")
@@ -203,7 +203,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
     let freeTextModel = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(
+      endpoint: .gemini(
         authentication: .apiKey("gm-key"),
         transport: freeTextTransport,
       ),
@@ -223,7 +223,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
     let structModel = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(
+      endpoint: .gemini(
         authentication: .apiKey("gm-key"),
         transport: structTransport,
       ),
@@ -248,7 +248,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
 
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     let session = LanguageModelSession(model: model)
@@ -291,7 +291,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("bad-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("bad-key"), transport: transport),
       options: .init(execution: .init(retryPolicy: .disabled)),
     )
     let session = LanguageModelSession(model: model)
@@ -329,7 +329,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
       options: .init(execution: .init(retryPolicy: .disabled)),
     )
     let session = LanguageModelSession(model: model)
@@ -361,7 +361,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     let retryPolicy = RetryPolicy(maxRetries: 2)
     let modelA = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(
+      endpoint: .gemini(
         authentication: .apiKey("gm-key"),
         transport: preOutputTransport,
       ),
@@ -397,7 +397,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
     let modelB = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(
+      endpoint: .gemini(
         authentication: .apiKey("gm-key"),
         transport: postOutputTransport,
       ),
@@ -428,7 +428,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     let session = LanguageModelSession(model: model)
@@ -470,7 +470,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     let retryPolicy = RetryPolicy(maxRetries: 2)
     let sseModel = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(
+      endpoint: .gemini(
         authentication: .apiKey("gm-key"),
         transport: sseTransport,
       ),
@@ -525,7 +525,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
     let failedModel = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(
+      endpoint: .gemini(
         authentication: .apiKey("gm-key"),
         transport: failedTransport,
       ),
@@ -580,7 +580,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
     )
     let session = LanguageModelSession(model: model)
     // LanguageModelSession expects a response entry when returning String, so it throws
@@ -631,7 +631,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 1))),
       tokenUsageObserver: { usage in
         observedUsage.withLock { $0.append(usage) }
@@ -665,7 +665,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
     let unaryErrorModel = GeminiInteractionsModel(
       id: "gemini-2.5-flash",
-      endpoint: try .gemini(
+      endpoint: .gemini(
         authentication: .apiKey("gm-key"),
         transport: unaryErrorTransport,
       ),
@@ -694,7 +694,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
     let rpcArrayModel = GeminiInteractionsModel(
       id: "gemini-2.5-flash",
-      endpoint: try .gemini(
+      endpoint: .gemini(
         authentication: .apiKey("gm-key"),
         transport: rpcArrayTransport,
       ),
@@ -721,7 +721,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
     let bareSSEModel = GeminiInteractionsModel(
       id: "gemini-2.5-flash",
-      endpoint: try .gemini(
+      endpoint: .gemini(
         authentication: .apiKey("gm-key"),
         transport: bareSSETransport,
       ),
@@ -757,7 +757,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     let validUnaryTransport = StubHTTPTransport([.json(statusCode: 200, body: validUnaryJSON)])
     let validUnaryModel = GeminiInteractionsModel(
       id: "gemini-2.5-flash",
-      endpoint: try .gemini(
+      endpoint: .gemini(
         authentication: .apiKey("gm-key"),
         transport: validUnaryTransport,
       ),
@@ -776,7 +776,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
     let cancelledUnaryModel = GeminiInteractionsModel(
       id: "gemini-2.5-flash",
-      endpoint: try .gemini(
+      endpoint: .gemini(
         authentication: .apiKey("gm-key"),
         transport: cancelledUnaryTransport,
       ),
@@ -806,7 +806,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
     let retryCleanModel = GeminiInteractionsModel(
       id: "gemini-2.5-flash",
-      endpoint: try .gemini(
+      endpoint: .gemini(
         authentication: .apiKey("gm-key"),
         transport: retryCleanTransport,
       ),
@@ -835,7 +835,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
     let outerWithInteractionModel = GeminiInteractionsModel(
       id: "gemini-2.5-flash",
-      endpoint: try .gemini(
+      endpoint: .gemini(
         authentication: .apiKey("gm-key"),
         transport: outerWithInteractionTransport,
       ),
@@ -881,7 +881,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ])
     let flatStatusModel = GeminiInteractionsModel(
       id: "gemini-2.5-flash",
-      endpoint: try .gemini(
+      endpoint: .gemini(
         authentication: .apiKey("gm-key"),
         transport: flatStatusTransport,
       ),

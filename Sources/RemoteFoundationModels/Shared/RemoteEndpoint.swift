@@ -27,14 +27,30 @@ extension RemoteEndpoint where API == OpenAICompatible {
     return url
   }()
 
-  /// Creates an OpenAI-compatible endpoint for discovery and inference.
+  /// Creates an endpoint at the official OpenAI API prefix, including `/v1`.
+  public static func openAI(
+    authentication: RemoteAuthentication,
+    extraHeaders: [String: String] = [:],
+    transport: any HTTPTransport = HTTPTransports.shared,
+  ) -> Self {
+    guard
+      let endpoint = try? openAI(
+        baseURL: openAIBaseURL, authentication: authentication, extraHeaders: extraHeaders, transport: transport,
+      )
+    else {
+      preconditionFailure("Invalid built-in OpenAI endpoint.")
+    }
+    return endpoint
+  }
+
+  /// Creates an OpenAI-compatible endpoint at a caller-supplied API prefix.
   ///
   /// Supply the complete API prefix for a custom server, including any version segment.
   /// The endpoint only appends `models`, `chat/completions` or `responses`.
   ///
   /// - Throws: `RemoteModelError.incompatibleEndpoint` for an invalid HTTP(S) address.
   public static func openAI(
-    baseURL: URL = openAIBaseURL,
+    baseURL: URL,
     authentication: RemoteAuthentication,
     extraHeaders: [String: String] = [:],
     transport: any HTTPTransport = HTTPTransports.shared,
@@ -70,14 +86,32 @@ extension RemoteEndpoint where API == GeminiNative {
   /// The API version shared by discovery and inference.
   public var apiVersion: GeminiAPIVersion { api.apiVersion }
 
-  /// Creates a native Gemini endpoint for discovery and inference.
+  /// Creates an endpoint at the official Gemini service root for discovery and inference.
+  public static func gemini(
+    apiVersion: GeminiAPIVersion = .v1beta,
+    authentication: RemoteAuthentication,
+    extraHeaders: [String: String] = [:],
+    transport: any HTTPTransport = HTTPTransports.shared,
+  ) -> Self {
+    guard
+      let endpoint = try? gemini(
+        baseURL: geminiBaseURL, apiVersion: apiVersion, authentication: authentication,
+        extraHeaders: extraHeaders, transport: transport,
+      )
+    else {
+      preconditionFailure("Invalid built-in Gemini endpoint.")
+    }
+    return endpoint
+  }
+
+  /// Creates a native Gemini endpoint at a caller-supplied service root or proxy prefix.
   ///
   /// Supply a service root or proxy prefix. The endpoint always appends the version,
   /// then `models` or `interactions`, even if the prefix already contains these segments.
   ///
   /// - Throws: `RemoteModelError.incompatibleEndpoint` for an invalid HTTP(S) address.
   public static func gemini(
-    baseURL: URL = geminiBaseURL,
+    baseURL: URL,
     apiVersion: GeminiAPIVersion = .v1beta,
     authentication: RemoteAuthentication,
     extraHeaders: [String: String] = [:],
@@ -110,6 +144,7 @@ extension RemoteEndpoint where API == GeminiNative {
 /// Reusable access settings for one protocol family at a single destination.
 ///
 /// Use `RemoteEndpoint.openAI(...)` or `RemoteEndpoint.gemini(...)` to select the family.
+/// Omit `baseURL` for a nonthrowing factory. Supplying a URL requires `try`.
 /// Authentication overrides extra headers. Keep credentials in `authentication`, not in
 /// `extraHeaders`. Neither headers nor transport are part of executor identity.
 public struct RemoteEndpoint<API: Sendable>: Sendable {

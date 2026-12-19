@@ -5,6 +5,7 @@ We keep [explicit wire variations](0003-retire-automatic-compatibility-and-schem
 ## Considered Options
 
 - **Select the directory per lookup and the Gemini version per model.** This let discovery and inference disagree even when passed the same endpoint. Both operations now use the endpoint's version.
+- **Use one throwing factory per family with a default URL.** This requires `try` even when the library supplies the address. Only the overloads with an explicit `baseURL` expose address errors to callers. Both forms defer credential resolution until use.
 - **Recognize versions and operation suffixes in the URL.** A proxy prefix can legitimately end in `models`, `v1`, or `responses`. Interpreting it could silently route a request elsewhere. Both factories check the address, not its path semantics. Only the default OpenAI prefix supplies `/v1`; native Gemini always appends the selected version.
 - **Retain all flat model switches.** Execution and attachment policies have the same meaning on all adapters, but replay and schema capabilities differ. Keep independent settings composable and use a protocol's own options for behavior that cannot be shared.
 

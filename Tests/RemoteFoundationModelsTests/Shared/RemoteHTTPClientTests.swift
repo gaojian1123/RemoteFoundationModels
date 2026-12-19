@@ -315,7 +315,7 @@ struct RemoteHTTPClientTests {
     let transport = StubHTTPTransport([
       .stream(statusCode: 422, chunks: [Data(payload.utf8)], trailingError: URLError(.networkConnectionLost))
     ])
-    let endpoint = try RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
     do {
       _ = try await endpoint.listModels(retryPolicy: .disabled)
       Issue.record("Expected the HTTP failure")
@@ -335,7 +335,7 @@ struct RemoteHTTPClientTests {
         NSLocalizedDescriptionKey: marker,
       ],
     )
-    let failingEndpoint = try RemoteEndpoint.openAI(
+    let failingEndpoint = RemoteEndpoint.openAI(
       authentication: .none, transport: StubHTTPTransport([.error(urlError)]),
     )
     do {
@@ -2249,7 +2249,7 @@ struct RemoteHTTPClientTests {
     let rootFailure = RemoteHTTPClient.decodeEmbeddedError(from: rootEnvelope)
     #expect(rootFailure.providerCode == "value_error")
     #expect(rootFailure.message == "Invalid input")
-    let endpoint = try RemoteEndpoint.openAI(
+    let endpoint = RemoteEndpoint.openAI(
       authentication: .none,
       transport: StubHTTPTransport([.json(body: rootValidationBody)]),
     )

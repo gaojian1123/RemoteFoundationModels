@@ -72,7 +72,7 @@ struct OpenAIChatCompletionsTests {
 
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(
+      endpoint: .openAI(
         authentication: .apiKey("sk-secret-key-123"),
         extraHeaders: ["X-Trace-ID": "chat", "authorization": "ignored", "content-type": "text/plain"],
         transport: transport,
@@ -146,7 +146,7 @@ struct OpenAIChatCompletionsTests {
     ])
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(authentication: .apiKey("sk-test"), transport: transport),
+      endpoint: .openAI(authentication: .apiKey("sk-test"), transport: transport),
       options: .init(execution: .init(retryPolicy: .disabled)),
     )
     let session = LanguageModelSession(model: model)
@@ -176,7 +176,7 @@ struct OpenAIChatCompletionsTests {
     ])
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(authentication: .apiKey("sk-test"), transport: transport),
+      endpoint: .openAI(authentication: .apiKey("sk-test"), transport: transport),
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     let session = LanguageModelSession(model: model)
@@ -197,7 +197,7 @@ struct OpenAIChatCompletionsTests {
     ])
     let postModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(
+      endpoint: .openAI(
         authentication: .apiKey("sk-test"),
         transport: postOutputTransport,
       ),
@@ -279,7 +279,7 @@ struct OpenAIChatCompletionsTests {
     do {
       let blankModel = OpenAIChatCompletionsModel(
         id: "  ",
-        endpoint: try .openAI(authentication: .none),
+        endpoint: .openAI(authentication: .none),
       )
       _ = try OpenAIChatCompletionsModel.Executor(configuration: blankModel.executorConfiguration)
       Issue.record("Expected incompatibleEndpoint for blank modelID")
@@ -306,7 +306,7 @@ struct OpenAIChatCompletionsTests {
     ])
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(authentication: .apiKey("sk-test"), transport: transport),
+      endpoint: .openAI(authentication: .apiKey("sk-test"), transport: transport),
     )
     let session = LanguageModelSession(model: model)
     _ = try await session.respond(to: "Blank effort", contextOptions: ContextOptions(reasoningLevel: .custom("  ")))
@@ -338,7 +338,7 @@ struct OpenAIChatCompletionsTests {
     ])
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(authentication: .apiKey("sk-test"), transport: transport),
+      endpoint: .openAI(authentication: .apiKey("sk-test"), transport: transport),
     )
     let session = LanguageModelSession(model: model)
     let streamed = try await session.respond(to: "First")
@@ -362,7 +362,7 @@ struct OpenAIChatCompletionsTests {
     let transport = StubHTTPTransport([reply])
     let usage = Mutex<[RemoteTokenUsage]>([])
     let model = OpenAIChatCompletionsModel(
-      id: "test", endpoint: try .openAI(authentication: .none, transport: transport),
+      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
       options: .init(execution: .init(retryPolicy: .disabled)),
       tokenUsageObserver: { value in usage.withLock { $0.append(value) } },
     )
@@ -402,7 +402,7 @@ struct OpenAIChatCompletionsTests {
     ])
     let stalledModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(
+      endpoint: .openAI(
         authentication: .apiKey("sk-test"),
         transport: stalledTransport,
       ),
@@ -434,7 +434,7 @@ struct OpenAIChatCompletionsTests {
     ])
     let droppedModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(
+      endpoint: .openAI(
         authentication: .apiKey("sk-test"),
         transport: droppedTransport,
       ),
@@ -462,7 +462,7 @@ struct OpenAIChatCompletionsTests {
     ])
     let flatSSEModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(
+      endpoint: .openAI(
         authentication: .apiKey("sk-test"),
         transport: flatSSETransport,
       ),
@@ -489,7 +489,7 @@ struct OpenAIChatCompletionsTests {
       #"data: {"type":"error","code":503,"message":"Busy","usage":{"prompt_tokens":20}}"# + "\n\ndata: [DONE]\n\n"
     let transport = StubHTTPTransport([.stream(chunks: [Data(frame.utf8)])])
     let model = OpenAIChatCompletionsModel(
-      id: "test", endpoint: try .openAI(authentication: .none, transport: transport),
+      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
       options: .init(execution: .init(retryPolicy: .disabled)),
       tokenUsageObserver: { _ in Issue.record("An error frame must not report usage") },
     )

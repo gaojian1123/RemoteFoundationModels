@@ -71,7 +71,7 @@ https://github.com/gaojian1123/RemoteFoundationModels.git
 
 ## 快速开始
 
-所有适配器均遵循 `FoundationModels.LanguageModel`，可直接传入 `LanguageModelSession`。通过可抛错的工厂方法选择协议族，再传入模型 ID，无需先查询目录。Swift 自动推断泛型；需要显式声明类型时，用 `OpenAIEndpoint` 或 `GeminiEndpoint`。
+所有适配器均遵循 `FoundationModels.LanguageModel`，可直接传入 `LanguageModelSession`。通过工厂方法选择协议族，再传入模型 ID，无需先查询目录。省略 `baseURL` 即使用官方端点，不需要 `try`。Swift 自动推断泛型；需要显式声明类型时，用 `OpenAIEndpoint` 或 `GeminiEndpoint`。
 
 ### OpenAI Responses（`OpenAIResponsesModel`）
 
@@ -79,7 +79,7 @@ https://github.com/gaojian1123/RemoteFoundationModels.git
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = try RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
+let endpoint = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
 let model = OpenAIResponsesModel(id: "gpt-5", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
@@ -92,7 +92,7 @@ let response = try await session.respond(to: Prompt("Summarize the latest meetin
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = try RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
+let endpoint = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
 let model = OpenAIChatCompletionsModel(id: "gpt-4.1", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model)
@@ -107,7 +107,7 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = try RemoteEndpoint.gemini(authentication: .apiKey(geminiKey))
+let endpoint = RemoteEndpoint.gemini(authentication: .apiKey(geminiKey))
 let model = GeminiInteractionsModel(id: "gemini-2.5-flash", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
@@ -139,9 +139,9 @@ let response = try await session.respond(
 
 ## 端点与选项迁移
 
-这是一次不保留兼容层的破坏性变更。把 `RemoteEndpoint(...)` 替换为 `try RemoteEndpoint.openAI(...)` 或 `try RemoteEndpoint.gemini(...)`。按**协议族**而非服务商选择工厂：即使由 Google 托管，OpenAI 兼容路径也应选 `.openAI(...)`。把 `listModels(for: ...)` 改为 `listModels()`。
+这是一次不保留兼容层的破坏性变更。把 `RemoteEndpoint(...)` 替换为 `RemoteEndpoint.openAI(...)` 或 `RemoteEndpoint.gemini(...)`，仅在显式传入 `baseURL` 时使用 `try`。按**协议族**而非服务商选择工厂：即使由 Google 托管，OpenAI 兼容路径也应选 `.openAI(...)`。把 `listModels(for: ...)` 改为 `listModels()`。
 
-**迁移时请核对模型的 `endpointURL`。** 两种工厂在创建时校验 HTTP(S) 地址，但都不解释、拒绝或去重路径后缀。代理前缀和路由查询参数会保留，应用需自行迁移旧地址：
+**迁移时请核对模型的 `endpointURL`。** 两种工厂在创建时校验传入的 HTTP(S) 地址，但都不解释、拒绝或去重路径后缀。代理前缀和路由查询参数会保留，应用需自行迁移旧地址：
 
 | 目标请求 | `baseURL` | 工厂 |
 | --- | --- | --- |
@@ -246,7 +246,7 @@ let response = try await session.respond(to: prompt)
 ```swift
 let pdfModel = OpenAIResponsesModel(
   id: "gpt-5",
-  endpoint: try .openAI(authentication: .apiKey(apiKey)),
+  endpoint: .openAI(authentication: .apiKey(apiKey)),
   options: .init(attachments: .init(pdfAttachments: .default)) // 10 MiB 原始字节总量上限
 )
 ```
@@ -290,10 +290,10 @@ let gatewayResponses = OpenAIResponsesModel(
 使用与推理相同的端点查询 OpenAI 兼容目录或 Gemini 原生目录。每次查询都可以单独指定请求超时、重试策略和分页上限（默认 20 页）。
 
 ```swift
-let openAI = try RemoteEndpoint.openAI(authentication: .apiKey(openAIKey))
+let openAI = RemoteEndpoint.openAI(authentication: .apiKey(openAIKey))
 let openAIModels = try await openAI.listModels()
 
-let gemini = try RemoteEndpoint.gemini(apiVersion: .v1beta, authentication: .apiKey(geminiKey))
+let gemini = RemoteEndpoint.gemini(apiVersion: .v1beta, authentication: .apiKey(geminiKey))
 let geminiModels = try await gemini.listModels(maxPages: 5)
 ```
 

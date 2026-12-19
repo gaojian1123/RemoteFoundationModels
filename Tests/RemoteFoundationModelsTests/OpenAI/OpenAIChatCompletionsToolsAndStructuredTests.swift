@@ -73,7 +73,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let tool = ParallelPriceTool()
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(authentication: .apiKey("sk-test"), transport: transport),
+      endpoint: .openAI(authentication: .apiKey("sk-test"), transport: transport),
     )
     let session = LanguageModelSession(model: model, tools: [tool])
     let response = try await session.respond(to: "Price coffee and tea")
@@ -115,7 +115,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     ])
     let tool = ParallelPriceTool()
     let model = OpenAIChatCompletionsModel(
-      id: "test", endpoint: try .openAI(authentication: .none, transport: transport),
+      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
     )
     _ = try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Coffee and tea")
     #expect(tool.calls.withLock { $0.sorted() } == ["coffee", "tea"])
@@ -146,7 +146,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let transport = StubHTTPTransport([.stream(chunks: [Data(replySSE.utf8)])])
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(authentication: .apiKey("sk-test"), transport: transport),
+      endpoint: .openAI(authentication: .apiKey("sk-test"), transport: transport),
     )
     let session = LanguageModelSession(model: model, transcript: transcript)
     let reply = try await session.respond(to: "Continue")
@@ -171,7 +171,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     ])
     let strictModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(
+      endpoint: .openAI(
         authentication: .apiKey("sk-test"),
         transport: strictTransport,
       ),
@@ -203,7 +203,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     ])
     let portableModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(
+      endpoint: .openAI(
         authentication: .apiKey("sk-test"),
         transport: portableTransport,
       ),
@@ -235,7 +235,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     ])
     let errorModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(
+      endpoint: .openAI(
         authentication: .apiKey("sk-test"),
         transport: errorTransport,
       ),
@@ -261,7 +261,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let violationTransport = StubHTTPTransport([.stream(chunks: [Data(invalidRangeSSE.utf8)])])
     let violationModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(
+      endpoint: .openAI(
         authentication: .apiKey("sk-test"),
         transport: violationTransport,
       ),
@@ -394,7 +394,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let transport = StubHTTPTransport([.stream(chunks: [Data(invalidSSE.utf8)])])
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(authentication: .apiKey("sk-test"), transport: transport),
+      endpoint: .openAI(authentication: .apiKey("sk-test"), transport: transport),
       options: .init(compatibility: .init(includesStreamUsage: requestUsage)),
       tokenUsageObserver: { usage in
         observedUsage.withLock { $0.append(usage) }
@@ -423,7 +423,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let transport = StubHTTPTransport([.stream(chunks: [Data(replySSE.utf8)])])
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(authentication: .apiKey("sk-img"), transport: transport),
+      endpoint: .openAI(authentication: .apiKey("sk-img"), transport: transport),
       options: .init(attachments: .init(imageEncoding: ImageEncoding(format: .jpeg(quality: 0.8), maxLongEdge: 16))),
     )
 
@@ -452,7 +452,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let pngTransport = StubHTTPTransport([.stream(chunks: [Data(replySSE.utf8)])])
     let pngModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(
+      endpoint: .openAI(
         authentication: .apiKey("sk-img"),
         transport: pngTransport,
       ),
@@ -470,7 +470,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let rejectTransport = StubHTTPTransport([])
     let rejectModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(
+      endpoint: .openAI(
         authentication: .apiKey("sk-img"),
         transport: rejectTransport,
       ),
@@ -599,7 +599,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       """
     let refusalModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(
+      endpoint: .openAI(
         authentication: .apiKey("sk-test"),
         transport: StubHTTPTransport([.stream(chunks: [Data(refusalSSE.utf8)])]),
       ),
@@ -620,7 +620,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       """
     let filterModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(
+      endpoint: .openAI(
         authentication: .apiKey("sk-test"),
         transport: StubHTTPTransport([.stream(chunks: [Data(filterSSE.utf8)])]),
       ),
@@ -642,7 +642,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     ])
     let quotaModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(
+      endpoint: .openAI(
         authentication: .apiKey("sk-test"),
         transport: quotaTransport,
       ),
@@ -679,7 +679,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     ])
     let trickyModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(
+      endpoint: .openAI(
         authentication: .apiKey("sk-test"),
         transport: trickyTransport,
       ),
