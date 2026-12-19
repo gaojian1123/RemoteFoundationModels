@@ -40,7 +40,7 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 }
 ```
 
-Explore the topic guides below for typed endpoints, migration and gateway configuration (<doc:ChoosingAProtocol>),
+Explore the topic guides below for typed endpoints and gateway configuration (<doc:ChoosingAProtocol>),
 structured output and tool calling (<doc:StructuredOutputAndTools>), image and opt-in PDF
 attachments (<doc:ImageAndPDFAttachments>), authentication and custom transport
 (<doc:AuthenticationAndTransport>), and error handling and retries (<doc:ErrorHandlingAndRetries>).

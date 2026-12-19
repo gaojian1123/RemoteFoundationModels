@@ -11,7 +11,7 @@ We keep [explicit wire variations](0003-retire-automatic-compatibility-and-schem
 
 ## Consequences
 
-- Applications must migrate old operation URLs and saved settings explicitly. Canonical origin comparison remains separate from request path construction.
+- Canonical origin comparison remains separate from request path construction.
 - Neither OpenAI dialect has a field for a top-K count. Only Chat can send a seed, and the wire encoder requires a signed 64-bit integer. Reject unsupported sampling before authentication rather than silently changing the request.
 - [Stateless Gemini](https://aistudio.google.com/docs/thinking#stateless-mode) replays all same-origin thought steps. Explicit sampling is rejected rather than silently ignored; [argument streaming](https://aistudio.google.com/docs/function-calling#stream-function-call-arguments) requires an explicit preview selection on `v1beta` and active functions.
 - Chat tag extraction is opt-in because tags can be literal output. Replay scope applies to both reasoning and tool signatures, not to the underlying tool pairs.

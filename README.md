@@ -137,21 +137,13 @@ let response = try await session.respond(
 
 </details>
 
-## Migrating endpoints and options
+## Usage Guides
 
-This is a breaking change with no compatibility layer. Replace `RemoteEndpoint(...)` with `RemoteEndpoint.openAI(...)` or `RemoteEndpoint.gemini(...)`. Use `try` only when passing `baseURL` explicitly. Select the **protocol**, not the provider: Google's OpenAI-compatible route uses `.openAI(...)`, not `.gemini(...)`. Replace `listModels(for: ...)` with `listModels()`.
+### Endpoints and model options
 
-**Check the model's `endpointURL` before switching over.** Both factories validate a supplied HTTP(S) address at creation, but never interpret, reject or deduplicate path suffixes. They preserve proxy prefixes and routing queries. Update stored URLs yourself:
+Choose the factory by protocol, not provider. Use `try` when passing a custom HTTP(S) `baseURL`. For `.openAI`, supply the full API prefix, including any required version. For `.gemini`, supply the service root or proxy prefix and select `apiVersion` separately. See [URL examples](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md#supply-an-opaque-path-prefix).
 
-| Intended request | `baseURL` | Factory |
-| --- | --- | --- |
-| `https://api.openai.com/v1/responses` | Omit (default includes `/v1`) | `.openAI` |
-| `https://proxy.example/team/v1/chat/completions` | `https://proxy.example/team/v1` | `.openAI` |
-| `https://proxy.example/team/v1/interactions` | `https://proxy.example/team` | `.gemini(apiVersion: .v1, …)` |
-
-With a custom OpenAI host root, the adapter appends only the operation, **not** `/v1`. Supplying `/v1/responses` as the prefix yields `/v1/responses/responses`. Native Gemini always appends its version, so a prefix ending in `/v1` plus `.v1beta` yields `/v1/v1beta/interactions`.
-
-Group `requestTimeout`, `sseIdleTimeout` and `retryPolicy` under `execution`; `imageEncoding` and `pdfAttachments` under `attachments`; and OpenAI tool settings under `tools`. Rename `.strict` to `.normalized` and `.portable` to `.reduced`. For example:
+All three adapters accept `ExecutionPolicy` and `AttachmentPolicy`. Chat Completions and Responses also share `OpenAIToolOptions` through `tools`.
 
 ```swift
 let execution = ExecutionPolicy(requestTimeout: .seconds(90), retryPolicy: .disabled)
@@ -161,13 +153,7 @@ let options = OpenAIResponsesModel.Options(
 )
 ```
 
-Replace Responses `includesEncryptedReasoning` with `requestsEncryptedReasoning`. The default changes from `true` to `false`: use `true` to keep sending `include`. This doesn't change `reasoningScope` or `store: false`.
-
-Remove `replaysItemIDs` from Responses and `sendsDeprecatedSamplingParameters` from Gemini. Native Gemini now supports only `.v1` and `.v1beta`, not `.v1alpha` or `.custom`. Applications must migrate any saved settings; see the [complete option mapping](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md#migrating-existing-configurations).
-
 Both OpenAI adapters reject top-K sampling (`.random(top:seed:)`) before authentication. Both accept top-P; only Chat accepts a seed, which must fit in `Int64`. Unsupported requests throw `RemoteModelError.incompatibleEndpoint` rather than dropping the count, substituting top-P or changing the seed.
-
-## Usage Guides
 
 ### Structured Output (`@Generable` & `@Guide`)
 

@@ -1,6 +1,6 @@
 # Choosing a Protocol and Configuring Gateways
 
-Choose a protocol family, migrate custom URL prefixes and configure model-specific behavior.
+Choose a protocol family, set the endpoint URL and configure model-specific behavior.
 
 ## Overview
 
@@ -42,27 +42,6 @@ The factories join paths at a slash, preserve encoded path components and routin
 | `https://example.test/proxy/v1` | Gemini Interactions, `.v1beta` | `/proxy/v1/v1beta/interactions` |
 
 Inspect the model's nonthrowing `endpointURL` before deploying. A prefix ending in `responses`, `models` or `v1` can be a legitimate proxy address and doesn't cause a configuration error.
-
-### Migrating existing configurations
-
-Replace `RemoteEndpoint(baseURL:authentication:...)` with `RemoteEndpoint.openAI(authentication:)` or `RemoteEndpoint.gemini(authentication:)` for official addresses. For a custom address, use `try RemoteEndpoint.openAI(baseURL: prefix, authentication: auth)` or `try RemoteEndpoint.gemini(baseURL: root, authentication: auth)`. Remove the operation from a previously complete URL. Include any required OpenAI version in the prefix; move a native Gemini version to the factory argument. For example, to keep `/team/v1/interactions`, pass `/team` and `.v1`.
-
-Only `.v1` and `.v1beta` are supported on native Gemini. There is no replacement for `.v1alpha` or `.custom`. If your app persists URLs, `ModelDiscoveryProtocol` values or encoded enum cases, migrate them explicitly. The library doesn't reinterpret old settings.
-
-| Previous model option | Replacement |
-| --- | --- |
-| `requestTimeout`, `sseIdleTimeout`, `retryPolicy` | Group under `execution` using ``ExecutionPolicy``. |
-| `imageEncoding`, `pdfAttachments` | Group under `attachments` using ``AttachmentPolicy``. |
-| `schemaEncoding: .strict` or `.portable` | Use `.normalized` or `.reduced`. OpenAI also supports `.jsonObject`. |
-| `usesStrictToolSchemas`, `parallelToolCalls` | Group under `tools` using ``OpenAIToolOptions``. |
-| Chat `reasoningDialect`, `replaysPriorTurnReasoning` | Use `reasoningReplay: .replay(scope: .allTurns, dialect: .auto)` for earlier turns or `.disabled` instead of `.notSent`. |
-| Chat `extractsTaggedReasoning`, `usesLegacyMaxTokens`, `includesStreamUsage` | Group under `compatibility`. Tag extraction now requires explicit opt-in. |
-| Responses `replaysPriorTurnReasoning` | `reasoningScope: .currentTurn` (default) or `.allTurns`. |
-| Responses `includesEncryptedReasoning` | Use `requestsEncryptedReasoning: true` to keep sending `include`. The default changes from `true` to `false`. |
-| Responses `replaysItemIDs` | Remove it. Same-origin replay preserves returned item IDs. |
-| Gemini `apiVersion`, `replaysPriorTurnReasoning` | Select the version on the endpoint. All same-origin thought steps are replayed. |
-| Gemini `cacheControl`, `streamsFunctionCallArguments` | Use `cacheWrites` and `functionCallArguments: .streamingPreview` for opt-in streaming. |
-| Gemini `sendsDeprecatedSamplingParameters` | Remove it and omit explicit `temperature` and `samplingMode` on turns. |
 
 ### Local and OpenAI-compatible servers
 
@@ -118,7 +97,7 @@ Explicit sampling, including greedy or random modes, throws `RemoteModelError.in
 
 ### Dynamic Model Discovery
 
-For a model picker, call ``RemoteEndpoint/listModels(requestTimeout:retryPolicy:maxPages:)`` on the same endpoint you use for inference. The former `for:` selector is gone. Relative pagination links resolve against the final page URL after redirects. Only same-origin links are followed. Same-path links retain configured routing parameters that the link does not override. Skip discovery when you already know the model identifier.
+For a model picker, call ``RemoteEndpoint/listModels(requestTimeout:retryPolicy:maxPages:)`` on the same endpoint you use for inference. Relative pagination links resolve against the final page URL after redirects. Only same-origin links are followed. Same-path links retain configured routing parameters that the link does not override. Skip discovery when you already know the model identifier.
 
 ```swift
 let openAIModels = try await openAI.listModels()

@@ -19,7 +19,7 @@ Inspect ``RemoteModelError/statusCode``, ``RemoteModelError/providerCode``, ``Re
 
 ### Model Discovery Error Contract
 
-The official endpoint factories don't throw. When you pass `baseURL`, both factories reject invalid HTTP(S) addresses at creation. A valid URL with the wrong service prefix is still a valid address: inspect the model's `endpointURL` when migrating.
+The official endpoint factories don't throw. When you pass `baseURL`, both factories validate the HTTP(S) address but don't check whether the server supports the path. Inspect the model's `endpointURL` to see the full request URL.
 
 ``RemoteEndpoint/listModels(requestTimeout:retryPolicy:maxPages:)`` does not translate failures to `LanguageModelError`. Instead it throws:
 

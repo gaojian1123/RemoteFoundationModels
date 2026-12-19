@@ -137,21 +137,13 @@ let response = try await session.respond(
 
 </details>
 
-## 端点与选项迁移
+## 使用指南
 
-这是一次不保留兼容层的破坏性变更。把 `RemoteEndpoint(...)` 替换为 `RemoteEndpoint.openAI(...)` 或 `RemoteEndpoint.gemini(...)`，仅在显式传入 `baseURL` 时使用 `try`。按**协议族**而非服务商选择工厂：即使由 Google 托管，OpenAI 兼容路径也应选 `.openAI(...)`。把 `listModels(for: ...)` 改为 `listModels()`。
+### 端点与模型选项
 
-**迁移时请核对模型的 `endpointURL`。** 两种工厂在创建时校验传入的 HTTP(S) 地址，但都不解释、拒绝或去重路径后缀。代理前缀和路由查询参数会保留，应用需自行迁移旧地址：
+按协议族而非服务商选择工厂。显式传入 HTTP(S) `baseURL` 时需要 `try`。`.openAI` 接受完整的 API 路径前缀，包括服务要求的版本号。`.gemini` 接受服务根地址或代理前缀，版本由 `apiVersion` 单独指定。详见 [URL 示例](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md#supply-an-opaque-path-prefix)。
 
-| 目标请求 | `baseURL` | 工厂 |
-| --- | --- | --- |
-| `https://api.openai.com/v1/responses` | 省略，默认已含 `/v1` | `.openAI` |
-| `https://proxy.example/team/v1/chat/completions` | `https://proxy.example/team/v1` | `.openAI` |
-| `https://proxy.example/team/v1/interactions` | `https://proxy.example/team` | `.gemini(apiVersion: .v1, …)` |
-
-OpenAI 自定义地址**不会自动补 `/v1`**，只追加操作路径。若前缀已含 `/v1/responses`，实际路径会是 `/v1/responses/responses`。Gemini 始终追加所选版本，前缀末尾的 `/v1` 加 `.v1beta` 会得到 `/v1/v1beta/interactions`，不会触发版本冲突错误。
-
-把 `requestTimeout`、`sseIdleTimeout`、`retryPolicy` 移入 `execution`，把 `imageEncoding`、`pdfAttachments` 移入 `attachments`，把 OpenAI 工具配置移入 `tools`。原 `.strict` 和 `.portable` 分别改为 `.normalized` 和 `.reduced`：
+三个适配器都支持 `ExecutionPolicy` 和 `AttachmentPolicy`。Chat Completions 和 Responses 还可通过 `tools` 共用 `OpenAIToolOptions`。
 
 ```swift
 let execution = ExecutionPolicy(requestTimeout: .seconds(90), retryPolicy: .disabled)
@@ -161,13 +153,7 @@ let options = OpenAIResponsesModel.Options(
 )
 ```
 
-Responses 的 `includesEncryptedReasoning` 改为 `requestsEncryptedReasoning`，默认值从 `true` 改为 `false`。如需继续发送 `include`，请显式设为 `true`。此选项不改变 `reasoningScope` 或 `store: false`。
-
-移除 Responses 的 `replaysItemIDs` 和 Gemini 的 `sendsDeprecatedSamplingParameters`。原生 Gemini 仅支持 `.v1` 和 `.v1beta`，不再接受 `.v1alpha` 或 `.custom`。应用保存的旧配置需要自行转换，见[完整迁移对照表](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md#migrating-existing-configurations)。
-
 两个 OpenAI 模型都不支持 Top-K 采样（`.random(top:seed:)`），均支持 Top-P。只有 Chat 接受种子，且数值不能超过 `Int64.max`。不支持的组合会在读取凭据前抛出 `RemoteModelError.incompatibleEndpoint`，不会忽略 K、改用 Top-P 或擅自修改种子。
-
-## 使用指南
 
 ### 结构化输出（`@Generable` 与 `@Guide`）
 
