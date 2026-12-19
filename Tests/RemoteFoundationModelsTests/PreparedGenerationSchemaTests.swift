@@ -810,6 +810,16 @@ struct PreparedGenerationSchemaTests {
     } catch {
       #expect(error.rawContent == "{not valid json")
     }
+
+    let malformed = #"{"title":"Snippet","count":01}"#
+    do {
+      _ = try prepared.validateOutput(malformed)
+      Issue.record("Expected a malformed number")
+    } catch {
+      #expect(error.rawContent == malformed)
+      #expect(error.debugDescription.contains("leading zero"))
+      #expect(error.debugDescription.contains("byte "))
+    }
   }
 
   @Test(
@@ -1085,6 +1095,24 @@ struct PreparedGenerationSchemaTests {
       let data = try #require(text.data(using: encoding))
       #expect(throws: JSONParsingError.self) { try JSONObject.parse(data) }
     }
+  }
+
+  @Test("JSON diagnostics retain nested paths and redact private URLs in decoder and parser details")
+  func decodingDiagnostics() {
+    let url = "https://private@example.test/model?key=private#private"
+    let cause = NSError(
+      domain: NSCocoaErrorDomain, code: 3840,
+      userInfo: [NSDebugDescriptionErrorKey: "Bad escape at \(url)", "input": "private body"],
+    )
+    let context = DecodingError.Context(
+      codingPath: ["items".codingKey, 2.codingKey, "name".codingKey],
+      debugDescription: "Invalid string from \(url)",
+      underlyingError: cause,
+    )
+    let diagnostic = JSONParsingError(.dataCorrupted(context)).localizedDescription
+    #expect(diagnostic.contains("$.items[2].name: Invalid string from https://example.test/model"))
+    #expect(diagnostic.contains("Bad escape at https://example.test/model"))
+    #expect(!diagnostic.contains("private"))
   }
 
   private func assertSchemaInvariants(

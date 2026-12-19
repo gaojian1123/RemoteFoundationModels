@@ -9,8 +9,35 @@ struct JSONParsingError: Error, LocalizedError, Sendable, Hashable {
 
   /// Creates a JSON parsing error with an optional byte offset.
   init(_ message: String, byteOffset: Int? = nil) {
-    self.message = message
+    self.message = EndpointURLResolver.redactingURLs(in: message)
     self.byteOffset = byteOffset
+  }
+
+  /// Preserves the decoder's location and parser diagnostic without dumping its user info.
+  init(_ error: DecodingError) {
+    let context: DecodingError.Context
+    switch error {
+    case .dataCorrupted(let info), .typeMismatch(_, let info), .valueNotFound(_, let info), .keyNotFound(_, let info):
+      context = info
+    @unknown default:
+      self.init(error.localizedDescription)
+      return
+    }
+
+    var message = context.debugDescription
+    if !context.codingPath.isEmpty {
+      var path = "$"
+      for key in context.codingPath {
+        path += key.intValue.map { "[\($0)]" } ?? ".\(key.stringValue)"
+      }
+      message = "\(path): \(message)"
+    }
+    let cause = context.underlyingError as NSError?
+    if let cause {
+      let reason = cause.userInfo[NSDebugDescriptionErrorKey] as? String ?? cause.localizedDescription
+      message += " \(reason)"
+    }
+    self.init(message, byteOffset: cause?.userInfo["NSJSONSerializationErrorIndex"] as? Int)
   }
 
   /// Localized human-readable description including `byteOffset` when present.
@@ -300,7 +327,12 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
     do {
       return try JSONDecoder().decode(Self.self, from: data)
     } catch let error as DecodingError {
-      throw JSONParsingError(error.localizedDescription)
+      var failure = JSONParsingError(error)
+      // Foundation counts bytes after stripping the optional UTF-8 BOM.
+      if data.starts(with: [0xEF, 0xBB, 0xBF]) {
+        failure.byteOffset? += 3
+      }
+      throw failure
     }
   }
 
@@ -388,28 +420,33 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
   /// Decodes a `JSONValue` from a single-value `Decoder` container.
   init(from decoder: any Decoder) throws {
     let container = try decoder.singleValueContainer()
+
+    // Only a mismatch at this level means we should try the next JSON type.
+    func matching<T: Decodable>(_ type: T.Type) throws -> T? {
+      do {
+        return try container.decode(type)
+      } catch DecodingError.typeMismatch(_, let context) where context.codingPath.count == container.codingPath.count {
+        return nil
+      }
+    }
+
     if container.decodeNil() {
       self = .null
-    } else if let boolValue = try? container.decode(Bool.self) {
+    } else if let boolValue = try matching(Bool.self) {
       self = .bool(boolValue)
-    } else if let stringValue = try? container.decode(String.self) {
+    } else if let stringValue = try matching(String.self) {
       self = .string(stringValue)
     } else if let intValue = try? container.decode(Int64.self),
       // JSONDecoder can truncate a large fractional number when asked for Int64.
       (try? container.decode(Decimal.self)) == Decimal(intValue)
     {
       self = .integer(intValue)
-    } else if let doubleValue = try? container.decode(Double.self) {
+    } else if let doubleValue = try matching(Double.self) {
       self = .double(doubleValue)
-    } else if let arrayValue = try? container.decode([JSONValue].self) {
+    } else if let arrayValue = try matching([JSONValue].self) {
       self = .array(arrayValue)
-    } else if let objectValue = try? container.decode(JSONObject.self) {
-      self = .object(objectValue)
     } else {
-      throw DecodingError.dataCorruptedError(
-        in: container,
-        debugDescription: "Unsupported JSON value",
-      )
+      self = .object(try container.decode(JSONObject.self))
     }
   }
 

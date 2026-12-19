@@ -281,6 +281,39 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     }
   }
 
+  @Test(
+    "Schema validation and FoundationModels consume the same duplicate tool and output fields",
+    arguments: [(true, true), (false, true), (true, false)],
+  )
+  func duplicateJSONFields(validFirst: (tool: Bool, output: Bool)) async throws {
+    let arguments = validFirst.tool ? #"{"item":"tea","item":42}"# : #"{"item":42,"item":"tea"}"#
+    let output =
+      validFirst.output
+      ? #"{"merchant":"Cafe","score":7,"score":99,"note":null}"#
+      : #"{"merchant":"Cafe","score":99,"score":7,"note":null}"#
+    let args = String(decoding: try JSONEncoder().encode(arguments), as: UTF8.self)
+    let content = String(decoding: try JSONEncoder().encode(output), as: UTF8.self)
+    let call = #"{"id":"c","function":{"name":"lookup_price","arguments":\#(args)}}"#
+    let transport = StubHTTPTransport([
+      .json(body: #"{"choices":[{"message":{"tool_calls":[\#(call)]},"finish_reason":"tool_calls"}]}"#),
+      .json(body: #"{"choices":[{"message":{"content":\#(content)},"finish_reason":"stop"}]}"#),
+    ])
+    let tool = ParallelPriceTool()
+    let model = OpenAIChatCompletionsModel(
+      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+    )
+    let session = LanguageModelSession(model: model, tools: [tool])
+    do {
+      let response = try await session.respond(to: "Price tea", generating: ChatReceiptSummary.self)
+      #expect(validFirst.tool && validFirst.output)
+      #expect(response.content.score == 7)
+    } catch let error as GeneratedContent.ParsingError {
+      #expect(!validFirst.tool || !validFirst.output)
+      #expect(error.debugDescription.contains(validFirst.tool ? "$.score" : "$.item"))
+    }
+    #expect(tool.calls.withLock { $0 } == (validFirst.tool ? ["tea"] : []))
+  }
+
   @Test("Explicit schemaEncoding .jsonObject strips Markdown fences and does not suppress free-text streaming")
   func explicitJSONObjectStripsFencesAndStreamsFreeText() async throws {
     let fencedSSE = """
