@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import FoundationModels
-import Synchronization
 import Testing
 import RemoteFoundationModels
 
@@ -36,7 +35,7 @@ private enum GeminiLiveSmokeEnv {
     {
       return url
     }
-    return GeminiInteractionsModel.defaultBaseURL
+    return RemoteEndpoint.geminiBaseURL
   }
 }
 
@@ -57,19 +56,17 @@ private struct LiveSmokeGreeting {
 struct GeminiLiveSmokeTests {
   @Test("GeminiInteractionsModel streams text and structured output with store: false")
   func interactionsTextAndStructuredOutput() async throws {
-    let observed = Mutex<[OutboundRequestSnapshot]>([])
     let model = GeminiInteractionsModel(
-      baseURL: GeminiLiveSmokeEnv.baseURL,
-      modelID: GeminiLiveSmokeEnv.modelID,
-      authentication: .apiKey(GeminiLiveSmokeEnv.apiKey),
-      options: GeminiInteractionsOptions(
+      id: GeminiLiveSmokeEnv.modelID,
+      endpoint: .init(
+        baseURL: GeminiLiveSmokeEnv.baseURL,
+        authentication: .apiKey(GeminiLiveSmokeEnv.apiKey),
+        transport: StatelessLiveTransport(),
+      ),
+      options: .init(
         apiVersion: .v1beta,
-        storagePolicy: .notStored,
         thinkingSummaries: .none,
       ),
-      outboundRequestObserver: { snapshot in
-        observed.withLock { $0.append(snapshot) }
-      },
     )
 
     let session = LanguageModelSession(model: model, instructions: "Respond concisely.")
@@ -81,26 +78,15 @@ struct GeminiLiveSmokeTests {
       generating: LiveSmokeGreeting.self,
     )
     #expect(!structured.content.greeting.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-    let snapshots = observed.withLock { $0 }
-    #expect(snapshots.count >= 2)
-    for snapshot in snapshots {
-      #expect(snapshot.headers["x-goog-api-key"] == nil)
-      if let bodyData = snapshot.bodyData, let obj = try? JSONObject.parse(bodyData) {
-        #expect(obj["store"] == .bool(false))
-        #expect(obj["previous_interaction_id"] == nil)
-      }
-    }
   }
 
-  @Test("ModelDiscoveryClient lists Gemini native models via /v1beta/models")
+  @Test("RemoteEndpoint lists Gemini native models via /v1beta/models")
   func listModelsGeminiNative() async throws {
-    let client = ModelDiscoveryClient()
-    let models = try await client.listModels(
+    let endpoint = RemoteEndpoint(
       baseURL: GeminiLiveSmokeEnv.baseURL,
-      protocol: .geminiNative(apiVersion: .v1beta),
       authentication: .apiKey(GeminiLiveSmokeEnv.apiKey),
     )
+    let models = try await endpoint.listModels(for: .geminiNative(apiVersion: .v1beta))
     #expect(!models.isEmpty)
     #expect(models.allSatisfy { !$0.id.hasPrefix("models/") })
   }
@@ -122,23 +108,19 @@ struct GeminiLiveSmokeTests {
     ctx.fill(CGRect(x: 0, y: 0, width: 128, height: 128))
     let redSquare = try #require(ctx.makeImage())
 
-    let observedImageFlag = Mutex<Bool>(false)
     let model = GeminiInteractionsModel(
-      baseURL: GeminiLiveSmokeEnv.baseURL,
-      modelID: GeminiLiveSmokeEnv.modelID,
-      authentication: .apiKey(GeminiLiveSmokeEnv.apiKey),
-      options: GeminiInteractionsOptions(
+      id: GeminiLiveSmokeEnv.modelID,
+      endpoint: .init(
+        baseURL: GeminiLiveSmokeEnv.baseURL,
+        authentication: .apiKey(GeminiLiveSmokeEnv.apiKey),
+        transport: StatelessLiveTransport(expectsGeminiImage: true),
+      ),
+      options: .init(
         apiVersion: .v1beta,
-        storagePolicy: .notStored,
         cacheControl: .off,
         thinkingSummaries: .none,
         imageResolution: .high,
       ),
-      outboundRequestObserver: { snapshot in
-        if snapshot.hasImageAttachments {
-          observedImageFlag.withLock { $0 = true }
-        }
-      },
     )
 
     let session = LanguageModelSession(model: model)
@@ -147,7 +129,6 @@ struct GeminiLiveSmokeTests {
       Attachment(redSquare).label("Color sample")
     }
     let response = try await session.respond(to: prompt)
-    #expect(observedImageFlag.withLock { $0 } == true)
     #expect(!response.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }
 }

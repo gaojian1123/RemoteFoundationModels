@@ -33,10 +33,16 @@ struct RemoteHTTPClientClock: Sendable {
   static let live = RemoteHTTPClientClock()
 }
 
+struct BufferedHTTPResponse: Sendable {
+  let statusCode: Int
+  let body: Data
+  let finalURL: URL
+}
+
 /// Payload delivered to a `RemoteHTTPClient.stream` consumer closure.
 enum RemoteHTTPDelivery: Sendable {
   case sse(AsyncThrowingStream<SSEEvent, any Error>)
-  case buffered(HTTPResponse)
+  case buffered(BufferedHTTPResponse)
 
   var isSSE: Bool {
     if case .sse = self {
@@ -51,13 +57,16 @@ final class RemoteHTTPAttempt: Sendable {
   private struct State: Sendable {
     var isCommitted: Bool
     var responseHeaders: HTTPHeaders
+    var lifetime: HTTPResponse.Lifetime?
   }
 
   let attemptIndex: Int
   private let state: Mutex<State>
   private let now: @Sendable () -> Date
+  private let sensitiveValues: [String]
 
   init(
+    request: HTTPRequest,
     attemptIndex: Int,
     initiallyCommitted: Bool,
     now: @escaping @Sendable () -> Date,
@@ -65,6 +74,32 @@ final class RemoteHTTPAttempt: Sendable {
     self.attemptIndex = attemptIndex
     self.state = Mutex(State(isCommitted: initiallyCommitted, responseHeaders: HTTPHeaders()))
     self.now = now
+    var values: [String] = []
+    for (name, value) in request.headers where request.sensitiveHeaderNames.contains(name.lowercased()) {
+      guard !value.isEmpty else { continue }
+      values.append(value)
+      // Services often echo just the token, without the Authorization scheme.
+      if name.lowercased() == "authorization", let space = value.firstIndex(of: " ") {
+        let token = value[value.index(after: space)...].trimmingCharacters(in: .whitespaces)
+        if !token.isEmpty { values.append(token) }
+      }
+    }
+    sensitiveValues = values.sorted { $0.utf8.count > $1.utf8.count }
+  }
+
+  func redact(_ diagnostic: String) -> String {
+    var safe = EndpointURLResolver.redactingURLs(in: diagnostic)
+    for value in sensitiveValues {
+      safe = safe.replacingOccurrences(of: value, with: "<redacted>", options: .literal)
+    }
+    return safe
+  }
+
+  func transportError(_ error: any Error) -> any Error {
+    if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+      return CancellationError()
+    }
+    return RemoteHTTPClient.classifyTransportFailure(error, hadCommittedOutput: isCommitted, redact: redact)
   }
 
   var isCommitted: Bool {
@@ -76,9 +111,28 @@ final class RemoteHTTPAttempt: Sendable {
     state.withLock { $0.isCommitted = true }
   }
 
-  /// Records the HTTP headers received on the 2xx response for this attempt.
-  func recordResponseHeaders(_ headers: HTTPHeaders) {
-    state.withLock { $0.responseHeaders = headers }
+  /// Keep the cancellation signal through decoding and delivery, not the response body.
+  func recordResponse(_ response: HTTPResponse) {
+    state.withLock {
+      $0.responseHeaders = response.headers
+      $0.lifetime = response.lifetime
+    }
+  }
+
+  func checkCancellation() throws {
+    if let lifetime = state.withLock(\.lifetime) {
+      try lifetime.checkCancellation()
+    } else {
+      try Task.checkCancellation()
+    }
+  }
+
+  func applyRetryHints(to failure: inout RemoteHTTPFailure) {
+    let headers = state.withLock { $0.responseHeaders }
+    failure.shouldRetryHeader = failure.shouldRetryHeader ?? RemoteHTTPClient.parseShouldRetryHeader(headers)
+    failure.serverWait =
+      failure.serverWait ?? failure.classification.retryAfter
+      ?? RemoteHTTPClient.extractRetryAfter(headers: headers, rpcRetryDelay: nil, now: now())
   }
 
   /// Decodes a mid-stream embedded JSON error object into a `RemoteHTTPFailure` carrying the
@@ -93,6 +147,7 @@ final class RemoteHTTPAttempt: Sendable {
       statusCode: statusCode,
       headers: snapshot.responseHeaders,
       now: now(),
+      redact: redact,
     )
     failure.hadCommittedOutput = snapshot.isCommitted
     return failure
@@ -108,8 +163,10 @@ struct RemoteHTTPFailure: Error, Sendable, Equatable {
   var rawBody: Data?
   var hadCommittedOutput: Bool
   var shouldRetryHeader: Bool?
+  // A server override can permit retries even for classifications without a retryAfter field.
+  var serverWait: Duration?
   /// Original non-`RemoteModelError` transport failure (for example, `URLError` or a custom
-  /// `HTTPTransport` error) preserved for callers such as `ModelDiscoveryClient`.
+  /// `HTTPTransport` error) preserved for model discovery.
   var underlyingTransportError: (any Error)?
 
   init(
@@ -120,6 +177,7 @@ struct RemoteHTTPFailure: Error, Sendable, Equatable {
     rawBody: Data? = nil,
     hadCommittedOutput: Bool = false,
     shouldRetryHeader: Bool? = nil,
+    serverWait: Duration? = nil,
     underlyingTransportError: (any Error)? = nil,
   ) {
     self.classification = classification
@@ -129,6 +187,7 @@ struct RemoteHTTPFailure: Error, Sendable, Equatable {
     self.rawBody = rawBody
     self.hadCommittedOutput = hadCommittedOutput
     self.shouldRetryHeader = shouldRetryHeader
+    self.serverWait = serverWait
     self.underlyingTransportError = underlyingTransportError
   }
 
@@ -140,11 +199,11 @@ struct RemoteHTTPFailure: Error, Sendable, Equatable {
       && lhs.rawBody == rhs.rawBody
       && lhs.hadCommittedOutput == rhs.hadCommittedOutput
       && lhs.shouldRetryHeader == rhs.shouldRetryHeader
+      && lhs.serverWait == rhs.serverWait
   }
 
   /// Converts this failure into a `FoundationModels`-independent caller error (`RemoteModelError`,
-  /// `URLError`, custom transport error, or `CancellationError`) suitable for utilities such as
-  /// `ModelDiscoveryClient`.
+  /// `URLError`, custom transport error, or `CancellationError`) suitable for model discovery.
   func toRemoteError() -> any Error {
     if case .cancelled = classification {
       return CancellationError()
@@ -182,9 +241,7 @@ struct RemoteHTTPFailure: Error, Sendable, Equatable {
   }
 }
 
-/// Deep shared HTTP execution module unifying sanitized outbound observation, pre-commit
-/// retry arbitration, frame-level SSE parsing and idle watchdogs, bounded reads, and wire error
-/// decoding across all remote protocols and model discovery.
+/// Shared HTTP execution, retry arbitration, SSE framing, bounded reads, and wire errors.
 struct RemoteHTTPClient: Sendable {
   enum DeliveryMode: Sendable, Equatable {
     case sseWithJSONFallback
@@ -196,34 +253,20 @@ struct RemoteHTTPClient: Sendable {
 
   let transport: any HTTPTransport
   let retryPolicy: RetryPolicy
-  let outboundRequestObserver: OutboundRequestObserver?
   let clock: RemoteHTTPClientClock
 
   init(
-    transport: any HTTPTransport = URLSessionHTTPTransport.shared,
+    transport: any HTTPTransport = HTTPTransports.shared,
     retryPolicy: RetryPolicy = .default,
-    outboundRequestObserver: OutboundRequestObserver? = nil,
     clock: RemoteHTTPClientClock = .live,
   ) {
     self.transport = transport
     self.retryPolicy = retryPolicy
-    self.outboundRequestObserver = outboundRequestObserver
     self.clock = clock
   }
 
-  /// Executes a unary HTTP request with sanitized observation, pre-commit retries, and
-  /// bounded non-2xx error decoding.
-  func data(
-    for request: HTTPRequest,
-    hasImageAttachments: Bool = false,
-    hasPDFAttachments: Bool = false,
-  ) async throws -> HTTPResponse {
-    try await stream(
-      request,
-      mode: .buffered,
-      hasImageAttachments: hasImageAttachments,
-      hasPDFAttachments: hasPDFAttachments,
-    ) { delivery, _ in
+  func data(for request: HTTPRequest) async throws -> BufferedHTTPResponse {
+    try await stream(request, mode: .buffered) { delivery, _ in
       guard case .buffered(let response) = delivery else {
         preconditionFailure("Buffered delivery mode must always yield `.buffered`.")
       }
@@ -231,15 +274,13 @@ struct RemoteHTTPClient: Sendable {
     }
   }
 
-  /// Executes a streaming or buffered HTTP request with sanitized observation, frame-level SSE
+  /// Executes a streaming or buffered HTTP request with frame-level SSE
   /// parsing and idle watchdog enforcement, pre-commit retry arbitration, and deterministic
   /// cancellation cleanup.
   func stream<Result>(
     _ request: HTTPRequest,
     mode: DeliveryMode = .sseWithJSONFallback,
     sseIdleTimeout: Duration? = nil,
-    hasImageAttachments: Bool = false,
-    hasPDFAttachments: Bool = false,
     initiallyCommitted: Bool = false,
     consume: (RemoteHTTPDelivery, RemoteHTTPAttempt) async throws -> Result,
   ) async throws -> Result {
@@ -248,13 +289,8 @@ struct RemoteHTTPClient: Sendable {
     var attemptIndex = 0
     while true {
       try Task.checkCancellation()
-      observe(
-        request: request,
-        hasImageAttachments: hasImageAttachments,
-        hasPDFAttachments: hasPDFAttachments,
-      )
-
       let attempt = RemoteHTTPAttempt(
+        request: request,
         attemptIndex: attemptIndex,
         initiallyCommitted: hasCommittedOutput,
         now: clock.now,
@@ -262,33 +298,23 @@ struct RemoteHTTPClient: Sendable {
 
       let failure: RemoteHTTPFailure
       do {
-        switch mode {
-        case .buffered:
-          return try await performBufferedAttempt(
-            forwardedRequest: request,
-            attempt: attempt,
-            consume: consume,
-          )
-        case .sseWithJSONFallback:
-          return try await performStreamingAttempt(
-            forwardedRequest: request,
-            idleTimeout: sseIdleTimeout,
-            attempt: attempt,
-            consume: consume,
-          )
-        }
+        let result = try await performAttempt(
+          request, mode: mode, idleTimeout: sseIdleTimeout, attempt: attempt, consume: consume,
+        )
+        try attempt.checkCancellation()
+        return result
       } catch is CancellationError {
         throw CancellationError()
       } catch var caughtFailure as RemoteHTTPFailure {
-        if Task.isCancelled {
-          throw CancellationError()
-        }
+        try attempt.checkCancellation()
         hasCommittedOutput = hasCommittedOutput || attempt.isCommitted
         caughtFailure.hadCommittedOutput = hasCommittedOutput
+        attempt.applyRetryHints(to: &caughtFailure)
         failure = caughtFailure
       } catch {
-        if Task.isCancelled {
-          throw CancellationError()
+        try attempt.checkCancellation()
+        if let remote = error as? RemoteModelError {
+          throw remote.redactingDiagnostics(attempt.redact)
         }
         throw error
       }
@@ -312,67 +338,18 @@ struct RemoteHTTPClient: Sendable {
 
   // MARK: - Attempt Execution
 
-  private static func mapTransportError(
-    _ error: any Error,
-    hadCommittedOutput: Bool,
-  ) -> any Error {
-    if error is CancellationError || Task.isCancelled {
-      return CancellationError()
-    }
-    if let urlError = error as? URLError, urlError.code == .cancelled {
-      return CancellationError()
-    }
-    return classifyTransportFailure(error, hadCommittedOutput: hadCommittedOutput)
-  }
-
-  private var effectiveMaxErrorBodyBytes: Int {
-    max(1, transport.maxErrorBodyBytes)
-  }
-
-  private func performBufferedAttempt<Result>(
-    forwardedRequest: HTTPRequest,
-    attempt: RemoteHTTPAttempt,
-    consume: (RemoteHTTPDelivery, RemoteHTTPAttempt) async throws -> Result,
-  ) async throws -> Result {
-    let response: HTTPResponse
-    do {
-      response = try await transport.data(for: forwardedRequest)
-    } catch {
-      throw Self.mapTransportError(error, hadCommittedOutput: attempt.isCommitted)
-    }
-
-    try Task.checkCancellation()
-
-    guard (200...299).contains(response.statusCode) else {
-      let limit = effectiveMaxErrorBodyBytes
-      let boundedBody =
-        response.body.count > limit
-        ? Data(response.body.prefix(limit))
-        : response.body
-      throw Self.decodeHTTPFailure(
-        statusCode: response.statusCode,
-        headers: response.headers,
-        body: boundedBody,
-        hadCommittedOutput: attempt.isCommitted,
-        now: clock.now(),
-      )
-    }
-
-    attempt.recordResponseHeaders(response.headers)
-    return try await consume(.buffered(response), attempt)
-  }
-
-  private func performStreamingAttempt<Result>(
-    forwardedRequest: HTTPRequest,
+  private func performAttempt<Result>(
+    _ request: HTTPRequest,
+    mode: DeliveryMode,
     idleTimeout: Duration?,
     attempt: RemoteHTTPAttempt,
     consume: (RemoteHTTPDelivery, RemoteHTTPAttempt) async throws -> Result,
   ) async throws -> Result {
-    let streamResponse: HTTPStreamResponse
+    let streamResponse: HTTPResponse
     do {
-      streamResponse = try await transport.stream(for: forwardedRequest)
+      streamResponse = try await transport.send(request)
     } catch {
-      throw Self.mapTransportError(error, hadCommittedOutput: attempt.isCommitted)
+      throw attempt.transportError(error)
     }
 
     if Task.isCancelled {
@@ -380,87 +357,73 @@ struct RemoteHTTPClient: Sendable {
       throw CancellationError()
     }
 
-    guard (200...299).contains(streamResponse.statusCode) else {
-      let errorBody = try await collectBoundedBody(
-        from: streamResponse,
-        maxBytes: effectiveMaxErrorBodyBytes,
-        hadCommittedOutput: attempt.isCommitted,
-      )
-      throw Self.decodeHTTPFailure(
-        statusCode: streamResponse.statusCode,
-        headers: streamResponse.headers,
-        body: errorBody,
-        hadCommittedOutput: attempt.isCommitted,
-        now: clock.now(),
-      )
-    }
-
-    attempt.recordResponseHeaders(streamResponse.headers)
-
+    attempt.recordResponse(streamResponse)
     let contentType = streamResponse.headers["content-type"]?.lowercased() ?? ""
-    if (contentType.contains("application/json") || contentType.contains("+json"))
+    let isJSON =
+      (contentType.contains("application/json") || contentType.contains("+json"))
       && !contentType.contains("event-stream")
-    {
-      let body = try await collectBoundedBody(
-        from: streamResponse,
-        maxBytes: Self.maxJSONFallbackBodyBytes,
-        hadCommittedOutput: attempt.isCommitted,
+    if (200...299).contains(streamResponse.statusCode), mode == .sseWithJSONFallback, !isJSON {
+      return try await performSSEDelivery(
+        streamResponse: streamResponse,
+        idleTimeout: idleTimeout,
+        attempt: attempt,
+        consume: consume,
       )
-      let buffered = HTTPResponse(
-        statusCode: streamResponse.statusCode,
-        headers: streamResponse.headers,
-        body: body,
-        finalURL: streamResponse.finalURL,
-      )
-      return try await consume(.buffered(buffered), attempt)
     }
 
-    return try await performSSEDelivery(
-      streamResponse: streamResponse,
-      idleTimeout: idleTimeout,
+    let body = try await collectBoundedBody(
+      from: streamResponse,
+      successLimit: mode == .buffered ? .max : Self.maxJSONFallbackBodyBytes,
       attempt: attempt,
-      consume: consume,
     )
+    let buffered = BufferedHTTPResponse(
+      statusCode: streamResponse.statusCode, body: body, finalURL: streamResponse.finalURL ?? request.url,
+    )
+    return try await consume(.buffered(buffered), attempt)
   }
 
   private func collectBoundedBody(
-    from streamResponse: HTTPStreamResponse,
-    maxBytes: Int,
-    hadCommittedOutput: Bool,
+    from streamResponse: HTTPResponse,
+    successLimit: Int,
+    attempt: RemoteHTTPAttempt,
   ) async throws -> Data {
+    let success = (200...299).contains(streamResponse.statusCode)
+    let maxBytes = success ? successLimit : Self.maxErrorBodyBytes
+    var body = Data()
     do {
-      let body = try await withTaskCancellationHandler {
-        try await streamResponse.collectBoundedBody(maxBytes: maxBytes)
+      try await withTaskCancellationHandler {
+        defer { streamResponse.lifetime.stop() }
+        for try await chunk in streamResponse.chunks {
+          try Task.checkCancellation()
+          body.append(chunk.prefix(maxBytes - body.count))
+          if body.count == maxBytes { break }
+        }
       } onCancel: {
         streamResponse.cancel()
       }
-      try Task.checkCancellation()
-      return body
     } catch {
-      let mapped = Self.mapTransportError(error, hadCommittedOutput: hadCommittedOutput)
-      if var failure = mapped as? RemoteHTTPFailure, failure.shouldRetryHeader == nil {
-        failure.shouldRetryHeader = Self.parseShouldRetryHeader(streamResponse.headers)
-        throw failure
-      }
-      throw mapped
+      try streamResponse.lifetime.checkCancellation()
+      let mapped = attempt.transportError(error)
+      guard let failure = mapped as? RemoteHTTPFailure else { throw mapped }
+      if case .cancelled = failure.classification { throw CancellationError() }
+      if success { throw failure }
+      // On HTTP failure, the status and retry headers still apply to an interrupted body.
     }
+    try streamResponse.lifetime.checkCancellation()
+    guard success else {
+      throw Self.decodeHTTPFailure(
+        statusCode: streamResponse.statusCode,
+        headers: streamResponse.headers,
+        body: body,
+        hadCommittedOutput: attempt.isCommitted,
+        now: clock.now(),
+        redact: attempt.redact,
+      )
+    }
+    return body
   }
 
-  // MARK: - Observation & Retry Arbitration
-
-  private func observe(
-    request: HTTPRequest,
-    hasImageAttachments: Bool,
-    hasPDFAttachments: Bool,
-  ) {
-    guard let observer = outboundRequestObserver else { return }
-    observer(
-      OutboundRequestSnapshot.sanitized(
-        from: request,
-        hasImageAttachments: hasImageAttachments,
-        hasPDFAttachments: hasPDFAttachments,
-      ))
-  }
+  // MARK: - Retry Arbitration
 
   private func retryDelay(
     for failure: RemoteHTTPFailure,
@@ -491,7 +454,7 @@ struct RemoteHTTPClient: Sendable {
       return nil
     }
 
-    if let serverWait = failure.classification.retryAfter {
+    if let serverWait = failure.serverWait {
       if serverWait > retryPolicy.longestServerWait {
         return nil
       }
@@ -502,19 +465,9 @@ struct RemoteHTTPClient: Sendable {
   }
 
   private func computedBackoff(attempt: Int) -> Duration {
-    guard retryPolicy.initialDelay > .zero, retryPolicy.maxDelay > .zero else {
-      return .zero
-    }
-    let baseSeconds = retryPolicy.initialDelay.secondsDouble * pow(2.0, Double(attempt))
-    let cappedSeconds = min(baseSeconds, retryPolicy.maxDelay.secondsDouble)
-    let jitterMultiplier: Double
-    if retryPolicy.jitterFactor > 0 {
-      let unit = min(max(0.0, clock.randomUnit()), 1.0)
-      jitterMultiplier = (1.0 - retryPolicy.jitterFactor) + (2.0 * retryPolicy.jitterFactor * unit)
-    } else {
-      jitterMultiplier = 1.0
-    }
-    return Duration.fromSeconds(max(0.0, cappedSeconds * jitterMultiplier))
+    let seconds = min(0.5 * pow(2.0, Double(attempt)), 8.0)
+    let unit = min(max(0.0, clock.randomUnit()), 1.0)
+    return Duration.fromSeconds(seconds * (0.75 + 0.5 * unit))
   }
 }
 

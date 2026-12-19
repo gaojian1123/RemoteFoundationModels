@@ -26,7 +26,7 @@ let response = try await session.respond(to: prompt)
 
 ### Customizing `ImageEncoding`
 
-Override `imageEncoding` on ``OpenAIResponsesOptions``, ``OpenAIChatCompletionsOptions``, or ``GeminiInteractionsOptions`` when your workflow requires alpha preservation, different JPEG compression quality, or full native resolution:
+Override `imageEncoding` on ``OpenAIResponsesModel/Options``, ``OpenAIChatCompletionsModel/Options``, or ``GeminiInteractionsModel/Options`` when your workflow requires alpha preservation, different JPEG compression quality, or full native resolution:
 
 ```swift
 // Lossless alpha-preserving PNG (still downscaled to 2048px and stripped of metadata)
@@ -42,7 +42,7 @@ let compactJPEG = ImageEncoding(format: .jpeg(quality: 0.75), maxLongEdge: 1536)
 ### Protocol Wire Representation and Gemini Resolution
 
 - ``OpenAIResponsesModel`` and ``OpenAIChatCompletionsModel`` serialize images as RFC 2397 `data:<mimeType>;base64,...` URIs.
-- ``GeminiInteractionsModel`` serializes native inline image blocks with raw Base64 (`data`), `mime_type`, and an optional `resolution` controlled by ``GeminiInteractionsOptions/imageResolution`` (``GeminiImageResolution``: `.providerDefault`, `.low`, `.medium`, `.high`, `.ultraHigh`).
+- ``GeminiInteractionsModel`` serializes native inline image blocks with raw Base64 (`data`), `mime_type`, and an optional `resolution` controlled by ``GeminiInteractionsModel/Options/imageResolution`` (``GeminiInteractionsModel/ImageResolution``: `.providerDefault`, `.low`, `.medium`, `.high`, `.ultraHigh`).
 
 Decoding or encoding failures surface as ``ImageEncodingError``.
 
@@ -52,10 +52,9 @@ Inline PDF prompt attachments (`UTType.pdf` via `Transcript.DataAttachment`) are
 
 ```swift
 let model = OpenAIResponsesModel(
-  baseURL: OpenAIResponsesModel.defaultBaseURL,
-  modelID: "gpt-5",
-  authentication: .apiKey(apiKey),
-  options: OpenAIResponsesOptions(pdfAttachments: .default)
+  id: "gpt-5",
+  endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey(apiKey)),
+  options: .init(pdfAttachments: .default)
 )
 ```
 
@@ -73,5 +72,4 @@ Any violation throws `LanguageModelError.unsupportedTranscriptContent` before to
 #### Wire Format, Privacy, and Observability
 
 - **Inline Base64 only**: Serialized inline as `input_file` (``OpenAIResponsesModel``), `file` (``OpenAIChatCompletionsModel``), or raw-Base64 `document` (``GeminiInteractionsModel``)—no Files API uploads or remote URLs.
-- **Verbatim bytes & stateless replay**: Unlike ``ImageEncoding``, original PDF bytes are sent verbatim without stripping PDF document metadata or embedded objects. Because adapters run statelessly (`"store": false` by default), PDFs retained in a `LanguageModelSession` transcript are replayed inline on subsequent turns in that session and continue counting toward `maxTotalBytes`.
-- **Independent observability**: ``OutboundRequestSnapshot/hasPDFAttachments`` flags requests containing inline PDFs independently of ``OutboundRequestSnapshot/hasImageAttachments``.
+- **Verbatim bytes & stateless replay**: Unlike ``ImageEncoding``, original PDF bytes are sent verbatim without stripping PDF document metadata or embedded objects. PDFs retained in a `LanguageModelSession` transcript are replayed inline on subsequent turns in that session and continue counting toward `maxTotalBytes`.

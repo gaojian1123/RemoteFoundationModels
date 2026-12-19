@@ -17,9 +17,9 @@
 
 - **原生 `FoundationModels` 开发体验**：仅需单模块 `import RemoteFoundationModels`，即可在 Swift 6 严格并发下使用全部协议适配器、模型发现、图像编码与传输层类型。
 - **跨 Apple 全平台 OS 27.0+**：基于 `CoreGraphics` 与 `ImageIO` 实现（无 `UIKit` / `AppKit`），在 iOS、macOS、visionOS 和 watchOS 上行为一致。
-- **隐私优先的默认配置（按需可配）**：默认使用无持久化的临时 `URLSession` 连接池（无 Cookie 与磁盘缓存）、拒绝跨源重定向、请求观测器自动脱敏、图像编码剥离 EXIF/GPS 元数据，且默认关闭服务端会话存储。
-- **确定性的结构化输出与工具调用**：显式配置 `schemaEncoding`（`OpenAISchemaEncoding`：`.strict`、`.portable`、`.jsonObject`；`GeminiSchemaEncoding`：`.strict`、`.portable`），对结构化输出与工具调用参数均执行完整客户端 `@Guide` 校验，支持自动工具调用/结果配对与流式推理重放。
-- **内置模型发现**：`ModelDiscoveryClient` 原生支持 OpenAI 兼容 `/models`、Google Gemini 原生 `/{version}/models` 以及自定义发现端点。
+- **隐私优先的传输**：内置传输使用不持久化 Cookie 或磁盘缓存的临时会话，拒绝跨源重定向。图像编码会剥离 EXIF/GPS 元数据。Responses 和 Gemini Interactions 始终发送 `store: false`。
+- **确定性的结构化输出与工具调用**：显式配置 `schemaEncoding`（`OpenAISchemaEncoding`：`.strict`、`.portable`、`.jsonObject`；`GeminiInteractionsModel.SchemaEncoding`：`.strict`、`.portable`），对结构化输出与工具调用参数均执行完整客户端 `@Guide` 校验，支持自动工具调用/结果配对与流式推理重放。
+- **可复用的端点**：模型发现和推理可以共用一个 `RemoteEndpoint`，复用认证、附加请求头和传输。
 
 ## 协议选型
 
@@ -71,7 +71,7 @@ https://github.com/gaojian1123/RemoteFoundationModels.git
 
 ## 快速开始
 
-所有适配器均直接遵循 `FoundationModels.LanguageModel`，可直接传入 `LanguageModelSession`。
+所有适配器均遵循 `FoundationModels.LanguageModel`，可直接传入 `LanguageModelSession`。创建端点时显式指定地址和认证，再用标识符选择模型。已知模型 ID 时，无需先查询目录。
 
 ### OpenAI Responses（`OpenAIResponsesModel`）
 
@@ -79,11 +79,8 @@ https://github.com/gaojian1123/RemoteFoundationModels.git
 import FoundationModels
 import RemoteFoundationModels
 
-let model = OpenAIResponsesModel(
-  baseURL: OpenAIResponsesModel.defaultBaseURL,
-  modelID: "gpt-5",
-  authentication: .apiKey(apiKey)
-)
+let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey(apiKey))
+let model = OpenAIResponsesModel(id: "gpt-5", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
 let response = try await session.respond(to: Prompt("Summarize the latest meeting notes."))
@@ -95,11 +92,8 @@ let response = try await session.respond(to: Prompt("Summarize the latest meetin
 import FoundationModels
 import RemoteFoundationModels
 
-let model = OpenAIChatCompletionsModel(
-  baseURL: OpenAIChatCompletionsModel.defaultBaseURL,
-  modelID: "gpt-4.1",
-  authentication: .apiKey(apiKey)
-)
+let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey(apiKey))
+let model = OpenAIChatCompletionsModel(id: "gpt-4.1", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model)
 for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about Swift.")) {
@@ -113,11 +107,8 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 import FoundationModels
 import RemoteFoundationModels
 
-let model = GeminiInteractionsModel(
-  baseURL: GeminiInteractionsModel.defaultBaseURL,
-  modelID: "gemini-2.5-flash",
-  authentication: .apiKey(geminiKey)
-)
+let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey(geminiKey))
+let model = GeminiInteractionsModel(id: "gemini-2.5-flash", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
 let response = try await session.respond(
@@ -129,19 +120,19 @@ let response = try await session.respond(
 <details>
 <summary>各协议线级行为与高级选项</summary>
 
-- **OpenAI Responses（`OpenAIResponsesOptions`）**：
+- **OpenAI Responses（`OpenAIResponsesModel.Options`）**：
   - 默认在无状态模式下发送 `include: ["reasoning.encrypted_content"]`，以保持跨轮推理连续性。
   - 在 `@Generable` 引导式结构化生成期间自动抑制中间 `commentary` 阶段消息。
-- **OpenAI Chat Completions（`OpenAIChatCompletionsOptions`）**：
+- **OpenAI Chat Completions（`OpenAIChatCompletionsModel.Options`）**：
   - 抗冲突的并行工具调用拼装，即使第三方网关复用 `index: 0` 也能准确还原。
-  - 仅在缺失结构化推理字段时提取流式 `<think>...</think>` / `<thinking>...</thinking>` 标签块（`extractsTaggedReasoning`），并支持跨多方言端点重放同源推理（`reasoningDialect: OpenAIChatReasoningDialect`，覆盖 `reasoning_content`、`reasoning`、`reasoning_details` 与 Google `thought_signature`）。
-- **Google Gemini Interactions（`GeminiInteractionsOptions`）**：
+  - 仅在缺失结构化推理字段时提取流式 `<think>...</think>` / `<thinking>...</thinking>` 标签块（`extractsTaggedReasoning`），并支持跨多方言端点重放同源推理（`reasoningDialect: OpenAIChatCompletionsModel.ReasoningDialect`，覆盖 `reasoning_content`、`reasoning`、`reasoning_details` 与 Google `thought_signature`）。
+- **Google Gemini Interactions（`GeminiInteractionsModel.Options`）**：
   - 智能 URL 归一化，可识别已有 `v1` / `v1beta` / `v1alpha` / `/interactions` / `/openai` 路径后缀而不重复拼接版本段。
   - 采用原生 `steps` SSE 协议（`interaction.created`、`step.start`、`step.delta`、`step.stop`、`interaction.completed`、`requires_action`、`requires_continuation`，续传跳数受 `maxContinuations` 限制，默认 `4`）。
   - 在 `Transcript.Entry.reasoning` 中保留纯签名 `thought` 步骤（即使 `summary` 为空），并在同轮多步工具循环中原样重放当前轮的思考与签名；默认裁剪更早轮次的推理（`replaysPriorTurnReasoning = false`）。
   - 默认省略已弃用的采样参数（`temperature`、`top_p`、`top_k`），仅在为旧版 Gemini 2.5 模型显式开启 `sendsDeprecatedSamplingParameters: true` 时发送。
   - 将 Gemini 独立的思考计数映射到 Apple 包含式输出口径（`output.totalTokenCount = total_output_tokens + total_thought_tokens`，`output.reasoningTokenCount = total_thought_tokens`）；纯工具轮次（`requires_action`）将用量挂载到 `.toolCalls`（必要时回退至 `.reasoning`）。
-  - 按配置的 `schemaEncoding`（`GeminiSchemaEncoding`：默认 `.strict`，可选 `.portable`）统一序列化结构化输出（`response_format: { "type": "text", "mime_type": "application/json", "schema": ... }`）与工具参数 Schema（`tools[].parameters`）。
+  - 按配置的 `schemaEncoding`（`GeminiInteractionsModel.SchemaEncoding`：默认 `.strict`，可选 `.portable`）统一序列化结构化输出（`response_format: { "type": "text", "mime_type": "application/json", "schema": ... }`）与工具参数 Schema（`tools[].parameters`）。
 
 </details>
 
@@ -168,7 +159,7 @@ let response = try await session.respond(
 print(response.content.merchant, response.content.confidence)
 ```
 
-通过模型选项的 `schemaEncoding` 显式配置线协议 **Schema Encoding**（`OpenAIResponsesOptions` / `OpenAIChatCompletionsOptions` 使用 `OpenAISchemaEncoding`，`GeminiInteractionsOptions` 使用 `GeminiSchemaEncoding`），同步作用于结构化输出和工具参数 Schema，不做运行时 HTTP 400 猜测降级：
+通过模型选项的 `schemaEncoding` 显式配置线协议 **Schema Encoding**（`OpenAIResponsesModel.Options` / `OpenAIChatCompletionsModel.Options` 使用 `OpenAISchemaEncoding`，`GeminiInteractionsModel.Options` 使用 `GeminiInteractionsModel.SchemaEncoding`），同步作用于结构化输出和工具参数 Schema，不做运行时 HTTP 400 猜测降级：
 - **`.strict`（默认）**：发送完整的归一化 JSON Schema（OpenAI 结构化输出采用带 `strict: true` 的 `json_schema`；函数工具的 `"strict"` 标记由 `usesStrictToolSchemas` 单独控制）。
 - **`.portable`**：发送 13 个通用关键字的 JSON Schema 子集，将不被远端广泛支持的 `@Guide` 约束折叠为 `description` 文本提示（OpenAI 结构化输出仍以 `json_schema` + `strict: true` 发送）。
 - **`.jsonObject`（仅 `OpenAISchemaEncoding`）**：结构化输出使用 `json_object` 格式配合系统提示词 Schema 说明及 Markdown 代码围栏剥离；工具参数使用 13 关键字 `.portable` Schema。
@@ -199,7 +190,9 @@ let session = LanguageModelSession(model: model, tools: [WeatherTool()])
 let response = try await session.respond(to: "What's the weather in Tokyo?")
 ```
 
-在调用 `Tool.call(arguments:)` 之前，三条协议适配器都会在客户端按工具原始 `@Guide` Schema 校验拼装后的调用参数（约束违例抛出 `GeneratedContent.ParsingError`，OpenAI 格式损坏的工具 JSON 抛出 `RemoteModelError.incompatibleEndpoint`）。编码前会自动裁剪孤立的工具调用与孤立的工具输出（Tool Pairing），并在多轮工具循环内保留当前轮推理、默认裁剪更早用户轮次的推理（`replaysPriorTurnReasoning = false`）。
+在调用 `Tool.call(arguments:)` 之前，三个适配器都会等待工具轮次成功结束，确认本轮已启用该工具，并在客户端按原始 `@Guide` Schema 校验拼装后的调用参数。仅收到完整参数或 Gemini 的 `step.stop` 事件不会触发工具。工具未启用或参数违反约束时抛出 `GeneratedContent.ParsingError`，OpenAI 工具 JSON 格式损坏时抛出 `RemoteModelError.incompatibleEndpoint`。
+
+每个结果按工具名和 ID 与之前的一次调用配对，编码前自动移除未配对的调用和结果。多轮工具循环保留当前轮推理，默认裁剪更早用户轮次的推理（`replaysPriorTurnReasoning = false`）。
 
 ### 原生图像与可选内联 PDF 附件
 
@@ -213,7 +206,7 @@ let prompt = Prompt {
 let response = try await session.respond(to: prompt)
 ```
 
-`ImageEncoding` 基于 `CoreGraphics` 和 `ImageIO` 实现（零 `UIKit` / `AppKit`），并内置感知内存压力的 LRU 缓存。它始终对图像执行归一化处理：按 `maxLongEdge` 等比缩放长边（默认 `2048`，设为 `nil` 保留原始分辨率）、按 EXIF 方向旋正、100% 剥离 EXIF/GPS/TIFF/IPTC 元数据并禁用内嵌缩略图。默认策略（`ImageEncoding.default`）将透明通道铺底为不透明 sRGB 白色并以 `quality: 0.85` 编码为 JPEG。可通过模型选项中的 `imageEncoding` 调整 JPEG 压缩质量（`ImageEncoding(format: .jpeg(quality: ...), maxLongEdge: ...)`）、切换为无损保透明 PNG（`ImageEncoding.losslessPNG` 或 `format: .png`），或关闭缩放（`maxLongEdge: nil`）。OpenAI 适配器序列化为 `data:<mimeType>;base64,...` URI；`GeminiInteractionsModel` 序列化为原生内联图像块（纯 Base64、`mime_type` 及可选 `GeminiImageResolution`）。
+`ImageEncoding` 基于 `CoreGraphics` 和 `ImageIO` 实现（零 `UIKit` / `AppKit`），并内置感知内存压力的 LRU 缓存。它始终对图像执行归一化处理：按 `maxLongEdge` 等比缩放长边（默认 `2048`，设为 `nil` 保留原始分辨率）、按 EXIF 方向旋正、100% 剥离 EXIF/GPS/TIFF/IPTC 元数据并禁用内嵌缩略图。默认策略（`ImageEncoding.default`）将透明通道铺底为不透明 sRGB 白色并以 `quality: 0.85` 编码为 JPEG。可通过模型选项中的 `imageEncoding` 调整 JPEG 压缩质量（`ImageEncoding(format: .jpeg(quality: ...), maxLongEdge: ...)`）、切换为无损保透明 PNG（`ImageEncoding.losslessPNG` 或 `format: .png`），或关闭缩放（`maxLongEdge: nil`）。OpenAI 适配器序列化为 `data:<mimeType>;base64,...` URI；`GeminiInteractionsModel` 序列化为原生内联图像块（纯 Base64、`mime_type` 及可选 `GeminiInteractionsModel.ImageResolution`）。
 
 #### 可选内联 PDF 附件（OS 27.2+）
 
@@ -221,10 +214,9 @@ let response = try await session.respond(to: prompt)
 
 ```swift
 let pdfModel = OpenAIResponsesModel(
-  baseURL: OpenAIResponsesModel.defaultBaseURL,
-  modelID: "gpt-5",
-  authentication: .apiKey(apiKey),
-  options: OpenAIResponsesOptions(
+  id: "gpt-5",
+  endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey(apiKey)),
+  options: .init(
     pdfAttachments: .default // 10 MiB 原始字节总量上限
   )
 )
@@ -233,8 +225,7 @@ let pdfModel = OpenAIResponsesModel(
 核心校验与隐私说明：
 - **发送前前置校验**：仅允许出现在用户 `.prompt` 条目中（拒绝系统指令与配对 `.toolOutput` 条目中的 PDF）。每个 PDF 必须非空且以 5 字节 `%PDF-` 文件头开头，单次请求中所有保留 PDF 的原始字节总和不得超过 `maxTotalBytes`（默认 `10 * 1024 * 1024`，在 Base64 编码前校验，允许恰好等于上限）。任意不满足条件都会在发出 HTTP 请求前抛出 `LanguageModelError.unsupportedTranscriptContent`。
 - **内联 Base64 线协议编码**：直接内联编码为 `input_file`（`OpenAIResponsesModel`）、`file`（`OpenAIChatCompletionsModel`）或纯 Base64 `document`（`GeminiInteractionsModel`）——不使用 Files API 上传，也不支持远端 PDF URL。
-- **隐私注意事项**：与 `ImageEncoding` 不同，原始 PDF 字节会原样发送，不会剥离 PDF 文档元数据或内嵌对象。由于适配器默认以无状态模式运行（`store: false`），保留在 `LanguageModelSession` 对话记录中的 PDF 会在该会话后续轮次继续内联重放并计入 `maxTotalBytes`。
-- **可观测性**：`OutboundRequestSnapshot.hasPDFAttachments` 独立于 `hasImageAttachments` 标识请求是否包含内联 PDF。
+- **隐私注意事项**：与 `ImageEncoding` 不同，原始 PDF 字节会原样发送，不会剥离 PDF 文档元数据或内嵌对象。保留在 `LanguageModelSession` 对话记录中的 PDF 会在该会话后续轮次继续内联重放并计入 `maxTotalBytes`。
 
 ### 第三方与本地 OpenAI 兼容端点
 
@@ -243,10 +234,9 @@ let pdfModel = OpenAIResponsesModel(
 ```swift
 // 本地无认证 Chat Completions 服务（Ollama、LM Studio、vLLM）
 let localModel = OpenAIChatCompletionsModel(
-  baseURL: URL(string: "http://localhost:11434/v1")!,
-  modelID: "qwen3:8b",
-  authentication: .none,
-  options: OpenAIChatCompletionsOptions(
+  id: "qwen3:8b",
+  endpoint: .init(baseURL: URL(string: "http://localhost:11434/v1")!, authentication: .none),
+  options: .init(
     schemaEncoding: .portable,
     usesStrictToolSchemas: false,
     usesLegacyMaxTokens: true,
@@ -257,15 +247,14 @@ let localModel = OpenAIChatCompletionsModel(
 
 #### 无状态 Responses 网关（OpenRouter、Ollama、vLLM）
 
-`OpenAIResponsesModel` 默认以无状态模式运行（`storagePolicy: .notStored`，显式发送 `store: false`，从不发送 `previous_response_id` 或 `conversation`）。接入支持 Responses API 的第三方或本地网关时，按需覆盖 `includesEncryptedReasoning`、`replaysItemIDs`、`usesStrictToolSchemas` 或 `schemaEncoding` 等静态线协议选项即可：
+`OpenAIResponsesModel` 始终发送 `store: false`，从不发送 `previous_response_id` 或 `conversation`。接入支持 Responses API 的第三方或本地网关时，按需覆盖 `includesEncryptedReasoning`、`replaysItemIDs`、`usesStrictToolSchemas` 或 `schemaEncoding` 等静态协议选项即可：
 
 ```swift
 // 本地或第三方 Responses 网关（Ollama、vLLM、OpenRouter——需认证时改用 .apiKey(...)）
 let gatewayResponses = OpenAIResponsesModel(
-  baseURL: URL(string: "http://localhost:11434/v1")!,
-  modelID: "qwen3:8b",
-  authentication: .none,
-  options: OpenAIResponsesOptions(
+  id: "qwen3:8b",
+  endpoint: .init(baseURL: URL(string: "http://localhost:11434/v1")!, authentication: .none),
+  options: .init(
     includesEncryptedReasoning: false,
     replaysItemIDs: false,
     usesStrictToolSchemas: false
@@ -275,48 +264,38 @@ let gatewayResponses = OpenAIResponsesModel(
 
 不同第三方与本地网关的线协议行为存在差异，离线测试并不等同于对在线网关的兼容性认证；请使用下文需显式开启的 `ResponsesGatewayLiveSmokeTests` 针对目标服务实测验证。
 
-### 模型发现（`ModelDiscoveryClient`）
+### 模型发现
 
-`ModelDiscoveryClient` 无状态且不绑定特定厂商，支持 OpenAI 兼容 `GET .../models`、Google Gemini 原生 `GET .../{version}/models?pageSize=1000` 以及自定义端点扩展（`ModelDiscoveryCustomEndpoint`）：
+使用与推理相同的端点查询 OpenAI 兼容目录或 Gemini 原生目录。每次查询都可以单独指定请求超时、重试策略和分页上限（默认 20 页）。
 
 ```swift
-let client = ModelDiscoveryClient()
+let openAI = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey(openAIKey))
+let openAIModels = try await openAI.listModels(for: .openAICompatible)
 
-let openAIModels = try await client.listModels(
-  baseURL: OpenAIResponsesModel.defaultBaseURL,
-  protocol: .openAICompatible,
-  authentication: .apiKey(openAIKey)
-)
-
-let geminiModels = try await client.listModels(
-  baseURL: GeminiInteractionsModel.defaultBaseURL,
-  protocol: .geminiNative(apiVersion: .v1beta),
-  authentication: .apiKey(geminiKey)
-)
+let gemini = RemoteEndpoint(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey(geminiKey))
+let geminiModels = try await gemini.listModels(for: .geminiNative(apiVersion: .v1beta), maxPages: 5)
 ```
 
-每个 `DiscoveredModel` 都提供**三态 `Bool?` 能力标记**（`supportsVision`、`supportsToolCalling`、`supportsStructuredOutput`、`supportsReasoning`），服务商未上报的字段保持为 `nil` 而不猜测为 `false`，同时保留 `rawMetadata: JSONObject?` 便于下游做定制解析。
+选择模型时传入 `DiscoveredModel.id`，而不是展示名称。OpenAI 兼容目录保留 ID 中的 `models/` 前缀，仅原生 Gemini 资源名称会去掉该前缀。结果包含可选的展示名称、归属、上下文和输出上限，以及**三态 `Bool?` 能力标记**（`supportsVision`、`supportsToolCalling`、`supportsStructuredOutput`、`supportsReasoning`）。服务商未上报的字段保持为 `nil`。查询不会改写模型声明的 `capabilities`。使用自有目录的应用可以直接传入模型 ID。
 
 ## 认证、隐私与可观测性
 
 ### 认证（`RemoteAuthentication`）与无密钥配置
 
-所有协议的 `Executor.Configuration` 均为不透明的 `Hashable & Sendable` 纯值类型（与 Apple 内置 `SystemLanguageModel.Executor.Configuration` 保持一致），**不包含任何密钥或闭包**；请直接通过各 `Model` 构造器及其支持 `Codable` 的选项结构进行配置，凭据、传输层和观测器均挂载在 `Model` 实例上：
+`RemoteEndpoint` 持有认证凭据、非敏感的 `extraHeaders` 和传输。各模型内嵌的 `Options` 只描述推理行为，不作为设置持久化格式。`Executor.Configuration` 是不透明的 `Hashable & Sendable` 纯值，**不包含认证凭据、请求头或闭包**。URL 的用户信息、查询参数和片段不参与执行器身份。直接调用执行器时，若模型端点不同源，会在解析凭据前拒绝请求。
 
 ```swift
 // 静态 API Key（自动映射为 `Authorization: Bearer` 或 `x-goog-api-key`）
 RemoteAuthentication.apiKey("...")
 
-// 每次请求按需异步读取 Keychain / 密钥库
+// 准备推理或查询模型目录时按需异步读取 Keychain / 密钥库
 RemoteAuthentication.apiKey {
   try await secretStore.loadAPIKey()
 }
 
 // 自定义单个认证请求头（静态或异步，如 Azure OpenAI 的 `api-key`）
-RemoteAuthentication.header(name: "api-key", value: "...")
-RemoteAuthentication.header(name: "api-key") {
-  try await secretStore.loadAzureKey()
-}
+RemoteAuthentication.headers(["api-key": key])
+RemoteAuthentication.headers { ["api-key": try await secretStore.loadAzureKey()] }
 
 // 多请求头代理网关认证（静态或异步）
 RemoteAuthentication.headers(["X-Gateway-Token": token, "X-Tenant-ID": tenant])
@@ -335,26 +314,23 @@ RemoteAuthentication.none
 - 若代理要求自定义请求头（例如 `X-Gateway-Token`、`X-Tenant-ID` 或附带追踪信息的自定义认证方案），请使用 `.headers(provider:)`（`.headers { ... }`）。
 
 > [!IMPORTANT]
-> `OutboundRequestObserver` 会从 `OutboundRequestSnapshot.headers` 中剥离标准敏感请求头（`Authorization`、`Proxy-Authorization`、`x-goog-api-key`、`x-api-key`、`api-key`、`x-auth-token`、`Cookie`）以及通过 `RemoteAuthentication`（如 `.header` 或 `.headers`）注入的自定义头。请务必通过 `RemoteAuthentication` 而非 `extraHeaders` 传入自定义代理凭据——`extraHeaders` 中的非标准头会对观测器保持可见，且 `snapshot.url` 与 `snapshot.bodyData` 会原样保留以供请求检查。如果你的观测器会记录日志，切勿将凭据放入 `extraHeaders`、URL 查询参数或请求体中。
+> 请通过 `RemoteAuthentication` 提供凭据，`extraHeaders` 只放非敏感的附加信息。自定义传输会收到**未经脱敏**的 URL、请求头、提示词和附件，请勿记录原始请求。
 
-### Token 用量、请求观测与自定义传输层
+### Token 用量与自定义传输
 
-挂载 `tokenUsageObserver` 可追踪每次推理尝试的输入、输出、缓存命中输入及推理 Token 用量——即使输出在后续客户端 `@Guide` 校验失败也会上报；挂载 `outboundRequestObserver` 可检查已脱敏的出站请求：
+通过 `tokenUsageObserver` 获取已完成请求的 Token 用量。即使输出随后未通过客户端 `@Guide` 校验，也会上报用量：
 
 ```swift
+let dedicated = HTTPTransports.makeDedicated()
+let endpoint = RemoteEndpoint(
+  baseURL: proxyURL,
+  authentication: .apiKey(token),
+  extraHeaders: ["X-Tenant-ID": tenant],
+  transport: dedicated.transport
+)
 let model = OpenAIResponsesModel(
-  baseURL: OpenAIResponsesModel.defaultBaseURL,
-  modelID: "gpt-5",
-  authentication: .apiKey(apiKey),
-  outboundRequestObserver: { snapshot in
-    // 标准敏感头及通过 RemoteAuthentication 提供的头均已剥离（url 与 bodyData 保持原样）。
-    print(
-      snapshot.method,
-      snapshot.url,
-      "hasImages:", snapshot.hasImageAttachments,
-      "hasPDFs:", snapshot.hasPDFAttachments
-    )
-  },
+  id: "gpt-5",
+  endpoint: endpoint,
   tokenUsageObserver: { usage in
     print(
       "in=\(usage.inputTokens) out=\(usage.outputTokens)",
@@ -362,26 +338,40 @@ let model = OpenAIResponsesModel(
     )
   }
 )
+// 使用端点后，在退出账户时关闭
+dedicated.close()
 ```
 
-所有模型与 `ModelDiscoveryClient` 均接受任意 `HTTPTransport: Sendable`（默认 `URLSessionHTTPTransport.shared`），内置传输与流式保护机制：
-- **可配置的 `URLSessionHTTPTransport.Configuration`**：无需重实现 `HTTPTransport`，即可自定义 `URLSessionConfiguration`（通过 `configureSession` 配置代理、`waitsForConnectivity`、TLS 或缓存）、处理 task 级 TLS 证书锁定 / mTLS / HTTP 鉴权挑战（`authenticationChallengeHandler`），以及调整 `redirectPolicy`（`.sameOrigin`、`.followCrossOriginStrippingCredentials`、`.refuseAll`、`.custom`）、`maxRedirects` 与 `maxErrorBodyBytes`。
-- **帧级 SSE 空闲看门狗**：在共享流式层中对三个推理模型及任意 `HTTPTransport` 统一生效，基于 `ContinuousClock`（通过模型选项的 `sseIdleTimeout` 配置，默认 `60s`），仅在收到真实 SSE 帧时重置（忽略 `: keep-alive` 注释行）。
-- **有界错误体读取**：在普通请求与流式路径上均限制非 2xx 错误响应体读取上限（`maxErrorBodyBytes`，默认 `65_536` 字节），达到上限后立即取消底层传输。
+端点默认借用 `HTTPTransports.shared`。独立传输提供单独的 `close` 闭包。关闭后，在途请求和正在读取的响应流会被取消，已排队的字节和事件不再交付。此后发送请求也会抛出 `CancellationError`，其他传输不受影响。
+
+自定义传输只需要实现 `HTTPTransport.send(_:)`。例如，添加追踪头后可以直接转交给共享传输，不必缓存流式响应：
+
+```swift
+import Foundation
+import RemoteFoundationModels
+
+struct TracingTransport: HTTPTransport {
+  func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+    var traced = request
+    traced.headers["X-Request-ID"] = UUID().uuidString
+    return try await HTTPTransports.shared.send(traced)
+  }
+}
+```
+
+`HTTPResponse` 提供异步字节流和取消能力。库负责收集模型目录、解析推理事件，最多读取 64 KiB 的 HTTP 错误正文。只有真实 SSE 事件才会重置等待超时（`sseIdleTimeout`，默认 60 秒），`: keep-alive` 注释不会重置计时。
 
 ### 默认隐私与安全保障
 
-- **零持久化 `URLSession` 连接池**：按超时分桶复用临时配置，默认 `urlCache = nil` 且禁用 Cookie 与凭据存储（可通过 `URLSessionHTTPTransport.Configuration.configureSession` 定制）。
-- **同源重定向守卫**：默认在同源 30x 重定向间保留认证头，跨源重定向直接以 `RemoteModelError.redirectRefused` 拒绝（可通过 `URLSessionHTTPTransport.RedirectPolicy` 定制）。
-- **脱敏请求观测**：`OutboundRequestObserver` 在触发回调前自动剥离标准敏感头与经由 `RemoteAuthentication` 注入的自定义头（保留非标准 `extraHeaders`、`url` 与 `bodyData` 供排障检查——自定义凭据请走 `RemoteAuthentication`）。
+- **内置传输**：临时会话禁用缓存、Cookie 与凭据存储。同源重定向保留认证头，跨源重定向以 `RemoteModelError.redirectRefused` 拒绝。自行替换网络实现时需自行落实重定向和隐私策略。
 - **无元数据图像（可选原始 PDF）**：`ImageEncoding` 上传前始终 100% 剥离 EXIF、GPS、TIFF 与 IPTC 元数据并禁用内嵌缩略图；可选内联 PDF（`PDFAttachmentOptions`）按原字节传输，不剥离原始 PDF 文档元数据。
-- **关闭服务端历史存储**：在 OpenAI Responses 与 Gemini Interactions 上默认发送 `"store": false`（`ServerStoragePolicy.notStored`）。
+- **无状态请求**：OpenAI Responses 与 Gemini Interactions 始终发送 `"store": false`。Gemini 隐式前缀缓存单独控制。
 
 如需私密报告安全问题，请参阅 [SECURITY.md](SECURITY.md)。
 
 ## 错误处理与重试
 
-推理适配器将错误划分为两层，便于调用方优先按标准 `FoundationModels` 语义处理，并在需要时查看结构化传输/厂商诊断信息（`ModelDiscoveryClient` 保持 `FoundationModels` 无关，仅抛出 `RemoteModelError`、传输层错误如 `URLError` 或 `CancellationError`）：
+推理适配器按 `FoundationModels` 语义或结构化远端诊断信息报告错误。模型发现只抛出 `RemoteModelError`、底层传输错误（如 `URLError`）或 `CancellationError`：
 
 | 层级 | 错误类型 | 说明 |
 | --- | --- | --- |

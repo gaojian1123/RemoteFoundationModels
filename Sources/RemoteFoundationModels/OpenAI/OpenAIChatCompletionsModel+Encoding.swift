@@ -13,7 +13,7 @@ extension OpenAIChatCompletionsModel {
     let schemaEncoding = options.schemaEncoding.preparedEncoding
 
     var body = JSONObject()
-    body["model"] = .string(configuration.modelID)
+    body["model"] = .string(configuration.id)
 
     // Structured output wire format (reusing pre-encoded `PreparedGenerationSchema`).
     var jsonObjectInstruction: String?
@@ -106,24 +106,7 @@ extension OpenAIChatCompletionsModel {
       }
     }
 
-    let headers = try context.authHeaders.mergedRequestHeaders(
-      defaults: [
-        ("Accept", "text/event-stream")
-      ],
-      extraHeaders: options.extraHeaders,
-      requiredHeaders: [
-        ("Content-Type", "application/json")
-      ],
-    )
-
-    return HTTPRequest(
-      method: "POST",
-      url: context.endpointURL,
-      headers: headers,
-      body: body.encodedData(),
-      timeout: options.requestTimeout,
-      sensitiveHeaderNames: context.authHeaders.sensitiveHeaderNames,
-    )
+    return try context.makeRequest(body: body, timeout: options.requestTimeout)
   }
 
   // MARK: - Transcript Encoding
@@ -131,7 +114,7 @@ extension OpenAIChatCompletionsModel {
   private static func encodeMessages(
     from bridged: BridgedGenerationRequest,
     origin: String,
-    reasoningDialect: OpenAIChatReasoningDialect,
+    reasoningDialect: ReasoningDialect,
     jsonObjectInstruction: String?,
   ) -> [JSONValue] {
     var messages: [JSONValue] = []
@@ -215,7 +198,7 @@ extension OpenAIChatCompletionsModel {
   private static func encodeAssistantTurn(
     _ turn: BridgedGenerationRequest.AssistantTurn,
     origin: String,
-    dialect: OpenAIChatReasoningDialect,
+    dialect: ReasoningDialect,
   ) -> JSONObject? {
     let joinedText = turn.joinedResponseText
     let toolCalls = turn.toolCalls
@@ -234,7 +217,7 @@ extension OpenAIChatCompletionsModel {
     var reasoningDetailsValues: [JSONValue] = []
     var taggedVerbatimParts: [String] = []
     var messageThoughtSignature: String?
-    var detectedDialect: OpenAIChatReasoningDialect?
+    var detectedDialect: ReasoningDialect?
 
     for entry in matchingOriginReasoning {
       if let rc = OpenAIReplayMetadata.string(for: OpenAIReplayMetadata.reasoningContent, in: entry.metadata) {
@@ -273,7 +256,7 @@ extension OpenAIChatCompletionsModel {
       }
     }
 
-    let effectiveDialect: OpenAIChatReasoningDialect
+    let effectiveDialect: ReasoningDialect
     switch dialect {
     case .auto:
       effectiveDialect = detectedDialect ?? .notSent
@@ -303,7 +286,7 @@ extension OpenAIChatCompletionsModel {
 
     // Apply dialect-specific reasoning fields on assistant message.
     switch effectiveDialect {
-    case .notSent, .auto:
+    case .notSent, .auto, .googleThoughtSignature:
       break
     case .reasoningContent:
       let combined =
@@ -324,14 +307,12 @@ extension OpenAIChatCompletionsModel {
       if !reasoningDetailsValues.isEmpty {
         msg["reasoning_details"] = .array(reasoningDetailsValues)
       }
-    case .googleThoughtSignature:
-      if toolCalls.isEmpty, let sig = messageThoughtSignature, !sig.isEmpty {
-        msg["extra_content"] = .object([
-          "google": .object([
-            "thought_signature": .string(sig)
-          ])
-        ])
-      }
+    }
+
+    // A signature can accompany a textual reasoning dialect on the same message.
+    let replaysSignatures = dialect == .googleThoughtSignature || dialect == .auto
+    if replaysSignatures, toolCalls.isEmpty, let sig = messageThoughtSignature, !sig.isEmpty {
+      msg["extra_content"] = ["google": ["thought_signature": .string(sig)]]
     }
 
     // Encode tool calls (with Gemini OpenAI-compat `extra_content.google.thought_signature` handling).
@@ -361,20 +342,11 @@ extension OpenAIChatCompletionsModel {
           ? OpenAIReplayMetadata.string(for: OpenAIReplayMetadata.googleThoughtSignature, in: call.metadata)
           : nil
 
-        if dialect == .googleThoughtSignature || (dialect == .auto && callSig != nil) {
+        if replaysSignatures {
           if let sig = callSig ?? (idx == 0 ? messageThoughtSignature : nil), !sig.isEmpty {
-            callObj["extra_content"] = .object([
-              "google": .object([
-                "thought_signature": .string(sig)
-              ])
-            ])
+            callObj["extra_content"] = ["google": ["thought_signature": .string(sig)]]
           } else if dialect == .googleThoughtSignature && idx == 0 {
-            // Substitute validator bypass sentinel when replaying foreign-origin tool calls.
-            callObj["extra_content"] = .object([
-              "google": .object([
-                "thought_signature": .string("skip_thought_signature_validator")
-              ])
-            ])
+            callObj["extra_content"] = ["google": ["thought_signature": "skip_thought_signature_validator"]]
           }
         }
 

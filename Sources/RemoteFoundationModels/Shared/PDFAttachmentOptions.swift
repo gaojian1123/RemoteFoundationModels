@@ -6,8 +6,7 @@ import Foundation
 /// When configured on a model whose capabilities include `.vision`, non-empty PDF bytes beginning
 /// with the 5-byte `%PDF-` header from user `.prompt` entries are serialized inline as Base64
 /// without stripping original PDF document metadata or modifying document contents. Violations
-/// throw `LanguageModelError.unsupportedTranscriptContent` before any HTTP request is dispatched,
-/// and requests carrying inline PDFs are flagged via ``OutboundRequestSnapshot/hasPDFAttachments``.
+/// throw `LanguageModelError.unsupportedTranscriptContent` before any HTTP request is dispatched.
 public struct PDFAttachmentOptions: Sendable, Hashable, Codable {
   /// Maximum aggregate raw byte count across all retained PDF attachments in a single request
   /// (clamped to `>= 1`).

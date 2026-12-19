@@ -1,13 +1,12 @@
 import Foundation
 import FoundationModels
-import Synchronization
 import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
 
 @Suite("GeminiInteractions Streaming & Wire Request Contract")
 struct GeminiInteractionsStreamingTests {
-  @Test("Streams SSE text across byte boundaries, strips auth in observer, and accounts thought tokens into output")
+  @Test("Streams SSE text across byte boundaries with native authentication and accounts for thought tokens")
   func streamsTextAndAccountsUsage() async throws {
     let transport = StubHTTPTransport([
       try StubHTTPResponse.sseFixture(
@@ -16,21 +15,18 @@ struct GeminiInteractionsStreamingTests {
       )
     ])
 
-    let observedSnapshots = Mutex<[OutboundRequestSnapshot]>([])
     let model = GeminiInteractionsModel(
-      baseURL: GeminiInteractionsModel.defaultBaseURL,
-      modelID: "gemini-4-hydrogen",
-      authentication: .apiKey("gm-test-secret"),
-      options: GeminiInteractionsOptions(
+      id: "gemini-4-hydrogen",
+      endpoint: .init(
+        baseURL: RemoteEndpoint.geminiBaseURL,
+        authentication: .apiKey("gm-test-secret"),
+        transport: transport,
+      ),
+      options: .init(
         apiVersion: .v1beta,
-        storagePolicy: .notStored,
         cacheControl: .providerDefault,
         thinkingSummaries: .auto,
       ),
-      transport: transport,
-      outboundRequestObserver: { snapshot in
-        observedSnapshots.withLock { $0.append(snapshot) }
-      },
     )
 
     let initialTranscript = Transcript(entries: [
@@ -76,16 +72,10 @@ struct GeminiInteractionsStreamingTests {
     #expect(req.headers["Accept"] == "text/event-stream")
     #expect(req.headers["Content-Type"] == "application/json")
 
-    // Verify OutboundRequestObserver stripped auth header
-    let snapshots = observedSnapshots.withLock { $0 }
-    #expect(snapshots.count == 1)
-    #expect(snapshots[0].url == req.url)
-    #expect(snapshots[0].hasImageAttachments == false)
-    #expect(snapshots[0].headers["x-goog-api-key"] == nil)
-    #expect(snapshots[0].headers["Authorization"] == nil)
+    #expect(req.sensitiveHeaderNames == ["x-goog-api-key"])
 
     // Verify wire JSON body
-    let body = try JSONObject.parse(try #require(req.body))
+    let body = try TestJSON.parse(try #require(req.body))
     #expect(body["model"] == .string("gemini-4-hydrogen"))
     #expect(body["store"] == .bool(false))
     #expect(body["stream"] == .bool(true))
@@ -115,27 +105,22 @@ struct GeminiInteractionsStreamingTests {
     ])
 
     let model = GeminiInteractionsModel(
-      baseURL: GeminiInteractionsModel.defaultBaseURL,
-      modelID: "gemini-2.5-flash",
-      authentication: .apiKey("gm-key"),
-      options: GeminiInteractionsOptions(
+      id: "gemini-2.5-flash",
+      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
+      options: .init(
         apiVersion: .v1,
-        storagePolicy: .notStored,
         cacheControl: .off,
-        thinkingLevel: .low,
         thinkingSummaries: .none,
         sendsDeprecatedSamplingParameters: true,
       ),
-      transport: transport,
     )
 
     let session = LanguageModelSession(model: model)
-    // Request 1: falls back to options.thinkingLevel (.low) and emits temperature + top_k
+    // Omit thinking_level unless the request specifies a reasoning level.
     _ = try await session.respond(
       to: Prompt("First"),
       options: GenerationOptions(samplingMode: .random(top: 32), temperature: 0.4),
     )
-    // Request 2: overrides thinking_level via ContextOptions.reasoningLevel (.deep -> high) and emits top_p
     _ = try await session.respond(
       to: Prompt("Second"),
       options: GenerationOptions(samplingMode: .random(probabilityThreshold: 0.9)),
@@ -145,17 +130,17 @@ struct GeminiInteractionsStreamingTests {
     #expect(transport.recordedRequests.count == 2)
     let req1 = transport.recordedRequests[0]
     #expect(req1.url.absoluteString == "https://generativelanguage.googleapis.com/v1/interactions")
-    let body1 = try JSONObject.parse(try #require(req1.body))
+    let body1 = try TestJSON.parse(try #require(req1.body))
     #expect(body1["cache_control"] == .string("off"))
     #expect(body1["store"] == .bool(false))
     let gc1 = try #require(body1["generation_config"]?.objectValue)
-    #expect(gc1["thinking_level"] == .string("low"))
+    #expect(gc1["thinking_level"] == nil)
     #expect(gc1["thinking_summaries"] == .string("none"))
     #expect(gc1["temperature"] == .double(0.4))
     #expect(gc1["top_k"] == .integer(32))
     #expect(gc1["top_p"] == nil)
 
-    let body2 = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+    let body2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let gc2 = try #require(body2["generation_config"]?.objectValue)
     #expect(gc2["thinking_level"] == .string("high"))
     #expect(gc2["top_p"] == .double(0.9))
@@ -191,10 +176,8 @@ struct GeminiInteractionsStreamingTests {
       StubHTTPResponse.json(statusCode: 200, body: unaryBody)
     ])
     let model = GeminiInteractionsModel(
-      baseURL: GeminiInteractionsModel.defaultBaseURL,
-      modelID: "gemini-4-hydrogen",
-      authentication: .apiKey("gm-key"),
-      transport: transport,
+      id: "gemini-4-hydrogen",
+      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
     )
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(to: Prompt("Hello"))
@@ -228,11 +211,9 @@ struct GeminiInteractionsStreamingTests {
       )
     ])
     let model = GeminiInteractionsModel(
-      baseURL: GeminiInteractionsModel.defaultBaseURL,
-      modelID: "gemini-4-hydrogen",
-      authentication: .apiKey("gm-key"),
-      options: GeminiInteractionsOptions(retryPolicy: .disabled),
-      transport: transport,
+      id: "gemini-4-hydrogen",
+      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
+      options: .init(retryPolicy: .disabled),
     )
     let session = LanguageModelSession(model: model)
 

@@ -1,4 +1,5 @@
 public import Foundation
+import Synchronization
 
 /// Case-insensitive HTTP header collection preserving original casing and multi-value headers.
 public struct HTTPHeaders: Sendable, Equatable, Hashable {
@@ -71,13 +72,11 @@ public struct HTTPRequest: Sendable, Hashable {
   public var headers: [String: String]
   /// Optional request payload body.
   public var body: Data?
-  /// Per-request HTTP timeout duration (clamped to `>= .zero`;
-  /// ``URLSessionHTTPTransport`` buckets timeouts to at least `1` second).
+  /// Per-request timeout, clamped to zero or greater (at least one second for built-in transports).
   public var timeout: Duration {
     didSet { timeout = max(.zero, timeout) }
   }
-  /// Lowercased header names holding credentials that must be restored on same-origin redirects
-  /// and stripped before outbound request observation.
+  /// Lowercased names of credential headers that must not be forwarded across origins.
   public var sensitiveHeaderNames: Set<String> {
     didSet {
       sensitiveHeaderNames = Set(sensitiveHeaderNames.map { $0.lowercased() })
@@ -102,44 +101,28 @@ public struct HTTPRequest: Sendable, Hashable {
   }
 }
 
-/// Buffered unary HTTP response.
-public struct HTTPResponse: Sendable, Hashable {
+/// HTTP response whose body is a single stream of byte chunks.
+///
+/// Consume ``chunks`` once, or call ``cancel()`` when leaving the response unread.
+public struct HTTPResponse: Sendable {
   /// HTTP status code returned by the server.
   public var statusCode: Int
   /// Response HTTP headers.
   public var headers: HTTPHeaders
-  /// Complete response payload bytes.
-  public var body: Data
   /// Final URL after any allowed redirects, if available.
   public var finalURL: URL?
-
-  /// Creates a buffered HTTP response.
-  public init(
-    statusCode: Int,
-    headers: HTTPHeaders = HTTPHeaders(),
-    body: Data = Data(),
-    finalURL: URL? = nil,
-  ) {
-    self.statusCode = statusCode
-    self.headers = headers
-    self.body = body
-    self.finalURL = finalURL
+  /// Asynchronous byte chunks, including only those read before cancellation.
+  public var chunks: AsyncThrowingStream<Data, any Error> {
+    get { lifetime.checked(source) }
+    set { source = newValue }
   }
-}
+  private var source: AsyncThrowingStream<Data, any Error>
+  let lifetime: Lifetime
 
-/// Streaming HTTP response with explicit cancellation support for bounded error reads.
-public struct HTTPStreamResponse: Sendable {
-  /// HTTP status code returned by the server.
-  public var statusCode: Int
-  /// Response HTTP headers.
-  public var headers: HTTPHeaders
-  /// Final URL after any allowed redirects, if available.
-  public var finalURL: URL?
-  /// Asynchronous byte-chunk stream for the response body.
-  public var chunks: AsyncThrowingStream<Data, any Error>
-  private let cancelHandler: @Sendable () -> Void
-
-  /// Creates a streaming HTTP response with an optional cancellation callback.
+  /// Creates a response.
+  ///
+  /// The cancellation callback should stop the producer and unblock
+  /// pending reads with `CancellationError`, even if called more than once.
   public init(
     statusCode: Int,
     headers: HTTPHeaders = HTTPHeaders(),
@@ -147,58 +130,86 @@ public struct HTTPStreamResponse: Sendable {
     chunks: AsyncThrowingStream<Data, any Error>,
     onCancel: @escaping @Sendable () -> Void = {},
   ) {
+    self.init(
+      statusCode: statusCode,
+      headers: headers,
+      finalURL: finalURL,
+      chunks: chunks,
+      lifetime: Lifetime(onCancel: onCancel),
+    )
+  }
+
+  init(
+    statusCode: Int,
+    headers: HTTPHeaders,
+    finalURL: URL?,
+    chunks: AsyncThrowingStream<Data, any Error>,
+    lifetime: Lifetime,
+  ) {
     self.statusCode = statusCode
     self.headers = headers
     self.finalURL = finalURL
-    self.chunks = chunks
-    self.cancelHandler = onCancel
+    self.source = chunks
+    self.lifetime = lifetime
   }
 
-  /// Cancels the underlying network transfer and stops reading additional response bytes.
+  /// Cancels the transfer and prevents further reads, including already queued bytes.
   public func cancel() {
-    cancelHandler()
+    lifetime.stop(cancelled: true)
   }
 
-  /// Reads at most `maxBytes` from `chunks` and immediately invokes `cancel()` to stop
-  /// downloading remaining response body bytes such as large HTML error pages.
-  public func collectBoundedBody(maxBytes: Int = 65_536) async throws -> Data {
-    let limit = max(0, maxBytes)
-    defer { cancel() }
-    guard limit > 0 else { return Data() }
+  // Finishing a producer doesn't discard AsyncThrowingStream's buffer. Both byte and
+  // event consumers check the same lifetime, even after the network task has finished.
+  final class Lifetime: Sendable {
+    private struct State {
+      var cancelled = false
+      var onCancel: (@Sendable () -> Void)?
+    }
 
-    var collected = Data()
-    collected.reserveCapacity(min(limit, 8192))
+    private let state: Mutex<State>
+    private let isClosed: @Sendable () -> Bool
 
-    for try await chunk in chunks {
-      try Task.checkCancellation()
-      let remaining = limit - collected.count
-      if chunk.count >= remaining {
-        collected.append(chunk.prefix(remaining))
-        break
-      } else {
-        collected.append(chunk)
+    init(isClosed: @escaping @Sendable () -> Bool = { false }, onCancel: @escaping @Sendable () -> Void) {
+      self.isClosed = isClosed
+      self.state = Mutex(State(onCancel: onCancel))
+    }
+
+    // Normal EOF and watchdog teardown stop the producer without masking queued events
+    // or replacing the original error with CancellationError.
+    func stop(cancelled: Bool = false) {
+      let action = state.withLock { state in
+        if cancelled { state.cancelled = true }
+        defer { state.onCancel = nil }
+        return state.onCancel
+      }
+      action?()
+    }
+
+    func checkCancellation() throws {
+      if Task.isCancelled || state.withLock({ $0.cancelled }) || isClosed() {
+        throw CancellationError()
       }
     }
-    return collected
+
+    func checked<Element: Sendable>(
+      _ stream: AsyncThrowingStream<Element, any Error>
+    ) -> AsyncThrowingStream<Element, any Error> {
+      AsyncThrowingStream(unfolding: { [self] in
+        try checkCancellation()
+        var iterator = stream.makeAsyncIterator()
+        let element = try await iterator.next()
+        try checkCancellation()
+        return element
+      })
+    }
   }
 }
 
-/// Concurrency-safe HTTP transport abstraction used by all remote models and ``ModelDiscoveryClient``.
+/// Sends requests for both model discovery and inference.
 ///
-/// Defaults to ``URLSessionHTTPTransport/shared``; conform to this protocol to integrate a custom
-/// networking stack or inject deterministic stub transports in tests.
+/// A transport handles credentials and unredacted content. Return response headers and
+/// chunks even for HTTP error statuses; the caller selects how to consume the body.
 public protocol HTTPTransport: Sendable {
-  /// Maximum response body size in bytes read for non-2xx responses (default: `65_536`).
-  var maxErrorBodyBytes: Int { get }
-  /// Executes an HTTP request and buffers the full response body.
-  func data(for request: HTTPRequest) async throws -> HTTPResponse
-  /// Executes an HTTP request and returns a streaming response body.
-  func stream(for request: HTTPRequest) async throws -> HTTPStreamResponse
-}
-
-extension HTTPTransport {
-  /// Default non-2xx response body read cap (`65_536` bytes).
-  public var maxErrorBodyBytes: Int {
-    65_536
-  }
+  /// Sends a request and returns as soon as the response headers are available.
+  func send(_ request: HTTPRequest) async throws -> HTTPResponse
 }

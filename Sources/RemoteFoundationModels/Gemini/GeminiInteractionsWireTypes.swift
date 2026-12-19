@@ -63,7 +63,7 @@ enum GeminiInteractionsWireEvent: Sendable, Equatable {
   case stepStart(index: Int, step: JSONObject)
   case stepDelta(index: Int, delta: JSONObject)
   case stepStop(index: Int)
-  case interactionCompleted(interaction: JSONObject)
+  case interactionCompleted(payload: JSONObject)
   case error(payload: JSONObject)
   case done
   case unknown
@@ -77,17 +77,8 @@ enum GeminiInteractionsWireEvent: Sendable, Equatable {
       return .unknown
     }
 
-    let rawData = Data(trimmedData.utf8)
-    let root: JSONObject
-    do {
-      root = try JSONObject.parse(rawData)
-    } catch {
-      // If server tagged `event: error` with non-JSON body, preserve as error payload.
-      if sseEvent.event?.lowercased() == "error" {
-        return .error(payload: JSONObject([("message", .string(trimmedData))]))
-      }
-      throw error
-    }
+    if let error = sseEvent.explicitErrorPayload { return .error(payload: error) }
+    let root = try JSONObject.parse(trimmedData)
 
     let eventType = (root["event_type"]?.stringValue ?? sseEvent.event ?? "")
       .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -98,6 +89,11 @@ enum GeminiInteractionsWireEvent: Sendable, Equatable {
       return .interactionCreated(interaction: root["interaction"]?.objectValue)
 
     case "interaction.status_update":
+      if RemoteHTTPClient.hasCancellationStatus(in: root) || RemoteHTTPClient.hasFailureStatus(in: root)
+        || RemoteHTTPClient.hasExplicitEmbeddedError(in: root)
+      {
+        return .error(payload: root)
+      }
       let status =
         root["status"]?.stringValue
         ?? root["interaction"]?["status"]?.stringValue
@@ -128,16 +124,7 @@ enum GeminiInteractionsWireEvent: Sendable, Equatable {
       return .stepStop(index: index)
 
     case "interaction.completed":
-      let interaction = root["interaction"]?.objectValue ?? root
-      let status = (interaction["status"]?.stringValue ?? root["status"]?.stringValue ?? "")
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-        .lowercased()
-      if status != "cancelled", status != "canceled",
-        RemoteHTTPClient.isNonEmptyErrorValue(root["error"]) || RemoteHTTPClient.isNonEmptyErrorValue(root["errors"])
-      {
-        return .error(payload: root)
-      }
-      return .interactionCompleted(interaction: interaction)
+      return .interactionCompleted(payload: root)
 
     case "error":
       return .error(payload: root)
@@ -150,11 +137,7 @@ enum GeminiInteractionsWireEvent: Sendable, Equatable {
         return .error(payload: root)
       }
       if eventType.isEmpty,
-        root["interaction"] == nil,
-        root["steps"] == nil,
-        root["step"] == nil,
-        root["delta"] == nil,
-        RemoteHTTPClient.hasFlatErrorEnvelope(in: root)
+        RemoteHTTPClient.hasFlatErrorEnvelope(in: root, unlessPresent: ["interaction", "steps", "step", "delta"])
       {
         return .error(payload: root)
       }

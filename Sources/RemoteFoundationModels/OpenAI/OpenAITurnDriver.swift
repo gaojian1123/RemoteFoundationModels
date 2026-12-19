@@ -6,8 +6,25 @@ struct OpenAIRequestBuildContext: Sendable {
   var endpointURL: URL
   var origin: String
   var authHeaders: ResolvedAuthenticationHeaders
+  var extraHeaders: [String: String]
   var bridged: BridgedGenerationRequest
   var preparedSchemas: PreparedTurnSchemas
+
+  func makeRequest(body: JSONObject, timeout: Duration) throws -> HTTPRequest {
+    let headers = try authHeaders.mergedRequestHeaders(
+      defaults: [("Accept", "text/event-stream")],
+      extraHeaders: extraHeaders,
+      requiredHeaders: [("Content-Type", "application/json")],
+    )
+    return HTTPRequest(
+      method: "POST",
+      url: endpointURL,
+      headers: headers,
+      body: body.encodedData(),
+      timeout: timeout,
+      sensitiveHeaderNames: authHeaders.sensitiveHeaderNames,
+    )
+  }
 }
 
 /// Incremental delta yielded by an `OpenAITurnDecoder` during SSE or unary JSON ingestion.
@@ -33,15 +50,19 @@ struct OpenAINormalizedToolCall: Sendable {
   var corruptionDetail: String?
 }
 
+struct OpenAINormalizedMessage: Sendable {
+  var entryKey: String
+  var text: String
+  var metadata: [String: any ConvertibleToGeneratedContent & Sendable] = [:]
+}
+
 /// Protocol-normalized turn snapshot produced by `OpenAITurnDecoder.finalize(isStreaming:origin:)`.
 struct OpenAINormalizedTurn: Sendable {
   var prematureEOFMessage: String?
   var usage: RemoteTokenUsage
   var reasoningItems: [OpenAINormalizedReasoningItem]
   var toolCalls: [OpenAINormalizedToolCall]
-  var responseText: String
-  var defaultResponseEntryKey: String
-  var responseMetadata: [String: any ConvertibleToGeneratedContent & Sendable]
+  var messages: [OpenAINormalizedMessage]
   var refusalText: String?
   var isContentFiltered: Bool
   var incompleteReason: String?
@@ -50,6 +71,7 @@ struct OpenAINormalizedTurn: Sendable {
 /// Stateful per-attempt wire decoder turning SSE events or unary JSON into `OpenAITurnDelta`s
 /// and a final `OpenAINormalizedTurn`.
 protocol OpenAITurnDecoder: Sendable {
+  var isTerminal: Bool { get }
   mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta]
   mutating func finishSSE() -> [OpenAITurnDelta]
   mutating func ingestUnaryJSON(_ root: JSONObject, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta]
@@ -70,8 +92,9 @@ protocol OpenAIProtocolDialect: Sendable {
 
 /// Configuration bundle driving a single `OpenAITurnDriver` execution.
 struct OpenAITurnDriverConfiguration: Sendable {
-  var baseURL: URL
+  var baseURL: URL?
   var modelID: String
+  var endpoint: RemoteEndpoint
   var capabilities: LanguageModelCapabilities
   var imageEncoding: ImageEncoding
   var pdfAttachments: PDFAttachmentOptions?
@@ -79,9 +102,6 @@ struct OpenAITurnDriverConfiguration: Sendable {
   var sseIdleTimeout: Duration?
   var retryPolicy: RetryPolicy
   var schemaEncoding: OpenAISchemaEncoding
-  var authentication: RemoteAuthentication
-  var transport: any HTTPTransport
-  var outboundRequestObserver: OutboundRequestObserver?
   var tokenUsageObserver: TokenUsageObserver?
 }
 
@@ -102,6 +122,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     // 1. Validate and resolve inference endpoint + unified resolved-endpoint canonical origin once.
     let resolvedEndpoint = try EndpointURLResolver.resolveInference(
       baseURL: configuration.baseURL,
+      endpoint: configuration.endpoint,
       target: dialect.endpointTarget,
       modelID: configuration.modelID,
     )
@@ -121,11 +142,11 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       tools: bridged.options.effectiveTools,
     )
 
-    let authHeaders = try await configuration.authentication.resolvedHeaders(style: .bearer)
+    let endpoint = configuration.endpoint
+    let authHeaders = try await endpoint.authentication.resolvedHeaders(style: .bearer)
     let httpClient = RemoteHTTPClient(
-      transport: configuration.transport,
+      transport: endpoint.transport,
       retryPolicy: configuration.retryPolicy,
-      outboundRequestObserver: configuration.outboundRequestObserver,
     )
     let sink = GenerationChannelSink(channel: channel)
 
@@ -133,6 +154,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       endpointURL: resolvedEndpoint.url,
       origin: resolvedEndpoint.canonicalOrigin,
       authHeaders: authHeaders,
+      extraHeaders: endpoint.extraHeaders,
       bridged: bridged,
       preparedSchemas: preparedSchemas,
     )
@@ -145,20 +167,17 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
         httpRequest,
         mode: .sseWithJSONFallback,
         sseIdleTimeout: configuration.sseIdleTimeout,
-        hasImageAttachments: bridged.hasImageAttachments,
-        hasPDFAttachments: bridged.hasPDFAttachments,
       ) { delivery, attempt in
-        try await sink.withCommitObserver({ attempt.markCommitted() }) {
-          try await consumeDelivery(
-            delivery,
-            attempt: attempt,
-            roundPrefix: roundPrefix,
-            origin: resolvedEndpoint.canonicalOrigin,
-            request: request,
-            preparedSchemas: preparedSchemas,
-            sink: sink,
-          )
-        }
+        sink.bind(to: attempt)
+        try await consumeDelivery(
+          delivery,
+          attempt: attempt,
+          roundPrefix: roundPrefix,
+          origin: resolvedEndpoint.canonicalOrigin,
+          request: request,
+          preparedSchemas: preparedSchemas,
+          sink: sink,
+        )
       }
     } catch is CancellationError {
       throw CancellationError()
@@ -199,6 +218,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
         try Task.checkCancellation()
         let deltas = try decoder.ingestSSEEvent(event, attempt: attempt)
         try await dispatchDeltas(deltas, state: &emission)
+        if decoder.isTerminal { break }
       }
       // Mandatory post-loop cancellation check before emitting trailing/final events.
       try Task.checkCancellation()
@@ -220,7 +240,9 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       try await dispatchDeltas(deltas, state: &emission)
     }
 
-    let turn = decoder.finalize(isStreaming: isStreaming, origin: origin)
+    var turn = decoder.finalize(isStreaming: isStreaming, origin: origin)
+    turn.refusalText = turn.refusalText.map(attempt.redact)
+    turn.incompleteReason = turn.incompleteReason.map(attempt.redact)
     try await finalizeTurn(
       turn,
       isStreaming: isStreaming,
@@ -241,11 +263,11 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       case .reasoning(let entryKey, let text):
         guard !text.isEmpty else { continue }
         state.streamedReasoningKeys.insert(entryKey)
-        await state.sink.appendReasoningText(text, entryID: "\(state.roundPrefix)_\(entryKey)")
+        try await state.sink.appendReasoningText(text, entryID: "\(state.roundPrefix)_\(entryKey)")
 
       case .text(let entryKey, let text):
         guard !state.suppressDirectTextStream, !text.isEmpty else { continue }
-        await state.sink.appendResponseText(text, entryID: "\(state.roundPrefix)_\(entryKey)")
+        try await state.sink.appendResponseText(text, entryID: "\(state.roundPrefix)_\(entryKey)")
       }
     }
   }
@@ -269,6 +291,35 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
 
     // 2. Report token usage before validation so observers see usage even if schema validation fails.
     sink.notifyUsageObserver(turn.usage, observer: configuration.tokenUsageObserver)
+    try sink.checkCancellation()
+
+    // A blocked or incomplete response must never authorize a tool invocation.
+    let rawText = turn.messages.map(\.text).joined(separator: "\n")
+    let trimmedText = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+    if turn.isContentFiltered {
+      throw LanguageModelError.guardrailViolation(
+        .init(debugDescription: "Response blocked by content_filter.")
+      )
+    }
+    if let refusal = turn.refusalText, !refusal.isEmpty, trimmedText.isEmpty || !turn.toolCalls.isEmpty {
+      throw LanguageModelError.refusal(
+        .init(
+          explanation: refusal,
+          debugDescription: "Model refused to respond: \(refusal)",
+        )
+      )
+    }
+    if let incompleteReason = turn.incompleteReason {
+      if preparedSchemas.output != nil {
+        throw GeneratedContent.ParsingError(
+          rawContent: rawText,
+          debugDescription: "Structured output was incomplete (reason: \(incompleteReason)).",
+        )
+      }
+      if !turn.toolCalls.isEmpty || (trimmedText.isEmpty && !sink.didEmitResponseText) {
+        throw RemoteModelError.streamInterrupted(message: "Response output incomplete (reason: \(incompleteReason)).")
+      }
+    }
 
     // 3. Validate all assembled tool calls (syntax + client-side `@Guide` constraints) before emitting events.
     if !turn.toolCalls.isEmpty {
@@ -295,21 +346,52 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       let entryID = "\(roundPrefix)_\(item.entryKey)"
       if !emittedReasoningKeys.contains(item.entryKey) && !item.visibleText.isEmpty {
         emittedReasoningKeys.insert(item.entryKey)
-        await sink.appendReasoningText(item.visibleText, entryID: entryID)
+        try await sink.appendReasoningText(item.visibleText, entryID: entryID)
       }
       if let signature = item.signature, !signature.isEmpty {
-        await sink.updateReasoningSignature(signature, entryID: entryID)
+        try await sink.updateReasoningSignature(signature, entryID: entryID)
       }
       if !item.metadata.isEmpty {
-        await sink.updateReasoningMetadata(Self.erasedMetadata(item.metadata), entryID: entryID)
+        try await sink.updateReasoningMetadata(Self.erasedMetadata(item.metadata), entryID: entryID)
       }
     }
 
-    // 5. Tool-call round takes precedence whenever tool calls were assembled.
+    // 5. Validate the final answer, not intermediate messages preceding tool calls.
+    let streamed = sink.didEmitResponseText
+    if turn.toolCalls.isEmpty {
+      let finalText =
+        try preparedSchemas.output?.validateOutput(rawText, for: configuration.schemaEncoding.preparedEncoding)
+        ?? rawText
+      let tokenCount = max(1, turn.usage.outputTokens)
+      if !streamed, let last = turn.messages.last {
+        try await sink.appendResponseText(
+          finalText, entryID: "\(roundPrefix)_\(last.entryKey)", tokenCount: tokenCount,
+        )
+      } else if finalText != rawText, turn.messages.count == 1, let entryID = sink.lastResponseEntryID {
+        try await sink.replaceResponseText(finalText, entryID: entryID, tokenCount: tokenCount)
+      }
+    }
+
+    // 6. A late delta can update an earlier entry. Bind each snapshot to its own channel key.
+    if sink.didEmitResponseText {
+      let messages = streamed ? turn.messages[...] : turn.messages.suffix(1)
+      for message in messages where !message.metadata.isEmpty {
+        var metadata = message.metadata
+        if !streamed && turn.messages.count > 1 {
+          // JSON mode emitted one combined answer, not the last wire fragment.
+          metadata.removeValue(forKey: OpenAIReplayMetadata.itemJSON)
+        }
+        try await sink.updateResponseMetadata(
+          Self.erasedMetadata(metadata), entryID: "\(roundPrefix)_\(message.entryKey)",
+        )
+      }
+    }
+
+    // 7. Emit the validated tool round and attach usage once.
     if !turn.toolCalls.isEmpty {
       let toolCallsEntryID = "\(roundPrefix)_tool_calls"
       for call in turn.toolCalls {
-        await sink.emitToolCall(
+        try await sink.emitToolCall(
           entryID: toolCallsEntryID,
           callID: call.callID,
           name: call.name,
@@ -317,66 +399,8 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
           metadata: Self.erasedMetadata(call.metadata),
         )
       }
-      await sink.attachUsage(turn.usage, preferToolCalls: true)
-      return
     }
-
-    // 6. Refusal, content_filter, and incomplete guards.
-    let rawText = turn.responseText
-    let trimmedText = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-
-    if let refusal = turn.refusalText, !refusal.isEmpty, trimmedText.isEmpty {
-      throw LanguageModelError.refusal(
-        .init(
-          explanation: refusal,
-          debugDescription: "Model refused to respond: \(refusal)",
-        )
-      )
-    }
-
-    if turn.isContentFiltered && trimmedText.isEmpty {
-      throw LanguageModelError.guardrailViolation(
-        .init(debugDescription: "Response blocked by content_filter.")
-      )
-    }
-
-    if let incompleteReason = turn.incompleteReason {
-      if preparedSchemas.output != nil {
-        throw GeneratedContent.ParsingError(
-          rawContent: rawText,
-          debugDescription: "Structured output was incomplete (reason: \(incompleteReason)).",
-        )
-      }
-      if trimmedText.isEmpty && !sink.didEmitResponseText {
-        throw RemoteModelError.streamInterrupted(
-          message: "Response output incomplete without text (reason: \(incompleteReason))."
-        )
-      }
-    }
-
-    // 7. Structured output validation (including `jsonObject` fence stripping and empty check) + emission.
-    let tokenCount = max(1, turn.usage.outputTokens)
-    if let preparedOutput = preparedSchemas.output {
-      let finalJSON = try preparedOutput.validateOutput(
-        rawText,
-        for: configuration.schemaEncoding.preparedEncoding,
-      )
-      let targetEntryID = sink.lastResponseEntryID ?? "\(roundPrefix)_\(turn.defaultResponseEntryKey)"
-      if !sink.didEmitResponseText {
-        await sink.appendResponseText(finalJSON, entryID: targetEntryID, tokenCount: tokenCount)
-      } else if finalJSON != rawText {
-        await sink.replaceResponseText(finalJSON, entryID: targetEntryID, tokenCount: tokenCount)
-      }
-    } else if !sink.didEmitResponseText && !rawText.isEmpty {
-      let targetEntryID = "\(roundPrefix)_\(turn.defaultResponseEntryKey)"
-      await sink.appendResponseText(rawText, entryID: targetEntryID, tokenCount: tokenCount)
-    }
-
-    // 8. Response replay metadata & final usage attachment.
-    if let responseEntryID = sink.lastResponseEntryID, !turn.responseMetadata.isEmpty {
-      await sink.updateResponseMetadata(Self.erasedMetadata(turn.responseMetadata), entryID: responseEntryID)
-    }
-    await sink.attachUsage(turn.usage, preferToolCalls: false)
+    try await sink.attachUsage(turn.usage, preferToolCalls: !turn.toolCalls.isEmpty)
   }
 
   private static func erasedMetadata(

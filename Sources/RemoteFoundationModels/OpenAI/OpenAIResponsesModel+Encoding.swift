@@ -13,20 +13,10 @@ extension OpenAIResponsesModel {
     let schemaEncoding = options.schemaEncoding.preparedEncoding
 
     var body = JSONObject()
-    body["model"] = .string(configuration.modelID)
+    body["model"] = .string(configuration.id)
+    body["store"] = .bool(false)
 
-    // Stateless default (`ServerStoragePolicy.notStored`): explicit `store: false`,
-    // NEVER emits `previous_response_id` or `conversation`.
-    switch options.storagePolicy {
-    case .notStored:
-      body["store"] = .bool(false)
-    case .stored:
-      body["store"] = .bool(true)
-    case .providerDefault:
-      break
-    }
-
-    if options.storagePolicy == .notStored && options.includesEncryptedReasoning {
+    if options.includesEncryptedReasoning {
       body["include"] = .array([.string("reasoning.encrypted_content")])
     }
 
@@ -104,24 +94,7 @@ extension OpenAIResponsesModel {
       }
     }
 
-    let headers = try context.authHeaders.mergedRequestHeaders(
-      defaults: [
-        ("Accept", "text/event-stream")
-      ],
-      extraHeaders: options.extraHeaders,
-      requiredHeaders: [
-        ("Content-Type", "application/json")
-      ],
-    )
-
-    return HTTPRequest(
-      method: "POST",
-      url: context.endpointURL,
-      headers: headers,
-      body: body.encodedData(),
-      timeout: options.requestTimeout,
-      sensitiveHeaderNames: context.authHeaders.sensitiveHeaderNames,
-    )
+    return try context.makeRequest(body: body, timeout: options.requestTimeout)
   }
 
   // MARK: - Transcript Encoding & Ordered Replay
@@ -136,7 +109,7 @@ extension OpenAIResponsesModel {
   private static func encodeInput(
     from bridged: BridgedGenerationRequest,
     origin: String,
-    options: OpenAIResponsesOptions,
+    options: Options,
   ) -> [JSONValue] {
     var inputItems: [JSONValue] = []
 
@@ -198,9 +171,25 @@ extension OpenAIResponsesModel {
   private static func encodeAssistantTurn(
     _ assistantTurn: BridgedGenerationRequest.AssistantTurn,
     origin: String,
-    options: OpenAIResponsesOptions,
+    options: Options,
   ) -> [JSONValue] {
     var records: [OrderedOutputRecord] = []
+
+    func appendCommentary(from metadata: [String: GeneratedContent], fallbackOrder: Int) {
+      guard let json = OpenAIReplayMetadata.string(for: OpenAIReplayMetadata.heldCommentaryJSON, in: metadata),
+        let items = try? JSONValue.parse(json).arrayValue
+      else { return }
+      for record in items {
+        guard let item = record["item"]?.objectValue ?? record.objectValue else { continue }
+        records.append(
+          OrderedOutputRecord(
+            sequenceIndex: records.count,
+            wireOrder: record["at"]?.intValue ?? fallbackOrder,
+            item: item,
+            isReasoning: false,
+          ))
+      }
+    }
 
     for item in assistantTurn.items {
       switch item {
@@ -214,21 +203,17 @@ extension OpenAIResponsesModel {
           OpenAIReplayMetadata.string(for: OpenAIReplayMetadata.encryptedContent, in: reasoning.metadata)
           ?? reasoning.signature.flatMap { String(data: $0, encoding: .utf8) }
 
-        // Under `store: false` (.notStored), drop any reasoning item lacking non-empty `encrypted_content`.
-        if options.storagePolicy == .notStored {
-          guard let encrypted, !encrypted.isEmpty else {
-            continue
-          }
-        }
+        // Stateless replay requires non-empty `encrypted_content`.
+        guard let encrypted, !encrypted.isEmpty else { continue }
 
-        var itemObj: JSONObject
+        var itemObj = JSONObject()
         if let verbatim = OpenAIReplayMetadata.string(for: OpenAIReplayMetadata.itemJSON, in: reasoning.metadata),
           let parsed = try? JSONObject.parse(verbatim)
         {
           itemObj = parsed
-        } else {
-          itemObj = JSONObject()
-          itemObj["type"] = .string("reasoning")
+        }
+        itemObj["type"] = .string("reasoning")
+        if itemObj["summary"]?.arrayValue == nil {
           if !plainText.isEmpty {
             itemObj["summary"] = .array([
               .object(["type": .string("summary_text"), "text": .string(plainText)])
@@ -236,10 +221,8 @@ extension OpenAIResponsesModel {
           } else {
             itemObj["summary"] = .array([])
           }
-          if let encrypted, !encrypted.isEmpty {
-            itemObj["encrypted_content"] = .string(encrypted)
-          }
         }
+        itemObj["encrypted_content"] = .string(encrypted)
 
         let wireOrder =
           OpenAIReplayMetadata.int(for: OpenAIReplayMetadata.outputOrder, in: reasoning.metadata) ?? transcriptIndex
@@ -256,27 +239,7 @@ extension OpenAIResponsesModel {
         let baseOrder =
           OpenAIReplayMetadata.int(for: OpenAIReplayMetadata.outputOrder, in: response.metadata) ?? transcriptIndex
 
-        // Replay held commentary items (e.g. suppressed during structured generation) before final message.
-        if sameOrigin,
-          let heldJSON = OpenAIReplayMetadata.string(
-            for: OpenAIReplayMetadata.heldCommentaryJSON,
-            in: response.metadata,
-          ),
-          let parsed = try? JSONValue.parse(heldJSON),
-          case .array(let commentaryItems) = parsed
-        {
-          for commentaryVal in commentaryItems {
-            if case .object(let commentaryObj) = commentaryVal {
-              records.append(
-                OrderedOutputRecord(
-                  sequenceIndex: records.count,
-                  wireOrder: max(0, baseOrder - 1),
-                  item: commentaryObj,
-                  isReasoning: false,
-                ))
-            }
-          }
-        }
+        if sameOrigin { appendCommentary(from: response.metadata, fallbackOrder: baseOrder) }
 
         let itemObj: JSONObject
         if sameOrigin,
@@ -308,26 +271,24 @@ extension OpenAIResponsesModel {
 
       case .toolCall(let call, let transcriptIndex):
         let sameOrigin = OpenAIReplayMetadata.matchesOrigin(call.metadata, expectedOrigin: origin)
-        let itemObj: JSONObject
+        var itemObj = JSONObject()
         if sameOrigin,
           let verbatim = OpenAIReplayMetadata.string(for: OpenAIReplayMetadata.itemJSON, in: call.metadata),
           let parsed = try? JSONObject.parse(verbatim)
         {
           itemObj = parsed
-        } else {
-          let rawArgs =
-            (sameOrigin
-              ? OpenAIReplayMetadata.string(for: OpenAIReplayMetadata.rawArguments, in: call.metadata)
-              : nil) ?? call.arguments.jsonString
-          itemObj = [
-            "type": .string("function_call"),
-            "call_id": .string(call.id),
-            "name": .string(call.toolName),
-            "arguments": .string(rawArgs),
-          ]
         }
+        // A final snapshot can omit fields that were supplied by earlier deltas.
+        let rawArgs =
+          sameOrigin
+          ? OpenAIReplayMetadata.string(for: OpenAIReplayMetadata.rawArguments, in: call.metadata) : nil
+        itemObj["type"] = .string("function_call")
+        itemObj["call_id"] = .string(call.id)
+        itemObj["name"] = .string(call.toolName)
+        itemObj["arguments"] = .string(rawArgs ?? call.arguments.jsonString)
         let wireOrder =
           OpenAIReplayMetadata.int(for: OpenAIReplayMetadata.outputOrder, in: call.metadata) ?? transcriptIndex
+        if sameOrigin { appendCommentary(from: call.metadata, fallbackOrder: wireOrder) }
         records.append(
           OrderedOutputRecord(
             sequenceIndex: records.count,

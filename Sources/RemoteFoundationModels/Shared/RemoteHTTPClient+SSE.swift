@@ -18,6 +18,26 @@ struct SSEEvent: Sendable, Equatable {
   var isDoneSentinel: Bool {
     data.trimmingCharacters(in: .whitespacesAndNewlines) == "[DONE]"
   }
+
+  var isErrorEvent: Bool {
+    let name = event?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return name == "error" || name == "response.failed"
+  }
+
+  var explicitErrorPayload: JSONObject? {
+    guard isErrorEvent else { return nil }
+    let text = data.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let json = try? JSONValue.parse(text),
+      let payload = json.objectValue ?? json.arrayValue?.first?.objectValue
+    {
+      return payload
+    }
+    // Truncated JSON can include request fields that normal error extraction omits.
+    if text.contains("{") || text.hasPrefix("[") || text.hasPrefix("\"") {
+      return ["message": "Malformed JSON in an error event."]
+    }
+    return ["message": .string(text)]
+  }
 }
 
 extension RemoteHTTPClient {
@@ -333,7 +353,7 @@ extension RemoteHTTPClient {
   }
 
   func performSSEDelivery<Result>(
-    streamResponse: HTTPStreamResponse,
+    streamResponse: HTTPResponse,
     idleTimeout: Duration?,
     attempt: RemoteHTTPAttempt,
     consume: (RemoteHTTPDelivery, RemoteHTTPAttempt) async throws -> Result,
@@ -347,7 +367,7 @@ extension RemoteHTTPClient {
     let controller = SSEStreamController(
       clock: clock,
       continuation: continuation,
-      cancelStreamResponse: { streamResponse.cancel() },
+      cancelStreamResponse: { streamResponse.lifetime.stop() },
     )
 
     continuation.onTermination = { _ in
@@ -380,15 +400,7 @@ extension RemoteHTTPClient {
         }
         controller.finishNormally()
       } catch {
-        if Task.isCancelled || error is CancellationError {
-          controller.finishWithError(CancellationError())
-        } else if let urlError = error as? URLError, urlError.code == .cancelled {
-          controller.finishWithError(CancellationError())
-        } else {
-          var failure = Self.classifyTransportFailure(error, hadCommittedOutput: false)
-          failure.shouldRetryHeader = Self.parseShouldRetryHeader(streamResponse.headers)
-          controller.finishWithError(failure)
-        }
+        controller.finishWithError(attempt.transportError(error))
       }
     }
 
@@ -424,15 +436,11 @@ extension RemoteHTTPClient {
     }
 
     do {
-      let result = try await withTaskCancellationHandler {
-        try await consume(.sse(eventStream), attempt)
+      return try await withTaskCancellationHandler {
+        try await consume(.sse(streamResponse.lifetime.checked(eventStream)), attempt)
       } onCancel: {
         controller.cancelAll()
       }
-      if Task.isCancelled {
-        throw CancellationError()
-      }
-      return result
     } catch {
       // Task cancellation always takes precedence over a concurrent watchdog timeout.
       if Task.isCancelled || error is CancellationError {
@@ -440,7 +448,6 @@ extension RemoteHTTPClient {
       }
       if controller.didTimeOut, var failure = error as? RemoteHTTPFailure {
         failure.hadCommittedOutput = attempt.isCommitted
-        failure.shouldRetryHeader = Self.parseShouldRetryHeader(streamResponse.headers)
         if case .timeout(_, let message) = failure.classification,
           let retryAfter = Self.extractRetryAfter(
             headers: streamResponse.headers,

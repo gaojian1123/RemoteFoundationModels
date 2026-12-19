@@ -18,11 +18,8 @@ Three protocol adapters conform directly to `LanguageModel` and plug into `Langu
 import FoundationModels
 import RemoteFoundationModels
 
-let model = OpenAIResponsesModel(
-  baseURL: OpenAIResponsesModel.defaultBaseURL,
-  modelID: "gpt-5",
-  authentication: .apiKey(apiKey)
-)
+let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey(apiKey))
+let model = OpenAIResponsesModel(id: "gpt-5", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
 let response = try await session.respond(to: Prompt("Explain Swift structured concurrency."))
@@ -34,11 +31,8 @@ Use ``GeminiInteractionsModel`` with Google's native Interactions endpoint:
 import FoundationModels
 import RemoteFoundationModels
 
-let model = GeminiInteractionsModel(
-  baseURL: GeminiInteractionsModel.defaultBaseURL,
-  modelID: "gemini-2.5-flash",
-  authentication: .apiKey(geminiKey)
-)
+let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey(geminiKey))
+let model = GeminiInteractionsModel(id: "gemini-2.5-flash", endpoint: endpoint)
 
 let session = LanguageModelSession(model: model)
 for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about Swift.")) {
@@ -61,6 +55,13 @@ attachments (<doc:ImageAndPDFAttachments>), authentication and custom transport
 - <doc:AuthenticationAndTransport>
 - <doc:ErrorHandlingAndRetries>
 
+### Endpoints and Model Discovery
+
+- ``RemoteEndpoint``
+- ``RemoteAuthentication``
+- ``DiscoveredModel``
+- ``ModelDiscoveryProtocol``
+
 ### Language Models and Executors
 
 - ``OpenAIChatCompletionsModel``
@@ -72,35 +73,19 @@ attachments (<doc:ImageAndPDFAttachments>), authentication and custom transport
 
 ### OpenAI Options
 
-- ``OpenAIChatCompletionsOptions``
-- ``OpenAIResponsesOptions``
+- ``OpenAIChatCompletionsModel/Options``
+- ``OpenAIResponsesModel/Options``
 - ``OpenAISchemaEncoding``
-- ``OpenAIChatReasoningDialect``
+- ``OpenAIChatCompletionsModel/ReasoningDialect``
 
 ### Gemini Options
 
-- ``GeminiInteractionsOptions``
-- ``GeminiSchemaEncoding``
+- ``GeminiInteractionsModel/Options``
+- ``GeminiInteractionsModel/SchemaEncoding``
 - ``GeminiAPIVersion``
-- ``GeminiThinkingSummaries``
-- ``GeminiThinkingLevel``
-- ``GeminiImageResolution``
-
-### Authentication, Storage, and Retry Policies
-
-- ``RemoteAuthentication``
-- ``ServerStoragePolicy``
-- ``ImplicitCacheControl``
-- ``RetryPolicy``
-
-### Model Discovery
-
-- ``ModelDiscoveryClient``
-- ``DiscoveredModel``
-- ``ModelDiscoveryProtocol``
-- ``ModelDiscoveryAuthStyle``
-- ``ModelDiscoveryPage``
-- ``ModelDiscoveryCustomEndpoint``
+- ``GeminiInteractionsModel/ThinkingSummaries``
+- ``GeminiInteractionsModel/ImageResolution``
+- ``GeminiInteractionsModel/ImplicitCacheControl``
 
 ### Image and PDF Attachments
 
@@ -109,26 +94,17 @@ attachments (<doc:ImageAndPDFAttachments>), authentication and custom transport
 - ``ImageEncodingError``
 - ``PDFAttachmentOptions``
 
-### HTTP Transport and Observation
+### HTTP Transport
 
 - ``HTTPTransport``
-- ``URLSessionHTTPTransport``
-- ``URLSessionHTTPTransport/Configuration``
-- ``URLSessionHTTPTransport/RedirectPolicy``
-- ``URLSessionHTTPTransport/RedirectContext``
-- ``URLSessionHTTPTransport/RedirectDecision``
+- ``HTTPTransports``
 - ``HTTPRequest``
 - ``HTTPResponse``
-- ``HTTPStreamResponse``
 - ``HTTPHeaders``
-- ``OutboundRequestSnapshot``
-- ``OutboundRequestObserver``
+
+### Usage, Errors and Retries
+
 - ``RemoteTokenUsage``
 - ``TokenUsageObserver``
-
-### Errors and JSON Values
-
 - ``RemoteModelError``
-- ``JSONValue``
-- ``JSONObject``
-- ``JSONParsingError``
+- ``RetryPolicy``

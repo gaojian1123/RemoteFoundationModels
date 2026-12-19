@@ -84,22 +84,14 @@ struct ResolvedAuthenticationHeaders: Sendable, Equatable {
   }
 }
 
-/// Lazy credential strategy attached to remote `LanguageModel` instances (never stored inside
-/// `Hashable` executor configurations).
+/// Credential strategy for a ``RemoteEndpoint``, kept out of executor configurations.
 ///
-/// Every header produced by ``apiKey(_:)``, ``apiKey(provider:)``, ``header(name:value:)``,
-/// ``header(name:valueProvider:)``, ``headers(_:)``, or ``headers(provider:)`` is automatically
-/// marked sensitive so ``OutboundRequestObserver`` strips it from ``OutboundRequestSnapshot/headers``
-/// and ``URLSessionHTTPTransport`` enforces redirect credential protection. Empty or whitespace-only
-/// API keys (``apiKey(_:)``, ``apiKey(provider:)``), empty or whitespace-only single-header names or
-/// values (``header(name:value:)``, ``header(name:valueProvider:)``), and conflicting values for
-/// case-insensitively identical header names supplied to ``headers(_:)`` or ``headers(provider:)``
-/// throw ``RemoteModelError/missingCredentials(message:)``.
+/// All authentication headers are marked sensitive. Blank credentials and conflicting
+/// values for case-insensitively identical names throw ``RemoteModelError/missingCredentials(message:)``.
 public struct RemoteAuthentication: Sendable {
   private enum Storage: Sendable {
     case none
     case apiKey(@Sendable () async throws -> String)
-    case header(name: String, valueProvider: @Sendable () async throws -> String)
     case headers(@Sendable () async throws -> [String: String])
   }
 
@@ -124,25 +116,12 @@ public struct RemoteAuthentication: Sendable {
     RemoteAuthentication(storage: .apiKey(provider))
   }
 
-  /// Static custom single-header authentication (such as Azure `api-key`).
-  public static func header(name: String, value: String) -> RemoteAuthentication {
-    .header(name: name) { value }
-  }
-
-  /// Lazy async custom single-header authentication (such as Azure `api-key`).
-  public static func header(
-    name: String,
-    valueProvider: @escaping @Sendable () async throws -> String,
-  ) -> RemoteAuthentication {
-    RemoteAuthentication(storage: .header(name: name, valueProvider: valueProvider))
-  }
-
-  /// Static custom multi-header authentication for proxy gateways.
+  /// One or more custom credentials, such as `.headers(["api-key": key])`.
   public static func headers(_ headers: [String: String]) -> RemoteAuthentication {
     .headers { headers }
   }
 
-  /// Lazy async custom multi-header authentication provider for proxy gateways.
+  /// Lazy async provider of one or more custom authentication headers.
   public static func headers(
     provider: @escaping @Sendable () async throws -> [String: String]
   ) -> RemoteAuthentication {
@@ -158,23 +137,13 @@ public struct RemoteAuthentication: Sendable {
       let rawKey = try await provider()
       return try Self.makeAPIKeyHeaders(rawKey, style: style)
 
-    case .header(let name, let valueProvider):
-      let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !trimmedName.isEmpty else {
-        throw RemoteModelError.missingCredentials(message: "Authentication header name is empty.")
-      }
-      let rawValue = try await valueProvider()
-      let trimmedValue = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !trimmedValue.isEmpty else {
-        throw RemoteModelError.missingCredentials(message: "Authentication header '\(trimmedName)' value is empty.")
-      }
-      return ResolvedAuthenticationHeaders(
-        headers: [trimmedName: trimmedValue],
-        sensitiveHeaderNames: [trimmedName.lowercased()],
-      )
-
     case .headers(let provider):
       let resolved = try await provider()
+      guard !resolved.isEmpty,
+        resolved.keys.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+      else {
+        throw RemoteModelError.missingCredentials(message: "Authentication header name is empty.")
+      }
       let normalized = try ResolvedAuthenticationHeaders.normalizeSingleSource(
         resolved,
         sourceDescription: "authentication headers",
@@ -185,7 +154,11 @@ public struct RemoteAuthentication: Sendable {
       var sensitive: Set<String> = []
       sensitive.reserveCapacity(normalized.count)
       for (lowered, entry) in normalized {
-        cleaned[entry.name] = entry.value
+        let value = entry.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else {
+          throw RemoteModelError.missingCredentials(message: "Authentication header '\(entry.name)' value is empty.")
+        }
+        cleaned[entry.name] = value
         sensitive.insert(lowered)
       }
       return ResolvedAuthenticationHeaders(

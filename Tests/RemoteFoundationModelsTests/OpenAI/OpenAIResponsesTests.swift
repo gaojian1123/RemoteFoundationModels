@@ -51,41 +51,44 @@ private func makeResponsesTestImage(width: Int = 32, height: Int = 16) throws ->
 
 @Suite("OpenAIResponsesModel Core, Replay, Commentary & Multimodal")
 struct OpenAIResponsesTests {
-  @Test("Executor.Configuration is an opaque keyless Hashable & Sendable value with stateless Codable options")
-  func configurationIsKeylessAndStatelessByDefault() throws {
-    let baseURL = OpenAIResponsesModel.defaultBaseURL
+  @Test("Executor.Configuration includes model options but not endpoint credentials, headers or transport")
+  func configurationIsKeylessAndStatelessByDefault() {
+    let baseURL = RemoteEndpoint.openAIBaseURL
     #expect(baseURL.absoluteString == "https://api.openai.com/v1")
     #expect(OpenAIResponsesModel.defaultCapabilities.contains(.vision))
     #expect(OpenAIResponsesModel.defaultCapabilities.contains(.guidedGeneration))
     #expect(OpenAIResponsesModel.defaultCapabilities.contains(.reasoning))
     #expect(OpenAIResponsesModel.defaultCapabilities.contains(.toolCalling))
 
-    let defaultOptions = OpenAIResponsesOptions.default
-    #expect(defaultOptions.storagePolicy == .notStored)
+    let defaultOptions = OpenAIResponsesModel.Options.default
     #expect(defaultOptions.includesEncryptedReasoning == true)
     #expect(defaultOptions.replaysPriorTurnReasoning == false)
     #expect(defaultOptions.replaysItemIDs == true)
     #expect(defaultOptions.schemaEncoding == .strict)
     #expect(defaultOptions.usesStrictToolSchemas == true)
+    #expect(defaultOptions.pdfAttachments == nil)
 
     let modelA = OpenAIResponsesModel(
-      baseURL: baseURL,
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-secret-A"),
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-secret-A")),
     )
     let modelB = OpenAIResponsesModel(
-      baseURL: baseURL,
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-secret-B"),
+      id: "gpt-5.2",
+      endpoint: .init(
+        baseURL: baseURL,
+        authentication: .apiKey("sk-secret-B"),
+        extraHeaders: ["X-Trace-ID": "responses"],
+        transport: StubHTTPTransport(),
+      ),
       options: .default,
+      tokenUsageObserver: { _ in },
     )
     let differentModel = OpenAIResponsesModel(
-      baseURL: baseURL,
-      modelID: "gpt-5-mini",
-      authentication: .apiKey("sk-secret-A"),
+      id: "gpt-5-mini",
+      endpoint: modelA.endpoint,
     )
-    #expect(modelA.baseURL == baseURL)
-    #expect(modelA.modelID == "gpt-5.2")
+    #expect(modelA.endpoint.baseURL == baseURL)
+    #expect(modelA.id == "gpt-5.2")
     #expect(modelA.options == .default)
     #expect(modelA.capabilities.contains(.vision))
     #expect(modelA.capabilities.contains(.guidedGeneration))
@@ -95,11 +98,7 @@ struct OpenAIResponsesTests {
     #expect(modelA.executorConfiguration.hashValue == modelB.executorConfiguration.hashValue)
     #expect(modelA.executorConfiguration != differentModel.executorConfiguration)
 
-    let encodedOptions = try JSONEncoder().encode(modelA.options)
-    let decodedDefault = try JSONDecoder().decode(OpenAIResponsesOptions.self, from: encodedOptions)
-    #expect(decodedDefault == modelA.options)
-
-    var clamped = OpenAIResponsesOptions(requestTimeout: .seconds(-2), sseIdleTimeout: .zero)
+    var clamped = OpenAIResponsesModel.Options(requestTimeout: .seconds(-2), sseIdleTimeout: .zero)
     #expect(clamped.requestTimeout == .zero)
     #expect(clamped.sseIdleTimeout == nil)
     clamped.requestTimeout = .milliseconds(-5)
@@ -107,36 +106,28 @@ struct OpenAIResponsesTests {
     #expect(clamped.requestTimeout == .zero)
     #expect(clamped.sseIdleTimeout == nil)
 
-    var optionsJSON = try JSONObject.parse(try JSONEncoder().encode(OpenAIResponsesOptions.default))
-    optionsJSON["requestTimeout"] = try JSONValue.parse(try JSONEncoder().encode(Duration.seconds(-3)))
-    optionsJSON["sseIdleTimeout"] = try JSONValue.parse(try JSONEncoder().encode(Duration.milliseconds(-1)))
-    let decodedOptions = try JSONDecoder().decode(OpenAIResponsesOptions.self, from: optionsJSON.encodedData())
-    #expect(decodedOptions.requestTimeout == .zero)
-    #expect(decodedOptions.sseIdleTimeout == nil)
-
-    // Round-trip nil sseIdleTimeout (omitted key) and explicit JSON null.
-    let nilIdleEncoded = try JSONEncoder().encode(OpenAIResponsesOptions(sseIdleTimeout: nil))
-    #expect(try JSONDecoder().decode(OpenAIResponsesOptions.self, from: nilIdleEncoded).sseIdleTimeout == nil)
-    optionsJSON["sseIdleTimeout"] = .null
-    #expect(
-      try JSONDecoder().decode(OpenAIResponsesOptions.self, from: optionsJSON.encodedData()).sseIdleTimeout == nil
+    let disabledWatchdog = OpenAIResponsesModel(
+      id: modelA.id,
+      endpoint: modelA.endpoint,
+      options: .init(sseIdleTimeout: nil),
     )
+    #expect(disabledWatchdog.options.sseIdleTimeout == nil)
+    #expect(disabledWatchdog.executorConfiguration != modelA.executorConfiguration)
   }
 
-  @Test("Streams Responses with store: false, include encrypted_content, zero server-state IDs, and sanitized observer")
-  func streamsStatelessResponsesWithSanitizedObserver() async throws {
+  @Test("Streams Responses with store: false, encrypted reasoning, and no server-state IDs")
+  func streamsStatelessResponses() async throws {
     let transport = StubHTTPTransport([
       try .sseFixture(named: "openai-responses-basic-stream.sse", chunking: .splitUTF8AndCRLF)
     ])
-    let observed = Mutex<[OutboundRequestSnapshot]>([])
     let model = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp-secret"),
-      transport: transport,
-      outboundRequestObserver: { snap in
-        observed.withLock { $0.append(snap) }
-      },
+      id: "gpt-5.2",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://api.openai.com")),
+        authentication: .apiKey("sk-resp-secret"),
+        extraHeaders: ["X-Trace-ID": "responses"],
+        transport: transport,
+      ),
     )
     let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
     var chunks: [String] = []
@@ -150,21 +141,37 @@ struct OpenAIResponsesTests {
     #expect(session.usage.output.totalTokenCount == 11)
     #expect(session.usage.output.reasoningTokenCount == 3)
 
+    #expect(transport.recordedRequests.count == 1)
     let req = try #require(transport.recordedRequests.first)
     #expect(req.url.absoluteString == "https://api.openai.com/v1/responses")
     #expect(req.headers["Authorization"] == "Bearer sk-resp-secret")
+    #expect(req.headers["X-Trace-ID"] == "responses")
+    #expect(req.sensitiveHeaderNames.contains("authorization"))
 
-    let snapshots = observed.withLock { $0 }
-    #expect(snapshots.count == 1)
-    #expect(snapshots[0].headers["Authorization"] == nil)
-
-    let body = try JSONObject.parse(try #require(req.body))
+    let body = try TestJSON.parse(try #require(req.body))
     #expect(body["store"] == .bool(false))
     #expect(body["previous_response_id"] == nil)
     #expect(body["conversation"] == nil)
     #expect(body["include"] == .array([.string("reasoning.encrypted_content")]))
     #expect(body["instructions"] == .string("Answer concisely."))
     #expect(body["stream"] == .bool(true))
+  }
+
+  @Test("Responses terminal frames finish without waiting for socket EOF", arguments: ["completed", "incomplete"])
+  func terminalFrameClosesOpenStream(_ status: String) async throws {
+    let controller = StubHTTPStreamController()
+    let payload =
+      #"{"type":"response.\#(status)","response":{"status":"\#(status)","output":[{"type":"message","content":[{"type":"output_text","text":"kept"}]}],"usage":{"input_tokens":12}}}"#
+    controller.yield("data: \(payload)\n\n")
+    let transport = StubHTTPTransport([.controlledStream(controller: controller)])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+      options: .init(sseIdleTimeout: .milliseconds(250), retryPolicy: .disabled),
+    )
+    let response = try await LanguageModelSession(model: model).respond(to: "Hi")
+    #expect(response.content == "kept")
+    #expect(response.usage.input.totalTokenCount == 12)
+    #expect(controller.isCancelled)
   }
 
   @Test("Throws streamInterrupted when Responses stream emits [DONE] without response.completed or response.incomplete")
@@ -178,11 +185,9 @@ struct OpenAIResponsesTests {
       """
     let transport = StubHTTPTransport([.stream(chunks: [Data(incompleteSSE.utf8)])])
     let model = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-test"),
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("sk-test"), transport: transport),
       options: .init(retryPolicy: .disabled),
-      transport: transport,
     )
     let session = LanguageModelSession(model: model)
     do {
@@ -227,11 +232,9 @@ struct OpenAIResponsesTests {
       .stream(chunks: [Data(turn2Answer.utf8)]),
     ])
     let model = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      options: .init(storagePolicy: .notStored, replaysPriorTurnReasoning: false),
-      transport: transport,
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("sk-resp"), transport: transport),
+      options: .init(replaysPriorTurnReasoning: false),
     )
     let session = LanguageModelSession(model: model, tools: [StockLookupTool()])
     let turn1 = try await session.respond(to: "Stock for A-42?")
@@ -241,7 +244,7 @@ struct OpenAIResponsesTests {
     #expect(turn2.content == "You are welcome.")
 
     // Request 2 (active tool loop): MUST replay encrypted reasoning BEFORE function_call, then function_call_output
-    let req2Body = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+    let req2Body = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let req2Input = try #require(req2Body["input"]?.arrayValue)
     let req2Types = req2Input.compactMap { $0["type"]?.stringValue }
     #expect(req2Types == ["message", "reasoning", "function_call", "function_call_output"])
@@ -249,7 +252,7 @@ struct OpenAIResponsesTests {
     #expect(req2Input[2]["call_id"] == .string("call_resp_1"))
 
     // Request 3 (Turn 2 after new prompt): prior-turn reasoning MUST be pruned
-    let req3Body = try JSONObject.parse(try #require(transport.recordedRequests[2].body))
+    let req3Body = try TestJSON.parse(try #require(transport.recordedRequests[2].body))
     let req3Input = try #require(req3Body["input"]?.arrayValue)
     #expect(!req3Input.contains(where: { $0["type"] == .string("reasoning") }))
 
@@ -257,11 +260,13 @@ struct OpenAIResponsesTests {
     // MUST NOT replay foreign `reasoning` item with `enc_blob_xyz`!
     let foreignTransport = StubHTTPTransport([.stream(chunks: [Data(turn2Answer.utf8)])])
     let foreignModel = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-      modelID: "gpt-5.3",
-      authentication: .apiKey("sk-resp"),
-      options: .init(storagePolicy: .notStored, replaysPriorTurnReasoning: true),
-      transport: foreignTransport,
+      id: "gpt-5.3",
+      endpoint: .init(
+        baseURL: RemoteEndpoint.openAIBaseURL,
+        authentication: .apiKey("sk-resp"),
+        transport: foreignTransport,
+      ),
+      options: .init(replaysPriorTurnReasoning: true),
     )
     let foreignSession = LanguageModelSession(
       model: foreignModel,
@@ -269,9 +274,257 @@ struct OpenAIResponsesTests {
       transcript: session.transcript,
     )
     _ = try await foreignSession.respond(to: "Check again")
-    let foreignBody = try JSONObject.parse(try #require(foreignTransport.recordedRequests[0].body))
+    let foreignBody = try TestJSON.parse(try #require(foreignTransport.recordedRequests[0].body))
     let foreignInput = try #require(foreignBody["input"]?.arrayValue)
     #expect(!foreignInput.contains(where: { $0["type"] == .string("reasoning") }))
+  }
+
+  @Test("Successive text snapshots supply only the missing suffix of streamed output")
+  func completeTextPrefix() async throws {
+    let sse = """
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"msg","delta":"Hel"}
+
+      data: {"type":"response.output_text.done","output_index":0,"item_id":"msg","text":"Hello"}
+
+      data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg","content":[{"type":"output_text","text":"Hello!"}]}}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"msg","content":[{"type":"output_text","text":"Hello!"}]}]}}
+
+      """
+    let transport = StubHTTPTransport([.stream(chunks: [Data(sse.utf8)])])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+    )
+    let response = try await LanguageModelSession(model: model).respond(to: "Hi")
+    #expect(response.content == "Hello!")
+  }
+
+  @Test("Late message IDs and extended Unicode clusters keep one complete answer and one replay")
+  func lateMessageIdentity() async throws {
+    let sse = """
+      data: {"type":"response.output_text.delta","output_index":0,"delta":"👩"}
+
+      data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"m","role":"assistant","content":[{"type":"output_text","text":"👩‍💻"}]}}
+
+      data: {"type":"response.completed","response":{"status":"completed","output_text":"👩‍💻!"}}
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(sse.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+    )
+    let session = LanguageModelSession(model: model)
+    let answer = try await session.respond(to: "Hi")
+    #expect(answer.content == "👩‍💻!")
+    _ = try await session.respond(to: "Next")
+    try #require(transport.recordedRequests.count == 2)
+    let replay = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let messages = try #require(replay["input"]?.arrayValue?.filter { $0["role"] == .string("assistant") })
+    #expect(messages.count == 1)
+    #expect(messages.first?["content"]?[0]?["text"] == .string("👩‍💻!"))
+  }
+
+  @Test("Shifted structured output needs an ID on only one side of a snapshot", arguments: [true, false])
+  func shiftedMessageIdentity(streamedID: Bool) async throws {
+    let deltaID = streamedID ? #""item_id":"m","# : ""
+    let finalID = streamedID ? "" : #""id":"m","#
+    let sse = """
+      data: {"type":"response.output_text.delta","output_index":0,\(deltaID)"delta":"1"}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","id":"r","summary":[]},{"type":"message",\(finalID)"role":"assistant","content":[{"type":"output_text","text":"12"}]}]}}
+
+      """
+    let transport = StubHTTPTransport([.stream(chunks: [Data(sse.utf8)])])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+    )
+    let result = try await LanguageModelSession(model: model).respond(to: "Number", generating: Double.self)
+    #expect(result.content == 12)
+  }
+
+  @Test("Late suffixes and overlapping anonymous prefixes keep replay snapshots paired", arguments: [true, false])
+  func replayAfterLateSuffix(overlap: Bool) async throws {
+    let named = """
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"a","delta":"Hel"}
+
+      data: {"type":"response.output_text.delta","output_index":1,"item_id":"b","delta":"World"}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"a","role":"assistant","content":[{"type":"output_text","text":"Hello"}]},{"type":"message","id":"b","role":"assistant","content":[{"type":"output_text","text":"World"}]}]}}
+
+      """
+    let anonymous = """
+      data: {"type":"response.output_text.delta","output_index":0,"delta":"Hello"}
+
+      data: {"type":"response.output_text.delta","output_index":1,"delta":"He"}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","id":"r"},{"type":"message","id":"a","role":"assistant","content":[{"type":"output_text","text":"Hello!"}]},{"type":"message","id":"b","role":"assistant","content":[{"type":"output_text","text":"Help"}]}]}}
+
+      """
+    let sse = overlap ? anonymous : named
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(sse.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+    )
+    let session = LanguageModelSession(model: model)
+    _ = try await session.respond(to: "Hi")
+    _ = try await session.respond(to: "Next")
+    try #require(transport.recordedRequests.count == 2)
+    let body = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let messages = try #require(body["input"]?.arrayValue?.filter { $0["role"] == .string("assistant") })
+    #expect(messages.compactMap { $0["id"]?.stringValue } == ["a", "b"])
+    let expected = overlap ? ["Hello!", "Help"] : ["Hello", "World"]
+    #expect(messages.compactMap { $0["content"]?[0]?["text"]?.stringValue } == expected)
+  }
+
+  @Test(
+    "Partial snapshots respect order, IDs and inserted reasoning",
+    arguments: ["mixed", "anonymous", "extra", "empty"],
+  )
+  func orderedOverlappingMessages(_ variant: String) async throws {
+    let firstID = variant == "mixed" ? #""item_id":"a","# : ""
+    let snapshotID = variant == "mixed" || variant == "empty" ? "" : #""id":"a","#
+    let first = variant == "mixed" ? "Hello!" : "Hello Alice"
+    let second = variant == "mixed" ? "Hello" : "Hello Bob"
+    let initial =
+      variant == "empty"
+      ? #"{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"a","content":[]}}"#
+      : #"{"type":"response.output_text.delta","output_index":0,\#(firstID)"delta":"He"}"#
+    let secondID = variant == "empty" ? #""item_id":"b","# : ""
+    let extra =
+      variant == "extra" ? #",{"type":"message","id":"c","content":[{"type":"output_text","text":"Hey"}]}"# : ""
+    let sse = """
+      data: \(initial)
+
+      data: {"type":"response.output_text.delta","output_index":1,\(secondID)"delta":"Hello"}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","id":"r","encrypted_content":"opaque","summary":[]},{"type":"message",\(snapshotID)"content":[{"type":"output_text","text":"\(first)"}]},{"type":"message","id":"b","content":[{"type":"output_text","text":"\(second)"}]}\(extra)]}}
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(sse.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+      options: .init(replaysPriorTurnReasoning: true),
+    )
+    let session = LanguageModelSession(model: model)
+    _ = try await session.respond(to: "First")
+    _ = try await session.respond(to: "Next")
+    try #require(transport.recordedRequests.count == 2)
+    let replay = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let items = try #require(replay["input"]?.arrayValue?.filter { $0["role"] != .string("user") })
+    let expectedIDs = ["r", "a", "b"] + (variant == "extra" ? ["c"] : [])
+    let expectedTexts = [first, second] + (variant == "extra" ? ["Hey"] : [])
+    #expect(items.compactMap { $0["id"]?.stringValue } == expectedIDs)
+    #expect(items.compactMap { $0["content"]?[0]?["text"]?.stringValue } == expectedTexts)
+  }
+
+  @Test("Null argument deltas never allocate a phantom function")
+  func ignoresNullArgumentDelta() async throws {
+    let sse = """
+      data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":null}
+
+      data: {"type":"response.completed","response":{"status":"completed","output_text":"ok"}}
+
+      """
+    let transport = StubHTTPTransport([.stream(chunks: [Data(sse.utf8)])])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+    )
+    let response = try await LanguageModelSession(model: model).respond(to: "Hi")
+    #expect(response.content == "ok")
+  }
+
+  @Test("Reasoning retains its ID and encrypted content across partial snapshots", arguments: [true, false])
+  func encryptedItemBackfill(hasSnapshot: Bool) async throws {
+    let event = hasSnapshot ? "done" : "added"
+    let output = hasSnapshot ? #"[{"id":"rs_1","type":"reasoning","summary":[]}]"# : "[]"
+    let turn = """
+      data: {"type":"response.output_item.\(event)","output_index":0,"item":{"id":"rs_1","type":"reasoning","encrypted_content":"opaque","summary":[]}}
+
+      data: {"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","call_id":"call_1","name":"lookup_stock","arguments":"{\\"sku\\":\\"A-42\\"}"}}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":\(output)}}
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(turn.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+    )
+    _ = try await LanguageModelSession(model: model, tools: [StockLookupTool()]).respond(to: "Stock?")
+    try #require(transport.recordedRequests.count == 2)
+    let request = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let replay = try #require(request["input"]?.arrayValue?.first { $0["type"] == .string("reasoning") })
+    #expect(replay["id"] == .string("rs_1"))
+    #expect(replay["encrypted_content"] == .string("opaque"))
+  }
+
+  @Test("Inserted reasoning precedes existing reasoning and held commentary retains its own position")
+  func orderedReasoningAndCommentary() async throws {
+    let turn = #"""
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"a","delta":"Before"}
+
+      data: {"type":"response.output_item.done","output_index":2,"item":{"id":"r2","type":"reasoning","encrypted_content":"second","summary":[]}}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","phase":"commentary","id":"a","content":[{"type":"output_text","text":"Before"}]},{"type":"reasoning","id":"r1","encrypted_content":"first","summary":[]},{"type":"reasoning","id":"r2","summary":[]},{"type":"message","phase":"commentary","id":"b","content":[{"type":"output_text","text":"After"}]},{"type":"message","phase":"final_answer","id":"final","content":[{"type":"output_text","text":"12"}]}]}}
+
+      """#
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(turn.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+      options: .init(replaysPriorTurnReasoning: true),
+    )
+    let session = LanguageModelSession(model: model)
+    let result = try await session.respond(to: "Number", generating: Double.self)
+    #expect(result.content == 12)
+    _ = try await session.respond(to: "Next")
+    try #require(transport.recordedRequests.count == 2)
+    let next = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let items = try #require(next["input"]?.arrayValue)
+    #expect(items.compactMap { $0["id"]?.stringValue } == ["a", "r1", "r2", "b", "final"])
+  }
+
+  @Test(
+    "Only confirmed final-answer deltas commit structured output before completion",
+    arguments: [OpenAISchemaEncoding.strict, .portable], [true, false],
+  )
+  func structuredPhaseBarrier(_ encoding: OpenAISchemaEncoding, confirmed: Bool) async throws {
+    let phase = confirmed ? #""phase":"final_answer","# : ""
+    let text = confirmed ? "1" : "Before"
+    let sse = """
+      data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"a",\(phase)"content":[]}}
+
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"a","delta":"\(text)"}
+
+      data: {"type":"response.failed","response":{"status":"failed","error":{"code":503,"message":"Busy"}}}
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(headers: HTTPHeaders(["Retry-After": "0"]), chunks: [Data(sse.utf8)]),
+      .json(body: #"{"status":"completed","output_text":"12"}"#),
+    ])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+      options: .init(schemaEncoding: encoding, retryPolicy: .init(maxRetries: 1)),
+    )
+    let session = LanguageModelSession(model: model)
+    do {
+      let result = try await session.respond(to: "Number", generating: Double.self)
+      #expect(!confirmed)
+      #expect(result.content == 12)
+    } catch let error as RemoteModelError {
+      #expect(confirmed)
+      #expect(error.statusCode == 503)
+    }
+    #expect(transport.recordedRequests.count == (confirmed ? 1 : 2))
   }
 
   @Test("Suppresses commentary phase messages during structured generation and preserves held commentary for replay")
@@ -291,10 +544,8 @@ struct OpenAIResponsesTests {
       .stream(chunks: [Data(followUpSSE.utf8)]),
     ])
     let model = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      transport: transport,
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("sk-resp"), transport: transport),
     )
     let session = LanguageModelSession(model: model)
     let structured = try await session.respond(to: "Review espresso", generating: ResponsesReview.self)
@@ -302,13 +553,13 @@ struct OpenAIResponsesTests {
     #expect(structured.content.rating == 5)
 
     // Verify Request 1 sent `text.format.type == "json_schema"` with `strict: true`
-    let req1 = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    let req1 = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
     #expect(req1["text"]?["format"]?["type"] == .string("json_schema"))
     #expect(req1["text"]?["format"]?["strict"] == .bool(true))
 
     // Verify Turn 2 replays the held commentary message before the final assistant message on same origin
     _ = try await session.respond(to: "Tell me more")
-    let req2 = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+    let req2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let req2Input = try #require(req2["input"]?.arrayValue)
     let commentaryItems = req2Input.filter { $0["phase"] == .string("commentary") }
     #expect(commentaryItems.count == 1)
@@ -330,14 +581,16 @@ struct OpenAIResponsesTests {
       """
     let portableTransport = StubHTTPTransport([.stream(chunks: [Data(validStructuredSSE.utf8)])])
     let portableModel = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
+      id: "gpt-5.2",
+      endpoint: .init(
+        baseURL: RemoteEndpoint.openAIBaseURL,
+        authentication: .apiKey("sk-resp"),
+        transport: portableTransport,
+      ),
       options: .init(
         schemaEncoding: .portable,
         usesStrictToolSchemas: false,
       ),
-      transport: portableTransport,
     )
     let session = LanguageModelSession(model: portableModel, tools: [StockLookupTool()])
     let result = try await session.respond(to: "Rate latte", generating: ResponsesReview.self)
@@ -346,7 +599,7 @@ struct OpenAIResponsesTests {
     #expect(portableTransport.recordedRequests.count == 1)
 
     // Verify explicit `strict: false` on non-strict Responses tool definition and portable output schema
-    let req1 = try JSONObject.parse(try #require(portableTransport.recordedRequests[0].body))
+    let req1 = try TestJSON.parse(try #require(portableTransport.recordedRequests[0].body))
     let req1Tools = try #require(req1["tools"]?.arrayValue)
     #expect(req1Tools[0]["strict"] == .bool(false))
     #expect(req1["text"]?["format"]?["type"] == .string("json_schema"))
@@ -365,18 +618,20 @@ struct OpenAIResponsesTests {
       """
     let jsonObjTransport = StubHTTPTransport([.stream(chunks: [Data(fencedSSE.utf8)])])
     let jsonObjModel = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.example.com/v1")),
-      modelID: "proxy-model",
-      authentication: .apiKey("sk-resp"),
+      id: "proxy-model",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://api.example.com/v1")),
+        authentication: .apiKey("sk-resp"),
+        transport: jsonObjTransport,
+      ),
       options: .init(schemaEncoding: .jsonObject),
-      transport: jsonObjTransport,
     )
     let jsonObjSession = LanguageModelSession(model: jsonObjModel)
     let jsonObjRes = try await jsonObjSession.respond(to: "Rate matcha", generating: ResponsesReview.self)
     #expect(jsonObjRes.content.title == "Matcha")
     #expect(jsonObjRes.content.rating == 5)
     #expect(jsonObjTransport.recordedRequests.count == 1)
-    let jsonObjReq = try JSONObject.parse(try #require(jsonObjTransport.recordedRequests[0].body))
+    let jsonObjReq = try TestJSON.parse(try #require(jsonObjTransport.recordedRequests[0].body))
     #expect(jsonObjReq["text"]?["format"]?["type"] == .string("json_object"))
   }
 
@@ -385,15 +640,9 @@ struct OpenAIResponsesTests {
     let transport = StubHTTPTransport([
       try .sseFixture(named: "openai-responses-basic-stream.sse", chunking: .whole)
     ])
-    let observed = Mutex<[OutboundRequestSnapshot]>([])
     let model = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      transport: transport,
-      outboundRequestObserver: { snap in
-        observed.withLock { $0.append(snap) }
-      },
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("sk-resp"), transport: transport),
     )
     let cgImage = try makeResponsesTestImage()
     let session = LanguageModelSession(model: model)
@@ -403,8 +652,8 @@ struct OpenAIResponsesTests {
     }
     _ = try await session.respond(to: prompt)
 
-    #expect(observed.withLock { $0.first?.hasImageAttachments } == true)
-    let body = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    #expect(transport.recordedRequests.count == 1)
+    let body = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
     let inputItems = try #require(body["input"]?.arrayValue)
     let contentParts = try #require(inputItems[0]["content"]?.arrayValue)
     #expect(contentParts.count == 3)
@@ -438,53 +687,25 @@ struct OpenAIResponsesTests {
         try .sseFixture(named: "openai-responses-basic-stream.sse", chunking: .whole)
       ])
       let dataModel = OpenAIResponsesModel(
-        baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-        modelID: "gpt-5.2",
-        authentication: .apiKey("sk-resp"),
-        transport: dataTransport,
+        id: "gpt-5.2",
+        endpoint: .init(
+          baseURL: RemoteEndpoint.openAIBaseURL,
+          authentication: .apiKey("sk-resp"),
+          transport: dataTransport,
+        ),
       )
       _ = try await LanguageModelSession(model: dataModel, transcript: dataTranscript).respond(to: "Go")
-      let dataBody = try JSONObject.parse(try #require(dataTransport.recordedRequests[0].body))
+      let dataBody = try TestJSON.parse(try #require(dataTransport.recordedRequests[0].body))
       let firstInputParts = try #require(dataBody["input"]?.arrayValue?.first?["content"]?.arrayValue)
       #expect(firstInputParts.contains(where: { $0["type"] == .string("input_image") }))
     }
   }
 
-  @Test(
-    "Honors ServerStoragePolicy .stored and .providerDefault, prunes orphan ToolPairing, and strips trailing dangling reasoning"
-  )
-  func storagePoliciesToolPairingAndDanglingReasoning() async throws {
+  @Test("Prunes orphaned tools and trailing dangling reasoning during stateless replay")
+  func statelessToolPairingAndDanglingReasoning() async throws {
     let basicFixture = try Fixtures.loadData(named: "openai-responses-basic-stream.sse")
 
-    // .stored sends `store: true` and omits `include`
-    let storedTransport = StubHTTPTransport([.stream(chunks: [basicFixture])])
-    let storedModel = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      options: .init(storagePolicy: .stored),
-      transport: storedTransport,
-    )
-    _ = try await LanguageModelSession(model: storedModel).respond(to: "Stored")
-    let storedBody = try JSONObject.parse(try #require(storedTransport.recordedRequests[0].body))
-    #expect(storedBody["store"] == .bool(true))
-    #expect(storedBody["include"] == nil)
-
-    // .providerDefault omits `store` and `include`
-    let defaultTransport = StubHTTPTransport([.stream(chunks: [basicFixture])])
-    let defaultModel = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      options: .init(storagePolicy: .providerDefault),
-      transport: defaultTransport,
-    )
-    _ = try await LanguageModelSession(model: defaultModel).respond(to: "Default")
-    let defaultBody = try JSONObject.parse(try #require(defaultTransport.recordedRequests[0].body))
-    #expect(defaultBody["store"] == nil)
-    #expect(defaultBody["include"] == nil)
-
-    // ToolPairing + trailing dangling reasoning (reasoning followed by orphaned tool call -> reasoning becomes trailing and must be dropped!)
+    // Reasoning left trailing after tool pairing must not be replayed.
     let orphanArgs = try GeneratedContent(json: #"{"sku":"ORPHAN"}"#)
     let pairedArgs = try GeneratedContent(json: #"{"sku":"PAIRED"}"#)
     let origin = "https://api.openai.com/v1/responses|responses|gpt-5.2"
@@ -512,14 +733,17 @@ struct OpenAIResponsesTests {
     ])
     let cleanTransport = StubHTTPTransport([.stream(chunks: [basicFixture])])
     let cleanModel = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      options: .init(storagePolicy: .notStored, replaysPriorTurnReasoning: true),
-      transport: cleanTransport,
+      id: "gpt-5.2",
+      endpoint: .init(
+        baseURL: RemoteEndpoint.openAIBaseURL,
+        authentication: .apiKey("sk-resp"),
+        transport: cleanTransport,
+      ),
+      options: .init(replaysPriorTurnReasoning: true),
     )
     _ = try await LanguageModelSession(model: cleanModel, transcript: transcript).respond(to: "Next")
-    let cleanBody = try JSONObject.parse(try #require(cleanTransport.recordedRequests[0].body))
+    let cleanBody = try TestJSON.parse(try #require(cleanTransport.recordedRequests[0].body))
+    #expect(cleanBody["store"] == .bool(false))
     let cleanInput = try #require(cleanBody["input"]?.arrayValue)
     let fcIDs = cleanInput.filter { $0["type"] == .string("function_call") }.compactMap { $0["call_id"]?.stringValue }
     let outIDs = cleanInput.filter { $0["type"] == .string("function_call_output") }.compactMap {
@@ -554,10 +778,8 @@ struct OpenAIResponsesTests {
     let observedUsage = Mutex<[RemoteTokenUsage]>([])
     let transport = StubHTTPTransport([.json(body: invalidBody)])
     let model = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      transport: transport,
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("sk-resp"), transport: transport),
       tokenUsageObserver: { usage in
         observedUsage.withLock { $0.append(usage) }
       },
@@ -602,11 +824,13 @@ struct OpenAIResponsesTests {
       .stream(chunks: [Data(round2Answer.utf8)]),
     ])
     let model1 = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      options: .init(storagePolicy: .notStored, replaysPriorTurnReasoning: true),
-      transport: transport1,
+      id: "gpt-5.2",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://api.openai.com")),
+        authentication: .apiKey("sk-resp"),
+        transport: transport1,
+      ),
+      options: .init(replaysPriorTurnReasoning: true),
     )
     let session1 = LanguageModelSession(model: model1, tools: [StockLookupTool()])
     _ = try await session1.respond(to: "Stock for A-42?")
@@ -614,17 +838,19 @@ struct OpenAIResponsesTests {
     // Model 2 uses equivalent baseURL WITH `/v1` (`https://api.openai.com/v1`), resolving to the same endpoint.
     let transport2 = StubHTTPTransport([.stream(chunks: [Data(turn2Answer.utf8)])])
     let model2 = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      options: .init(storagePolicy: .notStored, replaysPriorTurnReasoning: true),
-      transport: transport2,
+      id: "gpt-5.2",
+      endpoint: .init(
+        baseURL: RemoteEndpoint.openAIBaseURL,
+        authentication: .apiKey("sk-resp"),
+        transport: transport2,
+      ),
+      options: .init(replaysPriorTurnReasoning: true),
     )
     let session2 = LanguageModelSession(model: model2, tools: [StockLookupTool()], transcript: session1.transcript)
     let reply = try await session2.respond(to: "Check again")
     #expect(reply.content == "Continued.")
 
-    let req2Body = try JSONObject.parse(try #require(transport2.recordedRequests[0].body))
+    let req2Body = try TestJSON.parse(try #require(transport2.recordedRequests[0].body))
     let req2Input = try #require(req2Body["input"]?.arrayValue)
     let replayedReasoning = req2Input.first { $0["type"] == .string("reasoning") }
     #expect(replayedReasoning?["encrypted_content"] == .string("enc_blob_xyz"))
@@ -633,39 +859,37 @@ struct OpenAIResponsesTests {
   @Test("Exposes resolved public endpointURL and validates baseURL and modelID on Executor init")
   func exposesPublicEndpointURLAndValidatesConfiguration() throws {
     let bare = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com")),
-      modelID: "gpt-5.2",
-      authentication: .none,
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: try #require(URL(string: "https://api.openai.com")), authentication: .none),
     )
     #expect(bare.endpointURL.absoluteString == "https://api.openai.com/v1/responses")
 
     let v10 = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.example.com/v1.0")),
-      modelID: "gpt-5.2",
-      authentication: .none,
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: try #require(URL(string: "https://api.example.com/v1.0")), authentication: .none),
     )
     #expect(v10.endpointURL.absoluteString == "https://api.example.com/v1.0/responses")
 
     let v123 = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.example.com/v1.2.3")),
-      modelID: "gpt-5.2",
-      authentication: .none,
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: try #require(URL(string: "https://api.example.com/v1.2.3")), authentication: .none),
     )
     #expect(v123.endpointURL.absoluteString == "https://api.example.com/v1.2.3/responses")
 
     let malformedDot = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.example.com/v1..2")),
-      modelID: "gpt-5.2",
-      authentication: .none,
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: try #require(URL(string: "https://api.example.com/v1..2")), authentication: .none),
     )
     #expect(malformedDot.endpointURL.absoluteString == "https://api.example.com/v1..2/v1/responses")
 
     let azureExplicit = OpenAIResponsesModel(
-      baseURL: try #require(
-        URL(string: "https://my-resource.openai.azure.com/openai/responses?api-version=2025-04-01-preview#frag")
+      id: "gpt-5.2",
+      endpoint: .init(
+        baseURL: try #require(
+          URL(string: "https://my-resource.openai.azure.com/openai/responses?api-version=2025-04-01-preview#frag")
+        ),
+        authentication: .none,
       ),
-      modelID: "gpt-5.2",
-      authentication: .none,
     )
     #expect(
       azureExplicit.endpointURL.absoluteString
@@ -674,9 +898,11 @@ struct OpenAIResponsesTests {
     // Invalid scheme rejected without leaking URL userinfo or query secrets into error diagnostics
     do {
       let invalidModel = OpenAIResponsesModel(
-        baseURL: try #require(URL(string: "ftp://alice:top-secret@api.openai.com/v1?api_key=leak-me")),
-        modelID: "gpt-5.2",
-        authentication: .none,
+        id: "gpt-5.2",
+        endpoint: .init(
+          baseURL: try #require(URL(string: "ftp://alice:top-secret@api.openai.com/v1?api_key=leak-me")),
+          authentication: .none,
+        ),
       )
       _ = try OpenAIResponsesModel.Executor(configuration: invalidModel.executorConfiguration)
       Issue.record("Expected incompatibleEndpoint for non-http(s) scheme")
@@ -694,9 +920,8 @@ struct OpenAIResponsesTests {
     // Blank modelID rejected
     do {
       let blankModel = OpenAIResponsesModel(
-        baseURL: OpenAIResponsesModel.defaultBaseURL,
-        modelID: "   \n ",
-        authentication: .none,
+        id: "   \n ",
+        endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none),
       )
       _ = try OpenAIResponsesModel.Executor(configuration: blankModel.executorConfiguration)
       Issue.record("Expected incompatibleEndpoint for blank modelID")
@@ -717,10 +942,8 @@ struct OpenAIResponsesTests {
       .stream(chunks: [fixture]),
     ])
     let model = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      transport: transport,
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("sk-resp"), transport: transport),
     )
     let session = LanguageModelSession(model: model)
     _ = try await session.respond(to: "Blank effort", contextOptions: ContextOptions(reasoningLevel: .custom("  \t ")))
@@ -729,8 +952,8 @@ struct OpenAIResponsesTests {
       contextOptions: ContextOptions(reasoningLevel: .custom("  xhigh  ")),
     )
 
-    let req1 = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
-    let req2 = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+    let req1 = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
+    let req2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     #expect(req1["reasoning"] == nil)
     #expect(req2["reasoning"]?["effort"] == .string("xhigh"))
   }
@@ -740,10 +963,12 @@ struct OpenAIResponsesTests {
     let fixture = try Fixtures.loadData(named: "openai-responses-basic-stream.sse")
     let transport = StubHTTPTransport([.stream(chunks: [fixture])])
     let model = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://alice:super-secret@proxy.example.com/v1")),
-      modelID: "gpt-5.2",
-      authentication: .none,
-      transport: transport,
+      id: "gpt-5.2",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://alice:super-secret@proxy.example.com/v1")),
+        authentication: .none,
+        transport: transport,
+      ),
     )
     let session = LanguageModelSession(model: model)
     _ = try await session.respond(to: "Hello")
@@ -756,38 +981,29 @@ struct OpenAIResponsesTests {
     #expect(originValues.allSatisfy { !$0.contains("alice") && !$0.contains("super-secret") })
   }
 
-  @Test("Decodes legacy OpenAIResponsesOptions JSON missing pdfAttachments or with null as nil")
-  func decodesLegacyOptionsWithoutPDFAttachments() throws {
-    try assertLegacyPDFAttachmentsDecoding(
-      defaultOptions: OpenAIResponsesOptions.default,
-      withPDFOptions: OpenAIResponsesOptions(pdfAttachments: PDFAttachmentOptions(maxTotalBytes: 4096)),
-      extractPDF: \.pdfAttachments,
-      expectedRoundTripped: PDFAttachmentOptions(maxTotalBytes: 4096),
-    )
-  }
-
-  @Test("Encodes opt-in OS 27.2 PDF prompts as Responses input_file, tracks observer flags, and enforces rejections")
+  @Test("Encodes opt-in OS 27.2 PDF prompts as Responses input_file and enforces rejections")
   func supportsOptInPDFAttachments() async throws {
     guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
       return
     }
 
-    let baseURL = try #require(URL(string: "https://api.openai.com/v1"))
+    let baseURL = RemoteEndpoint.openAIBaseURL
     let pdfBytes = Data("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF".utf8)
     let pdfBytesB = Data("%PDF-1.4\nsecond-doc".utf8)
     let basicFixture = try Fixtures.loadData(named: "openai-responses-basic-stream.sse")
 
     // 1. supportsDataAttachmentType(.pdf) requires pdfAttachments with maxTotalBytes >= 5 and .vision.
-    let defaultModel = OpenAIResponsesModel(baseURL: baseURL, modelID: "gpt-5.2", authentication: .apiKey("sk-resp"))
+    let defaultModel = OpenAIResponsesModel(
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-resp")),
+    )
     #expect(try await defaultModel.supportsDataAttachmentType(.pdf) == false)
 
     let clampedLimitTransport = StubHTTPTransport()
     let clampedLimitModel = OpenAIResponsesModel(
-      baseURL: baseURL,
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: clampedLimitTransport),
       options: .init(pdfAttachments: .init(maxTotalBytes: 0)),
-      transport: clampedLimitTransport,
     )
     #expect(clampedLimitModel.options.pdfAttachments?.maxTotalBytes == 1)
     #expect(try await clampedLimitModel.supportsDataAttachmentType(.pdf) == false)
@@ -802,30 +1018,23 @@ struct OpenAIResponsesTests {
     #expect(clampedLimitTransport.recordedRequests.isEmpty)
 
     let noVisionModel = OpenAIResponsesModel(
-      baseURL: baseURL,
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-resp")),
       options: .init(pdfAttachments: .default),
       capabilities: LanguageModelCapabilities([.guidedGeneration, .toolCalling]),
     )
     #expect(try await noVisionModel.supportsDataAttachmentType(.pdf) == false)
 
-    // 2. PDF-only prompt, mixed prompt, and text-only prompt observer flags + exact byte round-trip.
+    // 2. PDF-only, mixed, and text-only prompts must preserve their content and order.
     let transport = StubHTTPTransport([
       .stream(chunks: [basicFixture]),
       .stream(chunks: [basicFixture]),
       .stream(chunks: [basicFixture]),
     ])
-    let observed = Mutex<[OutboundRequestSnapshot]>([])
     let pdfModel = OpenAIResponsesModel(
-      baseURL: baseURL,
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: transport),
       options: .init(pdfAttachments: .init(maxTotalBytes: pdfBytes.count + pdfBytesB.count)),
-      transport: transport,
-      outboundRequestObserver: { snap in
-        observed.withLock { $0.append(snap) }
-      },
     )
     #expect(try await pdfModel.supportsDataAttachmentType(.pdf) == true)
 
@@ -844,16 +1053,9 @@ struct OpenAIResponsesTests {
     _ = try await LanguageModelSession(model: pdfModel).respond(to: mixedPrompt)
     _ = try await LanguageModelSession(model: pdfModel).respond(to: "Plain text only")
 
-    let snapshots = observed.withLock { $0 }
-    #expect(snapshots.count == 3)
-    #expect(snapshots[0].hasImageAttachments == false)
-    #expect(snapshots[0].hasPDFAttachments == true)
-    #expect(snapshots[1].hasImageAttachments == true)
-    #expect(snapshots[1].hasPDFAttachments == true)
-    #expect(snapshots[2].hasImageAttachments == false)
-    #expect(snapshots[2].hasPDFAttachments == false)
+    #expect(transport.recordedRequests.count == 3)
 
-    let pdfOnlyBody = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    let pdfOnlyBody = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
     let pdfOnlyParts = try #require(pdfOnlyBody["input"]?[0]?["content"]?.arrayValue)
     #expect(pdfOnlyParts.count == 1)
     #expect(pdfOnlyParts[0]["type"] == .string("input_file"))
@@ -864,7 +1066,7 @@ struct OpenAIResponsesTests {
       Data(base64Encoded: String(fileData.dropFirst("data:application/pdf;base64,".count))))
     #expect(decodedPDF == pdfBytes)
 
-    let mixedBody = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+    let mixedBody = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let mixedParts = try #require(mixedBody["input"]?[0]?["content"]?.arrayValue)
     #expect(mixedParts.count == 6)
     #expect(mixedParts[0] == .object(["type": .string("input_text"), "text": .string("Compare the PDF and scan.")]))
@@ -874,16 +1076,19 @@ struct OpenAIResponsesTests {
     #expect(mixedParts[4]["type"] == .string("input_image"))
     #expect(mixedParts[5]["type"] == .string("input_file"))
 
+    let plainBody = try TestJSON.parse(try #require(transport.recordedRequests[2].body))
+    let plainParts = try #require(plainBody["input"]?[0]?["content"]?.arrayValue)
+    #expect(plainParts.count == 1)
+    #expect(plainParts[0] == .object(["type": .string("input_text"), "text": .string("Plain text only")]))
+
     // 3. Rejections dispatch ZERO HTTP requests: disabled, missing .vision, invalid header, over-limit, paired toolOutput.
     try await assertPDFRejectionsDispatchZeroRequests(pdfA: pdfBytes, pdfB: pdfBytesB) {
       pdfOptions, caps, transport in
       OpenAIResponsesModel(
-        baseURL: baseURL,
-        modelID: "gpt-5.2",
-        authentication: .apiKey("sk-resp"),
+        id: "gpt-5.2",
+        endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: transport),
         options: .init(pdfAttachments: pdfOptions),
         capabilities: caps,
-        transport: transport,
       )
     }
   }
@@ -948,22 +1153,18 @@ struct OpenAIResponsesTests {
         .stream(chunks: [Data(toolCallSSE.utf8)]),
         .stream(chunks: [Data(finalAnswerSSE.utf8)]),
       ])
-      let observedSnapshots = Mutex<[OutboundRequestSnapshot]>([])
-
       let model = OpenAIResponsesModel(
-        baseURL: try #require(URL(string: gateway.baseURL)),
-        modelID: gateway.modelID,
-        authentication: gateway.authentication,
-        options: OpenAIResponsesOptions(
-          storagePolicy: .notStored,
+        id: gateway.modelID,
+        endpoint: .init(
+          baseURL: try #require(URL(string: gateway.baseURL)),
+          authentication: gateway.authentication,
+          transport: transport,
+        ),
+        options: .init(
           includesEncryptedReasoning: false,
           replaysItemIDs: false,
           retryPolicy: .disabled,
         ),
-        transport: transport,
-        outboundRequestObserver: { snap in
-          observedSnapshots.withLock { $0.append(snap) }
-        },
       )
       #expect(model.endpointURL.absoluteString == gateway.expectedEndpoint)
 
@@ -976,14 +1177,15 @@ struct OpenAIResponsesTests {
       for request in transport.recordedRequests {
         #expect(request.url.absoluteString == gateway.expectedEndpoint)
         #expect(request.headers["Authorization"] == gateway.expectedAuthHeader)
-        let body = try JSONObject.parse(try #require(request.body))
+        #expect(request.sensitiveHeaderNames.contains("authorization") == (gateway.expectedAuthHeader != nil))
+        let body = try TestJSON.parse(try #require(request.body))
         #expect(body["store"] == .bool(false))
         #expect(body["include"] == nil)
         #expect(body["previous_response_id"] == nil)
         #expect(body["conversation"] == nil)
       }
 
-      let req2Body = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+      let req2Body = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
       let req2Input = try #require(req2Body["input"]?.arrayValue)
       let callItems = req2Input.filter { $0["type"] == .string("function_call") }
       let outputItems = req2Input.filter { $0["type"] == .string("function_call_output") }
@@ -993,10 +1195,6 @@ struct OpenAIResponsesTests {
       #expect(outputItems.count == 1)
       #expect(outputItems[0]["call_id"] == .string("call_gw_1"))
       #expect(outputItems[0]["output"]?.stringValue?.contains("GW-9") == true)
-
-      for snapshot in observedSnapshots.withLock({ $0 }) {
-        #expect(snapshot.headers["Authorization"] == nil)
-      }
     }
 
     // Confirm HTTP 400 on `store: false` propagates immediately in 1 request.
@@ -1004,14 +1202,15 @@ struct OpenAIResponsesTests {
       .json(statusCode: 400, body: #"{"error":{"message":"Unknown parameter: 'store'"}}"#)
     ])
     let strictPrivacyModel = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "http://localhost:8000/v1")),
-      modelID: "Qwen/Qwen3-8B",
-      authentication: .none,
-      options: OpenAIResponsesOptions(
-        storagePolicy: .notStored,
-        retryPolicy: .disabled,
+      id: "Qwen/Qwen3-8B",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "http://localhost:8000/v1")),
+        authentication: .none,
+        transport: rejectStoreTransport,
       ),
-      transport: rejectStoreTransport,
+      options: .init(
+        retryPolicy: .disabled
+      ),
     )
     do {
       _ = try await LanguageModelSession(model: strictPrivacyModel).respond(to: "Hello")
@@ -1024,7 +1223,7 @@ struct OpenAIResponsesTests {
       }
     }
     #expect(rejectStoreTransport.recordedRequests.count == 1)
-    let rejectedBody = try JSONObject.parse(try #require(rejectStoreTransport.recordedRequests[0].body))
+    let rejectedBody = try TestJSON.parse(try #require(rejectStoreTransport.recordedRequests[0].body))
     #expect(rejectedBody["store"] == .bool(false))
   }
 
@@ -1048,19 +1247,15 @@ struct OpenAIResponsesTests {
       )
     ])
     let rateModel = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      options: .init(
-        retryPolicy: RetryPolicy(
-          maxRetries: 2,
-          initialDelay: .zero,
-          maxDelay: .zero,
-          longestServerWait: .seconds(5),
-          jitterFactor: 0,
-        )
+      id: "gpt-5.2",
+      endpoint: .init(
+        baseURL: RemoteEndpoint.openAIBaseURL,
+        authentication: .apiKey("sk-resp"),
+        transport: rateTransport,
       ),
-      transport: rateTransport,
+      options: .init(
+        retryPolicy: .init(maxRetries: 2, longestServerWait: .seconds(5))
+      ),
     )
     do {
       _ = try await LanguageModelSession(model: rateModel).respond(to: "Go")
@@ -1082,14 +1277,16 @@ struct OpenAIResponsesTests {
       try .sseFixture(named: "openai-responses-basic-stream.sse", chunking: .whole),
     ])
     let noRetryModel = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
+      id: "gpt-5.2",
+      endpoint: .init(
+        baseURL: RemoteEndpoint.openAIBaseURL,
+        authentication: .apiKey("sk-resp"),
+        transport: noRetryTransport,
+      ),
       options: .init(
         sseIdleTimeout: .milliseconds(50),
-        retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0),
+        retryPolicy: .init(maxRetries: 2),
       ),
-      transport: noRetryTransport,
     )
     do {
       _ = try await LanguageModelSession(model: noRetryModel).respond(to: "Go")
@@ -1117,19 +1314,15 @@ struct OpenAIResponsesTests {
       try .sseFixture(named: "openai-responses-basic-stream.sse", chunking: .whole),
     ])
     let droppedModel = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      options: .init(
-        retryPolicy: RetryPolicy(
-          maxRetries: 2,
-          initialDelay: .zero,
-          maxDelay: .zero,
-          longestServerWait: .seconds(5),
-          jitterFactor: 0,
-        )
+      id: "gpt-5.2",
+      endpoint: .init(
+        baseURL: RemoteEndpoint.openAIBaseURL,
+        authentication: .apiKey("sk-resp"),
+        transport: droppedTransport,
       ),
-      transport: droppedTransport,
+      options: .init(
+        retryPolicy: .init(maxRetries: 2, longestServerWait: .seconds(5))
+      ),
     )
     do {
       _ = try await LanguageModelSession(model: droppedModel).respond(to: "Go")
@@ -1140,9 +1333,60 @@ struct OpenAIResponsesTests {
     #expect(droppedTransport.recordedRequests.count == 1)
   }
 
+  @Test(
+    "Responses cancellation takes precedence over failure and failure over completion",
+    arguments: ["unary", "response.completed", "response.failed", "error"],
+  )
+  func conflictingResponseStatuses(_ event: String) async throws {
+    for (outer, inner, cancelled) in [
+      ("failed", "completed", false), ("completed", "error", false),
+      ("failed", "cancelled", true), ("canceled", "failed", true), ("cancelled", "completed", true),
+    ] {
+      let payload =
+        #"{"status":"\#(outer)","error":null,"code":503,"message":"Busy","output_text":"ignore","usage":{"input_tokens":20},"response":{"status":"\#(inner)","error":null,"output_text":"ignore","usage":{"input_tokens":20}}}"#
+      let reply: StubHTTPResponse =
+        event == "unary" ? .json(body: payload) : .stream(chunks: [Data("event: \(event)\ndata: \(payload)\n\n".utf8)])
+      let transport = StubHTTPTransport([reply])
+      let usage = Mutex<[RemoteTokenUsage]>([])
+      let model = OpenAIResponsesModel(
+        id: "test",
+        endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+        options: .init(retryPolicy: .disabled),
+        tokenUsageObserver: { value in usage.withLock { $0.append(value) } },
+      )
+      do {
+        _ = try await LanguageModelSession(model: model).respond(to: "Hi")
+        Issue.record("Expected rejection of outer \(outer), nested \(inner)")
+      } catch is CancellationError {
+        #expect(cancelled)
+      } catch let error as RemoteModelError {
+        #expect(!cancelled)
+        #expect(error.statusCode == 503)
+      }
+      #expect(usage.withLock { $0.isEmpty })
+    }
+  }
+
+  @Test("An unrecognized Responses status does not hide a flat error with null output")
+  func unavailableResponseWithNullOutput() async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"status":"UNAVAILABLE","code":503,"message":"Busy","output":null}"#)
+    ])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+      options: .init(retryPolicy: .disabled),
+    )
+    do {
+      _ = try await LanguageModelSession(model: model).respond(to: "Hi")
+      Issue.record("Expected the provider's HTTP 503 error")
+    } catch let error as RemoteModelError {
+      #expect(error.statusCode == 503)
+    }
+  }
+
   @Test("Unary HTTP 200 JSON embedded errors honor retry limits and suppression in Responses")
   func unaryJSONEmbeddedErrorsHonorRetryLimitsAndSuppression() async throws {
-    let baseURL = try #require(URL(string: "https://api.openai.com/v1"))
+    let baseURL = RemoteEndpoint.openAIBaseURL
     let okJSON =
       #"{"id":"resp_ok","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}]}"#
     let overloadedJSON = #"{"id":"resp_ov","status":"failed","error":{"code":"overloaded","message":"Busy"}}"#
@@ -1157,11 +1401,9 @@ struct OpenAIResponsesTests {
       .json(statusCode: 200, body: okJSON),
     ])
     let noRetryModel = OpenAIResponsesModel(
-      baseURL: baseURL,
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
-      transport: noRetryTransport,
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: noRetryTransport),
+      options: .init(retryPolicy: .init(maxRetries: 2)),
     )
     do {
       _ = try await LanguageModelSession(model: noRetryModel).respond(to: "Go")
@@ -1182,19 +1424,11 @@ struct OpenAIResponsesTests {
       .json(statusCode: 200, body: okJSON),
     ])
     let retryAfterModel = OpenAIResponsesModel(
-      baseURL: baseURL,
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: retryAfterTransport),
       options: .init(
-        retryPolicy: RetryPolicy(
-          maxRetries: 2,
-          initialDelay: .zero,
-          maxDelay: .zero,
-          longestServerWait: .seconds(5),
-          jitterFactor: 0,
-        )
+        retryPolicy: .init(maxRetries: 2, longestServerWait: .seconds(5))
       ),
-      transport: retryAfterTransport,
     )
     do {
       _ = try await LanguageModelSession(model: retryAfterModel).respond(to: "Go")
@@ -1210,11 +1444,9 @@ struct OpenAIResponsesTests {
       .json(statusCode: 200, body: okJSON),
     ])
     let guardModel = OpenAIResponsesModel(
-      baseURL: baseURL,
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
-      transport: guardTransport,
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: guardTransport),
+      options: .init(retryPolicy: .init(maxRetries: 2)),
     )
     do {
       _ = try await LanguageModelSession(model: guardModel).respond(to: "Go")
@@ -1235,11 +1467,9 @@ struct OpenAIResponsesTests {
       .json(statusCode: 200, body: okJSON),
     ])
     let maxRetriesModel = OpenAIResponsesModel(
-      baseURL: baseURL,
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      options: .init(retryPolicy: RetryPolicy(maxRetries: 1, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
-      transport: maxRetriesTransport,
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: maxRetriesTransport),
+      options: .init(retryPolicy: .init(maxRetries: 1)),
     )
     do {
       _ = try await LanguageModelSession(model: maxRetriesModel).respond(to: "Go")
@@ -1265,11 +1495,9 @@ struct OpenAIResponsesTests {
       .json(statusCode: 200, body: okJSON),
     ])
     let bareErrorModel = OpenAIResponsesModel(
-      baseURL: baseURL,
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
-      transport: bareErrorTransport,
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: bareErrorTransport),
+      options: .init(retryPolicy: .init(maxRetries: 2)),
     )
     do {
       _ = try await LanguageModelSession(model: bareErrorModel).respond(to: "Go")
@@ -1293,19 +1521,11 @@ struct OpenAIResponsesTests {
       )
     ])
     let flatDetailModel = OpenAIResponsesModel(
-      baseURL: baseURL,
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: flatDetailTransport),
       options: .init(
-        retryPolicy: RetryPolicy(
-          maxRetries: 2,
-          initialDelay: .zero,
-          maxDelay: .zero,
-          longestServerWait: .seconds(5),
-          jitterFactor: 0,
-        )
+        retryPolicy: .init(maxRetries: 2, longestServerWait: .seconds(5))
       ),
-      transport: flatDetailTransport,
     )
     do {
       _ = try await LanguageModelSession(model: flatDetailModel).respond(to: "Go")
@@ -1326,14 +1546,12 @@ struct OpenAIResponsesTests {
       .json(statusCode: 200, body: okJSON),
     ])
     let bareSSEModel = OpenAIResponsesModel(
-      baseURL: baseURL,
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: bareSSETransport),
       options: .init(
         sseIdleTimeout: .milliseconds(50),
-        retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0),
+        retryPolicy: .init(maxRetries: 2),
       ),
-      transport: bareSSETransport,
     )
     do {
       _ = try await LanguageModelSession(model: bareSSEModel).respond(to: "Go")
@@ -1357,11 +1575,9 @@ struct OpenAIResponsesTests {
       )
     ])
     let plainTextSSEModel = OpenAIResponsesModel(
-      baseURL: baseURL,
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
-      transport: plainTextSSETransport,
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: plainTextSSETransport),
+      options: .init(retryPolicy: .init(maxRetries: 2)),
     )
     do {
       _ = try await LanguageModelSession(model: plainTextSSEModel).respond(to: "Go")
@@ -1380,10 +1596,8 @@ struct OpenAIResponsesTests {
       #"{"id":"resp_null_err","status":"completed","error":null,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Valid OK"}]}]}"#
     let nullErrorTransport = StubHTTPTransport([.json(statusCode: 200, body: nullErrorOK)])
     let nullErrorModel = OpenAIResponsesModel(
-      baseURL: baseURL,
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      transport: nullErrorTransport,
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: nullErrorTransport),
     )
     let validReply = try await LanguageModelSession(model: nullErrorModel).respond(to: "Go")
     #expect(validReply.content == "Valid OK")
@@ -1398,11 +1612,9 @@ struct OpenAIResponsesTests {
       .json(statusCode: 200, body: okJSON),
     ])
     let cancelledSSEModel = OpenAIResponsesModel(
-      baseURL: baseURL,
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
-      transport: cancelledSSETransport,
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: cancelledSSETransport),
+      options: .init(retryPolicy: .init(maxRetries: 2)),
     )
     await #expect(throws: CancellationError.self) {
       _ = try await LanguageModelSession(model: cancelledSSEModel).respond(to: "Go")
@@ -1417,11 +1629,9 @@ struct OpenAIResponsesTests {
       .json(statusCode: 200, body: okJSON),
     ])
     let cancelledUnaryModel = OpenAIResponsesModel(
-      baseURL: baseURL,
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
-      transport: cancelledUnaryTransport,
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: cancelledUnaryTransport),
+      options: .init(retryPolicy: .init(maxRetries: 2)),
     )
     await #expect(throws: CancellationError.self) {
       _ = try await LanguageModelSession(model: cancelledUnaryModel).respond(to: "Go")
@@ -1434,11 +1644,9 @@ struct OpenAIResponsesTests {
       .json(statusCode: 200, headers: ["x-should-retry": "false"], body: #"{"status":"error","code":"overloaded"}"#),
     ])
     let minimalErrorModel = OpenAIResponsesModel(
-      baseURL: baseURL,
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-resp"),
-      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
-      transport: minimalErrorTransport,
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: minimalErrorTransport),
+      options: .init(retryPolicy: .init(maxRetries: 2)),
     )
     for _ in 0..<2 {
       do {
@@ -1456,7 +1664,7 @@ struct OpenAIResponsesTests {
     #expect(minimalErrorTransport.recordedRequests.count == 2)
   }
 
-  @Test("Responses drops unencrypted reasoning under .notStored and strips trailing dangling reasoning items")
+  @Test("Responses drops unencrypted reasoning during stateless replay")
   func responsesDropsUnencryptedAndDanglingReasoning() async throws {
     let unencryptedReasoningSSE = """
       event: response.output_item.added
@@ -1492,18 +1700,15 @@ struct OpenAIResponsesTests {
       .stream(chunks: [Data(finalSSE.utf8)]),
     ])
     let model = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-test"),
-      options: .init(storagePolicy: .notStored),
-      transport: transport,
+      id: "gpt-5.2",
+      endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("sk-test"), transport: transport),
     )
     let session = LanguageModelSession(model: model, tools: [StockLookupTool()])
     let reply = try await session.respond(to: "Check PLUTO-1")
     #expect(reply.content == "Pluto in stock.")
 
     // Request 2 MUST NOT replay `rs_no_enc` because it lacks `encrypted_content` under `store: false`!
-    let req2 = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+    let req2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let req2Input = try #require(req2["input"]?.arrayValue)
     #expect(!req2Input.contains(where: { $0["type"] == .string("reasoning") }))
   }

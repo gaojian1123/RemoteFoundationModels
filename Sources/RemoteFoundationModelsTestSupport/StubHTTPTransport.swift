@@ -42,12 +42,12 @@ public final class StubHTTPStreamController: Sendable {
   /// Creates an idle controllable stream handle ready to be passed to `StubHTTPResponse.controlledStream`.
   public init() {}
 
-  /// Whether this stream has been cancelled via `HTTPStreamResponse.cancel()` or stream termination.
+  /// Whether this stream has been cancelled via `HTTPResponse.cancel()` or stream termination.
   public var isCancelled: Bool {
     state.withLock { $0.isCancelled }
   }
 
-  /// Whether `StubHTTPTransport.stream(for:)` has attached a consumer stream to this controller.
+  /// Whether `StubHTTPTransport.send(_:)` has attached a consumer stream to this controller.
   public var isAttached: Bool {
     state.withLock { $0.isAttached }
   }
@@ -224,8 +224,6 @@ public final class StubHTTPStreamController: Sendable {
 
 /// Scripted response emitted by `StubHTTPTransport` for a single HTTP request.
 public enum StubHTTPResponse: Sendable {
-  /// Returns a buffered unary `HTTPResponse`.
-  case response(HTTPResponse)
   /// Streams byte chunks with optional per-chunk delay and trailing error.
   case stream(
     statusCode: Int = 200,
@@ -243,7 +241,7 @@ public enum StubHTTPResponse: Sendable {
   /// Throws an error immediately when handling the request.
   case error(any Error)
 
-  /// Convenience factory for a buffered JSON `HTTPResponse`.
+  /// Convenience factory for a JSON response.
   public static func json(
     statusCode: Int = 200,
     headers: [String: String] = [:],
@@ -253,12 +251,7 @@ public enum StubHTTPResponse: Sendable {
     if merged["Content-Type"] == nil {
       merged["Content-Type"] = "application/json"
     }
-    return .response(
-      HTTPResponse(
-        statusCode: statusCode,
-        headers: HTTPHeaders(merged),
-        body: Data(body.utf8),
-      ))
+    return .stream(statusCode: statusCode, headers: HTTPHeaders(merged), chunks: [Data(body.utf8)])
   }
 
   /// Convenience factory loading and chunking a bundled SSE fixture file.
@@ -397,75 +390,16 @@ public final class StubHTTPTransport: HTTPTransport, Sendable {
     state.withLock { $0.recordedRequests }
   }
 
-  /// Number of streams served by this transport whose `HTTPStreamResponse.cancel()` was invoked.
+  /// Number of streams served by this transport whose `HTTPResponse.cancel()` was invoked.
   public var streamCancelCount: Int {
     state.withLock { $0.streamCancelCount }
   }
 
-  /// Returns the next stubbed unary response or collects a stubbed stream into an `HTTPResponse`.
-  public func data(for request: HTTPRequest) async throws -> HTTPResponse {
+  /// Returns the next stubbed response and its cancellable stream.
+  public func send(_ request: HTTPRequest) async throws -> HTTPResponse {
     try Task.checkCancellation()
     let response = try await nextStub(for: request)
     switch response {
-    case .response(let httpResponse):
-      var result = httpResponse
-      if result.finalURL == nil {
-        result.finalURL = request.url
-      }
-      return result
-    case .stream(let statusCode, let headers, let chunks, let delayPerChunk, let trailingError):
-      var combined = Data()
-      for chunk in chunks {
-        try Task.checkCancellation()
-        if delayPerChunk > .zero {
-          try await Task.sleep(for: delayPerChunk)
-        }
-        combined.append(chunk)
-      }
-      if let trailingError {
-        throw trailingError
-      }
-      return HTTPResponse(statusCode: statusCode, headers: headers, body: combined, finalURL: request.url)
-    case .controlledStream(let statusCode, let headers, let controller):
-      let (stream, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
-      continuation.onTermination = { termination in
-        if case .cancelled = termination {
-          controller.markCancelled()
-        }
-      }
-      controller.attach(continuation: continuation)
-      var combined = Data()
-      for try await chunk in stream {
-        try Task.checkCancellation()
-        combined.append(chunk)
-      }
-      try Task.checkCancellation()
-      return HTTPResponse(statusCode: statusCode, headers: headers, body: combined, finalURL: request.url)
-    case .error(let error):
-      throw error
-    }
-  }
-
-  /// Returns the next stubbed response as an `HTTPStreamResponse`.
-  public func stream(for request: HTTPRequest) async throws -> HTTPStreamResponse {
-    try Task.checkCancellation()
-    let response = try await nextStub(for: request)
-    switch response {
-    case .response(let httpResponse):
-      let (stream, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
-      if !httpResponse.body.isEmpty {
-        continuation.yield(httpResponse.body)
-      }
-      continuation.finish()
-      return HTTPStreamResponse(
-        statusCode: httpResponse.statusCode,
-        headers: httpResponse.headers,
-        finalURL: httpResponse.finalURL ?? request.url,
-        chunks: stream,
-        onCancel: makeStreamCancelHandler {
-          continuation.finish(throwing: CancellationError())
-        },
-      )
     case .stream(let statusCode, let headers, let chunks, let delayPerChunk, let trailingError):
       let (stream, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
       let handle = StreamProducerHandle(continuation: continuation)
@@ -495,7 +429,7 @@ public final class StubHTTPTransport: HTTPTransport, Sendable {
         }
       }
       handle.setProducer(producer)
-      return HTTPStreamResponse(
+      return HTTPResponse(
         statusCode: statusCode,
         headers: headers,
         finalURL: request.url,
@@ -512,7 +446,7 @@ public final class StubHTTPTransport: HTTPTransport, Sendable {
         }
       }
       controller.attach(continuation: continuation)
-      return HTTPStreamResponse(
+      return HTTPResponse(
         statusCode: statusCode,
         headers: headers,
         finalURL: request.url,
@@ -551,7 +485,13 @@ public final class StubHTTPTransport: HTTPTransport, Sendable {
       return state.queue.removeFirst()
     }
     guard let handler else {
-      throw StubHTTPTransportError.noStubbedResponse(method: request.method, url: request.url)
+      var destination = URLComponents(url: request.url, resolvingAgainstBaseURL: true)
+      destination?.user = nil
+      destination?.password = nil
+      destination?.query = nil
+      destination?.fragment = nil
+      guard let url = destination?.url else { throw URLError(.badURL) }
+      throw StubHTTPTransportError.noStubbedResponse(method: request.method, url: url)
     }
     return try await handler(request)
   }

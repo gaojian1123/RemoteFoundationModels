@@ -30,6 +30,22 @@ private final class StaticProbeTool: Tool, Sendable {
   }
 }
 
+private final class OptionalProbeTool: Tool, Sendable {
+  let name = "probe"
+  let description = "Look up the current target."
+  let calls = Mutex<Int>(0)
+
+  @Generable
+  struct Arguments {
+    var target: String?
+  }
+
+  func call(arguments: Arguments) async throws -> String {
+    calls.withLock { $0 += 1 }
+    return "ok"
+  }
+}
+
 private final class LargeIntTool: Tool, Sendable {
   let name = "large_int_tool"
   let description = "Accepts a large bounded integer."
@@ -65,10 +81,12 @@ struct OpenAIStaticOptionsTests {
       .json(statusCode: 400, body: #"{"error":{"message":"Unsupported parameter: max_completion_tokens"}}"#)
     ])
     let chatModel = OpenAIChatCompletionsModel(
-      baseURL: try #require(URL(string: "https://api.example.com/v1")),
-      modelID: "strict-chat",
-      authentication: .apiKey("sk-strict"),
-      transport: chatTransport,
+      id: "strict-chat",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://api.example.com/v1")),
+        authentication: .apiKey("sk-strict"),
+        transport: chatTransport,
+      ),
     )
     do {
       _ = try await LanguageModelSession(model: chatModel).respond(
@@ -84,10 +102,12 @@ struct OpenAIStaticOptionsTests {
       .json(statusCode: 400, body: #"{"error":{"message":"Unknown parameter: include encrypted_content"}}"#)
     ])
     let respModel = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.example.com/v1")),
-      modelID: "strict-resp",
-      authentication: .apiKey("sk-strict"),
-      transport: respTransport,
+      id: "strict-resp",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://api.example.com/v1")),
+        authentication: .apiKey("sk-strict"),
+        transport: respTransport,
+      ),
     )
     do {
       _ = try await LanguageModelSession(model: respModel).respond(to: "Hi")
@@ -107,17 +127,19 @@ struct OpenAIStaticOptionsTests {
       """
     let transport = StubHTTPTransport([.stream(chunks: [Data(okSSE.utf8)])])
     let model = OpenAIChatCompletionsModel(
-      baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
-      modelID: "compat-chat",
-      authentication: .apiKey { "sk-lazy-key" },
-      options: OpenAIChatCompletionsOptions(
+      id: "compat-chat",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
+        authentication: .apiKey { "sk-lazy-key" },
+        transport: transport,
+      ),
+      options: .init(
         schemaEncoding: .portable,
         usesStrictToolSchemas: false,
         usesLegacyMaxTokens: true,
         includesStreamUsage: false,
         parallelToolCalls: false,
       ),
-      transport: transport,
     )
     let session = LanguageModelSession(model: model, tools: [StaticProbeTool()])
     let response = try await session.respond(
@@ -129,7 +151,7 @@ struct OpenAIStaticOptionsTests {
     #expect(response.content.count == 3)
     #expect(transport.recordedRequests.count == 1)
 
-    let body = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    let body = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
     #expect(body["temperature"] == .double(0.7))
     #expect(body["max_completion_tokens"] == nil)
     #expect(body["max_tokens"] == .integer(256))
@@ -179,16 +201,18 @@ struct OpenAIStaticOptionsTests {
       .stream(chunks: [Data(finalSSE.utf8)]),
     ])
     let model = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
-      modelID: "compat-responses",
-      authentication: .header(name: "api-key", valueProvider: { "azure-style-key" }),
-      options: OpenAIResponsesOptions(
+      id: "compat-responses",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
+        authentication: .headers { ["api-key": "azure-style-key"] },
+        transport: transport,
+      ),
+      options: .init(
         includesEncryptedReasoning: false,
         replaysItemIDs: false,
         schemaEncoding: .portable,
         usesStrictToolSchemas: false,
       ),
-      transport: transport,
     )
     let session = LanguageModelSession(model: model, tools: [StaticProbeTool()])
     let result = try await session.respond(to: "Ping venus", generating: StaticGuidedOutput.self)
@@ -199,7 +223,8 @@ struct OpenAIStaticOptionsTests {
     #expect(transport.recordedRequests[0].headers["api-key"] == "azure-style-key")
     #expect(transport.recordedRequests[0].headers["Authorization"] == nil)
 
-    let req1 = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    let req1 = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
+    #expect(req1["store"] == .bool(false))
     #expect(req1["include"] == nil)
     #expect(req1["stream"] == .bool(true))
     #expect(req1["text"]?["format"]?["schema"]?["properties"]?["count"]?["minimum"] == nil)
@@ -208,12 +233,561 @@ struct OpenAIStaticOptionsTests {
     #expect(toolObj["parameters"]?["properties"]?["retries"]?["minimum"] == nil)
 
     // Replayed `function_call` item strips server-assigned `"id"` when `replaysItemIDs == false`.
-    let req2 = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+    let req2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let fcItem = try #require(
       req2["input"]?.arrayValue?.first(where: { $0["type"] == .string("function_call") })?.objectValue
     )
     #expect(fcItem["id"] == nil)
     #expect(fcItem["call_id"] == .string("call_r1"))
+  }
+
+  @Test(
+    "Malformed wire arguments do not invoke a tool that accepts {}",
+    arguments: ["[1]", "null", "{}", "\"\"", "\"[1]\""],
+  )
+  func malformedOptionalToolArguments(_ arguments: String) async throws {
+    let chatCall = #"{"index":0,"id":"call","type":"function","function":{"name":"probe","arguments":\#(arguments)}}"#
+    let chatUsage = #""usage":{"prompt_tokens":20,"completion_tokens":5}"#
+    let chatSSE = """
+      data: {"choices":[{"index":0,"delta":{"tool_calls":[\(chatCall)]},"finish_reason":"tool_calls"}]}
+
+      data: {"choices":[],\(chatUsage)}
+
+      data: [DONE]
+
+      """
+    try await assertInvalidOptionalToolCall(.stream(chunks: [Data(chatSSE.utf8)]), chat: true)
+    try await assertInvalidOptionalToolCall(
+      .json(
+        body: #"{"choices":[{"message":{"tool_calls":[\#(chatCall)]},"finish_reason":"tool_calls"}],\#(chatUsage)}"#),
+      chat: true,
+    )
+
+    let item = #"{"type":"function_call","id":"fc","call_id":"call","name":"probe","arguments":\#(arguments)}"#
+    let result = #"{"status":"completed","output":[\#(item)],"usage":{"input_tokens":20,"output_tokens":5}}"#
+    let responsesSSE = """
+      data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc","call_id":"call","name":"probe","arguments":""}}
+
+      data: {"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc","delta":"{}"}
+
+      data: {"type":"response.completed","response":\(result)}
+
+      """
+    try await assertInvalidOptionalToolCall(.stream(chunks: [Data(responsesSSE.utf8)]), chat: false)
+    try await assertInvalidOptionalToolCall(.json(body: result), chat: false)
+  }
+
+  @Test("No adapter executes a tool disabled for the current turn")
+  func disabledToolCannotRun() async throws {
+    let replies = [
+      #"{"choices":[{"message":{"tool_calls":[{"id":"call","function":{"name":"probe","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#,
+      #"{"status":"completed","output":[{"type":"function_call","call_id":"call","name":"probe","arguments":"{}"}]}"#,
+      #"{"status":"requires_action","steps":[{"type":"function_call","id":"call","name":"probe","arguments":{}}]}"#,
+    ]
+    for (index, reply) in replies.enumerated() {
+      let transport = StubHTTPTransport([.json(body: reply), .error(CancellationError())])
+      let tool = OptionalProbeTool()
+      let session: LanguageModelSession
+      if index == 2 {
+        let endpoint = RemoteEndpoint(
+          baseURL: RemoteEndpoint.geminiBaseURL, authentication: .none, transport: transport,
+        )
+        session = LanguageModelSession(model: GeminiInteractionsModel(id: "test", endpoint: endpoint), tools: [tool])
+      } else {
+        session = probeSession(chat: index == 0, transport: transport, tool: tool) { _ in }
+      }
+      await #expect(throws: GeneratedContent.ParsingError.self) {
+        _ = try await session.respond(to: "No tools", options: GenerationOptions(toolCallingMode: .disallowed))
+      }
+      #expect(tool.calls.withLock { $0 } == 0)
+      #expect(transport.recordedRequests.count == 1)
+    }
+  }
+
+  @Test("A content filter blocks even a syntactically valid tool call", arguments: [true, false])
+  func filteredToolCannotRun(chat: Bool) async throws {
+    let reply =
+      chat
+      ? #"{"choices":[{"message":{"tool_calls":[{"id":"call","function":{"name":"probe","arguments":"{}"}}]},"finish_reason":"content_filter"}]}"#
+      : #"{"status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":[{"type":"function_call","call_id":"call","name":"probe","arguments":"{}"}]}"#
+    let transport = StubHTTPTransport([.json(body: reply), .error(CancellationError())])
+    let tool = OptionalProbeTool()
+    let session = probeSession(chat: chat, transport: transport, tool: tool) { _ in }
+    do {
+      _ = try await session.respond(to: "Probe")
+      Issue.record("Expected a blocked response")
+    } catch LanguageModelError.guardrailViolation {
+      #expect(tool.calls.withLock { $0 } == 0)
+    }
+    #expect(transport.recordedRequests.count == 1)
+  }
+
+  @Test("Truncated Chat and filtered Responses completion events cannot dispatch tools", arguments: [true, false])
+  func incompleteToolEvents(chat: Bool) async throws {
+    let frame =
+      chat
+      ? #"{"choices":[{"delta":{"tool_calls":[{"id":"a","function":{"name":"probe","arguments":"{}"}}]},"finish_reason":"length"}]}"#
+      : #"{"type":"response.completed","response":{"status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":[{"type":"function_call","call_id":"a","name":"probe","arguments":"{}"}]}}"#
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data("data: \(frame)\n\ndata: [DONE]\n\n".utf8)]), .error(CancellationError()),
+    ])
+    let tool = OptionalProbeTool()
+    let session = probeSession(chat: chat, transport: transport, tool: tool) { _ in }
+    do {
+      _ = try await session.respond(to: "Probe")
+      Issue.record("Expected an incomplete or blocked result")
+    } catch LanguageModelError.guardrailViolation where !chat {
+      #expect(!chat)
+    } catch RemoteModelError.streamInterrupted where chat {
+      #expect(chat)
+    }
+    #expect(tool.calls.withLock { $0 } == 0)
+    #expect(transport.recordedRequests.count == 1)
+  }
+
+  @Test(
+    "A Chat error finish or an incomplete Responses function prevents dispatch",
+    arguments: [true, false], [true, false],
+  )
+  func unsuccessfulToolFinish(chat: Bool, streaming: Bool) async throws {
+    let field = streaming ? "delta" : "message"
+    let chatBody =
+      #"{"choices":[{"\#(field)":{"tool_calls":[{"id":"a","function":{"name":"probe","arguments":"{}"}}]},"finish_reason":"error"}],"usage":{"prompt_tokens":20}}"#
+    let response =
+      #"{"status":"completed","output":[{"type":"function_call","call_id":"a","name":"probe","arguments":"{}","status":"incomplete"}]}"#
+    let frame = chat ? chatBody : #"{"type":"response.completed","response":\#(response)}"#
+    let reply: StubHTTPResponse =
+      streaming
+      ? .stream(chunks: [Data("data: \(frame)\n\ndata: [DONE]\n\n".utf8)]) : .json(body: chat ? chatBody : response)
+    let transport = StubHTTPTransport([
+      reply, try .sseFixture(named: chat ? "openai-chat-basic-stream.sse" : "openai-responses-basic-stream.sse"),
+    ])
+    let tool = OptionalProbeTool()
+    let session = probeSession(chat: chat, transport: transport, tool: tool) { _ in
+      Issue.record("An error finish must not publish usage")
+    }
+    await #expect(throws: RemoteModelError.self) { _ = try await session.respond(to: "Probe") }
+    #expect(tool.calls.withLock { $0 } == 0)
+    #expect(transport.recordedRequests.count == 1)
+  }
+
+  @Test(
+    "A completed function cannot authorize an unfinished response",
+    arguments: ["in_progress", "queued", "incomplete"], [true, false],
+  )
+  func pendingResponseTool(_ status: String, chat: Bool) async throws {
+    let body =
+      chat
+      ? #"{"status":"\#(status)","choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"probe","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":20}}"#
+      : #"{"status":"\#(status)","output":[{"type":"function_call","status":"completed","call_id":"a","name":"probe","arguments":"{}"}],"usage":{"input_tokens":20}}"#
+    let transport = StubHTTPTransport([
+      .json(body: body),
+      try .sseFixture(named: chat ? "openai-chat-basic-stream.sse" : "openai-responses-basic-stream.sse"),
+    ])
+    let tool = OptionalProbeTool()
+    let usage = Mutex<[Int]>([])
+    let session = probeSession(chat: chat, transport: transport, tool: tool) { value in
+      usage.withLock { $0.append(value.inputTokens) }
+    }
+    await #expect(throws: RemoteModelError.self) { _ = try await session.respond(to: "Probe") }
+    #expect(usage.withLock { $0 } == (status == "incomplete" ? [20] : []))
+    #expect(tool.calls.withLock { $0 } == 0)
+    #expect(transport.recordedRequests.count == 1)
+  }
+
+  @Test("A nested error in a Responses completion rejects buffered calls before dispatch")
+  func nestedCompletionError() async throws {
+    let sse = """
+      data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc","call_id":"c","name":"probe","arguments":"{}"}}
+
+      data: {"type":"response.completed","response":{"type":"error","code":503,"message":"Busy","output":null}}
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(headers: HTTPHeaders(["x-should-retry": "false"]), chunks: [Data(sse.utf8)]),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let tool = OptionalProbeTool()
+    let session = probeSession(chat: false, transport: transport, tool: tool) { _ in }
+    do {
+      _ = try await session.respond(to: "Probe")
+      Issue.record("Expected the nested provider failure")
+    } catch let error as RemoteModelError {
+      #expect(error.statusCode == 503)
+      #expect(error.localizedDescription.contains("Busy"))
+    }
+    #expect(tool.calls.withLock { $0 } == 0)
+    #expect(transport.recordedRequests.count == 1)
+  }
+
+  @Test("Completion without output cannot erase a function item's incomplete status")
+  func incompleteAddedFunction() async throws {
+    let sse = """
+      data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc","call_id":"c","name":"probe","arguments":"{}","status":"incomplete"}}
+
+      data: {"type":"response.completed","response":{"status":"completed"}}
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(sse.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let tool = OptionalProbeTool()
+    let session = probeSession(chat: false, transport: transport, tool: tool) { _ in }
+    await #expect(throws: RemoteModelError.self) { _ = try await session.respond(to: "Probe") }
+    #expect(tool.calls.withLock { $0 } == 0)
+    #expect(transport.recordedRequests.count == 1)
+  }
+
+  @Test(
+    "Closing a dedicated transport in the usage callback prevents buffered tool events",
+    arguments: [true, false], [true, false],
+  )
+  func closeBeforeToolEmission(streaming: Bool, gemini: Bool) async throws {
+    let result =
+      gemini
+      ? #"{"status":"requires_action","steps":[{"type":"function_call","id":"call","name":"probe","arguments":{}}],"usage":{"total_input_tokens":20}}"#
+      : #"{"status":"completed","output":[{"type":"function_call","call_id":"call","name":"probe","arguments":"{}"}],"usage":{"input_tokens":20}}"#
+    let events =
+      gemini
+      ? """
+      data: {"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call","name":"probe","arguments":{}}}
+
+      data: {"event_type":"interaction.completed","interaction":\(result)}
+
+      """
+      : "data: {\"type\":\"response.completed\",\"response\":\(result)}\n\n"
+    let payload = streaming ? events : result
+    let contentType = streaming ? "text/event-stream" : "application/json"
+    let server = try await LoopbackHTTPServer.start { _, connection in
+      try? await connection.sendResponse(
+        statusCode: 200, headers: [("Content-Type", contentType)], body: Data(payload.utf8),
+      )
+    }
+    defer { server.stop() }
+    let (transport, close) = HTTPTransports.makeDedicated()
+    defer { close() }
+    let usage = Mutex<[Int]>([])
+    let endpoint = RemoteEndpoint(baseURL: server.baseURL, authentication: .none, transport: transport)
+    let observer: TokenUsageObserver = { value in
+      usage.withLock { $0.append(value.inputTokens) }
+      close()
+    }
+    let request = LanguageModelExecutorGenerationRequest(
+      id: UUID(), transcript: Transcript(entries: [.prompt(.init(segments: [.text(.init(content: "Probe"))]))]),
+      enabledTools: [
+        .init(name: "probe", description: "Probe", parameters: OptionalProbeTool.Arguments.generationSchema)
+      ],
+      schema: nil, generationOptions: GenerationOptions(), contextOptions: ContextOptions(), metadata: [:],
+    )
+    let channel = LanguageModelExecutorGenerationChannel()
+    let count = Mutex(0)
+    let reader = Task {
+      for try await _ in channel { count.withLock { $0 += 1 } }
+    }
+    await #expect(throws: CancellationError.self) {
+      if gemini {
+        let model = GeminiInteractionsModel(id: "test", endpoint: endpoint, tokenUsageObserver: observer)
+        try await GeminiInteractionsModel.Executor(configuration: model.executorConfiguration)
+          .respond(to: request, model: model, streamingInto: channel)
+      } else {
+        let model = OpenAIResponsesModel(id: "test", endpoint: endpoint, tokenUsageObserver: observer)
+        try await OpenAIResponsesModel.Executor(configuration: model.executorConfiguration)
+          .respond(to: request, model: model, streamingInto: channel)
+      }
+    }
+    reader.cancel()
+    _ = await reader.result
+    #expect(usage.withLock { $0 } == [20])
+    #expect(count.withLock { $0 } == 0)
+  }
+
+  @Test("A Chat sentinel does not complete a pending choice without a finish reason")
+  func pendingChatSentinel() async throws {
+    let sse = """
+      data: {"status":"in_progress","choices":[{"delta":{"tool_calls":[{"id":"a","function":{"name":"probe","arguments":"{}"}}]},"finish_reason":null}]}
+
+      data: [DONE]
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(sse.utf8)]), try .sseFixture(named: "openai-chat-basic-stream.sse"),
+    ])
+    let tool = OptionalProbeTool()
+    let session = probeSession(chat: true, transport: transport, tool: tool) { _ in }
+    await #expect(throws: RemoteModelError.self) { _ = try await session.respond(to: "Probe") }
+    #expect(tool.calls.withLock { $0 } == 0)
+    #expect(transport.recordedRequests.count == 1)
+  }
+
+  @Test("Null argument seeds can be completed by deltas; reordered final object keys are equivalent")
+  func validToolUpdates() async throws {
+    let chat = #"""
+      data: {"choices":[{"delta":{"tool_calls":[{"id":"a","index":0,"function":{"name":"ping_tool","arguments":null}}]}}]}
+
+      data: {"choices":[{"delta":{"tool_calls":[{"id":"a","index":0,"function":{"arguments":"{\"target\":\"mars\",\"retries\":1}"}}]},"finish_reason":"tool_calls"}]}
+
+      data: [DONE]
+
+      """#
+    let responses = #"""
+      data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc","call_id":"a","name":"ping_tool","arguments":null}}
+
+      data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"target\":\"mars\",\"retries\":1}"}
+
+      data: {"type":"response.function_call_arguments.done","output_index":0,"arguments":"{\"retries\":1,\"target\":\"mars\"}"}
+
+      data: {"type":"response.completed","response":{"status":"completed"}}
+
+      """#
+    for (isChat, sse) in [(true, chat), (false, responses)] {
+      let transport = StubHTTPTransport([
+        .stream(chunks: [Data(sse.utf8)]),
+        try .sseFixture(named: isChat ? "openai-chat-basic-stream.sse" : "openai-responses-basic-stream.sse"),
+      ])
+      let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport)
+      let tool = StaticProbeTool()
+      let session =
+        isChat
+        ? LanguageModelSession(model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint), tools: [tool])
+        : LanguageModelSession(model: OpenAIResponsesModel(id: "test", endpoint: endpoint), tools: [tool])
+      _ = try await session.respond(to: "Ping")
+      #expect(tool.callCount == 1)
+    }
+  }
+
+  @Test("A malformed arguments.done frame invalidates earlier valid argument deltas")
+  func invalidFinalArguments() async throws {
+    let sse = """
+      data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc","call_id":"call","name":"probe"}}
+
+      data: {"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc","delta":"{}"}
+
+      data: {"type":"response.function_call_arguments.done","output_index":0,"item_id":"fc","arguments":null}
+
+      data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":20}}}
+
+      """
+    try await assertInvalidOptionalToolCall(.stream(chunks: [Data(sse.utf8)]), chat: false)
+  }
+
+  private func probeSession(
+    chat: Bool,
+    transport: StubHTTPTransport,
+    tool: OptionalProbeTool,
+    observer: @escaping TokenUsageObserver,
+  ) -> LanguageModelSession {
+    let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport)
+    if chat {
+      let model = OpenAIChatCompletionsModel(id: "test", endpoint: endpoint, tokenUsageObserver: observer)
+      return LanguageModelSession(model: model, tools: [tool])
+    }
+    let model = OpenAIResponsesModel(id: "test", endpoint: endpoint, tokenUsageObserver: observer)
+    return LanguageModelSession(model: model, tools: [tool])
+  }
+
+  private func assertInvalidOptionalToolCall(_ reply: StubHTTPResponse, chat: Bool) async throws {
+    let transport = StubHTTPTransport([
+      reply, try .sseFixture(named: chat ? "openai-chat-basic-stream.sse" : "openai-responses-basic-stream.sse"),
+    ])
+    let tool = OptionalProbeTool()
+    let usage = Mutex<[Int]>([])
+    let session = probeSession(chat: chat, transport: transport, tool: tool) { value in
+      usage.withLock { $0.append(value.inputTokens) }
+    }
+    do {
+      _ = try await session.respond(to: "Probe")
+      Issue.record("Expected invalid tool arguments")
+    } catch RemoteModelError.incompatibleEndpoint(let status, _, _) {
+      #expect(status == 200)
+    }
+    #expect(tool.calls.withLock { $0 } == 0)
+    #expect(usage.withLock { $0 } == [20])
+    #expect(transport.recordedRequests.count == 1)
+  }
+
+  @Test("A disconnect after a terminal tool-only frame never retries or loses the tool", arguments: [true, false])
+  func terminalToolCallBeforeDisconnect(chat: Bool) async throws {
+    let chatSSE = """
+      data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call","function":{"name":"probe"}}]}}]}
+
+      data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]},"finish_reason":"tool_calls"}]}
+
+      data: {"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":5}}
+      """
+    let responsesSSE = """
+      data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc","call_id":"call","name":"probe","arguments":""}}
+
+      data: {"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc","delta":"{}"}
+
+      data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":20,"output_tokens":5}}}
+      """
+    let answer =
+      chat
+      ? #"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7}}"#
+      : #"{"status":"completed","output_text":"ok","usage":{"input_tokens":7}}"#
+    let stream = (chat ? chatSSE : responsesSSE) + "\n\n"
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(stream.utf8)], trailingError: URLError(.networkConnectionLost)),
+      .json(body: answer),
+    ])
+    let tool = OptionalProbeTool()
+    let usage = Mutex<[Int]>([])
+    let session = probeSession(chat: chat, transport: transport, tool: tool) { value in
+      usage.withLock { $0.append(value.inputTokens) }
+    }
+    let reply = try await session.respond(to: "Probe")
+    #expect(reply.content == "ok")
+    #expect(tool.calls.withLock { $0 } == 1)
+    #expect(usage.withLock { $0 } == [20, 7])
+    try #require(transport.recordedRequests.count == 2)
+    if !chat {
+      let body = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+      let call = try #require(body["input"]?.arrayValue?.first { $0["type"] == .string("function_call") })
+      #expect(call["id"] == .string("fc"))
+      #expect(call["call_id"] == .string("call"))
+    }
+  }
+
+  @Test(
+    "Partial and reordered Responses output retains encrypted reasoning and runs a function only once",
+    arguments: [true, false], [true, false],
+  )
+  func responseBackfillMatchesCallIdentity(hasItemID: Bool, includesReasoning: Bool) async throws {
+    let itemID = hasItemID ? #""id":"fc","# : ""
+    let call =
+      #"{\#(itemID)"type":"function_call","call_id":"call","name":"ping_tool","arguments":"{\"target\":\"mars\"}"}"#
+    let tail = includesReasoning ? #",{"id":"rs","type":"reasoning","summary":[]}"# : ""
+    let sse = """
+      data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs","type":"reasoning","encrypted_content":"opaque","summary":[]}}
+
+      data: {"type":"response.output_item.done","output_index":1,"item":\(call)}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":[\(call)\(tail)]}}
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(sse.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+    )
+    let tool = StaticProbeTool()
+    _ = try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Ping mars")
+    #expect(tool.callCount == 1)
+    try #require(transport.recordedRequests.count == 2)
+    let replay = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let input = try #require(replay["input"]?.arrayValue)
+    try #require(
+      input.compactMap { $0["type"]?.stringValue } == ["message", "reasoning", "function_call", "function_call_output"])
+    #expect(input[1]["encrypted_content"] == .string("opaque"))
+    #expect(input[2]["call_id"] == .string("call"))
+  }
+
+  @Test(
+    "A new terminal call and a partial old call preserve earlier reasoning and replay fields",
+    arguments: [true, false],
+  )
+  func backfillWithNewCall(newFirst: Bool) async throws {
+    let partial = #"{"type":"function_call","id":"fc_a"}"#
+    let new = #"{"type":"function_call","id":"fc_b","call_id":"b","name":"probe","arguments":"{}"}"#
+    let output = newFirst ? "\(new),\(partial)" : "\(partial),\(new)"
+    let sse = """
+      data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs","type":"reasoning","encrypted_content":"opaque","summary":[]}}
+
+      data: {"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","id":"fc_a","call_id":"a","name":"probe","arguments":"{}"}}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":[\(output)]}}
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(sse.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let tool = OptionalProbeTool()
+    _ = try await probeSession(chat: false, transport: transport, tool: tool) { _ in }.respond(to: "Probe")
+    #expect(tool.calls.withLock { $0 } == 2)
+    try #require(transport.recordedRequests.count == 2)
+    let replay = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let input = try #require(replay["input"]?.arrayValue)
+    #expect(input.contains { $0["encrypted_content"] == .string("opaque") })
+    let calls = input.filter { $0["type"] == .string("function_call") }
+    #expect(calls.compactMap { $0["call_id"]?.stringValue } == ["a", "b"])
+    #expect(calls.allSatisfy { $0["arguments"] == .string("{}") && $0["name"] == .string("probe") })
+  }
+
+  @Test("Terminal reasoning remains before existing reasoning and calls", arguments: ["none", "repeated", "omitted"])
+  func terminalReasoningBeforeCall(_ prior: String) async throws {
+    let hasSecond = prior != "none"
+    let call = #"{"type":"function_call","id":"fc_a","call_id":"a","name":"probe","arguments":"{}"}"#
+    let second = #"{"id":"rs2","type":"reasoning","encrypted_content":"second","summary":[]}"#
+    let earlier =
+      hasSecond ? #"data: {"type":"response.output_item.done","output_index":1,"item":\#(second)}"# + "\n\n" : ""
+    let sse = """
+      \(earlier)data: {"type":"response.output_item.done","output_index":\(hasSecond ? 2 : 0),"item":\(call)}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"id":"rs","type":"reasoning","encrypted_content":"opaque","summary":[]},\(prior == "repeated" ? second + "," : "")\(call)]}}
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(sse.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let tool = OptionalProbeTool()
+    let session = probeSession(chat: false, transport: transport, tool: tool) { _ in }
+    _ = try await session.respond(to: "Probe")
+    #expect(tool.calls.withLock { $0 } == 1)
+    try #require(transport.recordedRequests.count == 2)
+    let body = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let input = try #require(body["input"]?.arrayValue)
+    let expected = hasSecond ? ["rs", "rs2", "fc_a"] : ["rs", "fc_a"]
+    #expect(input.compactMap { $0["id"]?.stringValue } == expected)
+    #expect(input.last?["type"] == .string("function_call_output"))
+  }
+
+  @Test(
+    "A guided tool round replays supplemental calls, commentary and encrypted reasoning in wire order",
+    arguments: [
+      ([0: "f"], ["x", "note", "f"], ["x", "note", "f"]),
+      ([0: "a", 2: "b", 4: "f"], ["x", "y", "f"], ["a", "x", "b", "y", "f"]),
+      ([2: "note"], ["g", "y", "note"], ["g", "y", "note"]),
+      ([0: "a", 2: "b", 4: "f"], ["a", "g", "b", "y", "f"], ["a", "g", "b", "y", "f"]),
+      ([0: "note", 3: "f"], ["f", "g", "y", "note"], ["note", "g", "y", "f"]),
+      ([0: "note", 1: "y"], ["y", "f", "note"], ["note", "y", "f"]),
+      ([0: "note", 3: "y"], ["y", "f", "note"], ["note", "y", "f"]),
+      ([0: "note", 1: "y", 2: "f"], ["y", "x", "note"], ["note", "y", "x", "f"]),
+    ],
+  )
+  func supplementalToolReplay(_ scenario: ([Int: String], [String], [String])) async throws {
+    let (streamed, terminal, expected) = scenario
+    func item(_ id: String) -> String {
+      switch id {
+      case "f", "g":
+        #"{"type":"function_call","id":"\#(id)","call_id":"call_\#(id)","name":"probe","arguments":"{}"}"#
+      case "note":
+        #"{"type":"message","phase":"commentary","id":"note","content":[{"type":"output_text","text":"Checking"}]}"#
+      default:
+        #"{"type":"reasoning","id":"\#(id)","encrypted_content":"opaque-\#(id)","summary":[]}"#
+      }
+    }
+    var sse = streamed.sorted(by: { $0.key < $1.key }).map { index, id in
+      #"data: {"type":"response.output_item.done","output_index":\#(index),"item":\#(item(id))}"# + "\n\n"
+    }.joined()
+    let output = terminal.map(item).joined(separator: ",")
+    sse += #"data: {"type":"response.completed","response":{"status":"completed","output":[\#(output)]}}"# + "\n\n"
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(sse.utf8)]), .json(body: #"{"status":"completed","output_text":"12"}"#),
+    ])
+    let tool = OptionalProbeTool()
+    let session = probeSession(chat: false, transport: transport, tool: tool) { _ in }
+    let result = try await session.respond(to: "Probe", generating: Double.self)
+    #expect(result.content == 12)
+    let callCount = expected.count { $0 == "f" || $0 == "g" }
+    #expect(tool.calls.withLock { $0 } == callCount)
+    try #require(transport.recordedRequests.count == 2)
+    let next = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let input = try #require(next["input"]?.arrayValue)
+    #expect(input.compactMap { $0["id"]?.stringValue } == expected)
+    let reasoning = expected.filter { !["f", "g", "note"].contains($0) }
+    #expect(input.compactMap { $0["encrypted_content"]?.stringValue } == reasoning.map { "opaque-\($0)" })
+    #expect(input.suffix(callCount).allSatisfy { $0["type"] == .string("function_call_output") })
   }
 
   @Test("Corrupted streamed tool arguments fail immediately with incompatibleEndpoint(200) and zero retries")
@@ -226,10 +800,12 @@ struct OpenAIStaticOptionsTests {
       """
     let chatTransport = StubHTTPTransport([.stream(chunks: [Data(corruptedChatSSE.utf8)])])
     let chatModel = OpenAIChatCompletionsModel(
-      baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
-      modelID: "broken-stream-chat",
-      authentication: .apiKey("sk-test"),
-      transport: chatTransport,
+      id: "broken-stream-chat",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
+        authentication: .apiKey("sk-test"),
+        transport: chatTransport,
+      ),
     )
     do {
       _ = try await LanguageModelSession(model: chatModel, tools: [StaticProbeTool()]).respond(to: "Ping mars")
@@ -261,10 +837,12 @@ struct OpenAIStaticOptionsTests {
       """
     let respTransport = StubHTTPTransport([.stream(chunks: [Data(conflictingRespSSE.utf8)])])
     let respModel = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
-      modelID: "broken-stream-resp",
-      authentication: .apiKey("sk-test"),
-      transport: respTransport,
+      id: "broken-stream-resp",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
+        authentication: .apiKey("sk-test"),
+        transport: respTransport,
+      ),
     )
     do {
       _ = try await LanguageModelSession(model: respModel, tools: [StaticProbeTool()]).respond(to: "Ping earth")
@@ -303,11 +881,13 @@ struct OpenAIStaticOptionsTests {
       .stream(chunks: [Data(recoverySSE.utf8)]),
     ])
     let model = OpenAIResponsesModel(
-      baseURL: try #require(URL(string: "https://api.example.com/v1")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-test"),
-      options: .init(retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0)),
-      transport: transport,
+      id: "gpt-5.2",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://api.example.com/v1")),
+        authentication: .apiKey("sk-test"),
+        transport: transport,
+      ),
+      options: .init(retryPolicy: .init(maxRetries: 2)),
     )
     let session = LanguageModelSession(model: model, tools: [StaticProbeTool()])
     do {
@@ -345,11 +925,9 @@ struct OpenAIStaticOptionsTests {
       let chatTool = StaticProbeTool()
       let chatTransport = StubHTTPTransport([.stream(chunks: [Data(chatBadToolSSE.utf8)])])
       let chatModel = OpenAIChatCompletionsModel(
-        baseURL: baseURL,
-        modelID: "compat-chat",
-        authentication: .apiKey("sk-test"),
+        id: "compat-chat",
+        endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: chatTransport),
         options: .init(schemaEncoding: encoding),
-        transport: chatTransport,
       )
       do {
         _ = try await LanguageModelSession(model: chatModel, tools: [chatTool]).respond(to: "Ping mars")
@@ -359,7 +937,7 @@ struct OpenAIStaticOptionsTests {
         #expect(error.debugDescription.contains("retries"))
       }
       #expect(chatTool.callCount == 0)
-      let chatBody = try JSONObject.parse(try #require(chatTransport.recordedRequests[0].body))
+      let chatBody = try TestJSON.parse(try #require(chatTransport.recordedRequests[0].body))
       let chatToolParams = try #require(chatBody["tools"]?[0]?["function"]?["parameters"]?.objectValue)
       #expect(chatToolParams["properties"]?["retries"]?["minimum"] == nil)
       #expect(chatToolParams["properties"]?["retries"]?["description"]?.stringValue?.contains("1") == true)
@@ -368,11 +946,9 @@ struct OpenAIStaticOptionsTests {
       let respTool = StaticProbeTool()
       let respTransport = StubHTTPTransport([.stream(chunks: [Data(respBadToolSSE.utf8)])])
       let respModel = OpenAIResponsesModel(
-        baseURL: baseURL,
-        modelID: "compat-resp",
-        authentication: .apiKey("sk-test"),
+        id: "compat-resp",
+        endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: respTransport),
         options: .init(schemaEncoding: encoding),
-        transport: respTransport,
       )
       do {
         _ = try await LanguageModelSession(model: respModel, tools: [respTool]).respond(to: "Ping venus")
@@ -382,7 +958,7 @@ struct OpenAIStaticOptionsTests {
         #expect(error.debugDescription.contains("retries"))
       }
       #expect(respTool.callCount == 0)
-      let respBody = try JSONObject.parse(try #require(respTransport.recordedRequests[0].body))
+      let respBody = try TestJSON.parse(try #require(respTransport.recordedRequests[0].body))
       let respToolParams = try #require(respBody["tools"]?[0]?["parameters"]?.objectValue)
       #expect(respToolParams["properties"]?["retries"]?["minimum"] == nil)
       #expect(respToolParams["properties"]?["retries"]?["description"]?.stringValue?.contains("1") == true)
@@ -400,11 +976,13 @@ struct OpenAIStaticOptionsTests {
     let tool = LargeIntTool()
     let transport = StubHTTPTransport([.stream(chunks: [Data(badLargeIntSSE.utf8)])])
     let model = OpenAIChatCompletionsModel(
-      baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
-      modelID: "compat-chat",
-      authentication: .apiKey("sk-test"),
+      id: "compat-chat",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
+        authentication: .apiKey("sk-test"),
+        transport: transport,
+      ),
       options: .init(schemaEncoding: .portable),
-      transport: transport,
     )
     do {
       _ = try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Run tool")

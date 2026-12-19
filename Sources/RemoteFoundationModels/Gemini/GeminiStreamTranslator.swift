@@ -14,9 +14,7 @@ final class GeminiStreamTranslator {
       entryID: String,
       globalIndex: Int,
       rawStep: JSONObject,
-      summaryText: String,
-      signature: String?,
-      emittedSignature: Bool,
+      summaryDelta: String,
     )
     case modelOutput(
       entryID: String,
@@ -31,7 +29,6 @@ final class GeminiStreamTranslator {
       callID: String,
       name: String,
       initialArgumentsObject: JSONObject?,
-      initialArgumentsString: String?,
       argumentsBuffer: String,
     )
     case unknown
@@ -55,11 +52,21 @@ final class GeminiStreamTranslator {
   private var activeSteps: [Int: StepKind] = [:]
   private var recordedResponseSteps: [(at: Int, step: JSONObject)] = []
 
-  private var lastSubstantiveStructuredText: String?
-  private var latestStructuredText: String?
+  private(set) var finalStructuredText: String?
+  private var pendingStructuredPrefix = ""
+  private var hasCompleteStructuredValue = false
 
   private var accumulatedUsage = GeminiInteractionsUsage()
   private var hasUsage = false
+  private struct PendingToolCall {
+    let id: String
+    let name: String
+    let arguments: String
+    let metadata: GeneratedContent?
+  }
+  private var pendingToolCalls: [PendingToolCall] = []
+  // A tool step can fail validation before the interaction reports its billable usage.
+  private var toolArgumentError: GeneratedContent.ParsingError?
 
   init(
     turnID: String = UUID().uuidString,
@@ -79,10 +86,6 @@ final class GeminiStreamTranslator {
 
   var hasCommittedOutput: Bool {
     sink.hasCommittedOutput
-  }
-
-  var finalStructuredText: String? {
-    lastSubstantiveStructuredText ?? latestStructuredText
   }
 
   var didEmitToolCalls: Bool {
@@ -106,13 +109,24 @@ final class GeminiStreamTranslator {
     attempt: RemoteHTTPAttempt,
   ) async throws -> HopOutcome {
     activeSteps.removeAll(keepingCapacity: true)
-    return try await sink.withCommitObserver({ attempt.markCommitted() }) {
+    toolArgumentError = nil
+    let previousCalls = pendingToolCalls.count
+    let previousSteps = recordedResponseSteps.count
+    let firstIndex = nextGlobalStepIndex
+    sink.bind(to: attempt)
+    do {
       switch delivery {
       case .sse(let events):
         return try await processSSEEvents(events, attempt: attempt)
       case .buffered(let response):
         return try await processUnaryJSON(response.body, attempt: attempt)
       }
+    } catch {
+      // Only successful continuation hops may contribute to a retry's transcript.
+      pendingToolCalls.removeSubrange(previousCalls...)
+      recordedResponseSteps.removeSubrange(previousSteps...)
+      nextGlobalStepIndex = firstIndex
+      throw error
     }
   }
 
@@ -120,23 +134,19 @@ final class GeminiStreamTranslator {
     _ events: AsyncThrowingStream<SSEEvent, any Error>,
     attempt: RemoteHTTPAttempt,
   ) async throws -> HopOutcome {
-    var terminalOutcome: HopOutcome?
-
     for try await sseEvent in events {
       try Task.checkCancellation()
       if let outcome = try await handleSSEEvent(sseEvent, attempt: attempt) {
-        terminalOutcome = outcome
+        // interaction.completed commits this hop. A later disconnect must not replay it.
+        return outcome
       }
     }
 
     try Task.checkCancellation()
-
-    guard let terminalOutcome else {
-      throw RemoteModelError.streamInterrupted(
-        message: "Gemini Interactions stream ended before receiving an interaction.completed event."
-      )
-    }
-    return terminalOutcome
+    if let toolArgumentError { throw toolArgumentError }
+    throw RemoteModelError.streamInterrupted(
+      message: "Gemini Interactions stream ended before receiving an interaction.completed event."
+    )
   }
 
   private func processUnaryJSON(
@@ -169,50 +179,31 @@ final class GeminiStreamTranslator {
       )
     }
 
-    let interaction = root["interaction"]?.objectValue ?? root
-    let rawStatus = (interaction["status"]?.stringValue ?? root["status"]?.stringValue ?? "")
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-      .lowercased()
-    if rawStatus == "cancelled" || rawStatus == "canceled" {
-      throw CancellationError()
-    }
-    if RemoteHTTPClient.hasExplicitEmbeddedError(in: root) {
-      throw attempt.decodeEmbeddedError(from: root)
-    }
-    if rawStatus == "failed" || rawStatus == "error" {
-      let errorPayload = extractFailurePayload(from: interaction, outerRoot: root)
-      throw attempt.decodeEmbeddedError(from: errorPayload)
-    }
-
-    if root["interaction"] == nil && root["steps"] == nil && root["status"] == nil
-      && RemoteHTTPClient.hasFlatErrorEnvelope(in: root)
-    {
-      throw attempt.decodeEmbeddedError(from: root)
-    }
-    if interaction["steps"] == nil && interaction["status"] == nil
-      && RemoteHTTPClient.hasFlatErrorEnvelope(in: interaction)
-    {
-      throw attempt.decodeEmbeddedError(from: interaction)
-    }
-
-    if let steps = interaction["steps"]?.arrayValue {
-      for (index, stepValue) in steps.enumerated() {
-        guard let stepObj = stepValue.objectValue else { continue }
-        await handleStepStart(index: index, step: stepObj)
-        try await handleStepStop(index: index)
-      }
-    }
-    return try await handleInteractionCompleted(interaction, attempt: attempt)
+    return try await handleInteractionCompleted(root, isUnary: true, attempt: attempt)
   }
 
-  // MARK: - Usage Finalization
+  // MARK: - Turn Finalization
 
-  func emitAccumulatedUsage(finalStatus: String) async {
+  func finish(finalStatus: String) async throws {
+    if finalStatus == "incomplete", sink.didEmitResponseText {
+      pendingToolCalls.removeAll()
+    }
+    if !pendingToolCalls.isEmpty {
+      guard finalStatus == "requires_action" || finalStatus == "completed" else {
+        throw RemoteModelError.streamInterrupted(message: "Gemini interaction ended before completing its tool calls.")
+      }
+      for call in pendingToolCalls {
+        try await sink.emitToolCall(
+          entryID: toolCallsEntryID, callID: call.id, name: call.name, arguments: call.arguments,
+          metadata: call.metadata.map { [GeminiStepMetadata.key: $0] } ?? [:],
+        )
+      }
+    }
     guard let usage = accumulatedRemoteTokenUsage else { return }
     let isPureToolTurn =
       finalStatus == "requires_action"
       || (!sink.didEmitResponseText && sink.didEmitToolCalls)
-    await sink.attachUsage(usage, preferToolCalls: isPureToolTurn)
+    try await sink.attachUsage(usage, preferToolCalls: isPureToolTurn)
   }
 
   func notifyUsageObserver(_ observer: TokenUsageObserver?) {
@@ -240,26 +231,27 @@ final class GeminiStreamTranslator {
       return nil
 
     case .stepStart(let index, let step):
-      await handleStepStart(index: index, step: step)
+      try await handleStepStart(index: index, step: step)
       return nil
 
     case .stepDelta(let index, let delta):
-      await handleStepDelta(index: index, delta: delta)
+      try await handleStepDelta(index: index, delta: delta)
       return nil
 
     case .stepStop(let index):
       try await handleStepStop(index: index)
       return nil
 
-    case .interactionCompleted(let interaction):
-      return try await handleInteractionCompleted(interaction, attempt: attempt)
+    case .interactionCompleted(let payload):
+      return try await handleInteractionCompleted(payload, isUnary: false, attempt: attempt)
 
     case .error(let payload):
       throw attempt.decodeEmbeddedError(from: payload)
     }
   }
 
-  private func handleStepStart(index: Int, step: JSONObject) async {
+  private func handleStepStart(index: Int, step: JSONObject) async throws {
+    guard toolArgumentError == nil else { return }
     let globalIndex = nextGlobalStepIndex
     nextGlobalStepIndex += 1
     let stepType = step["type"]?.stringValue?.lowercased() ?? ""
@@ -268,24 +260,18 @@ final class GeminiStreamTranslator {
     case "thought":
       let entryID = "\(turnID)_reasoning_\(globalIndex)"
       let seededSummary = Self.extractBlocksText(from: step["summary"])
-      let seededSignature = step["signature"]?.stringValue
-      var emittedSignature = false
-
       if !seededSummary.isEmpty {
-        await sink.appendReasoningText(seededSummary, entryID: entryID)
+        try await sink.appendReasoningText(seededSummary, entryID: entryID)
       }
-      if let seededSignature, !seededSignature.isEmpty {
-        await sink.updateReasoningSignature(Data(seededSignature.utf8), entryID: entryID)
-        emittedSignature = true
+      if let seededSignature = step["signature"]?.stringValue, !seededSignature.isEmpty {
+        try await sink.updateReasoningSignature(Data(seededSignature.utf8), entryID: entryID)
       }
 
       activeSteps[index] = .thought(
         entryID: entryID,
         globalIndex: globalIndex,
         rawStep: step,
-        summaryText: seededSummary,
-        signature: seededSignature,
-        emittedSignature: emittedSignature,
+        summaryDelta: "",
       )
 
     case "model_output":
@@ -293,19 +279,19 @@ final class GeminiStreamTranslator {
       let seededText =
         Self.extractBlocksText(from: step["content"])
         + (step["text"]?.stringValue ?? "")
-      let suppressIncremental = isStructuredOutput && lastSubstantiveStructuredText != nil
+      let suppressIncremental = isStructuredOutput && hasCompleteStructuredValue
 
       if !seededText.isEmpty {
         if isStructuredOutput {
           if !suppressIncremental {
-            await sink.replaceResponseText(
-              seededText,
+            try await sink.replaceResponseText(
+              pendingStructuredPrefix + seededText,
               entryID: entryID,
               segmentID: structuredSegmentID,
             )
           }
         } else {
-          await sink.appendResponseText(seededText, entryID: entryID)
+          try await sink.appendResponseText(seededText, entryID: entryID)
         }
       }
 
@@ -323,6 +309,13 @@ final class GeminiStreamTranslator {
       let name = step["name"]?.stringValue ?? ""
       let initialArgsObj = step["arguments"]?.objectValue
       let initialArgsStr = step["arguments"]?.stringValue
+      if let arguments = step["arguments"], !arguments.isNull, initialArgsObj == nil, initialArgsStr == nil {
+        toolArgumentError = GeneratedContent.ParsingError(
+          rawContent: arguments.encodedString(),
+          debugDescription: "Expected a JSON object or encoded object for Gemini tool arguments.",
+        )
+        return
+      }
 
       activeSteps[index] = .functionCall(
         globalIndex: globalIndex,
@@ -330,8 +323,7 @@ final class GeminiStreamTranslator {
         callID: callID,
         name: name,
         initialArgumentsObject: initialArgsObj,
-        initialArgumentsString: initialArgsStr,
-        argumentsBuffer: initialArgsObj == nil ? (initialArgsStr ?? "") : "",
+        argumentsBuffer: initialArgsStr ?? "",
       )
 
     default:
@@ -339,18 +331,19 @@ final class GeminiStreamTranslator {
     }
   }
 
-  private func handleStepDelta(index: Int, delta: JSONObject) async {
+  private func handleStepDelta(index: Int, delta: JSONObject) async throws {
+    guard toolArgumentError == nil else { return }
     let deltaType = delta["type"]?.stringValue?.lowercased() ?? ""
 
     // Lazily initialize step if server omitted `step.start`.
     if activeSteps[index] == nil {
       switch deltaType {
       case "thought_summary", "thought_signature":
-        await handleStepStart(index: index, step: JSONObject([("type", .string("thought"))]))
+        try await handleStepStart(index: index, step: JSONObject([("type", .string("thought"))]))
       case "text":
-        await handleStepStart(index: index, step: JSONObject([("type", .string("model_output"))]))
+        try await handleStepStart(index: index, step: JSONObject([("type", .string("model_output"))]))
       case "arguments_delta":
-        await handleStepStart(index: index, step: JSONObject([("type", .string("function_call"))]))
+        try await handleStepStart(index: index, step: JSONObject([("type", .string("function_call"))]))
       default:
         return
       }
@@ -359,41 +352,31 @@ final class GeminiStreamTranslator {
     guard let current = activeSteps[index] else { return }
 
     switch (current, deltaType) {
-    case (
-      .thought(let entryID, let globalIndex, let rawStep, var summaryText, let signature, let emittedSignature),
-      "thought_summary",
-    ):
+    case (.thought(let entryID, let globalIndex, let rawStep, var summaryDelta), "thought_summary"):
       let chunk =
         delta["content"]?["text"]?.stringValue
         ?? delta["text"]?.stringValue
         ?? ""
       if !chunk.isEmpty {
-        summaryText.append(chunk)
-        await sink.appendReasoningText(chunk, entryID: entryID)
+        summaryDelta.append(chunk)
+        try await sink.appendReasoningText(chunk, entryID: entryID)
       }
       activeSteps[index] = .thought(
         entryID: entryID,
         globalIndex: globalIndex,
         rawStep: rawStep,
-        summaryText: summaryText,
-        signature: signature,
-        emittedSignature: emittedSignature,
+        summaryDelta: summaryDelta,
       )
 
-    case (.thought(let entryID, let globalIndex, let rawStep, let summaryText, _, _), "thought_signature"):
-      let sig = delta["signature"]?.stringValue ?? ""
-      var didEmit = false
-      if !sig.isEmpty {
-        await sink.updateReasoningSignature(Data(sig.utf8), entryID: entryID)
-        didEmit = true
-      }
+    case (.thought(let entryID, let globalIndex, var rawStep, let summaryDelta), "thought_signature"):
+      guard let signature = delta["signature"]?.stringValue, !signature.isEmpty else { return }
+      try await sink.updateReasoningSignature(Data(signature.utf8), entryID: entryID)
+      rawStep["signature"] = .string(signature)
       activeSteps[index] = .thought(
         entryID: entryID,
         globalIndex: globalIndex,
         rawStep: rawStep,
-        summaryText: summaryText,
-        signature: sig.isEmpty ? nil : sig,
-        emittedSignature: didEmit,
+        summaryDelta: summaryDelta,
       )
 
     case (.modelOutput(let entryID, let globalIndex, let rawStep, var text, let suppressIncremental), "text"):
@@ -402,14 +385,14 @@ final class GeminiStreamTranslator {
         text.append(chunk)
         if isStructuredOutput {
           if !suppressIncremental {
-            await sink.replaceResponseText(
-              text,
+            try await sink.replaceResponseText(
+              pendingStructuredPrefix + text,
               entryID: entryID,
               segmentID: structuredSegmentID,
             )
           }
         } else {
-          await sink.appendResponseText(chunk, entryID: entryID)
+          try await sink.appendResponseText(chunk, entryID: entryID)
         }
       }
       activeSteps[index] = .modelOutput(
@@ -421,24 +404,29 @@ final class GeminiStreamTranslator {
       )
 
     case (
-      .functionCall(let globalIndex, let rawStep, let callID, var name, let initialObj, let initialStr, var buffer),
+      .functionCall(let globalIndex, let rawStep, let callID, var name, let initialObj, var buffer),
       "arguments_delta",
     ):
       if let deltaName = delta["name"]?.stringValue, !deltaName.isEmpty, name.isEmpty {
         name = deltaName
       }
-      let chunk =
-        delta["arguments"]?.stringValue
-        ?? delta["delta"]?.stringValue
-        ?? ""
-      buffer.append(chunk)
+      let arguments = delta["arguments"].flatMap { $0.isNull ? nil : $0 } ?? delta["delta"]
+      if let arguments, !arguments.isNull {
+        guard let chunk = arguments.stringValue else {
+          toolArgumentError = GeneratedContent.ParsingError(
+            rawContent: arguments.encodedString(),
+            debugDescription: "Expected string fragments for Gemini tool arguments.",
+          )
+          return
+        }
+        buffer.append(chunk)
+      }
       activeSteps[index] = .functionCall(
         globalIndex: globalIndex,
         rawStep: rawStep,
         callID: callID,
         name: name,
         initialArgumentsObject: initialObj,
-        initialArgumentsString: initialStr,
         argumentsBuffer: buffer,
       )
 
@@ -449,75 +437,37 @@ final class GeminiStreamTranslator {
   }
 
   private func handleStepStop(index: Int) async throws {
-    guard let step = activeSteps.removeValue(forKey: index) else {
+    guard toolArgumentError == nil, let step = activeSteps.removeValue(forKey: index) else {
       return
     }
 
     switch step {
-    case .thought(let entryID, let globalIndex, let rawStep, let summaryText, let signature, let emittedSignature):
-      // Preserve ALL thought steps — including pure-signature thoughts with empty summary!
-      let hasSignature = signature.map { !$0.isEmpty } ?? false
-      guard hasSignature || !summaryText.isEmpty else {
-        return
+    case .thought(let entryID, let globalIndex, var rawStep, let summaryDelta):
+      // Do not flatten a signed summary: each seeded block may carry its own fields.
+      if !summaryDelta.isEmpty {
+        var blocks: [JSONValue] = []
+        if let seeded = rawStep["summary"], !seeded.isNull {
+          blocks = seeded.arrayValue ?? [seeded]
+        }
+        blocks.append(["type": "text", "text": .string(summaryDelta)])
+        rawStep["summary"] = .array(blocks)
       }
-
-      if let signature, !signature.isEmpty, !emittedSignature {
-        await sink.updateReasoningSignature(Data(signature.utf8), entryID: entryID)
-      }
-
-      var verbatim = rawStep
-      verbatim["type"] = .string("thought")
-      if let signature, !signature.isEmpty {
-        verbatim["signature"] = .string(signature)
-      }
-      if !summaryText.isEmpty {
-        verbatim["summary"] = .array([
-          .object(
-            JSONObject([
-              ("type", .string("text")),
-              ("text", .string(summaryText)),
-            ]))
-        ])
-      }
-
-      if let metadata = makeStepRecordContent(steps: [(at: globalIndex, step: verbatim)]) {
-        await sink.updateReasoningMetadata([GeminiStepMetadata.key: metadata], entryID: entryID)
+      guard
+        rawStep["signature"]?.stringValue?.isEmpty == false || !Self.extractBlocksText(from: rawStep["summary"]).isEmpty
+      else { return }
+      if let metadata = makeStepRecordContent(steps: [(at: globalIndex, step: rawStep)]) {
+        try await sink.updateReasoningMetadata([GeminiStepMetadata.key: metadata], entryID: entryID)
       }
 
     case .modelOutput(let entryID, let globalIndex, let rawStep, let text, let suppressIncremental):
-      if isStructuredOutput {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isSubstantive = !trimmed.isEmpty && trimmed != "{}"
-
+      if isStructuredOutput, !suppressIncremental || !Self.isEmptyStructuredStep(text) {
+        let combined = pendingStructuredPrefix + text
+        finalStructuredText = combined
+        let value = try? JSONValue.parse(combined)
+        hasCompleteStructuredValue = value != nil && value?.objectValue?.isEmpty != true
+        pendingStructuredPrefix = value == nil ? combined : ""
         if suppressIncremental {
-          // Only overwrite a previously captured substantive JSON step if this step is also substantive.
-          if isSubstantive {
-            await sink.replaceResponseText(
-              text,
-              entryID: entryID,
-              segmentID: structuredSegmentID,
-            )
-            lastSubstantiveStructuredText = text
-          }
-        } else if let prior = latestStructuredText,
-          !prior.isEmpty,
-          (try? JSONValue.parse(prior)) == nil,
-          (try? JSONValue.parse(prior + text)) != nil
-        {
-          // Reassemble structured JSON split across continuation hops.
-          let combined = prior + text
-          await sink.replaceResponseText(
-            combined,
-            entryID: entryID,
-            segmentID: structuredSegmentID,
-          )
-          lastSubstantiveStructuredText = combined
-          latestStructuredText = combined
-        } else {
-          if isSubstantive, (try? JSONValue.parse(trimmed)) != nil {
-            lastSubstantiveStructuredText = text
-          }
-          latestStructuredText = text
+          try await sink.replaceResponseText(combined, entryID: entryID, segmentID: structuredSegmentID)
         }
       }
 
@@ -534,57 +484,46 @@ final class GeminiStreamTranslator {
 
       if sink.didEmitResponseText || !text.isEmpty {
         if let metadata = makeStepRecordContent(steps: recordedResponseSteps) {
-          await sink.updateResponseMetadata([GeminiStepMetadata.key: metadata], entryID: entryID)
+          try await sink.updateResponseMetadata([GeminiStepMetadata.key: metadata], entryID: entryID)
         }
       }
 
-    case .functionCall(let globalIndex, let rawStep, let callID, let name, let initialObj, let initialStr, let buffer):
+    case .functionCall(let globalIndex, let rawStep, let callID, let name, let initialObj, let buffer):
       let argsObject: JSONObject
-      if !buffer.isEmpty {
-        do {
+      do {
+        if buffer.isEmpty, let initialObj {
+          argsObject = initialObj
+        } else {
           argsObject = try JSONObject.parse(buffer)
-        } catch {
-          throw GeneratedContent.ParsingError(
-            rawContent: buffer,
-            underlyingError: error,
-            debugDescription: "Malformed JSON object in Gemini function_call arguments for tool '\(name)'.",
-          )
         }
-      } else if let initialObj {
-        argsObject = initialObj
-      } else if let initialStr, !initialStr.isEmpty {
-        do {
-          argsObject = try JSONObject.parse(initialStr)
-        } catch {
-          throw GeneratedContent.ParsingError(
-            rawContent: initialStr,
-            underlyingError: error,
-            debugDescription: "Malformed JSON object in Gemini function_call arguments for tool '\(name)'.",
-          )
-        }
-      } else {
-        argsObject = JSONObject()
+      } catch {
+        toolArgumentError = GeneratedContent.ParsingError(
+          rawContent: buffer,
+          underlyingError: error,
+          debugDescription: "Malformed JSON object in Gemini function_call arguments.",
+        )
+        return
       }
 
       let argsString = argsObject.encodedString()
-      try schemas.validateToolArguments(argsString, forToolNamed: name)
+      do {
+        try schemas.validateToolArguments(argsString, forToolNamed: name)
+      } catch {
+        toolArgumentError = error
+        return
+      }
       var verbatim = rawStep
       verbatim["type"] = .string("function_call")
       verbatim["id"] = .string(callID)
       verbatim["name"] = .string(name)
       verbatim["arguments"] = .object(argsObject)
 
-      let metadata: [String: any ConvertibleToGeneratedContent] =
-        makeStepRecordContent(steps: [(at: globalIndex, step: verbatim)]).map {
-          [GeminiStepMetadata.key: $0]
-        } ?? [:]
-      await sink.emitToolCall(
-        entryID: toolCallsEntryID,
-        callID: callID,
-        name: name,
-        arguments: argsString,
-        metadata: metadata,
-      )
+      // A step.stop is not authorization to run a tool: the interaction can still fail.
+      pendingToolCalls.append(
+        PendingToolCall(
+          id: callID, name: name, arguments: argsString,
+          metadata: makeStepRecordContent(steps: [(at: globalIndex, step: verbatim)]),
+        ))
 
     case .unknown:
       break
@@ -592,19 +531,43 @@ final class GeminiStreamTranslator {
   }
 
   private func handleInteractionCompleted(
-    _ interaction: JSONObject,
+    _ root: JSONObject,
+    isUnary: Bool,
     attempt: RemoteHTTPAttempt,
   ) async throws -> HopOutcome {
-    let status = (interaction["status"]?.stringValue ?? "completed")
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-      .lowercased()
-
-    if status == "cancelled" || status == "canceled" {
+    let nested = root["interaction"]?.objectValue
+    let interaction = nested ?? root
+    if RemoteHTTPClient.hasCancellationStatus(in: root) {
       throw CancellationError()
     }
-    if status == "failed" || status == "error" || RemoteHTTPClient.hasExplicitEmbeddedError(in: interaction) {
-      let errorPayload = extractFailurePayload(from: interaction)
-      throw attempt.decodeEmbeddedError(from: errorPayload)
+    let statuses = RemoteHTTPClient.completionStatuses(in: root, nested: nested)
+    let explicitError = RemoteHTTPClient.hasExplicitEmbeddedError(in: root)
+    if explicitError || RemoteHTTPClient.hasFailureStatus(in: root)
+      || RemoteHTTPClient.hasFlatErrorEnvelope(in: interaction, unlessPresent: ["steps"])
+    {
+      // Only a bare native failed interaction has the legacy transient retry semantics.
+      if !explicitError, statuses.contains("failed"),
+        ![root, interaction].contains(where: { object in
+          RemoteHTTPClient.hasFlatErrorEnvelope(in: object) || object["code"]?.isNull == false
+            || object["status_code"]?.isNull == false || object["status"]?.intValue != nil
+        })
+      {
+        throw attempt.decodeEmbeddedError(from: [
+          "error": ["code": "api_error", "message": "Gemini interaction failed."]
+        ])
+      }
+      throw attempt.decodeEmbeddedError(from: root)
+    }
+    if statuses.contains("in_progress") || statuses.contains("queued") {
+      throw RemoteModelError.streamInterrupted(message: "Gemini interaction was still pending at completion.")
+    }
+
+    if isUnary, let steps = interaction["steps"]?.arrayValue {
+      for (index, stepValue) in steps.enumerated() {
+        guard let step = stepValue.objectValue else { continue }
+        try await handleStepStart(index: index, step: step)
+        try await handleStepStop(index: index)
+      }
     }
 
     // Flush any open steps in index order if `step.stop` was omitted by the server.
@@ -613,81 +576,30 @@ final class GeminiStreamTranslator {
       try await handleStepStop(index: index)
     }
 
-    switch status {
-    case "requires_continuation":
-      if let usage = GeminiInteractionsUsage(from: interaction["usage"]?.objectValue) {
-        accumulatedUsage.formAccumulate(usage)
-        hasUsage = true
-      }
-      let token = interaction["continuation_token"]?.stringValue
-      return .requiresContinuation(token: token)
-
-    case "incomplete":
-      if let usage = GeminiInteractionsUsage(from: interaction["usage"]?.objectValue) {
-        accumulatedUsage.formAccumulate(usage)
-        hasUsage = true
-      }
-      return .completed(status: status)
-
-    default:
-      if let usage = GeminiInteractionsUsage(from: interaction["usage"]?.objectValue) {
-        accumulatedUsage.formAccumulate(usage)
-        hasUsage = true
-      }
-      return .completed(status: status)
+    if statuses.isEmpty, !pendingToolCalls.isEmpty {
+      throw RemoteModelError.streamInterrupted(message: "Gemini omitted the interaction status for pending tool calls.")
     }
+    if let usage = GeminiInteractionsUsage(from: interaction["usage"]?.objectValue ?? root["usage"]?.objectValue) {
+      accumulatedUsage.formAccumulate(usage)
+      hasUsage = true
+    }
+    if let toolArgumentError { throw toolArgumentError }
+    if statuses.contains("incomplete") { return .completed(status: "incomplete") }
+    if statuses.contains("requires_continuation") {
+      // A number such as "3" can be valid JSON and still be the prefix of "3.14".
+      if let prefix = finalStructuredText, (try? JSONValue.parse(prefix))?.doubleValue != nil {
+        pendingStructuredPrefix = prefix
+      }
+      let token = interaction["continuation_token"]?.stringValue ?? root["continuation_token"]?.stringValue
+      return .requiresContinuation(token: token)
+    }
+    return .completed(status: statuses.first ?? "completed")
   }
 
   // MARK: - Helpers
 
-  private func extractFailurePayload(
-    from interaction: JSONObject,
-    outerRoot: JSONObject? = nil,
-  ) -> JSONObject {
-    if let errors = interaction["errors"]?.arrayValue,
-      let first = errors.first(where: { RemoteHTTPClient.isNonEmptyErrorValue($0) })
-    {
-      return JSONObject([("error", first)])
-    }
-    if let err = interaction["error"], RemoteHTTPClient.isNonEmptyErrorValue(err) {
-      return JSONObject([("error", err)])
-    }
-    if Self.hasFlatFailureDetails(in: interaction) {
-      return interaction
-    }
-    if let outerRoot, Self.hasFlatFailureDetails(in: outerRoot) {
-      return outerRoot
-    }
-    return JSONObject([
-      (
-        "error",
-        .object(
-          JSONObject([
-            ("code", .string("api_error")),
-            ("message", .string("Gemini interaction failed.")),
-          ])),
-      )
-    ])
-  }
-
-  private static func hasFlatFailureDetails(in object: JSONObject) -> Bool {
-    if let code = object["code"], !code.isNull {
-      return true
-    }
-    if let statusCode = object["status_code"], !statusCode.isNull {
-      return true
-    }
-    if let message = object["message"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-      !message.isEmpty
-    {
-      return true
-    }
-    if let detail = object["detail"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-      !detail.isEmpty
-    {
-      return true
-    }
-    return false
+  private static func isEmptyStructuredStep(_ text: String) -> Bool {
+    text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (try? JSONObject.parse(text))?.isEmpty == true
   }
 
   private func makeStepRecordContent(steps: [(at: Int, step: JSONObject)]) -> GeneratedContent? {

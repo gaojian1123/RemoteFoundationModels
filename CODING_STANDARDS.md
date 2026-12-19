@@ -15,7 +15,7 @@ Judgment-based review standards for `RemoteFoundationModels` covering defects me
 ## 3. URL Credential Redaction
 
 - Redact URLs by stripping `user`, `password`, `query`, and `fragment` via `URLComponents` before embedding them in error diagnostics or persisted `Transcript` metadata, instead of interpolating raw `URL.absoluteString`.
-- Keep `OutboundRequestSnapshot.url` intact for request inspection while stripping all authentication headers before invoking `OutboundRequestObserver`.
+- Treat the URL, headers, and body passed to `HTTPTransport.send(_:)` as unredacted. Keep authentication and request content out of diagnostics.
 
 ## 4. Usage Reporting & Pre-Commit Retry Isolation
 

@@ -1,13 +1,21 @@
 import Foundation
-import Synchronization
 import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
 
-@Suite("ModelDiscoveryClient and DiscoveredModel")
-struct ModelDiscoveryClientTests {
+@Suite("RemoteEndpoint and DiscoveredModel")
+struct RemoteEndpointTests {
+  private func discoveryURL(_ base: String, for dialect: ModelDiscoveryProtocol) async throws -> URL {
+    let transport = StubHTTPTransport([.json(body: #"{"data":[]}"#)])
+    let endpoint = RemoteEndpoint(
+      baseURL: try #require(URL(string: base)), authentication: .none, transport: transport,
+    )
+    _ = try await endpoint.listModels(for: dialect)
+    return try #require(transport.recordedRequests.first?.url)
+  }
+
   @Test("Normalizes OpenAI-compatible /models URLs without duplicating version segments")
-  func openAISmartURLNormalization() throws {
+  func openAISmartURLNormalization() async throws {
     let cases: [(String, String)] = [
       ("https://api.openai.com", "https://api.openai.com/v1/models"),
       ("https://api.openai.com/", "https://api.openai.com/v1/models"),
@@ -25,13 +33,13 @@ struct ModelDiscoveryClientTests {
     ]
 
     for (input, expected) in cases {
-      let resolved = ModelDiscoveryClient.resolveOpenAIModelsURL(from: try #require(URL(string: input)))
+      let resolved = try await discoveryURL(input, for: .openAICompatible)
       #expect(resolved.absoluteString == expected)
     }
   }
 
   @Test("OpenAI discovery URL accepts dotted versions, preserves query & explicit /models, and strips fragments")
-  func openAIURLNormalizationEdgeCases() throws {
+  func openAIURLNormalizationEdgeCases() async throws {
     let cases: [(String, String)] = [
       // Dotted & suffixed strict version segments do not duplicate /v1
       ("https://api.example.com/v1.0", "https://api.example.com/v1.0/models"),
@@ -63,19 +71,16 @@ struct ModelDiscoveryClientTests {
       // Loop-strips stacked OpenAI suffixes when not already ending in /models
       ("https://api.openai.com/v1/models/chat/completions", "https://api.openai.com/v1/models"),
       ("https://api.openai.com/v1/chat/completions/responses", "https://api.openai.com/v1/models"),
-      // Non-HTTP(S) or hostless URLs fall back unchanged
-      ("ftp://api.openai.com", "ftp://api.openai.com"),
-      ("https://", "https://"),
     ]
 
     for (input, expected) in cases {
-      let resolved = ModelDiscoveryClient.resolveOpenAIModelsURL(from: try #require(URL(string: input)))
+      let resolved = try await discoveryURL(input, for: .openAICompatible)
       #expect(resolved.absoluteString == expected)
     }
   }
 
   @Test("Gemini discovery URL deduplicates custom stages, trims apiVersion whitespace, and rejects malformed versions")
-  func geminiURLNormalizationEdgeCases() throws {
+  func geminiURLNormalizationEdgeCases() async throws {
     let cases: [(base: String, apiVersion: GeminiAPIVersion, pageToken: String?, expected: String)] = [
       // Custom stage deduplication (case-insensitive)
       (
@@ -146,39 +151,53 @@ struct ModelDiscoveryClientTests {
         nil,
         "https://generativelanguage.googleapis.com/vbeta/v1beta/models?pageSize=1000",
       ),
-      // Strips fragment & prior query, ignores blank pageToken, and trims non-empty pageToken
+      // Keep routing values, replace pagination fields, and strip the fragment.
       (
-        "https://generativelanguage.googleapis.com/v1beta/openai/interactions?foo=bar#frag",
+        "https://generativelanguage.googleapis.com/v1beta/openai/interactions?foo=bar&pageSize=3&pageToken=stale#frag",
         .v1beta,
         " \t\n ",
-        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
+        "https://generativelanguage.googleapis.com/v1beta/models?foo=bar&pageSize=1000",
       ),
       (
         "https://generativelanguage.googleapis.com/v1beta?foo=bar#frag",
         .v1beta,
         " page-2-token \n",
-        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&pageToken=page-2-token",
-      ),
-      // Invalid URL falls back unchanged
-      (
-        "ftp://generativelanguage.googleapis.com",
-        .v1beta,
-        nil,
-        "ftp://generativelanguage.googleapis.com",
+        "https://generativelanguage.googleapis.com/v1beta/models?foo=bar&pageSize=1000&pageToken=page-2-token",
       ),
     ]
 
     for testCase in cases {
-      let resolved = ModelDiscoveryClient.resolveGeminiModelsURL(
-        from: try #require(URL(string: testCase.base)),
-        apiVersion: testCase.apiVersion,
-        pageToken: testCase.pageToken,
+      let token = try JSONEncoder().encode(["nextPageToken": testCase.pageToken])
+      let transport = StubHTTPTransport([
+        .json(body: String(decoding: token, as: UTF8.self)), .json(body: #"{"models":[]}"#),
+      ])
+      let endpoint = RemoteEndpoint(
+        baseURL: try #require(URL(string: testCase.base)), authentication: .none, transport: transport,
       )
+      _ = try await endpoint.listModels(for: .geminiNative(apiVersion: testCase.apiVersion))
+      let resolved = try #require(transport.recordedRequests.last?.url)
       #expect(resolved.absoluteString == testCase.expected)
     }
   }
 
-  @Test("Decodes lenient multi-envelope payloads with tri-state Bool? capabilities, deprecation, and rawMetadata")
+  @Test("Rejects invalid discovery destinations before sending credentials")
+  func invalidDestination() async throws {
+    let transport = StubHTTPTransport()
+    for base in ["ftp://api.example.com", "https://"] {
+      let endpoint = RemoteEndpoint(
+        baseURL: try #require(URL(string: base)), authentication: .apiKey("test"), transport: transport,
+      )
+      do {
+        _ = try await endpoint.listModels(for: .openAICompatible)
+        Issue.record("Expected an invalid endpoint")
+      } catch let error as RemoteModelError {
+        guard case .incompatibleEndpoint = error else { throw error }
+      }
+    }
+    #expect(transport.recordedRequests.isEmpty)
+  }
+
+  @Test("Keeps missing capabilities unknown and reads typed facts from multiple envelopes")
   func decodesLenientMultiEnvelopePayloads() async throws {
     let transport = StubHTTPTransport([
       // 1. OpenAI/DeepSeek/OpenRouter style data[] (with omitted created, rich capabilities, non-chat model)
@@ -245,15 +264,11 @@ struct ModelDiscoveryClientTests {
       .json(body: #"[{"id":"local-llama-3","owned_by":"ollama"}]"#),
     ])
 
-    let client = ModelDiscoveryClient(transport: transport, retryPolicy: .disabled)
     let baseURL = try #require(URL(string: "https://api.example.com/v1"))
+    let endpoint = RemoteEndpoint(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: transport)
 
     // 1. data[]
-    let batch1 = try await client.listModels(
-      baseURL: baseURL,
-      protocol: .openAICompatible,
-      authentication: .apiKey("sk-test"),
-    )
+    let batch1 = try await endpoint.listModels(for: .openAICompatible, retryPolicy: .disabled)
     #expect(batch1.count == 3)
     // Missing capability metadata MUST remain nil (never fake false)
     let deepseek = batch1[0]
@@ -263,8 +278,7 @@ struct ModelDiscoveryClientTests {
     #expect(deepseek.supportsToolCalling == nil)
     #expect(deepseek.supportsStructuredOutput == nil)
     #expect(deepseek.supportsReasoning == nil)
-    #expect(deepseek.isLikelyChatModel == true)
-    #expect(deepseek.rawMetadata?["owned_by"] == .string("deepseek"))
+    #expect(deepseek.ownedBy == "deepseek")
 
     // Rich metadata extracted accurately
     let vision = batch1[1]
@@ -275,34 +289,19 @@ struct ModelDiscoveryClientTests {
     #expect(vision.supportsToolCalling == true)
     #expect(vision.supportsStructuredOutput == true)
     #expect(vision.supportsReasoning == true)
-    if case .deprecated(let date) = vision.lifecycleStatus {
-      #expect(date != nil)
-    } else {
-      Issue.record("Expected deprecated lifecycleStatus, got \(vision.lifecycleStatus)")
-    }
-
-    // Non-chat model is retained (non-destructive) with isLikelyChatModel == false
+    // No name-based filtering.
     let embedding = batch1[2]
     #expect(embedding.id == "text-embedding-3-large")
-    #expect(embedding.isLikelyChatModel == false)
 
     // 2. models[].slug
-    let batch2 = try await client.listModels(
-      baseURL: baseURL,
-      protocol: .openAICompatible,
-      authentication: .apiKey("sk-test"),
-    )
+    let batch2 = try await endpoint.listModels(for: .openAICompatible)
     #expect(batch2.count == 1)
     #expect(batch2[0].id == "glm-5-vision")
     #expect(batch2[0].displayName == "GLM-5 Vision")
     #expect(batch2[0].supportsVision == true)
 
     // 3. output.models[]
-    let batch3 = try await client.listModels(
-      baseURL: baseURL,
-      protocol: .openAICompatible,
-      authentication: .apiKey("sk-test"),
-    )
+    let batch3 = try await endpoint.listModels(for: .openAICompatible)
     #expect(batch3.count == 1)
     #expect(batch3[0].id == "qwen3-vl-plus")
     #expect(batch3[0].supportsVision == true)
@@ -312,13 +311,147 @@ struct ModelDiscoveryClientTests {
     #expect(batch3[0].maxOutputTokens == 8192)
 
     // 4. Bare array
-    let batch4 = try await client.listModels(
-      baseURL: baseURL,
-      protocol: .openAICompatible,
-      authentication: .none,
-    )
+    let batch4 = try await endpoint.listModels(for: .openAICompatible)
     #expect(batch4.count == 1)
     #expect(batch4[0].id == "local-llama-3")
+  }
+
+  @Test("Only native Gemini resource names lose the models/ prefix")
+  func protocolSpecificIdentifiers() async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"data":[{"id":"models/abc"},{"id":"abc"},{"name":"models/xyz"}]}"#),
+      .json(body: #"{"models":[{"name":"models/abc","id":null},{"name":"models/xyz"}]}"#),
+    ])
+    let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport)
+    let openAI = try await endpoint.listModels(for: .openAICompatible)
+    #expect(openAI.map(\.id) == ["models/abc", "abc", "models/xyz"])
+    let gemini = try await endpoint.listModels(for: .geminiNative())
+    #expect(gemini.map(\.id) == ["abc", "xyz"])
+    #expect(gemini.first?.displayName == nil)
+  }
+
+  @Test(
+    "Null model identifiers cannot mask an error-only catalog page",
+    arguments: [
+      #"[{"id":null,"slug":null,"model":null,"name":null,"error":{"code":"overloaded","message":"Busy"}}]"#,
+      #"{"data":[{"id":null,"error":{"code":"overloaded","message":"Busy"}}]}"#,
+      #"{"data":[{"id":null,"code":503,"message":"Busy"}]}"#,
+      #"{"output":{"models":[{"name":null,"error":{"code":"overloaded","message":"Busy"}}]}}"#,
+    ],
+  )
+  func nullIdentifierError(_ payload: String) async throws {
+    let transport = StubHTTPTransport([.json(body: payload)])
+    let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport)
+    do {
+      _ = try await endpoint.listModels(for: .openAICompatible, retryPolicy: .disabled)
+      Issue.record("Expected the catalog error, not an empty result")
+    } catch let error as RemoteModelError {
+      #expect(error.statusCode == 503)
+      #expect(error.providerCode == "overloaded" || error.providerCode == "503")
+    }
+  }
+
+  @Test("Relative catalog links use the current page; network-path links to other origins stop pagination")
+  func relativePageLinks() async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"data":[{"id":"one"}],"links":{"next":"?page=2"}}"#),
+      .json(body: #"{"data":[{"id":"two"}],"links":{"next":"//other.example/models"}}"#),
+    ])
+    let endpoint = RemoteEndpoint(
+      baseURL: try #require(URL(string: "https://example.test/v1?tenant=A%2BB")),
+      authentication: .none, transport: transport,
+    )
+    let models = try await endpoint.listModels(for: .openAICompatible, retryPolicy: .disabled)
+    #expect(models.map(\.id) == ["one", "two"])
+    let location = try #require(transport.recordedRequests.last?.url)
+    #expect(location.path == "/v1/models")
+    let query = try #require(URLComponents(url: location, resolvingAgainstBaseURL: true)?.queryItems)
+    #expect(query.contains(URLQueryItem(name: "page", value: "2")))
+    #expect(query.contains(URLQueryItem(name: "tenant", value: "A+B")))
+    #expect(location.query(percentEncoded: true)?.contains("tenant=A%2BB") == true)
+    #expect(transport.recordedRequests.count == 2)
+  }
+
+  @Test("Links on a redirected catalog page resolve against the final same-origin URL")
+  func redirectedCatalog() async throws {
+    let server = try await LoopbackHTTPServer.start { request, connection in
+      switch request.path {
+      case "/v1/models":
+        try? await connection.sendResponse(
+          statusCode: 302, statusText: "Found", headers: [("Location", "/catalog/p1")],
+        )
+      case "/catalog/p1":
+        try? await connection.sendResponse(
+          statusCode: 200, body: Data(#"{"data":[{"id":"a"}],"links":{"next":"p2"}}"#.utf8),
+        )
+      case "/catalog/p2":
+        try? await connection.sendResponse(statusCode: 200, body: Data(#"{"data":[{"id":"b"}]}"#.utf8))
+      default:
+        try? await connection.sendResponse(statusCode: 404)
+      }
+    }
+    defer { server.stop() }
+    let endpoint = RemoteEndpoint(baseURL: server.baseURL, authentication: .none)
+    let models = try await endpoint.listModels(for: .openAICompatible, retryPolicy: .disabled)
+    #expect(models.map(\.id) == ["a", "b"])
+  }
+
+  @Test("Gemini pagination preserves encoded route values and escapes a plus in the page token")
+  func encodedCatalogRouting() async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"models":[],"nextPageToken":"one+two"}"#),
+      .json(body: #"{"models":[]}"#),
+    ])
+    let endpoint = RemoteEndpoint(
+      baseURL: try #require(URL(string: "https://example.test?tenant=A%2BB")), authentication: .none,
+      transport: transport,
+    )
+    _ = try await endpoint.listModels(for: .geminiNative())
+    #expect(
+      transport.recordedRequests.map { $0.url.query(percentEncoded: true) } == [
+        "tenant=A%2BB&pageSize=1000", "tenant=A%2BB&pageSize=1000&pageToken=one%2Btwo",
+      ])
+  }
+
+  @Test("A catalog with failed status is not an empty success")
+  func failedCatalogStatus() async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"status":"error","code":503,"message":"Busy","data":[]}"#),
+      .json(body: #"{"status":"cancelled","models":[]}"#),
+    ])
+    let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport)
+    do {
+      _ = try await endpoint.listModels(for: .openAICompatible, retryPolicy: .disabled)
+      Issue.record("Expected catalog failure")
+    } catch let error as RemoteModelError {
+      #expect(error.statusCode == 503)
+    }
+    await #expect(throws: CancellationError.self) {
+      _ = try await endpoint.listModels(for: .geminiNative(), retryPolicy: .disabled)
+    }
+  }
+
+  @Test("Capability hints preserve unknown values and honor explicit support over unrelated parameters")
+  func capabilityEvidence() async throws {
+    let transport = StubHTTPTransport([
+      .json(
+        body: #"""
+          {"data":[
+            {"id":"partial","supported_parameters":["temperature"],"effort":[null]},
+            {"id":"explicit","supported_parameters":["temperature"],"features":["function-calling","structured-outputs"]},
+            {"id":"off","capabilities":{"tool_calling":false},"supported_parameters":["tools"]},
+            {"id":"json","features":{"structured_outputs":{"json_schema":false,"json_object":true}}},
+            {"id":"overall","features":{"structured_outputs":{"json_schema":false}},"capabilities":{"structured_output":true}},
+            {"id":"unknown","features":{"structured_outputs":{"json_schema":false}}},
+            {"id":"neither","features":{"structured_outputs":{"json_schema":false,"json_object":false}}}
+          ]}
+          """#)
+    ])
+    let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport)
+    let models = try await endpoint.listModels(for: .openAICompatible)
+    #expect(models.map(\.supportsToolCalling) == [nil, true, false, nil, nil, nil, nil])
+    #expect(models.map(\.supportsStructuredOutput) == [nil, true, nil, true, true, nil, false])
+    #expect(models.first?.supportsReasoning == nil)
   }
 
   @Test("Paginates OpenAI cursor responses using has_more and last_id")
@@ -328,16 +461,65 @@ struct ModelDiscoveryClientTests {
       .json(body: #"{"data":[{"id":"m-2"},{"id":"m-3"}],"has_more":false}"#),
     ])
 
-    let client = ModelDiscoveryClient(transport: transport, retryPolicy: .disabled)
-    let models = try await client.listModels(
-      baseURL: try #require(URL(string: "https://api.example.com/v1")),
-      protocol: .openAICompatible,
-      authentication: .apiKey("sk-cursor"),
+    let endpoint = RemoteEndpoint(
+      baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("sk-cursor"), transport: transport,
     )
+    let models = try await endpoint.listModels(for: .openAICompatible, retryPolicy: .disabled)
 
     #expect(models.map(\.id) == ["m-1", "m-2", "m-3"])
     #expect(transport.recordedRequests.count == 2)
     #expect(transport.recordedRequests[1].url.query?.contains("after_id=m-2") == true)
+  }
+
+  @Test("Each discovery call has its own budget and never follows an off-origin page")
+  func pageBoundaries() async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"data":[{"id":"one"}],"has_more":true,"last_id":"one"}"#),
+      .json(body: #"{"data":[{"id":"two"}],"links":{"next":"https://other.example/models"}}"#),
+    ])
+    let endpoint = RemoteEndpoint(
+      baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("test"), transport: transport,
+    )
+    let first = try await endpoint.listModels(for: .openAICompatible, requestTimeout: .seconds(-1), maxPages: 0)
+    let next = try await endpoint.listModels(for: .openAICompatible)
+    #expect(first.map(\.id) == ["one"])
+    #expect(next.map(\.id) == ["two"])
+    #expect(transport.recordedRequests.map(\.timeout) == [.zero, .seconds(30)])
+    #expect(transport.recordedRequests.allSatisfy { $0.url.host == endpoint.baseURL.host })
+  }
+
+  @Test("Discovery handles split UTF-8, escaped Unicode, nulls and oversized numeric fields")
+  func typedWireMetadata() async throws {
+    let raw =
+      #"{"data":[{"id":"模型\uD83D\uDE00","context_window":9.223372036854776e18,"max_output_tokens":1.0,"thinking":false,"capabilities":{"vision":null}}]}"#
+    let transport = StubHTTPTransport([.stream(chunks: Fixtures.chunk(Data(raw.utf8), mode: .singleByte))])
+    let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport)
+    let models = try await endpoint.listModels(for: .openAICompatible)
+    let model = try #require(models.first)
+    #expect(model.id == "模型😀")
+    #expect(model.contextWindow == nil)
+    #expect(model.maxOutputTokens == 1)
+    #expect(model.supportsReasoning == false)
+    #expect(model.supportsVision == nil)
+  }
+
+  @Test(
+    "Malformed catalog JSON is reported, not mistaken for an empty directory",
+    arguments: [
+      "", "{", #"{"data":[],}"#, #"[1, 2,]"#, #"{"a": 1} trailing"#, #"{"a":"\uD83D"}"#, #"{"a":"\uDC00"}"#,
+      #"{"a": 01}"#, #"{"a": "unterminated"#, #"{a: 1}"#,
+    ],
+  )
+  func rejectsMalformedJSON(_ raw: String) async throws {
+    let endpoint = RemoteEndpoint(
+      baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: StubHTTPTransport([.json(body: raw)]),
+    )
+    do {
+      _ = try await endpoint.listModels(for: .openAICompatible)
+      Issue.record("Expected invalid JSON to fail")
+    } catch let error as RemoteModelError {
+      guard case .incompatibleEndpoint = error else { throw error }
+    }
   }
 
   @Test(
@@ -388,21 +570,13 @@ struct ModelDiscoveryClientTests {
           """#),
     ])
 
-    let observedSnapshots = Mutex<[OutboundRequestSnapshot]>([])
-    let client = ModelDiscoveryClient(
-      transport: transport,
-      retryPolicy: .disabled,
-      outboundRequestObserver: { snapshot in
-        observedSnapshots.withLock { $0.append(snapshot) }
-      },
-    )
-
     // Even if caller passes /v1beta/openai, Gemini native strips /openai cleanly.
-    let models = try await client.listModels(
+    let endpoint = RemoteEndpoint(
       baseURL: try #require(URL(string: "https://generativelanguage.googleapis.com/v1beta/openai")),
-      protocol: .geminiNative(apiVersion: .v1beta),
       authentication: .apiKey("AIza-secret-key"),
+      transport: transport,
     )
+    let models = try await endpoint.listModels(for: .geminiNative(apiVersion: .v1beta), retryPolicy: .disabled)
 
     #expect(
       models.map(\.id) == [
@@ -416,11 +590,8 @@ struct ModelDiscoveryClientTests {
     #expect(models[0].maxOutputTokens == 65_536)
     #expect(models[0].supportsReasoning == true)
     #expect(models[0].supportsVision == nil)  // Never fabricate false when absent
-    #expect(models[0].isLikelyChatModel == true)
 
     #expect(models[1].id == "gemini-3-pro-001")  // Preserved pinned suffix from `name`, not truncated baseModelId
-    #expect(models[2].isLikelyChatModel == false)  // embedContent only
-    #expect(models[3].isLikelyChatModel == false)  // -tts denylist (still returned!)
 
     // Verify wire request headers & URL query params
     let reqs = transport.recordedRequests
@@ -432,47 +603,32 @@ struct ModelDiscoveryClientTests {
     #expect(reqs[1].url.query?.contains("pageSize=1000") == true)
     #expect(reqs[1].url.query?.contains("pageToken=page-2-token") == true)
 
-    // Verify outbound observer stripped x-goog-api-key
-    let snapshots = observedSnapshots.withLock { $0 }
-    #expect(snapshots.count == 2)
-    #expect(snapshots[0].headers["x-goog-api-key"] == nil)
+    #expect(reqs[0].sensitiveHeaderNames.contains("x-goog-api-key"))
   }
 
-  @Test("Supports custom endpoint override and retries transient 503 while failing fast on 402 quotaExceeded")
-  func customEndpointAndErrorHandling() async throws {
+  @Test("Retries transient 503 while failing fast on 402 quotaExceeded")
+  func discoveryErrorHandling() async throws {
     let transport = StubHTTPTransport([
-      .json(statusCode: 503, body: #"{"error":{"message":"Temporarily overloaded"}}"#),
-      .json(statusCode: 200, body: #"{"custom":[{"code":"vendor-model-1"}]}"#),
+      .json(statusCode: 503, headers: ["Retry-After": "0"], body: #"{"error":{"message":"Temporarily overloaded"}}"#),
+      .json(statusCode: 200, body: #"{"data":[{"id":"vendor-model-1"}]}"#),
       .json(statusCode: 402, body: #"{"error":{"code":"resource_exhausted","message":"Billing required"}}"#),
     ])
 
-    let client = ModelDiscoveryClient(
-      transport: transport,
-      retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .milliseconds(1), jitterFactor: 0),
-    )
-
-    let customEndpoint = ModelDiscoveryCustomEndpoint(
-      requestURL: try #require(URL(string: "https://vendor.example.com/api/v1/models?page_no=1")),
+    let endpoint = RemoteEndpoint(
+      baseURL: try #require(URL(string: "https://vendor.example.com/api/v1")),
+      authentication: .apiKey("sk-vendor"),
       extraHeaders: ["X-Vendor-Flag": "1"],
-      authStyle: .bearer,
-      responseParser: { data in
-        let obj = try JSONObject.parse(data)
-        let models = (obj["custom"]?.arrayValue ?? []).compactMap { item -> DiscoveredModel? in
-          guard let id = item["code"]?.stringValue else { return nil }
-          return DiscoveredModel(id: id, rawMetadata: item.objectValue)
-        }
-        return ModelDiscoveryPage(models: models)
-      },
+      transport: transport,
     )
 
-    let recovered = try await client.listModels(endpoint: customEndpoint, authentication: .apiKey("sk-vendor"))
+    let recovered = try await endpoint.listModels(for: .openAICompatible)
     #expect(recovered.map(\.id) == ["vendor-model-1"])
     #expect(transport.recordedRequests.count == 2)
     #expect(transport.recordedRequests[0].headers["X-Vendor-Flag"] == "1")
 
     // 402 quotaExceeded must NOT retry
     do {
-      _ = try await client.listModels(endpoint: customEndpoint, authentication: .apiKey("sk-vendor"))
+      _ = try await endpoint.listModels(for: .openAICompatible)
       Issue.record("Expected RemoteModelError.quotaExceeded")
     } catch let error as RemoteModelError {
       #expect(error.isQuotaExhausted == true)
@@ -489,17 +645,12 @@ struct ModelDiscoveryClientTests {
       .error(URLError(.notConnectedToInternet)),
       .error(URLError(.notConnectedToInternet)),
     ])
-    let client = ModelDiscoveryClient(
-      transport: offlineTransport,
-      retryPolicy: RetryPolicy(maxRetries: 1, initialDelay: .milliseconds(1), jitterFactor: 0),
+    let endpoint = RemoteEndpoint(
+      baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("test"), transport: offlineTransport,
     )
 
     do {
-      _ = try await client.listModels(
-        baseURL: try #require(URL(string: "https://api.openai.com")),
-        protocol: .openAICompatible,
-        authentication: .apiKey("sk-test"),
-      )
+      _ = try await endpoint.listModels(for: .openAICompatible, retryPolicy: .init(maxRetries: 1))
       Issue.record("Expected URLError.notConnectedToInternet")
     } catch let urlError as URLError {
       #expect(urlError.code == .notConnectedToInternet)
@@ -509,13 +660,11 @@ struct ModelDiscoveryClientTests {
     let customTransport = StubHTTPTransport([
       .error(CustomTransportFailure())
     ])
-    let noRetryClient = ModelDiscoveryClient(transport: customTransport, retryPolicy: .disabled)
+    let custom = RemoteEndpoint(
+      baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: customTransport,
+    )
     do {
-      _ = try await noRetryClient.listModels(
-        baseURL: try #require(URL(string: "https://api.openai.com")),
-        protocol: .openAICompatible,
-        authentication: .apiKey("sk-test"),
-      )
+      _ = try await custom.listModels(for: .openAICompatible, retryPolicy: .disabled)
       Issue.record("Expected CustomTransportFailure")
     } catch is CustomTransportFailure {
       // expected
@@ -528,19 +677,9 @@ struct ModelDiscoveryClientTests {
       .json(body: #"{"data":[{"id":"m1"}]}"#),
       .json(body: #"{"models":[{"name":"models/g1"}]}"#),
     ])
-    let observed = Mutex<[OutboundRequestSnapshot]>([])
-    let client = ModelDiscoveryClient(
-      transport: transport,
-      retryPolicy: .disabled,
-      outboundRequestObserver: { snap in
-        observed.withLock { $0.append(snap) }
-      },
-    )
-
     // 1. Stale differently-cased credential header and lowercase accept in extraHeaders
-    _ = try await client.listModels(
+    let openAI = RemoteEndpoint(
       baseURL: try #require(URL(string: "https://api.example.com/v1")),
-      protocol: .openAICompatible,
       authentication: .apiKey("sk-fresh"),
       extraHeaders: [
         "authorization": "Bearer sk-stale",
@@ -548,15 +687,18 @@ struct ModelDiscoveryClientTests {
         "X-Trace": "same",
         "x-trace": "same",
       ],
+      transport: transport,
     )
+    _ = try await openAI.listModels(for: .openAICompatible)
 
     // 2. Gemini native stale differently-cased x-goog-api-key overridden by resolved auth
-    _ = try await client.listModels(
-      baseURL: try #require(URL(string: "https://generativelanguage.googleapis.com")),
-      protocol: .geminiNative(),
+    let gemini = RemoteEndpoint(
+      baseURL: RemoteEndpoint.geminiBaseURL,
       authentication: .apiKey("AIza-fresh"),
       extraHeaders: ["X-Goog-Api-Key": "AIza-stale"],
+      transport: transport,
     )
+    _ = try await gemini.listModels(for: .geminiNative())
 
     let reqs = transport.recordedRequests
     #expect(reqs.count == 2)
@@ -581,21 +723,14 @@ struct ModelDiscoveryClientTests {
     #expect(reqs[1].headers["X-Goog-Api-Key"] == nil)
     #expect(reqs[1].headers["Accept"] == "application/json")
 
-    let snapshots = observed.withLock { $0 }
-    #expect(snapshots.count == 2)
-    #expect(snapshots[0].headers.keys.allSatisfy { $0.lowercased() != "authorization" })
-    #expect(snapshots[1].headers.keys.allSatisfy { $0.lowercased() != "x-goog-api-key" })
-
     // 3. Ambiguous differing values for the same lowercased header name in extraHeaders fail before any HTTP call.
     let conflictTransport = StubHTTPTransport()
-    let conflictClient = ModelDiscoveryClient(transport: conflictTransport, retryPolicy: .disabled)
+    let conflict = RemoteEndpoint(
+      baseURL: openAI.baseURL, authentication: .apiKey("sk-fresh"),
+      extraHeaders: ["X-Tenant": "acme", "x-tenant": "globex"], transport: conflictTransport,
+    )
     do {
-      _ = try await conflictClient.listModels(
-        baseURL: try #require(URL(string: "https://api.example.com/v1")),
-        protocol: .openAICompatible,
-        authentication: .apiKey("sk-fresh"),
-        extraHeaders: ["X-Tenant": "acme", "x-tenant": "globex"],
-      )
+      _ = try await conflict.listModels(for: .openAICompatible, retryPolicy: .disabled)
       Issue.record("Expected RemoteModelError.incompatibleEndpoint for conflicting extraHeaders")
     } catch let error as RemoteModelError {
       if case .incompatibleEndpoint = error {
@@ -620,16 +755,9 @@ struct ModelDiscoveryClientTests {
       ),
       .json(statusCode: 200, body: #"{"data":[{"id":"m1"}]}"#),
     ])
-    let noRetryClient = ModelDiscoveryClient(
-      transport: noRetryTransport,
-      retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0),
-    )
+    let noRetry = RemoteEndpoint(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: noRetryTransport)
     do {
-      _ = try await noRetryClient.listModels(
-        baseURL: baseURL,
-        protocol: .openAICompatible,
-        authentication: .apiKey("sk-test"),
-      )
+      _ = try await noRetry.listModels(for: .openAICompatible)
       Issue.record("Expected RemoteModelError.serverError without retry")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {
@@ -643,18 +771,13 @@ struct ModelDiscoveryClientTests {
 
     // 2. Retryable HTTP 200 `{"error": ...}` retries and recovers, and `"error": null` is accepted.
     let retryTransport = StubHTTPTransport([
-      .json(statusCode: 200, body: #"{"error":{"code":"overloaded","message":"Try again"}}"#),
+      .json(
+        statusCode: 200, headers: ["Retry-After": "0"], body: #"{"error":{"code":"overloaded","message":"Try again"}}"#,
+      ),
       .json(statusCode: 200, body: #"{"data":[{"id":"recovered-model"}],"error":null}"#),
     ])
-    let retryClient = ModelDiscoveryClient(
-      transport: retryTransport,
-      retryPolicy: RetryPolicy(maxRetries: 2, initialDelay: .zero, maxDelay: .zero, jitterFactor: 0),
-    )
-    let models = try await retryClient.listModels(
-      baseURL: baseURL,
-      protocol: .openAICompatible,
-      authentication: .apiKey("sk-test"),
-    )
+    let retry = RemoteEndpoint(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: retryTransport)
+    let models = try await retry.listModels(for: .openAICompatible)
     #expect(models.map(\.id) == ["recovered-model"])
     #expect(retryTransport.recordedRequests.count == 2)
   }

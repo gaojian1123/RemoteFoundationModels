@@ -12,7 +12,7 @@ final class GenerationChannelSink: Sendable {
     var lastReasoningEntryID: String?
     var didEmitResponseText = false
     var didEmitToolCalls = false
-    var onCommit: (@Sendable () -> Void)?
+    var attempt: RemoteHTTPAttempt?
   }
 
   private let channel: LanguageModelExecutorGenerationChannel
@@ -41,21 +41,13 @@ final class GenerationChannelSink: Sendable {
     state.withLock { $0.didEmitToolCalls }
   }
 
-  // MARK: - Commit Barrier Hook
+  // Deferred tool calls still belong to the last response, even after its stream reached EOF.
+  func bind(to attempt: RemoteHTTPAttempt) {
+    state.withLock { $0.attempt = attempt }
+  }
 
-  func withCommitObserver<R>(
-    _ observer: @escaping @Sendable () -> Void,
-    _ body: () async throws -> R,
-  ) async throws -> R {
-    let previous = state.withLock { state -> (@Sendable () -> Void)? in
-      let old = state.onCommit
-      state.onCommit = observer
-      return old
-    }
-    defer {
-      state.withLock { $0.onCommit = previous }
-    }
-    return try await body()
+  func checkCancellation() throws {
+    try state.withLock(\.attempt)?.checkCancellation()
   }
 
   // MARK: - Reasoning Events
@@ -65,9 +57,9 @@ final class GenerationChannelSink: Sendable {
     entryID: String,
     segmentID: String? = nil,
     tokenCount: Int = 1,
-  ) async {
+  ) async throws {
     guard !text.isEmpty else { return }
-    await send(
+    try await send(
       .reasoning(
         entryID: entryID,
         action: .appendText(text, segmentID: segmentID, tokenCount: tokenCount),
@@ -82,9 +74,9 @@ final class GenerationChannelSink: Sendable {
     _ signature: Data,
     entryID: String,
     tokenCount: Int = 0,
-  ) async {
+  ) async throws {
     guard !signature.isEmpty else { return }
-    await send(
+    try await send(
       .reasoning(
         entryID: entryID,
         action: .updateSignature(signature, tokenCount: tokenCount),
@@ -98,9 +90,9 @@ final class GenerationChannelSink: Sendable {
   func updateReasoningMetadata(
     _ metadata: [String: any ConvertibleToGeneratedContent],
     entryID: String,
-  ) async {
+  ) async throws {
     guard !metadata.isEmpty else { return }
-    await send(
+    try await send(
       .reasoning(
         entryID: entryID,
         action: .updateMetadata(metadata),
@@ -118,9 +110,9 @@ final class GenerationChannelSink: Sendable {
     entryID: String,
     segmentID: String? = nil,
     tokenCount: Int = 1,
-  ) async {
+  ) async throws {
     guard !text.isEmpty else { return }
-    await send(
+    try await send(
       .response(
         entryID: entryID,
         action: .appendText(text, segmentID: segmentID, tokenCount: tokenCount),
@@ -137,8 +129,8 @@ final class GenerationChannelSink: Sendable {
     entryID: String,
     segmentID: String? = nil,
     tokenCount: Int = 1,
-  ) async {
-    await send(
+  ) async throws {
+    try await send(
       .response(
         entryID: entryID,
         action: .replaceTextSegment(text, segmentID: segmentID, tokenCount: tokenCount),
@@ -153,9 +145,9 @@ final class GenerationChannelSink: Sendable {
   func updateResponseMetadata(
     _ metadata: [String: any ConvertibleToGeneratedContent],
     entryID: String,
-  ) async {
+  ) async throws {
     guard !metadata.isEmpty else { return }
-    await send(
+    try await send(
       .response(
         entryID: entryID,
         action: .updateMetadata(metadata),
@@ -175,8 +167,8 @@ final class GenerationChannelSink: Sendable {
     arguments: String,
     tokenCount: Int = 1,
     metadata: [String: any ConvertibleToGeneratedContent] = [:],
-  ) async {
-    await send(
+  ) async throws {
+    try await send(
       .toolCalls(
         entryID: entryID,
         action: .toolCall(
@@ -191,7 +183,7 @@ final class GenerationChannelSink: Sendable {
       },
     )
     if !metadata.isEmpty {
-      await send(
+      try await send(
         .toolCalls(
           entryID: entryID,
           action: .toolCall(
@@ -211,7 +203,7 @@ final class GenerationChannelSink: Sendable {
     observer?(usage)
   }
 
-  func attachUsage(_ usage: RemoteTokenUsage, preferToolCalls: Bool = false) async {
+  func attachUsage(_ usage: RemoteTokenUsage, preferToolCalls: Bool = false) async throws {
     let input = LanguageModelExecutorGenerationChannel.Usage.Input(
       totalTokenCount: usage.inputTokens,
       cachedTokenCount: usage.cachedInputTokens,
@@ -244,7 +236,7 @@ final class GenerationChannelSink: Sendable {
     }
 
     if let event {
-      await send(event)
+      try await send(event)
     }
   }
 
@@ -253,13 +245,16 @@ final class GenerationChannelSink: Sendable {
   private func send(
     _ event: LanguageModelExecutorGenerationChannel.Event,
     updating mutation: ((inout State) -> Void)? = nil,
-  ) async {
-    let observer = state.withLock { state -> (@Sendable () -> Void)? in
+  ) async throws {
+    guard let attempt = state.withLock(\.attempt) else {
+      preconditionFailure("Channel output requires a bound HTTP attempt.")
+    }
+    try attempt.checkCancellation()
+    state.withLock { state in
       state.hasCommittedOutput = true
       mutation?(&state)
-      return state.onCommit
     }
-    observer?()
+    attempt.markCommitted()
     await channel.send(event)
   }
 }

@@ -4,28 +4,25 @@ import Foundation
 struct OpenAIResponsesSSEAccumulator: Sendable {
   struct DecodedReasoningItem: Sendable, Equatable {
     var outputIndex: Int
-    var itemID: String?
     var visibleText: String
     var encryptedContent: String?
-    var verbatimJSON: String?
+    var replayJSON: String?
   }
 
   struct DecodedFunctionCall: Sendable, Equatable {
     var outputIndex: Int
-    var itemID: String?
     var callID: String
     var name: String
-    var arguments: String
-    var verbatimJSON: String?
-    var hasConflictingDoneArguments: Bool
+    var arguments: OpenAIToolArguments
+    var replayJSON: String?
   }
 
   struct DecodedMessageItem: Sendable, Equatable {
     var outputIndex: Int
-    var itemID: String?
+    var entryKey: String
     var phase: String?
     var text: String
-    var verbatimJSON: String?
+    var replayJSON: String?
   }
 
   enum Emission: Sendable, Equatable {
@@ -37,22 +34,72 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     var outputIndex: Int
     var type: String = ""
     var itemID: String?
+    var status: String?
     var callID: String?
     var name: String?
-    var arguments: String = ""
+    var arguments = OpenAIToolArguments()
     var phase: String?
     var text: String = ""
     var reasoningText: String = ""
     var refusal: String = ""
     var encryptedContent: String?
-    var doneItemJSON: String?
-    var streamedTextDelta: Bool = false
-    var hasConflictingDoneArguments: Bool = false
+    var doneItem: JSONObject?
+    var emittedTextBytes = 0
+
+    // Wire IDs can arrive late. A slot keeps its channel key even if replay order changes.
+    var textEntryID: String { "resp_msg_\(outputIndex)" }
+
+    mutating func mergeText(_ snapshot: String) {
+      if snapshot.utf8.starts(with: text.utf8) { text = snapshot }
+    }
+
+    // Some streams never repeat an added item's ID in a final snapshot.
+    var replayJSON: String? {
+      if let doneItem { return doneItem.encodedString() }
+      guard let itemID else { return nil }
+      return JSONValue.object(["type": .string(type), "id": .string(itemID)]).encodedString()
+    }
+
+    var messageSnapshot: JSONObject? {
+      guard doneItem != nil || !text.isEmpty && (itemID != nil || phase != nil) else { return nil }
+      var item = doneItem ?? JSONObject()
+      item["type"] = "message"
+      item["role"] = "assistant"
+      if let itemID { item["id"] = .string(itemID) }
+      if let phase { item["phase"] = .string(phase) }
+      var content = item["content"]?.arrayValue ?? []
+      let indices = content.indices.filter { index in
+        let type = content[index]["type"]?.stringValue
+        return type == "output_text" || type == "text"
+      }
+      let stored = indices.compactMap { content[$0]["text"]?.stringValue }.joined()
+      if text.utf8.count > stored.utf8.count, text.utf8.starts(with: stored.utf8) {
+        if let last = indices.last, var part = content[last].objectValue {
+          let suffix = String(decoding: text.utf8.dropFirst(stored.utf8.count), as: UTF8.self)
+          part["text"] = .string((part["text"]?.stringValue ?? "") + suffix)
+          content[last] = .object(part)
+        } else {
+          content.append(["type": "output_text", "text": .string(text)])
+        }
+        item["content"] = .array(content)
+      }
+      return item
+    }
   }
 
   var suppressesCommentaryForStructuredOutput: Bool
   private var itemsByIndex: [Int: ItemSlot] = [:]
   private var indexByItemID: [String: Int] = [:]
+  private var indexByCallID: [String: Int] = [:]
+  private var replayPositions: [Int: Int] = [:]
+
+  func replayOrder(for outputIndex: Int) -> Int {
+    replayPositions[outputIndex] ?? outputIndex
+  }
+
+  private var orderedIndices: [Int] {
+    itemsByIndex.keys.sorted { replayOrder(for: $0) < replayOrder(for: $1) }
+  }
 
   private(set) var usage: RemoteTokenUsage = .zero
   private(set) var fallbackOutputText: String = ""
@@ -70,13 +117,6 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     ("message", .string("Response was cancelled.")),
   ])
 
-  private static func isCancelledStatus(_ status: String?) -> Bool {
-    guard let normalized = status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
-      return false
-    }
-    return normalized == "cancelled" || normalized == "canceled"
-  }
-
   mutating func process(event: SSEEvent) -> [Emission] {
     let trimmed = event.data.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return [] }
@@ -91,40 +131,25 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       return []
     }
 
-    if rawEventName == "error" || rawEventName == "response.failed" {
-      if let errObj = try? JSONObject.parse(trimmed) {
-        if Self.isCancelledStatus(errObj["status"]?.stringValue ?? errObj["response"]?["status"]?.stringValue) {
-          wireErrorPayload = Self.cancelledErrorPayload
-        } else {
-          wireErrorPayload = errObj
-        }
-      } else {
-        wireErrorPayload = JSONObject([("message", .string(trimmed))])
-      }
+    if let error = event.explicitErrorPayload {
+      wireErrorPayload = error
       return []
     }
-
-    guard let obj = try? JSONObject.parse(trimmed) else {
-      return []
-    }
+    guard let obj = try? JSONObject.parse(trimmed) else { return [] }
 
     let eventType = (obj["type"]?.stringValue ?? rawEventName ?? "")
       .trimmingCharacters(in: .whitespacesAndNewlines)
       .lowercased()
-    let responseStatus = (obj["response"]?["status"]?.stringValue ?? obj["status"]?.stringValue)?
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-      .lowercased()
     if eventType == "response.cancelled"
       || eventType == "response.canceled"
-      || Self.isCancelledStatus(responseStatus)
+      || RemoteHTTPClient.hasCancellationStatus(in: obj)
     {
       wireErrorPayload = Self.cancelledErrorPayload
       return []
     }
 
-    if RemoteHTTPClient.hasExplicitEmbeddedError(in: obj)
-      || responseStatus == "failed"
-      || responseStatus == "error"
+    if RemoteHTTPClient.hasFailureStatus(in: obj)
+      || RemoteHTTPClient.hasExplicitEmbeddedError(in: obj)
     {
       wireErrorPayload = obj
       return []
@@ -142,15 +167,21 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       if let item = obj["item"]?.objectValue {
         var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex)
         applyAddedItem(item, to: &slot)
+        if slot.arguments.text.isEmpty {
+          slot.arguments.append(item["arguments"])
+        }
+        let emissions = publishText(in: &slot)
         itemsByIndex[outputIndex] = slot
         if let itemID = slot.itemID, !itemID.isEmpty {
           indexByItemID[itemID] = outputIndex
         }
+        return emissions
       }
       return []
 
-    case "response.output_text.delta":
-      guard let delta = obj["delta"]?.stringValue, !delta.isEmpty else { return [] }
+    case "response.output_text.delta", "response.output_text.done":
+      let isDelta = eventType == "response.output_text.delta"
+      guard let text = obj[isDelta ? "delta" : "text"]?.stringValue, !text.isEmpty else { return [] }
       let outputIndex = resolveOutputIndex(from: obj)
       var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "message")
       if slot.type.isEmpty { slot.type = "message" }
@@ -158,37 +189,15 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
         slot.itemID = itemID
         indexByItemID[itemID] = outputIndex
       }
-      slot.text += delta
-      if shouldSuppressText(for: slot) {
-        itemsByIndex[outputIndex] = slot
-        return []
+      if let phase = obj["phase"]?.stringValue, !phase.isEmpty { slot.phase = phase }
+      if isDelta {
+        slot.text += text
+      } else {
+        slot.mergeText(text)
       }
-      slot.streamedTextDelta = true
+      let emissions = publishText(in: &slot)
       itemsByIndex[outputIndex] = slot
-      let entryID = slot.itemID ?? "resp_msg_\(outputIndex)"
-      return [.textDelta(entryID: entryID, text: delta)]
-
-    case "response.output_text.done":
-      let outputIndex = resolveOutputIndex(from: obj)
-      var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "message")
-      if slot.type.isEmpty { slot.type = "message" }
-      if let itemID = obj["item_id"]?.stringValue, !itemID.isEmpty {
-        slot.itemID = itemID
-        indexByItemID[itemID] = outputIndex
-      }
-      if let fullText = obj["text"]?.stringValue, !fullText.isEmpty {
-        if slot.text.isEmpty {
-          slot.text = fullText
-        }
-        if !shouldSuppressText(for: slot), !slot.streamedTextDelta {
-          slot.streamedTextDelta = true
-          itemsByIndex[outputIndex] = slot
-          let entryID = slot.itemID ?? "resp_msg_\(outputIndex)"
-          return [.textDelta(entryID: entryID, text: fullText)]
-        }
-      }
-      itemsByIndex[outputIndex] = slot
-      return []
+      return emissions
 
     case "response.refusal.delta":
       if let delta = obj["delta"]?.stringValue, !delta.isEmpty {
@@ -222,7 +231,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       return [.reasoningDelta(outputIndex: outputIndex, text: delta)]
 
     case "response.function_call_arguments.delta":
-      guard let delta = obj["delta"]?.stringValue else { return [] }
+      guard let delta = obj["delta"], !delta.isNull else { return [] }
       let outputIndex = resolveOutputIndex(from: obj)
       var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "function_call")
       if slot.type.isEmpty { slot.type = "function_call" }
@@ -230,7 +239,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
         slot.itemID = itemID
         indexByItemID[itemID] = outputIndex
       }
-      slot.arguments += delta
+      slot.arguments.append(delta)
       itemsByIndex[outputIndex] = slot
       return []
 
@@ -244,13 +253,12 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       }
       if let callID = obj["call_id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !callID.isEmpty {
         slot.callID = callID
+        indexByCallID[callID] = outputIndex
       }
       if let name = obj["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
         slot.name = name
       }
-      if let args = obj["arguments"]?.stringValue {
-        Self.mergeAuthoritativeArguments(args, into: &slot)
-      }
+      slot.arguments.mergeFinal(obj["arguments"])
       itemsByIndex[outputIndex] = slot
       return []
 
@@ -265,35 +273,8 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       }
       return emissions
 
-    case "response.completed":
-      if let resp = obj["response"]?.objectValue {
-        if resp["status"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "failed" {
-          wireErrorPayload = obj
-          return []
-        }
-        seenCompleted = true
-        if let usageObj = resp["usage"]?.objectValue {
-          usage = OpenAITokenUsageParser.parse(from: usageObj)
-        }
-        if let outputText = resp["output_text"]?.stringValue, !outputText.isEmpty {
-          fallbackOutputText = outputText
-        }
-        return backfillOutput(from: resp)
-      }
-      seenCompleted = true
-      return []
-
-    case "response.incomplete":
-      if let resp = obj["response"]?.objectValue {
-        if let usageObj = resp["usage"]?.objectValue {
-          usage = OpenAITokenUsageParser.parse(from: usageObj)
-        }
-        incompleteReason = resp["incomplete_details"]?["reason"]?.stringValue ?? "unknown"
-        return backfillOutput(from: resp)
-      } else {
-        incompleteReason = "unknown"
-      }
-      return []
+    case "response.completed", "response.incomplete":
+      return finishResponse(obj, incompleteEvent: eventType == "response.incomplete")
 
     case "response.failed", "error":
       wireErrorPayload = obj
@@ -301,11 +282,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
     default:
       if eventType.isEmpty,
-        obj["response"] == nil,
-        obj["output"] == nil,
-        obj["delta"] == nil,
-        obj["item"] == nil,
-        RemoteHTTPClient.hasFlatErrorEnvelope(in: obj)
+        RemoteHTTPClient.hasFlatErrorEnvelope(in: obj, unlessPresent: ["response", "output", "delta", "item"])
       {
         wireErrorPayload = obj
       }
@@ -314,125 +291,120 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   }
 
   mutating func ingestNonStreamingJSON(_ root: JSONObject) -> [Emission] {
-    let status = (root["status"]?.stringValue ?? root["response"]?["status"]?.stringValue)?
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-      .lowercased()
-    if Self.isCancelledStatus(status) {
+    if RemoteHTTPClient.hasCancellationStatus(in: root) {
       wireErrorPayload = Self.cancelledErrorPayload
       return []
     }
-    if RemoteHTTPClient.hasExplicitEmbeddedError(in: root) {
-      wireErrorPayload = root
-      return []
-    }
-    if status == "failed" || status == "error" {
-      wireErrorPayload = root
-      return []
-    }
-    if root["output"] == nil && root["output_text"] == nil && status == nil
-      && RemoteHTTPClient.hasFlatErrorEnvelope(in: root)
+    if RemoteHTTPClient.hasFailureStatus(in: root)
+      || RemoteHTTPClient.hasExplicitEmbeddedError(in: root)
+      || RemoteHTTPClient.hasFlatErrorEnvelope(in: root, unlessPresent: ["output", "output_text"])
     {
       wireErrorPayload = root
       return []
     }
-    if let usageObj = root["usage"]?.objectValue {
+    return finishResponse(root, incompleteEvent: false)
+  }
+
+  private mutating func finishResponse(_ root: JSONObject, incompleteEvent: Bool) -> [Emission] {
+    let nested = root["response"]?.objectValue
+    let response = nested ?? root
+    if RemoteHTTPClient.hasFlatErrorEnvelope(in: response, unlessPresent: ["output", "output_text"]) {
+      wireErrorPayload = root
+      return []
+    }
+    let statuses = RemoteHTTPClient.completionStatuses(in: root, nested: nested)
+    guard statuses.allSatisfy({ $0 == "completed" || $0 == "incomplete" }) else {
+      wireErrorPayload = ["message": "Responses returned a nonterminal status instead of a completed response."]
+      return []
+    }
+    if let usageObj = response["usage"]?.objectValue ?? root["usage"]?.objectValue {
       usage = OpenAITokenUsageParser.parse(from: usageObj)
     }
-    if status == "incomplete" {
-      incompleteReason = root["incomplete_details"]?["reason"]?.stringValue ?? "unknown"
+    if let outputText = response["output_text"]?.stringValue, !outputText.isEmpty {
+      fallbackOutputText = outputText
+    }
+    let emissions = backfillOutput(from: response)
+    if incompleteEvent || statuses.contains("incomplete") {
+      incompleteReason =
+        response["incomplete_details"]?["reason"]?.stringValue
+        ?? root["incomplete_details"]?["reason"]?.stringValue ?? "unknown"
+    } else if itemsByIndex.values.contains(where: { slot in
+      slot.type == "function_call" && slot.status != nil && slot.status != "completed"
+    }) {
+      incompleteReason = "unfinished function call"
     } else {
       seenCompleted = true
     }
-    if let outputText = root["output_text"]?.stringValue, !outputText.isEmpty {
-      fallbackOutputText = outputText
-    }
-    return backfillOutput(from: root)
+    return emissions
   }
 
   // MARK: - Extraction
 
   func extractReasoningItems() -> [DecodedReasoningItem] {
-    itemsByIndex.keys.sorted().compactMap { idx in
+    orderedIndices.compactMap { idx in
       guard let slot = itemsByIndex[idx], slot.type == "reasoning" else { return nil }
       let hasContent =
         !slot.reasoningText.isEmpty
         || !(slot.encryptedContent?.isEmpty ?? true)
-        || !(slot.doneItemJSON?.isEmpty ?? true)
+        || slot.doneItem != nil
       guard hasContent else { return nil }
       return DecodedReasoningItem(
         outputIndex: slot.outputIndex,
-        itemID: slot.itemID,
         visibleText: slot.reasoningText,
         encryptedContent: slot.encryptedContent,
-        verbatimJSON: slot.doneItemJSON,
+        replayJSON: slot.replayJSON,
       )
     }
   }
 
   func extractFunctionCalls() -> [DecodedFunctionCall] {
-    itemsByIndex.keys.sorted().compactMap { idx in
+    orderedIndices.compactMap { idx in
       guard let slot = itemsByIndex[idx], slot.type == "function_call" else { return nil }
-      let trimmedArgs = slot.arguments.trimmingCharacters(in: .whitespacesAndNewlines)
-      let effectiveArgs = trimmedArgs.isEmpty ? "{}" : trimmedArgs
       return DecodedFunctionCall(
         outputIndex: slot.outputIndex,
-        itemID: slot.itemID,
         callID: (slot.callID ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
         name: (slot.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
-        arguments: effectiveArgs,
-        verbatimJSON: slot.doneItemJSON,
-        hasConflictingDoneArguments: slot.hasConflictingDoneArguments,
+        arguments: slot.arguments,
+        replayJSON: slot.replayJSON,
       )
     }
   }
 
-  func extractHeldCommentaryItems() -> [DecodedMessageItem] {
+  func extractHeldCommentaryItems() -> [JSONValue] {
     guard suppressesCommentaryForStructuredOutput else { return [] }
-    return itemsByIndex.keys.sorted().compactMap { idx in
+    return orderedIndices.compactMap { idx in
       guard let slot = itemsByIndex[idx],
         slot.type == "message",
-        shouldSuppressText(for: slot)
+        shouldSuppressText(for: slot),
+        let item = slot.messageSnapshot
       else {
         return nil
       }
-      return DecodedMessageItem(
-        outputIndex: slot.outputIndex,
-        itemID: slot.itemID,
-        phase: slot.phase,
-        text: slot.text,
-        verbatimJSON: slot.doneItemJSON,
-      )
+      return .object(["at": .integer(Int64(replayOrder(for: idx))), "item": .object(item)])
     }
   }
 
   func extractVisibleMessages() -> [DecodedMessageItem] {
-    itemsByIndex.keys.sorted().compactMap { idx in
+    orderedIndices.compactMap { idx in
       guard let slot = itemsByIndex[idx],
         slot.type == "message",
+        !slot.text.isEmpty,
         !shouldSuppressText(for: slot)
       else {
         return nil
       }
       return DecodedMessageItem(
         outputIndex: slot.outputIndex,
-        itemID: slot.itemID,
+        entryKey: slot.textEntryID,
         phase: slot.phase,
         text: slot.text,
-        verbatimJSON: slot.doneItemJSON,
+        replayJSON: slot.messageSnapshot?.encodedString(),
       )
     }
   }
 
-  func extractPreferredMessageText() -> String {
-    let visible = extractVisibleMessages().map(\.text).filter { !$0.isEmpty }
-    if !visible.isEmpty {
-      return visible.joined(separator: "\n")
-    }
-    return fallbackOutputText
-  }
-
   func extractRefusals() -> [String] {
-    itemsByIndex.keys.sorted().compactMap { idx in
+    orderedIndices.compactMap { idx in
       guard let slot = itemsByIndex[idx], !slot.refusal.isEmpty else { return nil }
       return slot.refusal
     }
@@ -444,6 +416,17 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     guard suppressesCommentaryForStructuredOutput else { return false }
     guard let phase = slot.phase?.lowercased(), !phase.isEmpty else { return false }
     return phase != "final_answer"
+  }
+
+  private func publishText(in slot: inout ItemSlot, atCompletion: Bool = false) -> [Emission] {
+    guard slot.type == "message", slot.text.utf8.count > slot.emittedTextBytes else { return [] }
+    // A structured message may first be identified as commentary in the terminal snapshot.
+    if suppressesCommentaryForStructuredOutput, !atCompletion, slot.phase == nil { return [] }
+    guard !shouldSuppressText(for: slot) else { return [] }
+    // A delta can end between scalars of a single grapheme.
+    let suffix = String(decoding: slot.text.utf8.dropFirst(slot.emittedTextBytes), as: UTF8.self)
+    slot.emittedTextBytes = slot.text.utf8.count
+    return [.textDelta(entryID: slot.textEntryID, text: suffix)]
   }
 
   private func resolveOutputIndex(from obj: JSONObject) -> Int {
@@ -463,8 +446,18 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     if let id = item["id"]?.stringValue, !id.isEmpty {
       slot.itemID = id
     }
+    if let status = item["status"]?.stringValue {
+      slot.status = status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+    if slot.type == "function_call",
+      RemoteHTTPClient.hasCancellationStatus(in: item) || RemoteHTTPClient.hasFailureStatus(in: item)
+        || RemoteHTTPClient.hasExplicitEmbeddedError(in: item)
+    {
+      wireErrorPayload = item
+    }
     if let callID = item["call_id"]?.stringValue, !callID.isEmpty {
       slot.callID = callID
+      indexByCallID[callID] = slot.outputIndex
     }
     if let name = item["name"]?.stringValue, !name.isEmpty {
       slot.name = name
@@ -475,14 +468,16 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     if let enc = item["encrypted_content"]?.stringValue, !enc.isEmpty {
       slot.encryptedContent = enc
     }
-    if let args = item["arguments"]?.stringValue, !args.isEmpty, slot.arguments.isEmpty {
-      slot.arguments = args
-    }
   }
 
   private mutating func applyDoneItem(_ item: JSONObject, to slot: inout ItemSlot) -> [Emission] {
     applyAddedItem(item, to: &slot)
-    slot.doneItemJSON = item.encodedString()
+    var snapshot = slot.doneItem ?? JSONObject()
+    for (key, value) in item where !value.isNull {
+      snapshot[key] = value
+    }
+    if let id = slot.itemID { snapshot["id"] = .string(id) }
+    slot.doneItem = snapshot
 
     var emissions: [Emission] = []
 
@@ -497,40 +492,17 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
           emissions.append(.reasoningDelta(outputIndex: slot.outputIndex, text: joined))
         }
       }
-      if let enc = item["encrypted_content"]?.stringValue, !enc.isEmpty {
-        slot.encryptedContent = enc
-      }
-
     case "function_call":
-      if let args = item["arguments"]?.stringValue {
-        Self.mergeAuthoritativeArguments(args, into: &slot)
-      }
+      slot.arguments.mergeFinal(item["arguments"])
 
     case "message":
-      if let contentArr = item["content"]?.arrayValue {
-        var extractedText = ""
-        for part in contentArr {
-          let partType = part["type"]?.stringValue ?? ""
-          if partType == "output_text" || partType == "text",
-            let t = part["text"]?.stringValue
-          {
-            extractedText += t
-          } else if partType == "refusal",
-            let r = part["refusal"]?.stringValue,
-            slot.refusal.isEmpty
-          {
-            slot.refusal += r
-          }
+      if let content = item["content"]?.arrayValue {
+        for part in content where part["type"]?.stringValue == "refusal" && slot.refusal.isEmpty {
+          slot.refusal = part["refusal"]?.stringValue ?? ""
         }
-        if slot.text.isEmpty && !extractedText.isEmpty {
-          slot.text = extractedText
-        }
-        if !shouldSuppressText(for: slot), !slot.streamedTextDelta, !slot.text.isEmpty {
-          slot.streamedTextDelta = true
-          let entryID = slot.itemID ?? "resp_msg_\(slot.outputIndex)"
-          emissions.append(.textDelta(entryID: entryID, text: slot.text))
-        }
+        slot.mergeText(Self.messageText(content))
       }
+      emissions.append(contentsOf: publishText(in: &slot))
 
     default:
       break
@@ -539,13 +511,179 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     return emissions
   }
 
-  private mutating func backfillOutput(from responseObj: JSONObject) -> [Emission] {
-    guard let output = responseObj["output"]?.arrayValue else {
-      return []
+  private static func messageText(_ content: [JSONValue]) -> String {
+    content.compactMap { part in
+      let type = part["type"]?.stringValue
+      return type == "output_text" || type == "text" ? part["text"]?.stringValue : nil
+    }.joined()
+  }
+
+  private func knownIndex(for item: JSONObject) -> Int? {
+    item["id"]?.stringValue.flatMap { indexByItemID[$0] }
+      ?? item["call_id"]?.stringValue.flatMap { indexByCallID[$0] }
+  }
+
+  private struct TerminalMessage {
+    let position: Int
+    let id: String?
+    let phase: String?
+    let text: String
+
+    func completes(_ slot: ItemSlot) -> Bool {
+      if id != nil && slot.itemID != nil { return false }
+      if let phase, let previous = slot.phase, phase != previous { return false }
+      return text.utf8.starts(with: slot.text.utf8)
     }
+  }
+
+  private func terminalMatches(_ output: [JSONValue]) -> [Int: Int] {
+    guard !itemsByIndex.isEmpty, !output.isEmpty else { return [:] }
+    var matches: [Int: Int] = [:]
+    var messages: [TerminalMessage] = []
+    for (position, item) in output.enumerated() {
+      if let object = item.objectValue, let index = knownIndex(for: object) {
+        matches[position] = index
+      } else if item["type"]?.stringValue == "message", let content = item["content"]?.arrayValue {
+        messages.append(
+          TerminalMessage(
+            position: position, id: item["id"]?.stringValue, phase: item["phase"]?.stringValue,
+            text: Self.messageText(content),
+          ))
+      }
+    }
+
+    // Reserve explicit IDs. Newly inserted reasoning can shift message indices
+    // without changing their relative order, even when several prefixes overlap.
+    guard !messages.isEmpty else { return matches }
+    let reserved = Set(matches.values)
+    var candidates = itemsByIndex.values.filter {
+      $0.type == "message" && $0.refusal.isEmpty && !reserved.contains($0.outputIndex)
+    }.sorted { $0.outputIndex < $1.outputIndex }
+    guard !candidates.isEmpty else { return matches }
+
+    // A partial snapshot can omit streamed messages or add terminal-only ones.
+    var ordered: [Int: Int] = [:]
+    var nextMessage = 0
+    var nextSlot = 0
+    while nextMessage < messages.count, nextSlot < candidates.count {
+      let message = messages[nextMessage]
+      let slot = candidates[nextSlot]
+      if message.completes(slot) {
+        ordered[message.position] = slot.outputIndex
+        nextMessage += 1
+        nextSlot += 1
+      } else if messages.count > candidates.count {
+        nextMessage += 1
+      } else {
+        nextSlot += 1
+      }
+    }
+    if ordered.count == min(messages.count, candidates.count) {
+      for (position, index) in ordered { matches[position] = index }
+      return matches
+    }
+
+    // For partial or reordered snapshots, give the least ambiguous matches first choice.
+    var ranked = messages.map { message in
+      (message: message, count: candidates.count(where: message.completes))
+    }
+    ranked.sort { $0.count < $1.count }
+    for (message, count) in ranked where count > 0 {
+      if let index = candidates.firstIndex(where: message.completes) {
+        matches[message.position] = candidates.remove(at: index).outputIndex
+      }
+    }
+    return matches
+  }
+
+  private mutating func mergeReplayOrder(streamed: [Int], terminal: [Int]) {
+    guard !streamed.isEmpty, itemsByIndex.count > streamed.count else { return }
+    let existing = Set(streamed)
+    let matched = terminal.filter(existing.contains)
+    if matched == streamed {
+      // A complete snapshot consistent with the stream already specifies the full order.
+      for (position, index) in terminal.enumerated() { replayPositions[index] = position }
+      return
+    }
+    // A reordered snapshot can identify the anchors but cannot reorder the
+    // original stream. Consume them in wire order so their gaps remain available.
+    var anchors = matched.sorted()[...]
+    var remaining = streamed[...]
+    var pending: [Int] = []
+    var order: [Int] = []
+    var waitingForReasoning: Int?
+
+    // Fill gaps in the original stream first. Extra items precede the next
+    // matched anchor; their temporary storage keys never determine replay order.
+    func flush(before anchor: Int?) {
+      var deferredCalls: [Int] = []
+      for inserted in pending {
+        while let first = remaining.first, first != anchor, first <= order.count {
+          order.append(remaining.removeFirst())
+        }
+        if let anchor, anchor <= order.count,
+          itemsByIndex[anchor]?.type == "function_call", itemsByIndex[inserted]?.type == "function_call"
+        {
+          // Only a conflicting call yields its position to an already streamed call.
+          deferredCalls.append(inserted)
+        } else {
+          order.append(inserted)
+        }
+      }
+      pending = deferredCalls
+    }
+
+    for index in terminal {
+      if existing.contains(index) {
+        let anchor = anchors.removeFirst()
+        if waitingForReasoning == nil { flush(before: anchor) }
+        while let next = remaining.first, next <= anchor { order.append(remaining.removeFirst()) }
+        // Keep a displaced reasoning item and its supplements together, before
+        // any subsequent streamed call omitted from the terminal snapshot.
+        if anchor == waitingForReasoning {
+          order.append(contentsOf: pending)
+          pending.removeAll(keepingCapacity: true)
+          waitingForReasoning = nil
+        }
+        if index > anchor, itemsByIndex[index]?.type == "reasoning" {
+          waitingForReasoning = max(waitingForReasoning ?? index, index)
+        }
+      } else {
+        pending.append(index)
+      }
+    }
+    flush(before: nil)
+    order.append(contentsOf: remaining)
+    for (position, index) in order.enumerated() { replayPositions[index] = position }
+  }
+
+  private mutating func backfillOutput(from responseObj: JSONObject) -> [Emission] {
+    let output = responseObj["output"]?.arrayValue ?? []
     var emissions: [Emission] = []
-    for (idx, rawItem) in output.enumerated() {
+    let matches = terminalMatches(output)
+    let claimed = Set(matches.values)
+    var nextFree = max(output.count, itemsByIndex.count)
+    let streamed = itemsByIndex.keys.sorted()
+    var terminal: [Int] = []
+    var seen: Set<Int> = []
+    for (position, rawItem) in output.enumerated() {
       guard case .object(let item) = rawItem else { continue }
+      let id = item["id"]?.stringValue
+      let callID = item["call_id"]?.stringValue
+      let idx: Int
+      if let known = matches[position] ?? knownIndex(for: item) {
+        idx = known
+      } else if let existing = itemsByIndex[position],
+        claimed.contains(position) || (item["type"]?.stringValue.map { $0 != existing.type } ?? false)
+          || (id != nil && existing.itemID != nil) || (callID != nil && existing.callID != nil)
+      {
+        // A terminal-only item cannot replace a different item that already streamed.
+        while itemsByIndex[nextFree] != nil { nextFree += 1 }
+        idx = nextFree
+      } else {
+        idx = position
+      }
+      if seen.insert(idx).inserted { terminal.append(idx) }
       var slot = itemsByIndex[idx] ?? ItemSlot(outputIndex: idx)
       emissions.append(contentsOf: applyDoneItem(item, to: &slot))
       itemsByIndex[idx] = slot
@@ -553,30 +691,21 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
         indexByItemID[itemID] = idx
       }
     }
+    mergeReplayOrder(streamed: streamed, terminal: terminal)
+    if !fallbackOutputText.isEmpty {
+      let visible = itemsByIndex.values.filter { $0.type == "message" && !shouldSuppressText(for: $0) }
+      if visible.count == 1, var slot = visible.first {
+        slot.mergeText(fallbackOutputText)
+        itemsByIndex[slot.outputIndex] = slot
+      }
+    }
+    if suppressesCommentaryForStructuredOutput || !fallbackOutputText.isEmpty {
+      for index in orderedIndices {
+        guard var slot = itemsByIndex[index], slot.emittedTextBytes < slot.text.utf8.count else { continue }
+        emissions.append(contentsOf: publishText(in: &slot, atCompletion: true))
+        itemsByIndex[index] = slot
+      }
+    }
     return emissions
-  }
-
-  private static func mergeAuthoritativeArguments(_ doneArgs: String, into slot: inout ItemSlot) {
-    let trimmedStreamed = slot.arguments.trimmingCharacters(in: .whitespacesAndNewlines)
-    let trimmedDone = doneArgs.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmedStreamed.isEmpty {
-      slot.arguments = doneArgs
-      return
-    }
-    if trimmedDone.isEmpty {
-      return
-    }
-    if trimmedStreamed == trimmedDone {
-      return
-    }
-    // Compare parsed JSON equality if both parse cleanly; if they disagree, flag corruption so L2 can retry!
-    if let streamedVal = try? JSONValue.parse(trimmedStreamed),
-      let doneVal = try? JSONValue.parse(trimmedDone),
-      streamedVal == doneVal
-    {
-      slot.arguments = doneArgs
-    } else {
-      slot.hasConflictingDoneArguments = true
-    }
   }
 }
