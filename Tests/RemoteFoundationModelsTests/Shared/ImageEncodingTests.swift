@@ -2,10 +2,10 @@ import CoreGraphics
 import Foundation
 import FoundationModels
 import ImageIO
-import Testing
-import UniformTypeIdentifiers
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
+import Testing
+import UniformTypeIdentifiers
 
 @Suite("CoreGraphics/ImageIO ImageEncoding")
 struct ImageEncodingTests {
@@ -103,7 +103,7 @@ struct ImageEncodingTests {
     )
     let transcript = Transcript(entries: [.prompt(.init(segments: [.attachment(segment)]))])
     let session = LanguageModelSession(model: model, transcript: transcript)
-    _ = try await session.respond(to: "Inspect")
+    try await session.respond(to: "Inspect")
 
     let body = try TestJSON.parse(try #require(transport.recordedRequests.first?.body))
     let inputItems = try #require(body["input"]?.arrayValue)
@@ -524,7 +524,7 @@ struct ImageEncodingTests {
             Attachment(TestDataAttachment(contentType: .jpeg, data: badBytes))
           }
           await #expect(throws: ImageEncodingError.unreadableImageData) {
-            _ = try await session.respond(to: badPrompt)
+            try await session.respond(to: badPrompt)
           }
           #expect(transport.recordedRequests.isEmpty)
         }

@@ -325,26 +325,26 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
 
   private static func uprightTransform(
     for orientation: CGImagePropertyOrientation,
-    drawWidth W: CGFloat,
-    drawHeight H: CGFloat,
+    drawWidth: CGFloat,
+    drawHeight: CGFloat,
   ) -> CGAffineTransform {
     switch orientation {
     case .up:
       .identity
     case .upMirrored:
-      CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: W, ty: 0)
+      CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: drawWidth, ty: 0)
     case .down:
-      CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: W, ty: H)
+      CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: drawWidth, ty: drawHeight)
     case .downMirrored:
-      CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: H)
+      CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: drawHeight)
     case .leftMirrored:
-      CGAffineTransform(a: 0, b: -1, c: -1, d: 0, tx: H, ty: W)
+      CGAffineTransform(a: 0, b: -1, c: -1, d: 0, tx: drawHeight, ty: drawWidth)
     case .right:
-      CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: W)
+      CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: drawWidth)
     case .rightMirrored:
       CGAffineTransform(a: 0, b: 1, c: 1, d: 0, tx: 0, ty: 0)
     case .left:
-      CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: H, ty: 0)
+      CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: drawHeight, ty: 0)
     @unknown default:
       .identity
     }

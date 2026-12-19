@@ -1,9 +1,9 @@
 import Foundation
 import FoundationModels
-import Synchronization
-import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
+import Synchronization
+import Testing
 
 @Generable
 private struct ContinuationPayload {
@@ -128,7 +128,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       options: .init(execution: .init(retryPolicy: .disabled)),
     )
     do {
-      _ = try await LanguageModelSession(model: model).respond(to: "Hi")
+      try await LanguageModelSession(model: model).respond(to: "Hi")
       Issue.record("Expected a server error")
     } catch let error as RemoteModelError {
       #expect(error.statusCode == 503)
@@ -146,7 +146,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       options: .init(execution: .init(retryPolicy: .disabled)),
     )
     do {
-      _ = try await LanguageModelSession(model: model).respond(to: "Hello")
+      try await LanguageModelSession(model: model).respond(to: "Hello")
       Issue.record("Expected the provider error")
     } catch let error as RemoteModelError {
       #expect(error.statusCode == (withStatus ? 402 : nil))
@@ -166,7 +166,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       id: "test", endpoint: .gemini(authentication: .none, transport: transport),
     )
     await #expect(throws: CancellationError.self) {
-      _ = try await LanguageModelSession(model: model).respond(to: "Greet")
+      try await LanguageModelSession(model: model).respond(to: "Greet")
     }
     #expect(transport.recordedRequests.count == 1)
   }
@@ -260,7 +260,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     )
     let structSession = LanguageModelSession(model: structModel)
     await #expect(throws: GeneratedContent.ParsingError.self) {
-      _ = try await structSession.respond(to: Prompt("Generate JSON"), generating: ContinuationPayload.self)
+      try await structSession.respond(to: Prompt("Generate JSON"), generating: ContinuationPayload.self)
     }
     #expect(structTransport.recordedRequests.count == 1)
   }
@@ -283,7 +283,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     let session = LanguageModelSession(model: model)
 
     do {
-      _ = try await session.respond(to: Prompt("Hello"))
+      try await session.respond(to: Prompt("Hello"))
       Issue.record("Expected RemoteModelError.quotaExceeded")
     } catch let error as RemoteModelError {
       #expect(error.isQuotaExhausted == true)
@@ -326,7 +326,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     let session = LanguageModelSession(model: model)
 
     do {
-      _ = try await session.respond(to: Prompt("Hello"))
+      try await session.respond(to: Prompt("Hello"))
       Issue.record("Expected RemoteModelError.unauthorized")
     } catch let error as RemoteModelError {
       if case .unauthorized(_, let code, _) = error {
@@ -364,7 +364,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     let session = LanguageModelSession(model: model)
 
     do {
-      _ = try await session.respond(to: Prompt("Unsafe"))
+      try await session.respond(to: Prompt("Unsafe"))
       Issue.record("Expected LanguageModelError.guardrailViolation")
     } catch let error as LanguageModelError {
       if case .guardrailViolation = error {
@@ -435,7 +435,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     let sessionB = LanguageModelSession(model: modelB)
 
     do {
-      _ = try await sessionB.respond(to: Prompt("Hi"))
+      try await sessionB.respond(to: Prompt("Hi"))
       Issue.record("Expected RemoteModelError.serverError")
     } catch let error as RemoteModelError {
       #expect(error.statusCode == 503)
@@ -563,7 +563,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     let failedSession = LanguageModelSession(model: failedModel)
 
     do {
-      _ = try await failedSession.respond(to: Prompt("Trigger failed interaction"))
+      try await failedSession.respond(to: Prompt("Trigger failed interaction"))
       Issue.record("Expected RemoteModelError.streamInterrupted")
     } catch let error as RemoteModelError {
       if case .streamInterrupted(let message) = error {
@@ -701,7 +701,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     do {
-      _ = try await LanguageModelSession(model: unaryErrorModel).respond(to: Prompt("Hi"))
+      try await LanguageModelSession(model: unaryErrorModel).respond(to: Prompt("Hi"))
       Issue.record("Expected RemoteModelError.serverError without retry")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, _, _, let message) = error {
@@ -730,7 +730,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2, longestServerWait: .seconds(5)))),
     )
     do {
-      _ = try await LanguageModelSession(model: rpcArrayModel).respond(to: Prompt("Hi"))
+      try await LanguageModelSession(model: rpcArrayModel).respond(to: Prompt("Hi"))
       Issue.record("Expected LanguageModelError.rateLimited without retry")
     } catch LanguageModelError.rateLimited(let details) {
       #expect(details.resetDate != nil)
@@ -757,7 +757,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       options: .init(execution: .init(sseIdleTimeout: .milliseconds(50), retryPolicy: .init(maxRetries: 2))),
     )
     do {
-      _ = try await LanguageModelSession(model: bareSSEModel).respond(to: Prompt("Hi"))
+      try await LanguageModelSession(model: bareSSEModel).respond(to: Prompt("Hi"))
       Issue.record("Expected RemoteModelError.serverError for untyped SSE error")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {
@@ -812,7 +812,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     await #expect(throws: CancellationError.self) {
-      _ = try await LanguageModelSession(model: cancelledUnaryModel).respond(to: Prompt("Hi"))
+      try await LanguageModelSession(model: cancelledUnaryModel).respond(to: Prompt("Hi"))
     }
     #expect(cancelledUnaryTransport.recordedRequests.count == 1)
 
@@ -871,13 +871,13 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       options: .init(execution: .init(retryPolicy: .init(maxRetries: 2, longestServerWait: .seconds(5)))),
     )
     do {
-      _ = try await LanguageModelSession(model: outerWithInteractionModel).respond(to: Prompt("Hi"))
+      try await LanguageModelSession(model: outerWithInteractionModel).respond(to: Prompt("Hi"))
       Issue.record("Expected LanguageModelError.rateLimited from outer error alongside failed interaction")
     } catch LanguageModelError.rateLimited(let details) {
       #expect(details.resetDate != nil)
     }
     do {
-      _ = try await LanguageModelSession(model: outerWithInteractionModel).respond(to: Prompt("Hi"))
+      try await LanguageModelSession(model: outerWithInteractionModel).respond(to: Prompt("Hi"))
       Issue.record("Expected RemoteModelError.serverError(503) from outer error alongside completed interaction")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, let msg) = error {
@@ -918,7 +918,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     )
     for _ in 0..<2 {
       do {
-        _ = try await LanguageModelSession(model: flatStatusModel).respond(to: Prompt("Hi"))
+        try await LanguageModelSession(model: flatStatusModel).respond(to: Prompt("Hi"))
         Issue.record("Expected LanguageModelError.rateLimited for flat status=error payload")
       } catch LanguageModelError.rateLimited(let details) {
         #expect(details.resetDate != nil)

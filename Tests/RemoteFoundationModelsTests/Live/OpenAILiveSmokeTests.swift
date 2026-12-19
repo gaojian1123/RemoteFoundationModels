@@ -1,8 +1,8 @@
 import CoreGraphics
 import Foundation
 import FoundationModels
-import Testing
 import RemoteFoundationModels
+import Testing
 
 private enum OpenAILiveSmokeEnvironment {
   static var isEnabled: Bool {

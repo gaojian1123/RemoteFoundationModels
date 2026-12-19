@@ -1,9 +1,9 @@
 import Foundation
 import FoundationModels
-import Synchronization
-import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
+import Synchronization
+import Testing
 
 @Suite("GeminiInteractions Streaming & Wire Request Contract")
 struct GeminiInteractionsStreamingTests {
@@ -104,7 +104,7 @@ struct GeminiInteractionsStreamingTests {
       GenerationOptions(samplingMode: .random(probabilityThreshold: 0.9)),
     ] {
       do {
-        _ = try await LanguageModelSession(model: model).respond(to: "Hi", options: options)
+        try await LanguageModelSession(model: model).respond(to: "Hi", options: options)
         Issue.record("Expected an incompatible endpoint error for explicit sampling")
       } catch let error as RemoteModelError {
         guard case .incompatibleEndpoint(nil, _, let message) = error else { throw error }
@@ -131,8 +131,8 @@ struct GeminiInteractionsStreamingTests {
 
     let session = LanguageModelSession(model: model)
     // Omit thinking_level unless the request specifies a reasoning level.
-    _ = try await session.respond(to: Prompt("First"))
-    _ = try await session.respond(
+    try await session.respond(to: Prompt("First"))
+    try await session.respond(
       to: Prompt("Second"),
       contextOptions: ContextOptions(reasoningLevel: .deep),
     )
@@ -226,7 +226,7 @@ struct GeminiInteractionsStreamingTests {
     let session = LanguageModelSession(model: model)
 
     do {
-      _ = try await session.respond(to: Prompt("Hi"))
+      try await session.respond(to: Prompt("Hi"))
       Issue.record("Expected RemoteModelError.streamInterrupted")
     } catch let error as RemoteModelError {
       if case .streamInterrupted = error {

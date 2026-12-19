@@ -1,8 +1,8 @@
 import Foundation
-import Synchronization
-import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
+import Synchronization
+import Testing
 
 @Suite("RemoteEndpoint and DiscoveredModel")
 struct RemoteEndpointTests {
@@ -371,7 +371,7 @@ struct RemoteEndpointTests {
     }
     let native = RemoteEndpoint.gemini(authentication: .none, transport: transport)
     await #expect(throws: CancellationError.self) {
-      _ = try await native.listModels(retryPolicy: .disabled)
+      try await native.listModels(retryPolicy: .disabled)
     }
   }
 

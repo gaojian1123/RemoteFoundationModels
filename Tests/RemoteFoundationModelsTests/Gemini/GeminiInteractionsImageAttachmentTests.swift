@@ -2,10 +2,10 @@ import CoreGraphics
 import Foundation
 import FoundationModels
 import ImageIO
-import Testing
-import UniformTypeIdentifiers
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
+import Testing
+import UniformTypeIdentifiers
 
 @Suite("GeminiInteractions Native Image Attachments")
 struct GeminiInteractionsImageAttachmentTests {
@@ -49,7 +49,7 @@ struct GeminiInteractionsImageAttachmentTests {
       "Read the receipt total."
       Attachment(cg).label("Receipt front")
     }
-    _ = try await sessionDefault.respond(to: prompt)
+    try await sessionDefault.respond(to: prompt)
 
     // 2. Explicit resolution (.high) + cacheWrites (.off)
     let highResModel = GeminiInteractionsModel(
@@ -61,7 +61,7 @@ struct GeminiInteractionsImageAttachmentTests {
       ),
     )
     let sessionHighRes = LanguageModelSession(model: highResModel)
-    _ = try await sessionHighRes.respond(to: prompt, contextOptions: ContextOptions(reasoningLevel: .light))
+    try await sessionHighRes.respond(to: prompt, contextOptions: ContextOptions(reasoningLevel: .light))
 
     #expect(transport.recordedRequests.count == 2)
 
@@ -110,7 +110,7 @@ struct GeminiInteractionsImageAttachmentTests {
       options: .init(attachments: .init(imageEncoding: .losslessPNG)),
     )
     let session = LanguageModelSession(model: model)
-    _ = try await session.respond(
+    try await session.respond(
       to: Prompt {
         "Inspect UI screenshot."
         Attachment(cg)
@@ -141,7 +141,7 @@ struct GeminiInteractionsImageAttachmentTests {
       Attachment(cg).label("   \n\t  ")
       Attachment(cg).label("  Receipt back  \n")
     }
-    _ = try await session.respond(to: prompt)
+    try await session.respond(to: prompt)
 
     #expect(transport.recordedRequests.count == 1)
     let body = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
@@ -176,7 +176,7 @@ struct GeminiInteractionsImageAttachmentTests {
     let session = LanguageModelSession(model: model, transcript: transcript)
 
     do {
-      _ = try await session.respond(to: Prompt("Hello"))
+      try await session.respond(to: Prompt("Hello"))
       Issue.record("Expected LanguageModelError.unsupportedTranscriptContent")
     } catch let error as LanguageModelError {
       if case .unsupportedTranscriptContent = error {
@@ -226,7 +226,7 @@ struct GeminiInteractionsImageAttachmentTests {
       "Extract amount"
       Attachment(TestDataAttachment(contentType: .png, data: pngData as Data)).label("PNG invoice")
     }
-    _ = try await session.respond(to: prompt)
+    try await session.respond(to: prompt)
 
     let body = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
     let content = try #require(body["input"]?[0]?["content"]?.arrayValue)
@@ -280,14 +280,14 @@ struct GeminiInteractionsImageAttachmentTests {
     #expect(try await clampedLimitModel.supportsDataAttachmentType(.pdf) == false)
 
     // 1. PDF-only prompt emits document block with raw base64 and no resolution field.
-    _ = try await LanguageModelSession(model: model).respond(
+    try await LanguageModelSession(model: model).respond(
       to: Prompt {
         Attachment(TestDataAttachment(contentType: .pdf, data: pdfA))
       })
 
     // 2. Mixed prompt preserves text, label, PDF (without resolution), and image (with resolution).
     let cg = try makeTestImage(width: 48, height: 32)
-    _ = try await LanguageModelSession(model: model).respond(
+    try await LanguageModelSession(model: model).respond(
       to: Prompt {
         "Summarize documents."
         Attachment(TestDataAttachment(contentType: .pdf, data: pdfA)).label("Report A")

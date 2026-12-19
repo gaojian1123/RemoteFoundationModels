@@ -84,10 +84,6 @@ public struct RemoteAuthentication: Sendable {
 
   private let storage: Storage
 
-  private init(storage: Storage) {
-    self.storage = storage
-  }
-
   /// No authentication headers (such as local Ollama, vLLM, or LM Studio).
   public static let none: RemoteAuthentication = RemoteAuthentication(storage: .none)
 

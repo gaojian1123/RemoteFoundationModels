@@ -168,7 +168,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
         !translator.didEmitToolCalls
       {
         let finalText = translator.finalStructuredText ?? ""
-        _ = try outputSchema.validateOutput(finalText, for: options.schemaEncoding.preparedEncoding)
+        try outputSchema.validateOutput(finalText, for: options.schemaEncoding.preparedEncoding)
       }
     }
 

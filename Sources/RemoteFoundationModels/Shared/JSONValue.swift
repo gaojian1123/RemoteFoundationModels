@@ -103,7 +103,7 @@ struct JSONObject: Sendable, Hashable, Sequence, ExpressibleByDictionaryLiteral,
         }
         storage[key] = newValue
       } else {
-        _ = removeValue(forKey: key)
+        removeValue(forKey: key)
       }
     }
   }

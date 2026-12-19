@@ -1,9 +1,9 @@
 import Foundation
 import FoundationModels
-import Synchronization
-import Testing
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
+import Synchronization
+import Testing
 
 private struct EchoPriceTool: Tool {
   let name = "lookup_price"
@@ -244,7 +244,7 @@ struct OpenAIChatCompletionsReasoningTests {
       tools: [EchoPriceTool()],
       transcript: session.transcript,
     )
-    _ = try await replaySession.respond(to: "Another turn")
+    try await replaySession.respond(to: "Another turn")
     let replayBody = try TestJSON.parse(try #require(replayTransport.recordedRequests[0].body))
     let replayMessages = try #require(replayBody["messages"]?.arrayValue)
     let assistantWithReasoning = replayMessages.filter {
@@ -307,7 +307,7 @@ struct OpenAIChatCompletionsReasoningTests {
       model: notSentModel,
       tools: [EchoPriceTool()],
     )
-    _ = try await notSentSession.respond(to: "Continue")
+    try await notSentSession.respond(to: "Continue")
     let notSentBody = try TestJSON.parse(try #require(notSentTransport.recordedRequests.last?.body))
     let message = try #require(notSentBody["messages"]?.arrayValue?.first { $0["role"] == .string("assistant") })
     #expect(message["tool_calls"]?.arrayValue?.count == 1)
@@ -326,8 +326,8 @@ struct OpenAIChatCompletionsReasoningTests {
       options: .init(reasoningReplay: .replay(scope: .allTurns)),
     )
     let session = LanguageModelSession(model: model)
-    _ = try await session.respond(to: "First")
-    _ = try await session.respond(to: "Next")
+    try await session.respond(to: "First")
+    try await session.respond(to: "Next")
     try #require(transport.recordedRequests.count == 2)
     let next = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let assistant = try #require(next["messages"]?.arrayValue?.first { $0["role"] == .string("assistant") })
@@ -344,7 +344,7 @@ struct OpenAIChatCompletionsReasoningTests {
     let model = OpenAIChatCompletionsModel(
       id: "test", endpoint: .openAI(authentication: .none, transport: transport),
     )
-    _ = try await LanguageModelSession(model: model, tools: [EchoPriceTool()]).respond(to: "Price?")
+    try await LanguageModelSession(model: model, tools: [EchoPriceTool()]).respond(to: "Price?")
     try #require(transport.recordedRequests.count == 2)
     let next = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let assistant = try #require(next["messages"]?.arrayValue?.first { $0["role"] == .string("assistant") })
@@ -371,8 +371,8 @@ struct OpenAIChatCompletionsReasoningTests {
       options: .init(reasoningReplay: replay),
     )
     let session = LanguageModelSession(model: model, tools: [EchoPriceTool()])
-    _ = try await session.respond(to: "Price of tea?")
-    _ = try await session.respond(to: "Thanks")
+    try await session.respond(to: "Price of tea?")
+    try await session.respond(to: "Thanks")
     let requests = transport.recordedRequests
     try #require(requests.count == 3)
     for index in [1, 2] {
@@ -445,7 +445,7 @@ struct OpenAIChatCompletionsReasoningTests {
       tools: [EchoPriceTool()],
       transcript: session.transcript,
     )
-    _ = try await foreignSession.respond(to: "Another question")
+    try await foreignSession.respond(to: "Another question")
     let foreignReq = try TestJSON.parse(try #require(foreignTransport.recordedRequests[0].body))
     let foreignAssistant = try #require(
       foreignReq["messages"]?.arrayValue?.first(where: { $0["role"] == .string("assistant") })?.objectValue)
@@ -470,7 +470,7 @@ struct OpenAIChatCompletionsReasoningTests {
       tools: [EchoPriceTool()],
       transcript: session.transcript,
     )
-    _ = try await openaiSession.respond(to: "Summarize")
+    try await openaiSession.respond(to: "Summarize")
     let openaiReq = try TestJSON.parse(try #require(openaiTransport.recordedRequests[0].body))
     let openaiAssistant = try #require(
       openaiReq["messages"]?.arrayValue?.first(where: { $0["role"] == .string("assistant") })?.objectValue)

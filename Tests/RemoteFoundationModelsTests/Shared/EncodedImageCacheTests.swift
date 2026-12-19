@@ -3,6 +3,7 @@ import Foundation
 import ImageIO
 import Testing
 import UniformTypeIdentifiers
+
 @testable import RemoteFoundationModels
 
 @Suite("EncodedImageCache")
@@ -263,7 +264,7 @@ struct EncodedImageCacheTests {
     let missingURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("rfm-cache-missing-\(UUID().uuidString).jpg")
     #expect(throws: ImageEncodingError.unreadableImageData) {
-      _ = try cache.encodedImage(forFileURL: missingURL, orientation: nil, encoding: encoding)
+      try cache.encodedImage(forFileURL: missingURL, orientation: nil, encoding: encoding)
     }
     #expect(cache.entryCount == 1)
   }

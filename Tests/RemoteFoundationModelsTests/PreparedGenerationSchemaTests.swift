@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import Synchronization
 import Testing
+
 @testable import RemoteFoundationModels
 
 @Generable
@@ -46,10 +47,6 @@ private final class SchemaCaptureModel: LanguageModel, Sendable {
     typealias Model = SchemaCaptureModel
 
     let configuration: Configuration
-
-    init(configuration: Configuration) {
-      self.configuration = configuration
-    }
 
     nonisolated(nonsending) func respond(
       to request: LanguageModelExecutorGenerationRequest,
@@ -179,7 +176,7 @@ struct PreparedGenerationSchemaTests {
     // Violating @Guide(.range(1...10)) fails in ALL encodings against original rawSchema
     for encoding in [PreparedGenerationSchema.Encoding.strict, .portable, .jsonObject] {
       do {
-        _ = try prepared.validateOutput(#"{"merchant":"Cafe","score":99,"note":null}"#, for: encoding)
+        try prepared.validateOutput(#"{"merchant":"Cafe","score":99,"note":null}"#, for: encoding)
         Issue.record("Expected GeneratedContent.ParsingError for encoding \(encoding)")
       } catch {
         #expect(error.rawContent.contains("99"))
@@ -210,8 +207,8 @@ struct PreparedGenerationSchemaTests {
     let model = SchemaCaptureModel(cannedResponse: #"{"merchant":"Blue Bottle","score":9,"note":null}"#)
     let session = LanguageModelSession(model: model, tools: [PreparedProbeTool()])
 
-    _ = try await session.respond(to: "Structured with tools", generating: PreparedReceiptSample.self)
-    _ = try await session.respond(
+    try await session.respond(to: "Structured with tools", generating: PreparedReceiptSample.self)
+    try await session.respond(
       to: "Structured with disallowed tools",
       generating: PreparedReceiptSample.self,
       options: GenerationOptions(toolCallingMode: .disallowed),
@@ -219,7 +216,7 @@ struct PreparedGenerationSchemaTests {
 
     let textModel = SchemaCaptureModel(cannedResponse: "Hello")
     let textSession = LanguageModelSession(model: textModel, tools: [PreparedProbeTool()])
-    _ = try await textSession.respond(to: "Plain text with tools")
+    try await textSession.respond(to: "Plain text with tools")
 
     let structuredSnapshots = model.captured.withLock { $0 }
     #expect(structuredSnapshots.count == 2)
@@ -556,7 +553,7 @@ struct PreparedGenerationSchemaTests {
       #"{"kind":"invoice","currency":"EUR","amount":0.35,"code":"a","choice":7,"items":[{"name":""},{"name":""}],"extra":true}"#
     try assertSchemaInvariants(prepared, validExamples: [validJSON], invalidExamples: [invalidJSON])
     do {
-      _ = try prepared.validateOutput(invalidJSON)
+      try prepared.validateOutput(invalidJSON)
       Issue.record("Expected GeneratedContent.ParsingError")
     } catch {
       #expect(error.rawContent == invalidJSON)
@@ -602,14 +599,14 @@ struct PreparedGenerationSchemaTests {
       ],
     )
     do {
-      _ = try compositeSchema.validateOutput(#"{"bounded":25,"either":"x"}"#)
+      try compositeSchema.validateOutput(#"{"bounded":25,"either":"x"}"#)
       Issue.record("Expected GeneratedContent.ParsingError for allOf/anyOf violations")
     } catch {
       #expect(error.debugDescription.contains("$.bounded"))
       #expect(error.debugDescription.contains("$.either"))
     }
     do {
-      _ = try compositeSchema.validateOutput(#"{"bounded":null,"either":"ok"}"#)
+      try compositeSchema.validateOutput(#"{"bounded":null,"either":"ok"}"#)
       Issue.record("Expected GeneratedContent.ParsingError for null on required property")
     } catch {
       #expect(error.debugDescription.contains("$.bounded"))
@@ -642,7 +639,7 @@ struct PreparedGenerationSchemaTests {
       ])
     try assertSchemaInvariants(badRegexSchema, invalidExamples: [#"{"text":"abc"}"#])
     do {
-      _ = try badRegexSchema.validateOutput(#"{"text":"abc"}"#)
+      try badRegexSchema.validateOutput(#"{"text":"abc"}"#)
       Issue.record("Expected GeneratedContent.ParsingError for invalid regex")
     } catch {
       #expect(error.debugDescription.contains("$.text"))
@@ -771,7 +768,7 @@ struct PreparedGenerationSchemaTests {
 
     // `.jsonObject` allows omitting optional `code`, while still enforcing `minimum: 1` on `count`
     do {
-      _ = try prepared.validateOutput("```\n{\"title\":\"Bad\",\"count\":0}\n```", for: .jsonObject)
+      try prepared.validateOutput("```\n{\"title\":\"Bad\",\"count\":0}\n```", for: .jsonObject)
       Issue.record("Expected GeneratedContent.ParsingError")
     } catch {
       #expect(error.debugDescription.contains("$.count"))
@@ -780,14 +777,14 @@ struct PreparedGenerationSchemaTests {
     // Strict and portable encodings MUST NOT strip Markdown fences
     for encoding in [PreparedGenerationSchema.Encoding.strict, .portable] {
       #expect(throws: GeneratedContent.ParsingError.self) {
-        _ = try prepared.validateOutput("```json\n{\"title\":\"Ok\",\"count\":1}\n```", for: encoding)
+        try prepared.validateOutput("```json\n{\"title\":\"Ok\",\"count\":1}\n```", for: encoding)
       }
     }
 
     // Empty and whitespace-only outputs throw ParsingError with original rawContent
     for emptyInput in ["", "   \n\t  "] {
       do {
-        _ = try prepared.validateOutput(emptyInput)
+        try prepared.validateOutput(emptyInput)
         Issue.record("Expected empty output ParsingError")
       } catch {
         #expect(error.rawContent == emptyInput)
@@ -796,7 +793,7 @@ struct PreparedGenerationSchemaTests {
     }
     do {
       let emptyFence = "```json\n   \n```"
-      _ = try prepared.validateOutput(emptyFence, for: .jsonObject)
+      try prepared.validateOutput(emptyFence, for: .jsonObject)
       Issue.record("Expected empty fenced output ParsingError")
     } catch {
       #expect(error.rawContent == "```json\n   \n```")
@@ -805,7 +802,7 @@ struct PreparedGenerationSchemaTests {
 
     // Malformed JSON throws ParsingError with rawContent
     do {
-      _ = try prepared.validateOutput("{not valid json")
+      try prepared.validateOutput("{not valid json")
       Issue.record("Expected malformed JSON ParsingError")
     } catch {
       #expect(error.rawContent == "{not valid json")
@@ -813,7 +810,7 @@ struct PreparedGenerationSchemaTests {
 
     let malformed = #"{"title":"Snippet","count":01}"#
     do {
-      _ = try prepared.validateOutput(malformed)
+      try prepared.validateOutput(malformed)
       Issue.record("Expected a malformed number")
     } catch {
       #expect(error.rawContent == malformed)
@@ -958,7 +955,7 @@ struct PreparedGenerationSchemaTests {
     )
     let nestedWireValidator = PreparedGenerationSchema(rawJSONObject: nestedPrepared.strictSchema, name: "WireCheck3")
     #expect(throws: GeneratedContent.ParsingError.self) {
-      _ = try nestedWireValidator.validateOutput(#"{"x":{"a":1,"b":2},"extra":true}"#, for: .strict)
+      try nestedWireValidator.validateOutput(#"{"x":{"a":1,"b":2},"extra":true}"#, for: .strict)
     }
 
     // Optional properties inside `allOf` branches must not be forced into `required` or made nullable,
@@ -1006,11 +1003,11 @@ struct PreparedGenerationSchemaTests {
       let wireValidator = PreparedGenerationSchema(rawJSONObject: tierSchema, name: "WireCheckTypeless")
       // Invalid: missing typeless `required: ["extra"]`
       #expect(throws: GeneratedContent.ParsingError.self) {
-        _ = try wireValidator.validateOutput(#"{"a":"ok"}"#, for: .strict)
+        try wireValidator.validateOutput(#"{"a":"ok"}"#, for: .strict)
       }
       // Invalid: extra key violates `additionalProperties: false` branch
       #expect(throws: GeneratedContent.ParsingError.self) {
-        _ = try wireValidator.validateOutput(#"{"a":"ok","extra":"yes","bogus":1}"#, for: .strict)
+        try wireValidator.validateOutput(#"{"a":"ok","extra":"yes","bogus":1}"#, for: .strict)
       }
     }
 
@@ -1056,9 +1053,9 @@ struct PreparedGenerationSchemaTests {
       validExamples: [#"{"extra":2}"#],
       invalidExamples: [#"{"extra":0}"#],
     )
-    _ = try addPropsPrepared.validateOutput(#"{"extra":2}"#, for: .portable)
+    try addPropsPrepared.validateOutput(#"{"extra":2}"#, for: .portable)
     #expect(throws: GeneratedContent.ParsingError.self) {
-      _ = try addPropsPrepared.validateOutput(#"{"extra":0}"#, for: .portable)
+      try addPropsPrepared.validateOutput(#"{"extra":0}"#, for: .portable)
     }
   }
 
@@ -1139,14 +1136,14 @@ struct PreparedGenerationSchemaTests {
     )
 
     for validExample in validExamples {
-      _ = try prepared.validateOutput(validExample, for: .strict)
-      _ = try strictWireValidator.validateOutput(validExample, for: .strict)
-      _ = try portableWireValidator.validateOutput(validExample, for: .strict)
+      try prepared.validateOutput(validExample, for: .strict)
+      try strictWireValidator.validateOutput(validExample, for: .strict)
+      try portableWireValidator.validateOutput(validExample, for: .strict)
     }
 
     for invalidExample in invalidExamples {
       #expect(throws: GeneratedContent.ParsingError.self, sourceLocation: sourceLocation) {
-        _ = try prepared.validateOutput(invalidExample, for: .strict)
+        try prepared.validateOutput(invalidExample, for: .strict)
       }
     }
   }
