@@ -16,7 +16,7 @@ extension PreparedGenerationSchema {
   static func validateOutput(
     _ rawText: String,
     for encoding: Encoding,
-    against rawSchema: JSONObject,
+    against root: ValidationContext,
   ) throws(GeneratedContent.ParsingError) -> String {
     let finalJSON: String
     if encoding == .jsonObject {
@@ -46,8 +46,8 @@ extension PreparedGenerationSchema {
     var violations: [GuideViolation] = []
     validate(
       value: parsedValue,
-      schema: rawSchema,
-      root: rawSchema,
+      schema: root.schema,
+      root: root,
       path: "$",
       refDepth: 0,
       into: &violations,
@@ -87,14 +87,14 @@ extension PreparedGenerationSchema {
   private static func validate(
     value: JSONValue,
     schema: JSONObject,
-    root: JSONObject,
+    root: ValidationContext,
     path: String,
     refDepth: Int,
     into violations: inout [GuideViolation],
   ) {
     if let ref = schema["$ref"]?.stringValue {
       guard refDepth < maxRefDepth else { return }
-      if let resolved = resolveRef(ref, in: root) {
+      if let resolved = resolveRef(ref, in: root.schema) {
         validate(
           value: value,
           schema: resolved,
@@ -182,12 +182,10 @@ extension PreparedGenerationSchema {
         ))
     }
 
-    if let typeNode = schema["type"], !matchesType(value, typeNode: typeNode) {
-      violations.append(
-        GuideViolation(
-          path: path,
-          reason: "Value does not match expected type \(typeNode.encodedString()).",
-        ))
+    if let typeNode = schema["type"],
+      let reason = typeViolation(value, typeNode: typeNode, forGeneratedContent: root.forGeneratedContent)
+    {
+      violations.append(GuideViolation(path: path, reason: reason))
       return
     }
 
@@ -205,7 +203,7 @@ extension PreparedGenerationSchema {
     }
   }
 
-  private static func matchesType(_ value: JSONValue, typeNode: JSONValue) -> Bool {
+  private static func typeViolation(_ value: JSONValue, typeNode: JSONValue, forGeneratedContent: Bool) -> String? {
     let allowedTypes: [String]
     switch typeNode {
     case .string(let single):
@@ -213,9 +211,9 @@ extension PreparedGenerationSchema {
     case .array(let list):
       allowedTypes = list.compactMap(\.stringValue)
     default:
-      return true
+      return nil
     }
-    return allowedTypes.contains { typeName in
+    let matches = allowedTypes.contains { typeName in
       switch typeName {
       case "null": value.isNull
       case "boolean": value.boolValue != nil
@@ -227,6 +225,14 @@ extension PreparedGenerationSchema {
       default: true
       }
     }
+    guard matches else { return "Value does not match expected type \(typeNode.encodedString())." }
+    // GeneratedContent stores every number as Double, even for an Int property.
+    if forGeneratedContent, allowedTypes.contains("integer"), !allowedTypes.contains("number"),
+      let integer = value.int64Value, Double(exactly: integer) == nil
+    {
+      return "Integer cannot be represented exactly by GeneratedContent."
+    }
+    return nil
   }
 
   private static func validateNumber(
@@ -295,16 +301,16 @@ extension PreparedGenerationSchema {
       if a < b { return .orderedAscending }
       if a > b { return .orderedDescending }
       return .orderedSame
-    case (.integer(let a), .double(let b)):
+    case (.integer(let a), .double(let b, _)):
       return compareInt64AndDouble(a, b)
-    case (.double(let a), .integer(let b)):
+    case (.double(let a, _), .integer(let b)):
       switch compareInt64AndDouble(b, a) {
       case .orderedAscending: return .orderedDescending
       case .orderedDescending: return .orderedAscending
       case .orderedSame: return .orderedSame
       case nil: return nil
       }
-    case (.double(let a), .double(let b)):
+    case (.double(let a, _), .double(let b, _)):
       guard !a.isNaN, !b.isNaN else { return nil }
       if a < b { return .orderedAscending }
       if a > b { return .orderedDescending }
@@ -359,7 +365,7 @@ extension PreparedGenerationSchema {
   private static func validateArray(
     _ items: [JSONValue],
     schema: JSONObject,
-    root: JSONObject,
+    root: ValidationContext,
     path: String,
     refDepth: Int,
     into violations: inout [GuideViolation],
@@ -397,7 +403,7 @@ extension PreparedGenerationSchema {
   private static func validateObject(
     _ object: JSONObject,
     schema: JSONObject,
-    root: JSONObject,
+    root: ValidationContext,
     path: String,
     refDepth: Int,
     into violations: inout [GuideViolation],

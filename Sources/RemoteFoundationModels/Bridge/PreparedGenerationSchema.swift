@@ -3,7 +3,7 @@ import FoundationModels
 
 /// Immutable, lock-free prepared representation of a JSON Schema or `FoundationModels.GenerationSchema`.
 ///
-/// Encodes and parses a `GenerationSchema` once at construction time, keeping the original `rawSchema`
+/// Encodes and parses a `GenerationSchema` once at construction time, keeping the original schema
 /// private for full client-side `@Guide` / JSON Schema validation while eagerly precomputing the
 /// sanitized schema name and strict normalized wire schema.
 struct PreparedGenerationSchema: Sendable, Equatable {
@@ -20,7 +20,12 @@ struct PreparedGenerationSchema: Sendable, Equatable {
     case jsonObject(promptInstruction: String)
   }
 
-  private let rawSchema: JSONObject
+  struct ValidationContext: Sendable, Equatable {
+    let schema: JSONObject
+    let forGeneratedContent: Bool
+  }
+
+  private let validation: ValidationContext
   let sanitizedName: String
   let strictSchema: JSONObject
 
@@ -32,18 +37,19 @@ struct PreparedGenerationSchema: Sendable, Equatable {
 
   /// Encodes a `FoundationModels.GenerationSchema` once and prepares it for wire transmission and validation.
   init(_ schema: GenerationSchema) throws {
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys]
-    let data = try encoder.encode(schema)
-    let raw = try JSONObject.parse(data)
-    self.init(rawJSONObject: raw, name: schema.name)
+    let raw = try JSONObject.parse(JSONEncoder().encode(schema))
+    self.init(validation: .init(schema: raw, forGeneratedContent: true), name: schema.name)
   }
 
-  /// Prepares a raw JSON Schema object directly without throwing.
+  /// Prepares a raw JSON schema without the numeric limits of `GeneratedContent`.
   init(rawJSONObject: JSONObject, name: String = "structured_output") {
-    self.rawSchema = rawJSONObject
+    self.init(validation: .init(schema: rawJSONObject, forGeneratedContent: false), name: name)
+  }
+
+  private init(validation: ValidationContext, name: String) {
+    self.validation = validation
     self.sanitizedName = Self.sanitizeSchemaName(name)
-    self.strictSchema = Self.normalizeRoot(rawJSONObject)
+    self.strictSchema = Self.normalizeRoot(validation.schema)
   }
 
   /// Returns the wire JSON Schema object for `encoding` without building prompt instructions.
@@ -69,13 +75,13 @@ struct PreparedGenerationSchema: Sendable, Equatable {
   }
 
   /// Cleans (unwrapping an outer Markdown fence in `.jsonObject` encoding), parses, and validates `rawText`
-  /// against the original un-downgraded `rawSchema`.
+  /// against the original schema.
   @discardableResult
   func validateOutput(
     _ rawText: String,
     for encoding: Encoding = .strict,
   ) throws(GeneratedContent.ParsingError) -> String {
-    try Self.validateOutput(rawText, for: encoding, against: rawSchema)
+    try Self.validateOutput(rawText, for: encoding, against: validation)
   }
 
   private func makeJSONObjectWireFormat() -> WireFormat {

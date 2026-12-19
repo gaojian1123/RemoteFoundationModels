@@ -478,7 +478,7 @@ extension PreparedGenerationSchema {
   private static func formatScalar(_ value: JSONValue) -> String {
     switch value {
     case .integer(let v): String(v)
-    case .double(let v): String(v)
+    case .double(let v, let literal): literal ?? String(v)
     case .string(let s): s
     case .bool(let b): b ? "true" : "false"
     default: value.encodedString()

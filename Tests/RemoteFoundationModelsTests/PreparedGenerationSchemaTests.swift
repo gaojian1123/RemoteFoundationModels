@@ -292,6 +292,9 @@ struct PreparedGenerationSchemaTests {
             "description": "Should be stripped next to $ref",
             "title": "Also stripped"
           },
+          "emptyObj": {
+            "type": "object"
+          },
           "alreadyNullable": {
             "type": ["string", "null"]
           },
@@ -306,9 +309,6 @@ struct PreparedGenerationSchemaTests {
           "amount": {
             "type": "integer",
             "minimum": 1
-          },
-          "emptyObj": {
-            "type": "object"
           }
         },
         "required": ["amount", "emptyObj"],
@@ -340,17 +340,13 @@ struct PreparedGenerationSchemaTests {
     #expect(normalized["additionalProperties"] == .bool(false))
 
     let props = try #require(normalized["properties"]?.objectValue)
-    #expect(props.keys == ["amount", "note", "category", "nested", "alreadyNullable", "emptyObj"])
-    #expect(
-      normalized["required"]
-        == .array([
-          .string("amount"),
-          .string("note"),
-          .string("category"),
-          .string("nested"),
-          .string("alreadyNullable"),
-          .string("emptyObj"),
-        ]))
+    let order = ["amount", "note", "category", "nested", "alreadyNullable", "emptyObj"]
+    for schema in [normalized, prepared.portableSchema] {
+      let encoded = try #require(schema["properties"]?.encodedString())
+      let fields = encoded.matches(of: /"(amount|note|category|nested|alreadyNullable|emptyObj)":/)
+      #expect(fields.map { String($0.1) } == order)
+      #expect(schema["required"] == .array(order.map(JSONValue.string)))
+    }
 
     // Required primitive stays single type
     #expect(props["amount"]?["type"] == .string("integer"))
@@ -814,6 +810,16 @@ struct PreparedGenerationSchemaTests {
     } catch {
       #expect(error.rawContent == "{not valid json")
     }
+
+    let malformed = #"{"title":"Snippet","count":01}"#
+    do {
+      _ = try prepared.validateOutput(malformed)
+      Issue.record("Expected a malformed number")
+    } catch {
+      #expect(error.rawContent == malformed)
+      #expect(error.debugDescription.contains("leading zero"))
+      #expect(error.debugDescription.contains("byte "))
+    }
   }
 
   @Test(
@@ -1061,6 +1067,7 @@ struct PreparedGenerationSchemaTests {
     #expect(JSONObject.isValidJSONObjectString("{}"))
     #expect(JSONObject.isValidJSONObjectString(#"{"a":1,"b":[true,null,"ok"]}"#))
     #expect(JSONObject.isValidJSONObjectString("  \n\t {\"nested\":{\"x\":42}} \r\n "))
+    #expect(JSONObject.isValidJSONObjectString(#"{"text":"escaped \",} and ,] and \\"}"#))
 
     #expect(!JSONObject.isValidJSONObjectString(""))
     #expect(!JSONObject.isValidJSONObjectString("   \n\t  "))
@@ -1073,8 +1080,40 @@ struct PreparedGenerationSchemaTests {
     #expect(!JSONObject.isValidJSONObjectString("null"))
     #expect(!JSONObject.isValidJSONObjectString(#"{"unterminated":1"#))
     #expect(!JSONObject.isValidJSONObjectString(#"{"a":1} trailing"#))
+    #expect(!JSONObject.isValidJSONObjectString("{\"nested\":[{\"a\":1, \r\n}]}"))
+    #expect(!JSONObject.isValidJSONObjectString(#"{"nested":["a\\", ]}"#))
     #expect(!JSONObject.isValidJSONObjectString("{'a':1}"))
     #expect(!JSONObject.isValidJSONObjectString("{a:1}"))
+  }
+
+  @Test("Wire JSON accepts a UTF-8 BOM but not UTF-16 or UTF-32")
+  func wireJSONEncoding() throws {
+    let text = #"{"id":9223372036854775807}"#
+    let bytes = Data([0xEF, 0xBB, 0xBF]) + Data(text.utf8)
+    #expect(try JSONObject.parse(bytes)["id"] == .integer(.max))
+    #expect(try JSONDecoder().decode(JSONObject.self, from: bytes)["id"] == .integer(.max))
+    for encoding in [String.Encoding.utf16LittleEndian, .utf16BigEndian, .utf32LittleEndian, .utf32BigEndian] {
+      let data = try #require(text.data(using: encoding))
+      #expect(throws: JSONParsingError.self) { try JSONObject.parse(data) }
+    }
+  }
+
+  @Test("JSON diagnostics retain nested paths and redact private URLs in decoder and parser details")
+  func decodingDiagnostics() {
+    let url = "https://private@example.test/model?key=private#private"
+    let cause = NSError(
+      domain: NSCocoaErrorDomain, code: 3840,
+      userInfo: [NSDebugDescriptionErrorKey: "Bad escape at \(url)", "input": "private body"],
+    )
+    let context = DecodingError.Context(
+      codingPath: ["items".codingKey, 2.codingKey, "name".codingKey],
+      debugDescription: "Invalid string from \(url)",
+      underlyingError: cause,
+    )
+    let diagnostic = JSONParsingError(.dataCorrupted(context)).localizedDescription
+    #expect(diagnostic.contains("$.items[2].name: Invalid string from https://example.test/model"))
+    #expect(diagnostic.contains("Bad escape at https://example.test/model"))
+    #expect(!diagnostic.contains("private"))
   }
 
   private func assertSchemaInvariants(
@@ -1200,12 +1239,69 @@ struct PreparedGenerationSchemaTests {
       invalidExamples: [
         // 9007199254740992 rounds to the exact same Double as 9007199254740993!
         #"{"id":9007199254740992,"strictID":9007199254740993,"mixedBound":9007199254740993}"#,
+        // Decoding this fraction as Int64 can truncate it to the permitted multiple of three.
+        #"{"id":9007199254740993,"strictID":9007199254740993.1,"mixedBound":9007199254740993}"#,
+        // Even Decimal rounds the nonzero tail away.
+        #"{"id":9007199254740993,"strictID":9007199254740993.00000000000000000000000000000000000000001,"mixedBound":9007199254740993}"#,
         #"{"id":9007199254740996,"strictID":9007199254740993,"mixedBound":9007199254740993}"#,
         #"{"id":9007199254740993,"strictID":9007199254740992,"mixedBound":9007199254740993}"#,
         #"{"id":9007199254740993,"strictID":9007199254740995,"mixedBound":9007199254740993}"#,
         #"{"id":9007199254740993,"strictID":9007199254740993,"mixedBound":9007199254740992}"#,
       ],
     )
+  }
+
+  @Test("Only mathematically integral decimal and exponent forms satisfy integer schemas")
+  func integerSpellings() throws {
+    let integer = PreparedGenerationSchema(rawJSONObject: ["type": "integer"])
+    try assertSchemaInvariants(
+      integer,
+      validExamples: ["1.0", "-3.00000000000000000000000000000000000000000", "1e3", "0.03e2", "300e-2", "0e-100"],
+      invalidExamples: [
+        "3.00000000000000001", "-3.00000000000000000000000000000000000000001",
+        "300000000000000000000000000000000000000001e-41",
+        "9223372036854775807.00000000000000000000000000000000000000001", "-9223372036854775809",
+      ],
+    )
+  }
+
+  @Test("Exact integer tokens survive nested decoding without changing strings or fractional numbers")
+  func preciseNumberTokens() throws {
+    let longInteger = "9007199254740992" + String(repeating: "0", count: 360) + "e-360"
+    let fraction = "3.00000000000000000000000000000000000000001"
+    let raw = #"{"text":"\"9007199254740993","ids":[\#(longInteger),9223372036854775807.0,\#(fraction)],"ids":[]}"#
+    let decoded = try JSONObject.parse(raw)
+    #expect(decoded["text"]?.stringValue == "\"9007199254740993")
+    #expect(decoded["ids"]?[0] == .integer(9_007_199_254_740_992))
+    #expect(decoded["ids"]?[1] == .integer(.max))
+    #expect(decoded["ids"]?[2]?.encodedString() == fraction)
+    #expect(decoded["ids"]?[2]?.int64Value == nil)
+    try assertSchemaInvariants(PreparedGenerationSchema(rawJSONObject: ["type": "number"]), validExamples: [fraction])
+  }
+
+  @Test("Schema equality compares retained fractions by value without rounding", arguments: [16, 40])
+  func retainedFractionEquality(zeroCount: Int) throws {
+    let zeros = String(repeating: "0", count: zeroCount)
+    let original = "3.\(zeros)1"
+    let equivalent = [original + "0", "3\(zeros)1e-\(zeroCount + 1)", "0.3\(zeros)10E+1"]
+    let distinct = ["3", "3.\(zeros)2", "-\(original)"]
+    let value = try JSONValue.parse(original)
+    let constraints: [JSONObject] = [["const": value], ["enum": .array([value])]]
+    for constraint in constraints {
+      try assertSchemaInvariants(
+        PreparedGenerationSchema(rawJSONObject: constraint),
+        validExamples: equivalent,
+        invalidExamples: distinct,
+      )
+    }
+    try assertSchemaInvariants(
+      PreparedGenerationSchema(rawJSONObject: ["type": "array", "uniqueItems": true]),
+      validExamples: distinct.map { "[\(original),\($0)]" },
+      invalidExamples: equivalent.map { "[\(original),\($0)]" },
+    )
+    for token in equivalent {
+      #expect(try JSONValue.parse(token).encodedString() == token)
+    }
   }
 
   private func verifyOnlyPortableKeywords(

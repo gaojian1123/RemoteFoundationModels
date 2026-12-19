@@ -18,6 +18,8 @@ Every adapter exposes an explicit `schemaEncoding` option—``OpenAISchemaEncodi
 
 The library's `.reduced` set contains `$defs`, `$ref`, `additionalProperties`, `allOf`, `anyOf`, `const`, `description`, `enum`, `items`, `properties`, `required`, `title`, and `type`. This is not a guarantee of server support. For example, [OpenAI strict output](https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas) doesn't support `allOf`, and [Gemini](https://aistudio.google.com/docs/structured-output#json-schema-support) doesn't enforce it.
 
+For output and tool schemas, the adapters write `properties` in the order specified by the framework's `x-order` array, followed by any unlisted properties in sorted key order. They omit `x-order` itself from the outgoing schema.
+
 For both OpenAI models, ``OpenAIToolOptions/usesStrictToolSchemas`` controls server enforcement independently of the **shape** of the schema. It defaults to `true`. Disabling it omits `strict` on Chat functions but sends `"strict": false` on Responses functions, because [Responses can normalize an omitted setting to strict](https://developers.openai.com/api/docs/guides/function-calling#strict-mode).
 
 With active tools, ``OpenAIToolOptions/parallelToolCalls`` can allow multiple calls, limit the model to at most one, or leave the decision to the server (`nil`). This doesn't control local scheduling or replace `GenerationOptions.toolCallingMode`. ``GeminiInteractionsModel`` never sends `strict` or `parallel_tool_calls`.
@@ -27,6 +29,7 @@ With active tools, ``OpenAIToolOptions/parallelToolCalls`` can allow multiple ca
 Regardless of which wire `schemaEncoding` is active, all three adapters retain the original un-downgraded `GenerationSchema` and enforce **full client-side validation**:
 
 - **Structured outputs**: Final JSON text (after stripping an outer Markdown fence in `.jsonObject` mode) is parsed and validated against every original `@Guide` constraint. Truncated JSON, missing required fields, or constraint violations throw `GeneratedContent.ParsingError` after notifying ``TokenUsageObserver`` so consumed tokens remain accounted for.
+- **Integer precision**: An integer field accepts `1.0` and `1e3`, but not a fraction that rounds to a whole number. Because `GeneratedContent` stores numbers as `Double`, the adapters reject integers that would change value during delivery. Use a string for identifiers that must preserve every digit.
 - **Tool call arguments**: Before any tool call is emitted to `LanguageModelSession` (and before `Tool.call(arguments:)` runs), all three adapters require a tool enabled for this turn and validate the assembled JSON arguments against its original `GenerationSchema`. Disabled or unknown tools and schema violations throw `GeneratedContent.ParsingError`; on OpenAI protocols, structurally malformed tool JSON throws ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)``.
 - **Tool execution**: Failed, cancelled, incomplete, or content-filtered rounds do not dispatch tools. A completed Responses envelope cannot authorize a function item marked `incomplete`. Gemini holds validated calls across continuation hops until the interaction finishes with `requires_action` or `completed`, and discards calls from failed attempts before retrying.
 

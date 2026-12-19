@@ -716,9 +716,12 @@ struct GeminiInteractionsToolsAndReasoningTests {
     #expect(transport.recordedRequests.count == 1)
   }
 
-  @Test("Invalid Gemini tool calls report completed usage once without running the tool", arguments: [true, false])
-  func invalidToolUsage(streaming: Bool) async throws {
-    let step = #"{"type":"function_call","id":"call_fc_bad","name":"get_forecast","arguments":{"days":100}}"#
+  @Test(
+    "Invalid Gemini tool calls report completed usage once without running the tool",
+    arguments: [true, false], ["100", "3.00000000000000000000000000000000000000001"],
+  )
+  func invalidToolUsage(streaming: Bool, days: String) async throws {
+    let step = #"{"type":"function_call","id":"call_fc_bad","name":"get_forecast","arguments":{"days":\#(days)}}"#
     let result =
       #""status":"requires_action","usage":{"total_input_tokens":20,"total_output_tokens":8,"total_thought_tokens":0}"#
     let outOfRangeToolSSE = """
@@ -758,7 +761,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
       _ = try await oobSession.respond(to: Prompt("100 day forecast"))
       Issue.record("Expected GeneratedContent.ParsingError for out-of-range tool arguments")
     } catch let error as GeneratedContent.ParsingError {
-      #expect(error.rawContent.contains("100"))
+      #expect(error.rawContent.contains(days))
       #expect(error.debugDescription.contains("days"))
     }
     #expect(oobCounter.count == 0)

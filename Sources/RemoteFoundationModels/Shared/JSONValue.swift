@@ -9,8 +9,35 @@ struct JSONParsingError: Error, LocalizedError, Sendable, Hashable {
 
   /// Creates a JSON parsing error with an optional byte offset.
   init(_ message: String, byteOffset: Int? = nil) {
-    self.message = message
+    self.message = EndpointURLResolver.redactingURLs(in: message)
     self.byteOffset = byteOffset
+  }
+
+  /// Preserves the decoder's location and parser diagnostic without dumping its user info.
+  init(_ error: DecodingError) {
+    let context: DecodingError.Context
+    switch error {
+    case .dataCorrupted(let info), .typeMismatch(_, let info), .valueNotFound(_, let info), .keyNotFound(_, let info):
+      context = info
+    @unknown default:
+      self.init(error.localizedDescription)
+      return
+    }
+
+    var message = context.debugDescription
+    if !context.codingPath.isEmpty {
+      var path = "$"
+      for key in context.codingPath {
+        path += key.intValue.map { "[\($0)]" } ?? ".\(key.stringValue)"
+      }
+      message = "\(path): \(message)"
+    }
+    let cause = context.underlyingError as NSError?
+    if let cause {
+      let reason = cause.userInfo[NSDebugDescriptionErrorKey] as? String ?? cause.localizedDescription
+      message += " \(reason)"
+    }
+    self.init(message, byteOffset: cause?.userInfo["NSJSONSerializationErrorIndex"] as? Int)
   }
 
   /// Localized human-readable description including `byteOffset` when present.
@@ -137,14 +164,7 @@ struct JSONObject: Sendable, Hashable, Sequence, ExpressibleByDictionaryLiteral,
 
   /// Reports whether `raw` (after trimming surrounding whitespace) parses as a top-level JSON object.
   static func isValidJSONObjectString(_ raw: String) -> Bool {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty,
-      let value = try? JSONValue.parse(trimmed),
-      case .object = value
-    else {
-      return false
-    }
-    return true
+    (try? parse(raw.trimmingCharacters(in: .whitespacesAndNewlines))) != nil
   }
 
   /// Serializes this object to deterministic UTF-8 JSON bytes.
@@ -157,29 +177,15 @@ struct JSONObject: Sendable, Hashable, Sequence, ExpressibleByDictionaryLiteral,
     JSONValue.object(self).encodedString(prettyPrinted: prettyPrinted)
   }
 
-  /// Decodes a `JSONObject` from a `Decoder` keyed container.
+  /// Gives decoded keys a stable order for replay before schema normalization applies any `x-order`.
   init(from decoder: any Decoder) throws {
-    let container = try decoder.container(keyedBy: DynamicCodingKey.self)
-    var keys: [String] = []
-    var map: [String: JSONValue] = [:]
-    keys.reserveCapacity(container.allKeys.count)
-    map.reserveCapacity(container.allKeys.count)
-    for codingKey in container.allKeys {
-      let value = try container.decode(JSONValue.self, forKey: codingKey)
-      keys.append(codingKey.stringValue)
-      map[codingKey.stringValue] = value
-    }
-    self.orderedKeys = keys
-    self.storage = map
+    storage = try [String: JSONValue](from: decoder)
+    orderedKeys = storage.keys.sorted()
   }
 
-  /// Encodes this object's entries in insertion order into an `Encoder` keyed container.
+  /// Encodes a JSON object; use `encodedData()` for insertion-ordered wire output.
   func encode(to encoder: any Encoder) throws {
-    var container = encoder.container(keyedBy: DynamicCodingKey.self)
-    for key in orderedKeys {
-      guard let value = storage[key] else { continue }
-      try container.encode(value, forKey: DynamicCodingKey(stringValue: key))
-    }
+    try storage.encode(to: encoder)
   }
 }
 
@@ -196,8 +202,8 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
   case bool(Bool)
   /// Exact 64-bit signed integer JSON number.
   case integer(Int64)
-  /// Floating-point JSON number.
-  case double(Double)
+  /// Retains the original token when rounding would produce a spurious `Int64`.
+  case double(Double, originalLiteral: String? = nil)
   /// JSON string value.
   case string(String)
   /// Ordered JSON array.
@@ -253,12 +259,12 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
     return nil
   }
 
-  /// Exact `Int64` representation if this value is `.integer` or an integral `.double`.
+  /// Exact `Int64` representation, excluding numbers rounded to an integer.
   var int64Value: Int64? {
     switch self {
     case .integer(let v):
       return v
-    case .double(let v):
+    case .double(let v, nil):
       return Int64(exactly: v)
     default:
       return nil
@@ -275,7 +281,7 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
     switch self {
     case .integer(let v):
       return Double(v)
-    case .double(let v):
+    case .double(let v, _):
       return v
     default:
       return nil
@@ -317,22 +323,136 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
 
   /// Parses UTF-8 RFC 8259 JSON bytes into a `JSONValue`.
   static func parse(_ data: Data) throws -> JSONValue {
-    try data.withUnsafeBytes { rawBuffer in
-      let bytes = rawBuffer.bindMemory(to: UInt8.self)
-      var parser = RFC8259Parser(bytes: bytes)
-      return try parser.parseRoot()
+    let quoted = try validateWireSyntax(data)
+    do {
+      let decoder = JSONDecoder()
+      let value = try decoder.decode(Self.self, from: data)
+      guard let quoted else { return value }
+      return value.restoringNumbers(from: try decoder.decode(Self.self, from: quoted))
+    } catch let error as DecodingError {
+      var failure = JSONParsingError(error)
+      // Foundation counts bytes after stripping the optional UTF-8 BOM.
+      if data.starts(with: [0xEF, 0xBB, 0xBF]) {
+        failure.byteOffset? += 3
+      }
+      throw failure
+    }
+  }
+
+  // JSONDecoder accepts trailing commas and UTF-16/32, and doesn't expose number tokens.
+  // Only build a second input if a number's Int64 value would change through Double.
+  private static func validateWireSyntax(_ data: Data) throws -> Data? {
+    var inString = false
+    var escaped = false
+    var commaOffset: Int?
+    var numberStart: Int?
+    var quoted = Data()
+    var copiedTo = data.startIndex
+
+    func finishNumber(at end: Int) {
+      guard let start = numberStart else { return }
+      numberStart = nil
+      let token = data[start..<end]
+      // Up to 15 decimal digits without an exponent cannot round across an integer boundary.
+      guard token.count >= 16 || token.contains(UInt8(ascii: "e")) || token.contains(UInt8(ascii: "E")) else { return }
+      let literal = String(decoding: token, as: UTF8.self)
+      guard Int64(literal) == nil, let value = Double(literal), value.magnitude <= 0x1p63, value.rounded() == value
+      else { return }
+      let integer = exactInteger(literal)
+      if let integer, Double(exactly: integer) == value { return }
+      quoted.append(data[copiedTo..<start])
+      quoted.append(UInt8(ascii: "\""))
+      quoted.append(contentsOf: (integer.map(String.init) ?? literal).utf8)
+      quoted.append(UInt8(ascii: "\""))
+      copiedTo = end
+    }
+
+    for (offset, byte) in data.enumerated() {
+      guard byte != 0 else { throw JSONParsingError("Unexpected NUL in UTF-8 JSON", byteOffset: offset) }
+      if inString {
+        if escaped {
+          escaped = false
+        } else if byte == UInt8(ascii: "\\") {
+          escaped = true
+        } else if byte == UInt8(ascii: "\"") {
+          inString = false
+        }
+        continue
+      }
+      let index = data.startIndex + offset
+      if numberStart != nil {
+        switch byte {
+        case 0x30...0x39, UInt8(ascii: "."), UInt8(ascii: "e"), UInt8(ascii: "E"), UInt8(ascii: "+"), UInt8(ascii: "-"):
+          continue
+        default:
+          finishNumber(at: index)
+        }
+      }
+      switch byte {
+      case 0x20, 0x09, 0x0A, 0x0D: continue
+      case UInt8(ascii: "\""): inString = true
+      case 0x30...0x39, UInt8(ascii: "-"): numberStart = index
+      case UInt8(ascii: "}"), UInt8(ascii: "]"):
+        if let commaOffset {
+          throw JSONParsingError("Trailing comma", byteOffset: commaOffset)
+        }
+      default: break
+      }
+      commaOffset = byte == UInt8(ascii: ",") ? offset : nil
+    }
+    finishNumber(at: data.endIndex)
+    guard !quoted.isEmpty else { return nil }
+    quoted.append(data[copiedTo...])
+    return quoted
+  }
+
+  // Represent the value as signed significant digits times a power of ten, without rounding.
+  private static func normalizedDecimal(_ token: String) -> (sign: String, digits: Substring, exponent: Int)? {
+    let parts = token.split(maxSplits: 1, omittingEmptySubsequences: false) { $0 == "e" || $0 == "E" }
+    let mantissa = parts[0]
+    let digits = mantissa.filter(\.isNumber).drop(while: { $0 == "0" })
+    if digits.isEmpty { return ("", "0", 0) }
+    guard let exponent = parts.count == 2 ? Int(parts[1]) : 0 else { return nil }
+    let places = mantissa.firstIndex(of: ".").map { mantissa.distance(from: $0, to: mantissa.endIndex) - 1 } ?? 0
+    let zeros = digits.reversed().prefix { $0 == "0" }.count
+    let (power, overflow) = exponent.addingReportingOverflow(zeros - places)
+    guard !overflow else { return nil }
+    return (token.hasPrefix("-") ? "-" : "", digits.dropLast(zeros), power)
+  }
+
+  private static func exactInteger(_ token: String) -> Int64? {
+    guard let number = normalizedDecimal(token),
+      number.exponent >= 0, number.exponent <= 19 - number.digits.count
+    else { return nil }
+    let padding = String(repeating: "0", count: number.exponent)
+    return Int64(number.sign + number.digits + padding)
+  }
+
+  // Decode the original first so Foundation still checks syntax, selects duplicate keys,
+  // and distinguishes genuine strings from the numbers quoted in the second input.
+  private func restoringNumbers(from quoted: Self) -> Self {
+    if case .string(let token) = quoted, let value = doubleValue {
+      if let integer = Int64(token) { return .integer(integer) }
+      return .double(value, originalLiteral: token)
+    }
+    switch (self, quoted) {
+    case (.object(var object), .object(let copy)):
+      for (key, value) in object {
+        if let original = copy[key] {
+          object[key] = value.restoringNumbers(from: original)
+        }
+      }
+      return .object(object)
+    case (.array(let values), .array(let copy)):
+      return .array(zip(values, copy).map { $0.restoringNumbers(from: $1) })
+    default:
+      return self
     }
   }
 
   /// Parses an RFC 8259 JSON string into a `JSONValue`.
   static func parse(_ string: String) throws -> JSONValue {
     try parse(Data(string.utf8))
-  }
-
-  /// Encodes an `Encodable` value with `encoder` and parses the result into a `JSONValue`.
-  static func fromEncodable<T: Encodable>(_ value: T, encoder: JSONEncoder = JSONEncoder()) throws -> JSONValue {
-    let data = try encoder.encode(value)
-    return try parse(data)
   }
 
   /// Serializes this JSON value to deterministic UTF-8 bytes.
@@ -357,12 +477,17 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
       return a == b
     case (.integer(let a), .integer(let b)):
       return a == b
-    case (.integer(let a), .double(let b)):
+    case (.integer(let a), .double(let b, nil)):
       return a == Int64(exactly: b)
-    case (.double(let a), .integer(let b)):
+    case (.double(let a, nil), .integer(let b)):
       return Int64(exactly: a) == b
-    case (.double(let a), .double(let b)):
-      return a == b
+    case (.double(let a, let left), .double(let b, let right)):
+      guard a == b else { return false }
+      if left == right { return true }
+      guard let lhs = left.flatMap(Self.normalizedDecimal), let rhs = right.flatMap(Self.normalizedDecimal) else {
+        return false
+      }
+      return lhs == rhs
     case (.string(let a), .string(let b)):
       return a == b
     case (.array(let a), .array(let b)):
@@ -384,25 +509,36 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
   /// Decodes a `JSONValue` from a single-value `Decoder` container.
   init(from decoder: any Decoder) throws {
     let container = try decoder.singleValueContainer()
+
+    // Only a mismatch at this level means we should try the next JSON type.
+    func matching<T: Decodable>(_ type: T.Type) throws -> T? {
+      do {
+        return try container.decode(type)
+      } catch DecodingError.typeMismatch(_, let context) where context.codingPath.count == container.codingPath.count {
+        return nil
+      }
+    }
+
     if container.decodeNil() {
       self = .null
-    } else if let boolValue = try? container.decode(Bool.self) {
+    } else if let boolValue = try matching(Bool.self) {
       self = .bool(boolValue)
-    } else if let intValue = try? container.decode(Int64.self) {
-      self = .integer(intValue)
-    } else if let doubleValue = try? container.decode(Double.self) {
-      self = .double(doubleValue)
-    } else if let stringValue = try? container.decode(String.self) {
+    } else if let stringValue = try matching(String.self) {
       self = .string(stringValue)
-    } else if let arrayValue = try? container.decode([JSONValue].self) {
+    } else if let doubleValue = try matching(Double.self) {
+      // Decimal can carry every plain Int64 literal, but only parse(_:) can check
+      // the original digits of a fraction. Don't ask Foundation to coerce it to Int64.
+      if (0x1p53...0x1p63).contains(doubleValue.magnitude), let decimal = try? container.decode(Decimal.self),
+        let integer = Int64(decimal.description), Double(integer) == doubleValue
+      {
+        self = .integer(integer)
+      } else {
+        self = Int64(exactly: doubleValue).map(Self.integer) ?? .double(doubleValue)
+      }
+    } else if let arrayValue = try matching([JSONValue].self) {
       self = .array(arrayValue)
-    } else if let objectValue = try? container.decode(JSONObject.self) {
-      self = .object(objectValue)
     } else {
-      throw DecodingError.dataCorruptedError(
-        in: container,
-        debugDescription: "Unsupported JSON value",
-      )
+      self = .object(try container.decode(JSONObject.self))
     }
   }
 
@@ -416,7 +552,7 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
       try container.encode(v)
     case .integer(let v):
       try container.encode(v)
-    case .double(let v):
+    case .double(let v, _):
       try container.encode(v)
     case .string(let v):
       try container.encode(v)
@@ -424,331 +560,6 @@ enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
       try container.encode(v)
     case .object(let v):
       try container.encode(v)
-    }
-  }
-}
-
-// MARK: - Dynamic Coding Key
-
-private struct DynamicCodingKey: CodingKey {
-  var stringValue: String
-  var intValue: Int?
-
-  init(stringValue: String) {
-    self.stringValue = stringValue
-    self.intValue = nil
-  }
-
-  init?(intValue: Int) {
-    self.stringValue = String(intValue)
-    self.intValue = intValue
-  }
-}
-
-// MARK: - RFC 8259 Order-Preserving Parser
-
-private struct RFC8259Parser {
-  private static let maxNestingDepth = 512
-
-  let bytes: UnsafeBufferPointer<UInt8>
-  var index: Int = 0
-
-  mutating func parseRoot() throws -> JSONValue {
-    // Skip optional UTF-8 BOM
-    if bytes.count >= 3, bytes[0] == 0xEF, bytes[1] == 0xBB, bytes[2] == 0xBF {
-      index = 3
-    }
-    skipWhitespace()
-    guard index < bytes.count else {
-      throw JSONParsingError("Unexpected end of input", byteOffset: index)
-    }
-    let value = try parseValue(depth: 0)
-    skipWhitespace()
-    if index < bytes.count {
-      throw JSONParsingError("Unexpected trailing data", byteOffset: index)
-    }
-    return value
-  }
-
-  private mutating func parseValue(depth: Int) throws -> JSONValue {
-    guard depth <= Self.maxNestingDepth else {
-      throw JSONParsingError("Maximum JSON nesting depth exceeded", byteOffset: index)
-    }
-    skipWhitespace()
-    guard index < bytes.count else {
-      throw JSONParsingError("Unexpected end of input", byteOffset: index)
-    }
-    switch bytes[index] {
-    case UInt8(ascii: "{"):
-      return .object(try parseObject(depth: depth + 1))
-    case UInt8(ascii: "["):
-      return .array(try parseArray(depth: depth + 1))
-    case UInt8(ascii: "\""):
-      return .string(try parseString())
-    case UInt8(ascii: "t"):
-      try expectLiteral("true")
-      return .bool(true)
-    case UInt8(ascii: "f"):
-      try expectLiteral("false")
-      return .bool(false)
-    case UInt8(ascii: "n"):
-      try expectLiteral("null")
-      return .null
-    case UInt8(ascii: "-"), UInt8(ascii: "0")...UInt8(ascii: "9"):
-      return try parseNumber()
-    default:
-      throw JSONParsingError("Unexpected byte 0x\(String(bytes[index], radix: 16))", byteOffset: index)
-    }
-  }
-
-  private mutating func parseObject(depth: Int) throws -> JSONObject {
-    index += 1  // consume '{'
-    skipWhitespace()
-    var object = JSONObject()
-    if index < bytes.count, bytes[index] == UInt8(ascii: "}") {
-      index += 1
-      return object
-    }
-
-    while true {
-      skipWhitespace()
-      guard index < bytes.count, bytes[index] == UInt8(ascii: "\"") else {
-        throw JSONParsingError("Expected string key in object", byteOffset: index)
-      }
-      let key = try parseString()
-      skipWhitespace()
-      guard index < bytes.count, bytes[index] == UInt8(ascii: ":") else {
-        throw JSONParsingError("Expected ':' after object key", byteOffset: index)
-      }
-      index += 1
-      let value = try parseValue(depth: depth)
-      object[key] = value
-      skipWhitespace()
-      guard index < bytes.count else {
-        throw JSONParsingError("Unterminated JSON object", byteOffset: index)
-      }
-      if bytes[index] == UInt8(ascii: ",") {
-        index += 1
-        continue
-      } else if bytes[index] == UInt8(ascii: "}") {
-        index += 1
-        return object
-      } else {
-        throw JSONParsingError("Expected ',' or '}' in object", byteOffset: index)
-      }
-    }
-  }
-
-  private mutating func parseArray(depth: Int) throws -> [JSONValue] {
-    index += 1  // consume '['
-    skipWhitespace()
-    var result: [JSONValue] = []
-    if index < bytes.count, bytes[index] == UInt8(ascii: "]") {
-      index += 1
-      return result
-    }
-
-    while true {
-      let value = try parseValue(depth: depth)
-      result.append(value)
-      skipWhitespace()
-      guard index < bytes.count else {
-        throw JSONParsingError("Unterminated JSON array", byteOffset: index)
-      }
-      if bytes[index] == UInt8(ascii: ",") {
-        index += 1
-        continue
-      } else if bytes[index] == UInt8(ascii: "]") {
-        index += 1
-        return result
-      } else {
-        throw JSONParsingError("Expected ',' or ']' in array", byteOffset: index)
-      }
-    }
-  }
-
-  private mutating func parseString() throws -> String {
-    index += 1  // consume '"'
-    var out: [UInt8] = []
-    var chunkStart = index
-
-    while index < bytes.count {
-      let b = bytes[index]
-      if b == UInt8(ascii: "\"") {
-        if chunkStart < index {
-          out.append(contentsOf: bytes[chunkStart..<index])
-        }
-        index += 1
-        guard let decoded = String(bytes: out, encoding: .utf8) else {
-          throw JSONParsingError("Invalid UTF-8 byte sequence in string", byteOffset: index)
-        }
-        return decoded
-      }
-      if b == UInt8(ascii: "\\") {
-        if chunkStart < index {
-          out.append(contentsOf: bytes[chunkStart..<index])
-        }
-        index += 1
-        guard index < bytes.count else {
-          throw JSONParsingError("Unterminated escape sequence", byteOffset: index)
-        }
-        let esc = bytes[index]
-        index += 1
-        switch esc {
-        case UInt8(ascii: "\""): out.append(UInt8(ascii: "\""))
-        case UInt8(ascii: "\\"): out.append(UInt8(ascii: "\\"))
-        case UInt8(ascii: "/"): out.append(UInt8(ascii: "/"))
-        case UInt8(ascii: "b"): out.append(0x08)
-        case UInt8(ascii: "f"): out.append(0x0C)
-        case UInt8(ascii: "n"): out.append(0x0A)
-        case UInt8(ascii: "r"): out.append(0x0D)
-        case UInt8(ascii: "t"): out.append(0x09)
-        case UInt8(ascii: "u"):
-          let codeUnit = try parseHex4()
-          if (0xD800...0xDBFF).contains(codeUnit) {
-            // High surrogate must be followed by \uXXXX low surrogate
-            guard index + 1 < bytes.count,
-              bytes[index] == UInt8(ascii: "\\"),
-              bytes[index + 1] == UInt8(ascii: "u")
-            else {
-              throw JSONParsingError("Unpaired high UTF-16 surrogate", byteOffset: index)
-            }
-            index += 2
-            let lowUnit = try parseHex4()
-            guard (0xDC00...0xDFFF).contains(lowUnit) else {
-              throw JSONParsingError("Invalid low UTF-16 surrogate", byteOffset: index)
-            }
-            let scalarValue = 0x10000 + ((UInt32(codeUnit - 0xD800) << 10) | UInt32(lowUnit - 0xDC00))
-            guard let scalar = UnicodeScalar(scalarValue) else {
-              throw JSONParsingError("Invalid Unicode scalar from surrogate pair", byteOffset: index)
-            }
-            out.append(contentsOf: String(scalar).utf8)
-          } else if (0xDC00...0xDFFF).contains(codeUnit) {
-            throw JSONParsingError("Unexpected lone low UTF-16 surrogate", byteOffset: index)
-          } else {
-            guard let scalar = UnicodeScalar(UInt32(codeUnit)) else {
-              throw JSONParsingError("Invalid Unicode scalar", byteOffset: index)
-            }
-            out.append(contentsOf: String(scalar).utf8)
-          }
-        default:
-          throw JSONParsingError("Invalid escape character", byteOffset: index - 1)
-        }
-        chunkStart = index
-        continue
-      }
-      if b < 0x20 {
-        throw JSONParsingError("Unescaped control character in string", byteOffset: index)
-      }
-      index += 1
-    }
-
-    throw JSONParsingError("Unterminated string literal", byteOffset: index)
-  }
-
-  private mutating func parseHex4() throws -> UInt16 {
-    guard index + 4 <= bytes.count else {
-      throw JSONParsingError("Incomplete \\uXXXX escape", byteOffset: index)
-    }
-    var value: UInt16 = 0
-    for _ in 0..<4 {
-      let b = bytes[index]
-      index += 1
-      let nibble: UInt16
-      switch b {
-      case UInt8(ascii: "0")...UInt8(ascii: "9"):
-        nibble = UInt16(b - UInt8(ascii: "0"))
-      case UInt8(ascii: "a")...UInt8(ascii: "f"):
-        nibble = UInt16(b - UInt8(ascii: "a") + 10)
-      case UInt8(ascii: "A")...UInt8(ascii: "F"):
-        nibble = UInt16(b - UInt8(ascii: "A") + 10)
-      default:
-        throw JSONParsingError("Invalid hex digit in \\uXXXX escape", byteOffset: index - 1)
-      }
-      value = (value << 4) | nibble
-    }
-    return value
-  }
-
-  private mutating func parseNumber() throws -> JSONValue {
-    let start = index
-    var isFloat = false
-
-    if index < bytes.count, bytes[index] == UInt8(ascii: "-") {
-      index += 1
-    }
-    guard index < bytes.count else {
-      throw JSONParsingError("Incomplete number", byteOffset: index)
-    }
-    if bytes[index] == UInt8(ascii: "0") {
-      index += 1
-      if index < bytes.count, (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(bytes[index]) {
-        throw JSONParsingError("Leading zero not allowed in JSON number", byteOffset: index)
-      }
-    } else if (UInt8(ascii: "1")...UInt8(ascii: "9")).contains(bytes[index]) {
-      index += 1
-      while index < bytes.count, (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(bytes[index]) {
-        index += 1
-      }
-    } else {
-      throw JSONParsingError("Invalid number", byteOffset: index)
-    }
-
-    if index < bytes.count, bytes[index] == UInt8(ascii: ".") {
-      isFloat = true
-      index += 1
-      guard index < bytes.count, (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(bytes[index]) else {
-        throw JSONParsingError("Expected digit after decimal point", byteOffset: index)
-      }
-      while index < bytes.count, (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(bytes[index]) {
-        index += 1
-      }
-    }
-
-    if index < bytes.count, bytes[index] == UInt8(ascii: "e") || bytes[index] == UInt8(ascii: "E") {
-      isFloat = true
-      index += 1
-      if index < bytes.count, bytes[index] == UInt8(ascii: "+") || bytes[index] == UInt8(ascii: "-") {
-        index += 1
-      }
-      guard index < bytes.count, (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(bytes[index]) else {
-        throw JSONParsingError("Expected digit in exponent", byteOffset: index)
-      }
-      while index < bytes.count, (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(bytes[index]) {
-        index += 1
-      }
-    }
-
-    let numberString = String(decoding: bytes[start..<index], as: UTF8.self)
-    if !isFloat, let intValue = Int64(numberString) {
-      return .integer(intValue)
-    }
-    guard let doubleValue = Double(numberString), doubleValue.isFinite else {
-      throw JSONParsingError("Number out of representable range: \(numberString)", byteOffset: start)
-    }
-    return .double(doubleValue)
-  }
-
-  private mutating func expectLiteral(_ literal: StaticString) throws {
-    let utf8 = literal.utf8Start
-    let count = literal.utf8CodeUnitCount
-    guard index + count <= bytes.count else {
-      throw JSONParsingError("Unexpected end of input expecting \(literal)", byteOffset: index)
-    }
-    for i in 0..<count where bytes[index + i] != utf8[i] {
-      throw JSONParsingError("Unexpected literal expecting \(literal)", byteOffset: index + i)
-    }
-    index += count
-  }
-
-  private mutating func skipWhitespace() {
-    while index < bytes.count {
-      switch bytes[index] {
-      case 0x20, 0x09, 0x0A, 0x0D:
-        index += 1
-      default:
-        return
-      }
     }
   }
 }
@@ -766,7 +577,9 @@ private struct DeterministicJSONWriter {
       out.append(contentsOf: (v ? "true" : "false").utf8)
     case .integer(let v):
       out.append(contentsOf: String(v).utf8)
-    case .double(let v):
+    case .double(_, .some(let literal)):
+      out.append(contentsOf: literal.utf8)
+    case .double(let v, nil):
       if v.isFinite {
         let normalized = v == 0 ? 0.0 : v
         out.append(contentsOf: String(normalized).utf8)

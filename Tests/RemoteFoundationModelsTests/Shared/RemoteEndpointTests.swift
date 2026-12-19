@@ -394,6 +394,24 @@ struct RemoteEndpointTests {
   }
 
   @Test(
+    "Malformed model discovery JSON identifies the syntax error without echoing the response",
+    arguments: ["", "\u{FEFF}"],
+  )
+  func malformedCatalogDiagnostics(bom: String) async throws {
+    let prefix = bom + #"{"data":[{"id":"模型","description":"private text","active":"#
+    let transport = StubHTTPTransport([.json(body: prefix + "!}]}")])
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    do {
+      _ = try await endpoint.listModels()
+      Issue.record("Expected invalid catalog JSON")
+    } catch RemoteModelError.incompatibleEndpoint(_, _, let message) {
+      #expect(message.contains("byte \(prefix.utf8.count)"))
+      #expect(message.contains("!"))
+      #expect(!message.contains("private text"))
+    }
+  }
+
+  @Test(
     "Discovers Google Gemini native models with pageSize=1000, x-goog-api-key, nextPageToken, and models/ stripping")
   func discoversGeminiNativeModels() async throws {
     let transport = StubHTTPTransport([
