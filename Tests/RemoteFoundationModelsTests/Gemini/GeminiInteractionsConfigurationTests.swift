@@ -57,7 +57,7 @@ struct GeminiInteractionsConfigurationTests {
       (
         "https://proxy.example.com:8443/gemini?foo=bar#frag",
         .custom("v2beta"),
-        "https://proxy.example.com:8443/gemini/v2beta/interactions",
+        "https://proxy.example.com:8443/gemini/v2beta/interactions?foo=bar",
       ),
       (
         "https://proxy.example.com/custom-stage",
@@ -69,10 +69,9 @@ struct GeminiInteractionsConfigurationTests {
     for testCase in cases {
       let baseURL = try #require(URL(string: testCase.base))
       let model = GeminiInteractionsModel(
-        baseURL: baseURL,
-        modelID: "gemini-3-flash",
-        authentication: .apiKey("gm-key"),
-        options: GeminiInteractionsOptions(apiVersion: testCase.version),
+        id: "gemini-3-flash",
+        endpoint: .init(baseURL: baseURL, authentication: .apiKey("gm-key")),
+        options: .init(apiVersion: testCase.version),
       )
       #expect(model.endpointURL.absoluteString == testCase.expected)
     }
@@ -89,9 +88,8 @@ struct GeminiInteractionsConfigurationTests {
     for raw in invalidURLs {
       let url = try #require(URL(string: raw))
       let invalidModel = GeminiInteractionsModel(
-        baseURL: url,
-        modelID: "gemini-3-flash",
-        authentication: .none,
+        id: "gemini-3-flash",
+        endpoint: .init(baseURL: url, authentication: .none),
       )
       do {
         _ = try GeminiInteractionsModel.Executor(configuration: invalidModel.executorConfiguration)
@@ -109,9 +107,8 @@ struct GeminiInteractionsConfigurationTests {
 
     for blankModelID in ["", "   \n\t  "] {
       let blankModel = GeminiInteractionsModel(
-        baseURL: GeminiInteractionsModel.defaultBaseURL,
-        modelID: blankModelID,
-        authentication: .none,
+        id: blankModelID,
+        endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .none),
       )
       do {
         _ = try GeminiInteractionsModel.Executor(configuration: blankModel.executorConfiguration)
@@ -133,10 +130,8 @@ struct GeminiInteractionsConfigurationTests {
     let invalidURL = try #require(URL(string: "ftp://generativelanguage.googleapis.com"))
     let invalidURLTransport = StubHTTPTransport()
     let invalidURLModel = GeminiInteractionsModel(
-      baseURL: invalidURL,
-      modelID: "gemini-3-flash",
-      authentication: .apiKey("gm-key"),
-      transport: invalidURLTransport,
+      id: "gemini-3-flash",
+      endpoint: .init(baseURL: invalidURL, authentication: .apiKey("gm-key"), transport: invalidURLTransport),
     )
     let invalidURLSession = LanguageModelSession(model: invalidURLModel)
     do {
@@ -156,10 +151,12 @@ struct GeminiInteractionsConfigurationTests {
     for blankModelID in ["", "   \n\t  "] {
       let transport = StubHTTPTransport()
       let model = GeminiInteractionsModel(
-        baseURL: GeminiInteractionsModel.defaultBaseURL,
-        modelID: blankModelID,
-        authentication: .apiKey("gm-key"),
-        transport: transport,
+        id: blankModelID,
+        endpoint: .init(
+          baseURL: RemoteEndpoint.geminiBaseURL,
+          authentication: .apiKey("gm-key"),
+          transport: transport,
+        ),
       )
       let session = LanguageModelSession(model: model)
       do {
@@ -178,14 +175,12 @@ struct GeminiInteractionsConfigurationTests {
     }
   }
 
-  @Test("Default options enforce stateless v1beta safe defaults and keyless Codable configuration")
-  func defaultsAndKeylessConfiguration() throws {
-    let options = GeminiInteractionsOptions.default
-    #expect(options == GeminiInteractionsOptions())
+  @Test("Gemini defaults to v1beta and excludes endpoint access settings from executor configuration")
+  func defaultsAndKeylessConfiguration() {
+    let options = GeminiInteractionsModel.Options.default
+    #expect(options == GeminiInteractionsModel.Options())
     #expect(options.apiVersion == .v1beta)
-    #expect(options.storagePolicy == .notStored)
     #expect(options.cacheControl == .providerDefault)
-    #expect(options.thinkingLevel == nil)
     #expect(options.thinkingSummaries == .auto)
     #expect(options.imageResolution == .providerDefault)
     #expect(options.maxContinuations == 4)
@@ -193,13 +188,12 @@ struct GeminiInteractionsConfigurationTests {
     #expect(options.sendsDeprecatedSamplingParameters == false)
     #expect(options.streamsFunctionCallArguments == false)
     #expect(options.schemaEncoding == .strict)
-    #expect(options.extraHeaders.isEmpty)
     #expect(options.requestTimeout == .seconds(120))
     #expect(options.sseIdleTimeout == .seconds(60))
     #expect(options.pdfAttachments == nil)
 
-    // Clamping and nil normalization hold across init, mutation (didSet), and Codable decoding.
-    var mutated = GeminiInteractionsOptions(
+    // Clamping and nil normalization hold across initialization and mutation.
+    var mutated = GeminiInteractionsModel.Options(
       maxContinuations: -3,
       requestTimeout: .seconds(-5),
       sseIdleTimeout: .zero,
@@ -213,46 +207,33 @@ struct GeminiInteractionsConfigurationTests {
     #expect(mutated.maxContinuations == 0)
     #expect(mutated.requestTimeout == .zero)
     #expect(mutated.sseIdleTimeout == nil)
-    var decodedJSON = try JSONObject.parse(try JSONEncoder().encode(options))
-    decodedJSON["maxContinuations"] = .integer(-4)
-    decodedJSON["requestTimeout"] = try JSONValue.parse(try JSONEncoder().encode(Duration.seconds(-5)))
-    decodedJSON["sseIdleTimeout"] = try JSONValue.parse(try JSONEncoder().encode(Duration.zero))
-    let decodedSanitized = try JSONDecoder().decode(GeminiInteractionsOptions.self, from: decodedJSON.encodedData())
-    #expect(decodedSanitized.maxContinuations == 0)
-    #expect(decodedSanitized.requestTimeout == .zero)
-    #expect(decodedSanitized.sseIdleTimeout == nil)
-    decodedJSON["sseIdleTimeout"] = try JSONValue.parse(try JSONEncoder().encode(Duration.milliseconds(-10)))
-    let decodedNegIdle = try JSONDecoder().decode(GeminiInteractionsOptions.self, from: decodedJSON.encodedData())
-    #expect(decodedNegIdle.sseIdleTimeout == nil)
+    #expect(GeminiInteractionsModel.Options(sseIdleTimeout: nil).sseIdleTimeout == nil)
 
-    // Round-trip nil sseIdleTimeout (omitted key) and explicit JSON null.
-    let nilIdleEncoded = try JSONEncoder().encode(GeminiInteractionsOptions(sseIdleTimeout: nil))
-    #expect(try JSONDecoder().decode(GeminiInteractionsOptions.self, from: nilIdleEncoded).sseIdleTimeout == nil)
-    decodedJSON["sseIdleTimeout"] = .null
-    #expect(
-      try JSONDecoder().decode(GeminiInteractionsOptions.self, from: decodedJSON.encodedData()).sseIdleTimeout == nil
-    )
-    #expect(GeminiInteractionsModel.defaultBaseURL.absoluteString == "https://generativelanguage.googleapis.com")
+    #expect(RemoteEndpoint.geminiBaseURL.absoluteString == "https://generativelanguage.googleapis.com")
     #expect(GeminiInteractionsModel.defaultCapabilities.contains(.vision))
     #expect(GeminiInteractionsModel.defaultCapabilities.contains(.guidedGeneration))
     #expect(GeminiInteractionsModel.defaultCapabilities.contains(.reasoning))
     #expect(GeminiInteractionsModel.defaultCapabilities.contains(.toolCalling))
 
-    let customOptions = GeminiInteractionsOptions(extraHeaders: ["X-Trace-ID": "trace-1"])
+    let customOptions = GeminiInteractionsModel.Options(pdfAttachments: .init(maxTotalBytes: 2048))
     let modelA = GeminiInteractionsModel(
-      baseURL: GeminiInteractionsModel.defaultBaseURL,
-      modelID: "gemini-2.5-flash",
-      authentication: .apiKey("secret-key-A"),
+      id: "gemini-2.5-flash",
+      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("secret-key-A")),
       options: customOptions,
     )
     let modelB = GeminiInteractionsModel(
-      baseURL: GeminiInteractionsModel.defaultBaseURL,
-      modelID: "gemini-2.5-flash",
-      authentication: .apiKey("secret-key-B"),
+      id: "gemini-2.5-flash",
+      endpoint: .init(
+        baseURL: RemoteEndpoint.geminiBaseURL,
+        authentication: .apiKey("secret-key-B"),
+        extraHeaders: ["X-Trace-ID": "trace-1"],
+        transport: StubHTTPTransport(),
+      ),
       options: customOptions,
+      tokenUsageObserver: { _ in },
     )
-    #expect(modelA.baseURL == GeminiInteractionsModel.defaultBaseURL)
-    #expect(modelA.modelID == "gemini-2.5-flash")
+    #expect(modelA.endpoint.baseURL == RemoteEndpoint.geminiBaseURL)
+    #expect(modelA.id == "gemini-2.5-flash")
     #expect(modelA.options == customOptions)
     #expect(modelA.capabilities.contains(.vision))
     #expect(modelA.capabilities.contains(.guidedGeneration))
@@ -260,28 +241,14 @@ struct GeminiInteractionsConfigurationTests {
     #expect(modelA.capabilities.contains(.toolCalling))
 
     let differentModel = GeminiInteractionsModel(
-      baseURL: GeminiInteractionsModel.defaultBaseURL,
-      modelID: "gemini-2.5-pro",
-      authentication: .apiKey("secret-key-A"),
+      id: "gemini-2.5-pro",
+      endpoint: modelA.endpoint,
       options: customOptions,
     )
-    // Configuration is an opaque keyless Hashable value, so identical endpoints/models/options
-    // compare equal regardless of the authentication credentials attached to the Model.
+    let defaultModel = GeminiInteractionsModel(id: modelA.id, endpoint: modelA.endpoint)
     #expect(modelA.executorConfiguration == modelB.executorConfiguration)
     #expect(modelA.executorConfiguration.hashValue == modelB.executorConfiguration.hashValue)
     #expect(modelA.executorConfiguration != differentModel.executorConfiguration)
-
-    let encodedOptions = try JSONEncoder().encode(modelA.options)
-    let decodedOptions = try JSONDecoder().decode(GeminiInteractionsOptions.self, from: encodedOptions)
-    #expect(decodedOptions == customOptions)
-    #expect(decodedOptions.extraHeaders == ["X-Trace-ID": "trace-1"])
-
-    // Legacy JSON missing `pdfAttachments` or encoding `null` decodes cleanly as `nil`.
-    try assertLegacyPDFAttachmentsDecoding(
-      defaultOptions: options,
-      withPDFOptions: GeminiInteractionsOptions(pdfAttachments: PDFAttachmentOptions(maxTotalBytes: 2048)),
-      extractPDF: \.pdfAttachments,
-      expectedRoundTripped: PDFAttachmentOptions(maxTotalBytes: 2048),
-    )
+    #expect(modelA.executorConfiguration != defaultModel.executorConfiguration)
   }
 }

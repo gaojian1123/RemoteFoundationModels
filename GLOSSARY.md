@@ -12,8 +12,32 @@ _Avoid_: Request, round-trip, API call
 The provider-specific request and streaming response grammar through which an **Inference Turn** is exchanged with a remote service (such as chat-completions, responses, or interactions).
 _Avoid_: Provider SDK, API wrapper, client
 
+**Wire Variation**:
+A difference in how endpoints using the same **Wire Protocol Dialect** express or accept a feature, such as a token limit or streamed usage reporting. A change of address or credentials alone is not a **Wire Variation**.
+_Avoid_: Compatibility mode, transport customization
+
+**Remote Endpoint**:
+A destination and the access context used to reach it for **Model Discovery** or an **Inference Turn**. A single endpoint can serve multiple models and more than one **Wire Protocol Dialect**, so it does not by itself identify a **Canonical Origin**.
+_Avoid_: Base URL, model, canonical origin
+
+**Model Identifier**:
+The value that selects a model at a **Remote Endpoint**. Different endpoints can use the same identifier for different models.
+_Avoid_: Display name, model name, global model ID
+
+**Model Discovery**:
+The enumeration of models advertised by a **Remote Endpoint**. A listing alone does not establish that a model supports a particular **Wire Protocol Dialect** or feature.
+_Avoid_: Capability probing, model selection
+
+**Advertised Capability**:
+An indication from **Model Discovery** that a model supports or lacks a feature. Missing information means support is unknown, not that the feature is unsupported.
+_Avoid_: Verified capability, detected capability
+
+**Declared Capability**:
+A feature a configured model presents to a session as available for an **Inference Turn**, independently of any **Advertised Capability**.
+_Avoid_: Discovered capability, probed capability
+
 **Canonical Origin**:
-The normalized, credential-free identity combining a resolved endpoint address, **Wire Protocol Dialect**, and model identifier, used to validate whether opaque reasoning state may be safely replayed.
+The normalized, credential-free identity combining a resolved endpoint address, **Wire Protocol Dialect**, and **Model Identifier**, used to validate whether opaque reasoning state may be safely replayed.
 _Avoid_: Base URL, endpoint string, provider tag
 
 **Committed Output Barrier**:

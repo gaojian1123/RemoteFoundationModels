@@ -17,33 +17,35 @@ Remote inference calls can fail due to semantic model limits, schema validation 
 
 Inspect ``RemoteModelError/statusCode``, ``RemoteModelError/providerCode``, ``RemoteModelError/retryAfter``, ``RemoteModelError/isRetryable``, and ``RemoteModelError/isQuotaExhausted`` for structured telemetry and user-facing recovery logic.
 
-### `ModelDiscoveryClient` Error Contract
+### Model Discovery Error Contract
 
-``ModelDiscoveryClient`` stays completely independent of `FoundationModels` and **never** throws `LanguageModelError`. Instead, `listModels` throws:
+``RemoteEndpoint/listModels(for:requestTimeout:retryPolicy:maxPages:)`` does not translate failures to `LanguageModelError`. Instead it throws:
 
 - ``RemoteModelError`` (for example `.unauthorized`, `.quotaExceeded`, `.incompatibleEndpoint`, `.serverError`, or `.httpError`),
-- the underlying transport error (such as `URLError(.timedOut)` or a custom ``HTTPTransport`` error), or
+- the transport error (such as `URLError(.timedOut)` or a custom ``HTTPTransport`` error), or
 - `CancellationError`.
+
+URL errors retain their error code and a redacted failing URL when available, not arbitrary diagnostic metadata. A refused redirect from a built-in transport carries only the sanitized source and destination URLs. The client removes private URL components and exact echoes of resolved authentication values (including the token without its `Bearer` prefix) from provider messages and error codes. An unparseable HTTP error body produces a status-based message instead of a snippet that may echo input. Treat diagnostics as sensitive: a provider can still quote parts of a prompt or credential.
 
 ### Quota Exhaustion Precedence
 
 Many providers return HTTP 429 for both temporary rate limits and exhausted billing balances. `RemoteFoundationModels` **always classifies quota exhaustion before HTTP 429 rate limiting**:
 
 - HTTP 402, `insufficient_quota`, `RESOURCE_EXHAUSTED`, `credit_balance_exhausted`, `billing_hard_limit_reached`, `*_spend_limit_exceeded`, and equivalent billing payloads map to ``RemoteModelError/quotaExceeded(statusCode:providerCode:message:)`` (``RemoteModelError/isQuotaExhausted`` is `true`, ``RemoteModelError/isRetryable`` is `false`).
-- Depleted accounts therefore fail fast on the first attempt instead of burning retry budgets.
+- Google also uses `RESOURCE_EXHAUSTED` for throttling. An explicit `RATE_LIMIT_EXCEEDED` reason makes that signal retryable unless the response also reports depletion, such as `insufficient_quota` in the message. Depleted accounts fail on the first attempt.
 
 ### Pre-Commit Retries and the Committed Output Barrier
 
-``RetryPolicy`` (default: `maxRetries: 2`, `initialDelay: .milliseconds(500)`, `maxDelay: .seconds(8)`, `longestServerWait: .seconds(30)`, `jitterFactor: 0.25`) governs automatic transient retries:
+``RetryPolicy`` limits retries (`maxRetries: 2` by default) and server-requested delays (`longestServerWait: .seconds(30)` by default). The client manages exponential backoff and jitter:
 
 - **Committed output barrier**: For streaming inference, retries are eligible **only before the first caller-visible text, reasoning, or tool-call output is emitted**. Receiving HTTP headers or SSE `: keep-alive` comments does not cross the barrier, so pre-commit transient failures can still retry; once visible output starts, any subsequent failure propagates immediately without duplicating partial output.
-- **Server retry directives**: Backoff respects `Retry-After` (delta seconds or HTTP-date), `retry-after-ms`, and Google RPC `google.rpc.RetryInfo` (`retryDelay`). If the requested wait exceeds ``RetryPolicy/longestServerWait``, the adapter fails fast instead of stalling. An explicit `x-should-retry: false` header disables retries; `x-should-retry: true` allows retrying an HTTP status error before commit (except `CancellationError` and `quotaExceeded`).
+- **Server retry directives**: Backoff respects `Retry-After` (delta seconds or HTTP-date), `retry-after-ms`, and Google RPC `google.rpc.RetryInfo` (`retryDelay`). If the requested wait exceeds ``RetryPolicy/longestServerWait``, the adapter fails fast even if the error body is interrupted or the server asks for a retry. An explicit `x-should-retry: false` header disables retries; `x-should-retry: true` allows retrying an HTTP status error before commit (except `CancellationError` and `quotaExceeded`).
 - **Strict cancellation**: `CancellationError` (and cancelled `URLError`s when `Task.isCancelled` is true) is never retried and always propagates promptly.
 
-Set ``RetryPolicy/disabled`` on model options or ``ModelDiscoveryClient`` to turn off automatic retries entirely.
+Set ``RetryPolicy/disabled`` on model options or pass `retryPolicy: .disabled` to `listModels` to turn off automatic retries.
 
 ### Frame-Level SSE Idle Watchdog and Continuation Hops
 
-- **SSE idle watchdog**: Across all three streaming inference models and **any** ``HTTPTransport``, a `ContinuousClock` watchdog enforces `sseIdleTimeout` (default `60` seconds on ``OpenAIResponsesOptions``, ``OpenAIChatCompletionsOptions``, and ``GeminiInteractionsOptions``; set `nil` to disable the watchdog). The timer resets only when a complete SSE frame is dispatched—`: keep-alive` comments do not keep a stalled stream alive indefinitely. Watchdog expiry raises `LanguageModelError.timeout`, while premature stream EOF raises ``RemoteModelError/streamInterrupted(message:)``.
-- **Bounded error reads**: Non-2xx HTTP error bodies are capped at ``HTTPTransport/maxErrorBodyBytes`` (default `65_536` bytes) across both buffered and streaming paths, canceling the underlying transfer immediately so large HTML error pages cannot exhaust memory.
-- **Gemini continuation hops**: When ``GeminiInteractionsModel`` receives `requires_continuation` with a continuation token, ``GeminiInteractionsModel/Executor`` automatically issues follow-up stateless hops up to ``GeminiInteractionsOptions/maxContinuations`` (default `4`). If continuation is still required after exhausting `maxContinuations`, structured-output requests notify ``TokenUsageObserver`` and throw `GeneratedContent.ParsingError`, while free-text turns complete with accumulated output.
+- **SSE idle watchdog**: Across all three streaming inference models and **any** ``HTTPTransport``, a `ContinuousClock` watchdog enforces `sseIdleTimeout` (default `60` seconds on ``OpenAIResponsesModel/Options``, ``OpenAIChatCompletionsModel/Options``, and ``GeminiInteractionsModel/Options``; set `nil` to disable the watchdog). The timer resets only when a complete SSE frame is dispatched—`: keep-alive` comments do not keep a stalled stream alive indefinitely. Watchdog expiry raises `LanguageModelError.timeout`, while premature stream EOF raises ``RemoteModelError/streamInterrupted(message:)``.
+- **Bounded error reads**: The client reads at most 64 KiB of a non-2xx response from any transport, then cancels the transfer. Built-in transports enforce this limit even when used directly.
+- **Gemini continuation hops**: `interaction.completed` ends a hop without waiting for the connection to close. When ``GeminiInteractionsModel`` receives `requires_continuation` with a continuation token, ``GeminiInteractionsModel/Executor`` automatically issues follow-up stateless hops up to ``GeminiInteractionsModel/Options/maxContinuations`` (default `4`). The adapter accumulates partial JSON across hops. If continuation is still required after exhausting `maxContinuations`, structured-output requests notify ``TokenUsageObserver`` and throw `GeneratedContent.ParsingError`, while free-text turns keep any accumulated prose and usage without executing pending tools.

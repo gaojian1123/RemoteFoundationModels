@@ -165,7 +165,6 @@ struct TaggedReasoningSplitter: Sendable {
 ///    different `name`, or new `{`/`[` once existing arguments form a valid JSON object).
 /// 4. Arguments arriving before `name`.
 /// 5. Missing `id` (synthesizes `call_<UUID>`).
-/// 6. Empty arguments normalized to `"{}"`.
 struct OpenAIChatToolCallAssembler: Sendable {
   struct Place: Hashable, Comparable, Sendable {
     var index: Int
@@ -188,18 +187,20 @@ struct OpenAIChatToolCallAssembler: Sendable {
     var place: Place
     var id: String
     var name: String
-    var arguments: String
+    var arguments: OpenAIToolArguments
     var googleThoughtSignature: String?
   }
 
   private struct Slot: Sendable {
     var id: String = ""
     var name: String = ""
-    var arguments: String = ""
+    var arguments = OpenAIToolArguments()
     var googleThoughtSignature: String?
   }
 
   private var slots: [Place: Slot] = [:]
+  private var placeByID: [String: Place] = [:]
+  private var activePlace: [Int: Place] = [:]
   private var maxOrderForIndex: [Int: Int] = [:]
   private var lastPlace: Place?
   private var nextSyntheticIndex: Int = 0
@@ -215,19 +216,20 @@ struct OpenAIChatToolCallAssembler: Sendable {
     let incomingID = obj["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let functionObj = obj["function"]?.objectValue
     let incomingName = functionObj?["name"]?.stringValue ?? ""
-    let incomingArgs = functionObj?["arguments"]?.stringValue ?? ""
+    let incomingArgs = functionObj?["arguments"]
     let thoughtSig = extractGoogleThoughtSignature(from: obj)
 
     let place = resolvePlace(
       incomingIndex: incomingIndex,
       incomingID: incomingID,
       incomingName: incomingName,
-      incomingArgs: incomingArgs,
+      incomingArgs: incomingArgs?.stringValue ?? "",
     )
 
     var slot = slots[place] ?? Slot()
     if !incomingID.isEmpty && slot.id.isEmpty {
       slot.id = incomingID
+      placeByID[incomingID] = place
     }
     if !incomingName.isEmpty {
       // Some gateways stream function name in fragments or repeat the full name;
@@ -239,14 +241,13 @@ struct OpenAIChatToolCallAssembler: Sendable {
         slot.name += incomingName
       }
     }
-    if !incomingArgs.isEmpty {
-      slot.arguments += incomingArgs
-    }
+    slot.arguments.append(incomingArgs)
     if let thoughtSig, !thoughtSig.isEmpty {
       slot.googleThoughtSignature = thoughtSig
     }
 
     slots[place] = slot
+    activePlace[place.index] = place
     lastPlace = place
     if place.index >= nextSyntheticIndex {
       nextSyntheticIndex = place.index + 1
@@ -263,13 +264,11 @@ struct OpenAIChatToolCallAssembler: Sendable {
         let raw = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(24)
         finalID = "call_\(raw)"
       }
-      let trimmedArgs = slot.arguments.trimmingCharacters(in: .whitespacesAndNewlines)
-      let effectiveArgs = trimmedArgs.isEmpty ? "{}" : trimmedArgs
       return AssembledToolCall(
         place: place,
         id: finalID,
         name: slot.name.trimmingCharacters(in: .whitespacesAndNewlines),
-        arguments: effectiveArgs,
+        arguments: slot.arguments,
         googleThoughtSignature: slot.googleThoughtSignature,
       )
     }
@@ -281,9 +280,10 @@ struct OpenAIChatToolCallAssembler: Sendable {
     incomingName: String,
     incomingArgs: String,
   ) -> Place {
+    if !incomingID.isEmpty, let known = placeByID[incomingID] { return known }
     if let idx = incomingIndex {
       let currentOrder = maxOrderForIndex[idx] ?? 0
-      let candidate = Place(index: idx, order: currentOrder)
+      let candidate = activePlace[idx] ?? Place(index: idx, order: currentOrder)
       if let existing = slots[candidate],
         shouldSplitCollision(
           existing: existing,
@@ -341,7 +341,7 @@ struct OpenAIChatToolCallAssembler: Sendable {
     }
     // 2. Existing already has a complete JSON object for arguments:
     //    either a new name arrives OR a new JSON object/array opening arrives.
-    let hasWholeArguments = JSONObject.isValidJSONObjectString(existing.arguments)
+    let hasWholeArguments = JSONObject.isValidJSONObjectString(existing.arguments.text)
     if hasWholeArguments {
       if !incomingName.isEmpty && !existing.name.isEmpty {
         return true
@@ -354,8 +354,7 @@ struct OpenAIChatToolCallAssembler: Sendable {
     // 3. Different non-empty name when existing already has arguments or a distinct complete name
     //    and incoming starts fresh with a new ID or already-formed JSON arguments.
     if !incomingName.isEmpty && !existing.name.isEmpty && incomingName != existing.name {
-      let trimmedExisting = existing.arguments.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !trimmedExisting.isEmpty {
+      if !existing.arguments.trimmed.isEmpty {
         return true
       }
     }
@@ -464,8 +463,11 @@ struct OpenAIChatSSEAccumulator: Sendable {
   private(set) var finishReason: String?
   private(set) var seenDoneSentinel: Bool = false
   private(set) var usage: RemoteTokenUsage?
+  private(set) var receivedFinalUsage = false
   private(set) var toolCallAssembler = OpenAIChatToolCallAssembler()
   private(set) var wireErrorPayload: JSONObject?
+  private var pendingChoice = false
+  private static let pendingError: JSONObject = ["message": "Chat Completions ended with a pending choice."]
 
   init(extractsTaggedReasoning: Bool = true) {
     self.extractsTaggedReasoning = extractsTaggedReasoning
@@ -476,83 +478,74 @@ struct OpenAIChatSSEAccumulator: Sendable {
     guard !trimmed.isEmpty else { return [] }
     if event.isDoneSentinel {
       seenDoneSentinel = true
+      if pendingChoice { wireErrorPayload = Self.pendingError }
       return []
     }
 
-    if event.event?.lowercased() == "error" {
-      if let errObj = try? JSONObject.parse(trimmed) {
-        wireErrorPayload = errObj
-      } else {
-        wireErrorPayload = JSONObject([("message", .string(trimmed))])
-      }
+    if let error = event.explicitErrorPayload {
+      wireErrorPayload = error
       return []
     }
 
     guard let obj = try? JSONObject.parse(trimmed) else {
       return []
     }
-    if RemoteHTTPClient.hasExplicitEmbeddedError(in: obj)
-      || (obj["choices"] == nil && obj["usage"] == nil && RemoteHTTPClient.hasFlatErrorEnvelope(in: obj))
-    {
-      wireErrorPayload = obj
-      return []
-    }
-
-    if let usageObj = obj["usage"]?.objectValue {
-      usage = OpenAITokenUsageParser.parse(from: usageObj)
-    }
-
-    guard let choices = obj["choices"]?.arrayValue,
-      let firstChoice = choices.first?.objectValue
-    else {
-      return []
-    }
-
-    if RemoteHTTPClient.isNonEmptyErrorValue(firstChoice["error"]) {
-      wireErrorPayload = firstChoice
-      return []
-    }
-
-    if let reason = firstChoice["finish_reason"]?.stringValue, !reason.isEmpty {
-      finishReason = reason
-    }
-
-    let deltaObj = firstChoice["delta"]?.objectValue ?? firstChoice["message"]?.objectValue
-    guard let delta = deltaObj else {
-      return []
-    }
-
-    return ingestMessageOrDelta(delta)
+    return ingest(obj, streaming: true)
   }
 
   mutating func ingestNonStreamingJSON(_ root: JSONObject) -> [Emission] {
-    if RemoteHTTPClient.hasExplicitEmbeddedError(in: root)
-      || (root["choices"] == nil && RemoteHTTPClient.hasFlatErrorEnvelope(in: root))
+    ingest(root, streaming: false) + finish()
+  }
+
+  private mutating func ingest(_ root: JSONObject, streaming: Bool) -> [Emission] {
+    let payloadKeys = streaming ? ["choices", "usage"] : ["choices"]
+    if RemoteHTTPClient.hasCancellationStatus(in: root)
+      || RemoteHTTPClient.hasFailureStatus(in: root)
+      || RemoteHTTPClient.hasExplicitEmbeddedError(in: root)
+      || RemoteHTTPClient.hasFlatErrorEnvelope(in: root, unlessPresent: payloadKeys)
     {
       wireErrorPayload = root
       return []
     }
+
+    let choice = root["choices"]?.arrayValue?.first?.objectValue
+    if let choice {
+      let reason = choice["finish_reason"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if reason == "error" || reason == "failed" || RemoteHTTPClient.hasFailureStatus(in: choice)
+        || RemoteHTTPClient.hasExplicitEmbeddedError(in: choice)
+      {
+        var failure = root
+        for (key, value) in choice where !value.isNull {
+          if key == "message", value.objectValue != nil { continue }
+          failure[key] = value
+        }
+        wireErrorPayload = failure
+        return []
+      }
+      if let reason, !reason.isEmpty { finishReason = reason }
+    }
+    let statuses = RemoteHTTPClient.completionStatuses(in: root, nested: choice)
+    if statuses.contains("incomplete"), finishReason != "content_filter" { finishReason = "incomplete" }
+    if statuses.contains("in_progress") || statuses.contains("queued") {
+      pendingChoice = true
+    } else if finishReason != nil || statuses.contains("completed") {
+      pendingChoice = false
+    }
+    if pendingChoice, !streaming || finishReason != nil {
+      wireErrorPayload = Self.pendingError
+      return []
+    }
     if let usageObj = root["usage"]?.objectValue {
-      usage = OpenAITokenUsageParser.parse(from: usageObj)
+      let parsed = OpenAITokenUsageParser.parse(from: usageObj)
+      if !parsed.isZero {
+        usage = parsed
+        // Choice frames can carry estimates, including the frame with finish_reason.
+        receivedFinalUsage = finishReason != nil && choice == nil
+      }
     }
-    guard let choices = root["choices"]?.arrayValue,
-      let firstChoice = choices.first?.objectValue
-    else {
-      return []
-    }
-    if RemoteHTTPClient.isNonEmptyErrorValue(firstChoice["error"]) {
-      wireErrorPayload = firstChoice
-      return []
-    }
-    if let reason = firstChoice["finish_reason"]?.stringValue, !reason.isEmpty {
-      finishReason = reason
-    }
-    guard let message = firstChoice["message"]?.objectValue else {
-      return []
-    }
-    var emissions = ingestMessageOrDelta(message)
-    emissions.append(contentsOf: finish())
-    return emissions
+    let delta = streaming ? choice?["delta"]?.objectValue : nil
+    guard let message = delta ?? choice?["message"]?.objectValue else { return [] }
+    return ingestMessageOrDelta(message)
   }
 
   mutating func finish() -> [Emission] {

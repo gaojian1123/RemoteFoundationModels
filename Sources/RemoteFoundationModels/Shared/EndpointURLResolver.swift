@@ -41,11 +41,49 @@ enum EndpointTarget: Sendable, Equatable {
   case openAIResponses
   case openAIModels
   case geminiInteractions(apiVersion: GeminiAPIVersion)
-  case geminiModels(apiVersion: GeminiAPIVersion, pageToken: String?)
+  case geminiModels(apiVersion: GeminiAPIVersion)
 }
 
 /// Canonical URL validator, endpoint normalizer, and origin builder shared across protocols.
 enum EndpointURLResolver {
+  static func isSameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
+    guard let scheme = lhs.scheme?.lowercased(), scheme == "http" || scheme == "https",
+      rhs.scheme?.lowercased() == scheme,
+      let host = lhs.host?.lowercased(), !host.isEmpty, rhs.host?.lowercased() == host
+    else { return false }
+    let defaultPort = scheme == "https" ? 443 : 80
+    return (lhs.port ?? defaultPort) == (rhs.port ?? defaultPort)
+  }
+
+  static func isSamePath(_ lhs: URL, _ rhs: URL) -> Bool {
+    normalizedEscapes(lhs.path(percentEncoded: true)) == normalizedEscapes(rhs.path(percentEncoded: true))
+  }
+
+  private static func normalizedEscapes(_ path: String) -> String {
+    guard path.contains("%") else { return path }
+    // Only RFC 3986 unreserved bytes are interchangeable with their literal characters.
+    return path.replacing(/%[0-9a-fA-F]{2}/) { match in
+      let escape = String(match.0)
+      guard let decoded = escape.removingPercentEncoding, decoded.wholeMatch(of: /[A-Za-z0-9._~-]/) != nil else {
+        return escape.uppercased()
+      }
+      return decoded
+    }
+  }
+
+  // Re-encoding an existing query can turn %2B into a form-encoded space.
+  static func setPaginationItem(
+    _ item: URLQueryItem, in components: inout URLComponents, removing otherNames: Set<String> = [],
+  ) {
+    let existing = (components.percentEncodedQueryItems ?? []).filter {
+      let name = $0.name.removingPercentEncoding ?? $0.name
+      return name != item.name && !otherNames.contains(name)
+    }
+    components.queryItems = [item]
+    components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+    components.percentEncodedQueryItems = existing + (components.percentEncodedQueryItems ?? [])
+  }
+
   /// Validates that `baseURL` uses `http` or `https` and includes a non-empty host.
   static func validateBaseURL(_ baseURL: URL) throws {
     guard validatedComponents(for: baseURL) != nil else {
@@ -57,7 +95,10 @@ enum EndpointURLResolver {
   }
 
   /// Validates both `baseURL` and a non-blank `modelID`.
-  static func validate(baseURL: URL, modelID: String) throws {
+  static func validate(baseURL: URL?, modelID: String) throws {
+    guard let baseURL else {
+      throw RemoteModelError.incompatibleEndpoint(message: "Invalid base URL.")
+    }
     try validateBaseURL(baseURL)
     guard !modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
       throw RemoteModelError.incompatibleEndpoint(
@@ -74,17 +115,25 @@ enum EndpointURLResolver {
 
   /// Validates inputs, resolves the inference endpoint URL, and derives its canonical origin.
   static func resolveInference(
-    baseURL: URL,
+    baseURL: URL?,
+    endpoint: RemoteEndpoint,
     target: InferenceEndpointTarget,
     modelID: String,
   ) throws -> ResolvedInferenceEndpoint {
     try validate(baseURL: baseURL, modelID: modelID)
-    guard let resolvedURL = resolveComponents(baseURL: baseURL, target: target.endpointTarget) else {
+    guard let baseURL, isSameOrigin(baseURL, endpoint.baseURL) else {
+      throw RemoteModelError.incompatibleEndpoint(message: "The model and executor must use the same HTTP origin.")
+    }
+    guard let configured = resolveComponents(baseURL: baseURL, target: target.endpointTarget),
+      let runtime = resolveComponents(baseURL: endpoint.baseURL, target: target.endpointTarget)
+    else {
       throw RemoteModelError.incompatibleEndpoint(
         statusCode: nil,
         message: "Unable to construct endpoint URL from '\(redactedURLDescription(baseURL))'.",
       )
     }
+    // Both a base address and a full operation URL may select the same route.
+    let resolvedURL = isSamePath(configured, runtime) ? runtime : configured
     let origin = makeCanonicalOrigin(
       endpointURL: resolvedURL,
       protocolID: target.protocolID,
@@ -95,15 +144,35 @@ enum EndpointURLResolver {
 
   // MARK: - Internal & Private Resolution Helpers
 
-  static func redactedURLDescription(_ url: URL) -> String {
+  static func credentialFreeComponents(_ url: URL) -> URLComponents? {
     guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
-      return "<invalid URL>"
+      return nil
     }
     components.user = nil
     components.password = nil
     components.query = nil
     components.fragment = nil
-    return components.string ?? "<invalid URL>"
+    return components
+  }
+
+  static func redactedURLDescription(_ url: URL) -> String {
+    credentialFreeComponents(url)?.string ?? "<invalid URL>"
+  }
+
+  static func redactingURLs(in message: String) -> String {
+    guard message.contains("://") else { return message }
+    return message.replacing(#/(?i:https?)://[^\s<>"`]+/#) { match in
+      guard let url = URL(string: String(match.0)) else { return "<invalid URL>" }
+      return redactedURLDescription(url)
+    }
+  }
+
+  static func redactedTransportError(_ error: URLError) -> URLError {
+    // Foundation can repeat the failing URL in the localized message and nested errors.
+    guard let original = error.failingURL, let url = credentialFreeComponents(original)?.url else {
+      return URLError(error.code)
+    }
+    return URLError(error.code, userInfo: [NSURLErrorFailingURLErrorKey: url])
   }
 
   private static func validatedComponents(for baseURL: URL) -> URLComponents? {
@@ -123,10 +192,10 @@ enum EndpointURLResolver {
     }
     components.fragment = nil
 
-    var segments = components.path
+    // An escaped slash belongs to its segment and must not change the destination.
+    var segments = normalizedEscapes(components.percentEncodedPath)
       .split(separator: "/")
       .map(String.init)
-      .filter { !$0.isEmpty }
 
     switch target {
     case .openAIChatCompletions:
@@ -140,22 +209,13 @@ enum EndpointURLResolver {
 
     case .geminiInteractions(let apiVersion):
       resolveGeminiSegments(&segments, apiVersion: apiVersion, endpointSegment: "interactions")
-      components.query = nil
 
-    case .geminiModels(let apiVersion, let pageToken):
+    case .geminiModels(let apiVersion):
       resolveGeminiSegments(&segments, apiVersion: apiVersion, endpointSegment: "models")
-      var queryItems: [URLQueryItem] = [
-        URLQueryItem(name: "pageSize", value: "1000")
-      ]
-      if let trimmedToken = pageToken?.trimmingCharacters(in: .whitespacesAndNewlines),
-        !trimmedToken.isEmpty
-      {
-        queryItems.append(URLQueryItem(name: "pageToken", value: trimmedToken))
-      }
-      components.queryItems = queryItems
+      setPaginationItem(URLQueryItem(name: "pageSize", value: "1000"), in: &components, removing: ["pageToken"])
     }
 
-    components.path = "/" + segments.joined(separator: "/")
+    components.percentEncodedPath = "/" + segments.joined(separator: "/")
     return components.url
   }
 
@@ -195,7 +255,9 @@ enum EndpointURLResolver {
       segments.removeLast()
     }
 
-    let effectiveVersion = apiVersion.pathSegment
+    var version = URLComponents()
+    version.path = apiVersion.pathSegment
+    let effectiveVersion = version.percentEncodedPath
 
     let hasMatchingVersionOrStage =
       segments.last.map {
@@ -267,23 +329,22 @@ enum EndpointURLResolver {
   }
 
   private static func normalizeEndpointForOrigin(_ url: URL) -> String {
-    guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
-      return url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
-    }
+    guard var components = credentialFreeComponents(url) else { return "<invalid URL>" }
     components.scheme = components.scheme?.lowercased()
     components.host = components.host?.lowercased()
-    components.user = nil
-    components.password = nil
-    components.query = nil
-    components.fragment = nil
-    var path = components.path
+    if (components.scheme == "https" && components.port == 443)
+      || (components.scheme == "http" && components.port == 80)
+    {
+      components.port = nil
+    }
+    var path = normalizedEscapes(components.percentEncodedPath)
     while path.count > 1 && path.hasSuffix("/") {
       path.removeLast()
     }
     if path == "/" {
       path = ""
     }
-    components.path = path
-    return components.string ?? url.absoluteString
+    components.percentEncodedPath = path
+    return components.string ?? redactedURLDescription(url)
   }
 }

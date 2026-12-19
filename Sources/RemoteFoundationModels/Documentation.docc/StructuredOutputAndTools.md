@@ -8,7 +8,7 @@ Configure deterministic wire schema encoding, rely on full client-side `@Guide` 
 
 ### Schema Encoding Strategies
 
-Every adapter exposes an explicit `schemaEncoding` option—``OpenAISchemaEncoding`` on ``OpenAIResponsesOptions`` and ``OpenAIChatCompletionsOptions``, and ``GeminiSchemaEncoding`` on ``GeminiInteractionsOptions``—that controls wire serialization for **both** structured output schemas and tool parameter schemas:
+Every adapter exposes an explicit `schemaEncoding` option—``OpenAISchemaEncoding`` on ``OpenAIResponsesModel/Options`` and ``OpenAIChatCompletionsModel/Options``, and ``GeminiInteractionsModel/SchemaEncoding`` on ``GeminiInteractionsModel/Options``—that controls wire serialization for **both** structured output schemas and tool parameter schemas:
 
 | Strategy | Structured Output Wire Format | Tool Parameter Wire Format |
 | --- | --- | --- |
@@ -18,14 +18,15 @@ Every adapter exposes an explicit `schemaEncoding` option—``OpenAISchemaEncodi
 
 The 13 universal structural keywords retained in `.portable` mode are `$defs`, `$ref`, `additionalProperties`, `allOf`, `anyOf`, `const`, `description`, `enum`, `items`, `properties`, `required`, `title`, and `type`.
 
-For OpenAI function tools, `schemaEncoding` controls the **shape** of each tool's parameter schema, whereas ``OpenAIChatCompletionsOptions/usesStrictToolSchemas`` and ``OpenAIResponsesOptions/usesStrictToolSchemas`` independently control whether `"strict": true` is emitted on function definitions. Note that OpenAI Responses defaults an omitted `strict` field to `true`, so setting ``OpenAIResponsesOptions/usesStrictToolSchemas`` to `false` explicitly emits `"strict": false`. ``GeminiInteractionsModel`` never emits `strict` or `parallel_tool_calls`.
+For OpenAI function tools, `schemaEncoding` controls the **shape** of each tool's parameter schema, whereas ``OpenAIChatCompletionsModel/Options/usesStrictToolSchemas`` and ``OpenAIResponsesModel/Options/usesStrictToolSchemas`` independently control whether `"strict": true` is emitted on function definitions. Note that OpenAI Responses defaults an omitted `strict` field to `true`, so setting ``OpenAIResponsesModel/Options/usesStrictToolSchemas`` to `false` explicitly emits `"strict": false`. ``GeminiInteractionsModel`` never emits `strict` or `parallel_tool_calls`.
 
 ### Client-Side `@Guide` Validation
 
 Regardless of which wire `schemaEncoding` is active, all three adapters retain the original un-downgraded `GenerationSchema` and enforce **full client-side validation**:
 
 - **Structured outputs**: Final JSON text (after stripping an outer Markdown fence in `.jsonObject` mode) is parsed and validated against every original `@Guide` constraint. Truncated JSON, missing required fields, or constraint violations throw `GeneratedContent.ParsingError` after notifying ``TokenUsageObserver`` so consumed tokens remain accounted for.
-- **Tool call arguments**: Before any tool call is emitted to `LanguageModelSession` (and before `Tool.call(arguments:)` runs), all three adapters validate the assembled JSON arguments against each tool's original `GenerationSchema`. Schema or `@Guide` violations throw `GeneratedContent.ParsingError`; on OpenAI protocols, structurally malformed tool JSON throws ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)``.
+- **Tool call arguments**: Before any tool call is emitted to `LanguageModelSession` (and before `Tool.call(arguments:)` runs), all three adapters require a tool enabled for this turn and validate the assembled JSON arguments against its original `GenerationSchema`. Disabled or unknown tools and schema violations throw `GeneratedContent.ParsingError`; on OpenAI protocols, structurally malformed tool JSON throws ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)``.
+- **Tool execution**: Failed, cancelled, incomplete, or content-filtered rounds do not dispatch tools. A completed Responses envelope cannot authorize a function item marked `incomplete`. Gemini holds validated calls across continuation hops until the interaction finishes with `requires_action` or `completed`, and discards calls from failed attempts before retrying.
 
 ```swift
 @Generable
@@ -47,17 +48,17 @@ let response = try await session.respond(
 
 Before encoding any outbound transcript, the shared bridge performs a pre-scan to enforce **tool pairing**:
 
-- Every tool output (`Transcript.Entry.toolOutput`) sent to a remote model must correspond to a retained tool invocation (`Transcript.Entry.toolCalls`) from an earlier assistant step.
-- Orphaned tool outputs and dangling tool invocations without matching outputs are pruned automatically so partially cancelled or edited transcripts do not fail remote API validation.
+- Each tool output (`Transcript.Entry.toolOutput`) consumes one earlier invocation (`Transcript.Entry.toolCalls`) with the same tool name and ID. A result cannot match a future call, and the next prompt starts a new set of pending calls.
+- Orphaned outputs, duplicate results, and invocations without matching outputs are pruned before inspecting attachments.
 
-On ``OpenAIChatCompletionsModel``, streaming parallel tool calls are assembled collision-safely even when OpenAI-compatible gateways reuse `index: 0` across distinct tool invocations. On ``OpenAIResponsesModel``, intermediate `commentary`-phase assistant messages are suppressed during `@Generable` guided generation so only the structured payload is parsed.
+On ``OpenAIChatCompletionsModel``, streaming parallel tool calls are assembled collision-safely even when OpenAI-compatible gateways reuse `index: 0` across distinct tool invocations. On ``OpenAIResponsesModel``, guided generation suppresses intermediate `commentary` messages. In strict and portable modes, `final_answer` text streams immediately. If a gateway omits the phase, the adapter holds that text until completion so a late commentary marker cannot send prose to the JSON parser.
 
 ### Reasoning Continuity, Pruning, and Origin Isolation
 
 All three adapters map `ContextOptions.reasoningLevel` (`.light` → `"low"`, `.moderate` → `"medium"`, `.deep` → `"high"`, `.custom(raw)` → trimmed string) and manage reasoning history with two invariants:
 
 1. **Prior-turn reasoning pruning**: By default (`replaysPriorTurnReasoning == false`), reasoning traces preceding the last user prompt are pruned so chain-of-thought does not grow unboundedly across multi-turn conversations, while **current-turn reasoning is always preserved** across multi-round tool loops. Set `replaysPriorTurnReasoning = true` on model options to replay earlier turns' reasoning as well.
-2. **Canonical origin isolation**: Opaque reasoning state is tagged with a credential-free canonical origin (`resolvedEndpoint|protocol|modelID`) and is only replayed to the exact same origin:
-   - **OpenAI Responses**: Requests `include: ["reasoning.encrypted_content"]` by default when `storagePolicy == .notStored` (``OpenAIResponsesOptions/includesEncryptedReasoning``) and replays same-origin reasoning items in original wire order.
-   - **OpenAI Chat Completions**: Controlled by ``OpenAIChatCompletionsOptions/reasoningDialect`` (``OpenAIChatReasoningDialect``: `.auto`, `.notSent`, `.reasoningContent`, `.reasoning`, `.googleThoughtSignature`). When structured reasoning fields are absent, ``OpenAIChatCompletionsOptions/extractsTaggedReasoning`` (default `true`) extracts streaming `<think>...</think>` and `<thinking>...</thinking>` blocks incrementally across chunk boundaries.
+2. **Canonical origin isolation**: Opaque reasoning state is tagged with a credential-free canonical origin (`resolvedEndpoint|protocol|modelID`) and is only replayed to the exact same origin. Explicit default ports (`:443` for HTTPS, `:80` for HTTP) and omitted ports are equivalent:
+   - **OpenAI Responses**: Requests `include: ["reasoning.encrypted_content"]` by default (``OpenAIResponsesModel/Options/includesEncryptedReasoning``) and replays same-origin reasoning items in original wire order.
+   - **OpenAI Chat Completions**: Controlled by ``OpenAIChatCompletionsModel/Options/reasoningDialect`` (``OpenAIChatCompletionsModel/ReasoningDialect``: `.auto`, `.notSent`, `.reasoningContent`, `.reasoning`, `.googleThoughtSignature`). When structured reasoning fields are absent, ``OpenAIChatCompletionsModel/Options/extractsTaggedReasoning`` (default `true`) extracts streaming `<think>...</think>` and `<thinking>...</thinking>` blocks incrementally across chunk boundaries.
    - **Gemini Interactions**: Preserves pure-signature `thought` steps (even when `summary` is empty) in `Transcript.Entry.reasoning` and replays current-turn thoughts and signatures verbatim in wire step order across tool rounds.

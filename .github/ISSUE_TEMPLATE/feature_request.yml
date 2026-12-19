@@ -18,7 +18,7 @@ body:
         - Provider / Gateway Compatibility (OpenAI-compatible)
         - Google Gemini Interactions API
         - OpenAI Chat Completions / Responses API
-        - Model Discovery (ModelDiscoveryClient)
+        - Model Discovery (RemoteEndpoint)
         - Image Attachments / ImageEncoding
         - Transport / Authentication / Observability
         - Other Enhancement

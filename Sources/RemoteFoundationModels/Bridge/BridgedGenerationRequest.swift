@@ -26,13 +26,8 @@ struct BridgedGenerationRequest: Sendable {
     }
 
     let parts: [Part]
-    let hasImages: Bool
-    let hasPDFs: Bool
+    let hasAttachments: Bool
     let plainText: String
-
-    var hasAttachments: Bool {
-      hasImages || hasPDFs
-    }
 
     var isEmpty: Bool {
       parts.isEmpty
@@ -40,8 +35,7 @@ struct BridgedGenerationRequest: Sendable {
 
     init(parts: [Part]) {
       self.parts = parts
-      var hasImages = false
-      var hasPDFs = false
+      var hasAttachments = false
       var textParts: [String] = []
       for part in parts {
         switch part {
@@ -49,14 +43,11 @@ struct BridgedGenerationRequest: Sendable {
           if !value.isEmpty {
             textParts.append(value)
           }
-        case .image:
-          hasImages = true
-        case .pdf:
-          hasPDFs = true
+        case .image, .pdf:
+          hasAttachments = true
         }
       }
-      self.hasImages = hasImages
-      self.hasPDFs = hasPDFs
+      self.hasAttachments = hasAttachments
       self.plainText = textParts.joined(separator: "\n")
     }
 
@@ -194,10 +185,7 @@ struct BridgedGenerationRequest: Sendable {
       }
     }
 
-    init(
-      request: LanguageModelExecutorGenerationRequest,
-      defaultReasoningEffort: String? = nil,
-    ) {
+    init(request: LanguageModelExecutorGenerationRequest) {
       let mode = request.generationOptions.toolCallingMode
       if request.enabledToolDefinitions.isEmpty || mode?.kind == .disallowed {
         self.effectiveTools = []
@@ -214,10 +202,8 @@ struct BridgedGenerationRequest: Sendable {
         }
       }
 
-      self.reasoningEffort = BridgedGenerationRequest.resolveReasoningEffort(
-        requestLevel: request.contextOptions.reasoningLevel,
-        defaultEffort: defaultReasoningEffort,
-      )
+      self.reasoningEffort = request.contextOptions.reasoningLevel.flatMap(
+        BridgedGenerationRequest.resolveReasoningEffort)
 
       var temperature = request.generationOptions.temperature
       var topP: Double?
@@ -249,40 +235,47 @@ struct BridgedGenerationRequest: Sendable {
   }
 
   private struct PreScan {
-    let pairedToolCallIDs: Set<String>
-    let lastPromptIndex: Int?
+    private struct ToolKey: Hashable {
+      let id: String
+      let name: String
+    }
+
+    var pairedCalls: [Int: Set<Int>] = [:]
+    var pairedOutputs: Set<Int> = []
+    var lastPromptIndex: Int?
 
     init(transcript: Transcript) {
-      var callIDs: Set<String> = []
-      var outputIDs: Set<String> = []
-      var lastPromptIndex: Int?
+      // A transcript can reuse an ID. Match each result to one earlier call rather
+      // than keeping every occurrence of an ID found anywhere in the history.
+      var pending: [ToolKey: [(entry: Int, offset: Int)]] = [:]
 
       for (index, entry) in transcript.enumerated() {
         switch entry {
         case .prompt:
           lastPromptIndex = index
+          pending.removeAll(keepingCapacity: true)
         case .toolCalls(let calls):
-          for call in calls {
-            callIDs.insert(call.id)
+          for (offset, call) in calls.enumerated() {
+            let key = ToolKey(id: call.id, name: call.toolName)
+            pending[key, default: []].append((index, offset))
           }
         case .toolOutput(let output):
-          outputIDs.insert(output.id)
+          let key = ToolKey(id: output.id, name: output.toolName)
+          if let call = pending[key]?.popLast() {
+            pairedCalls[call.entry, default: []].insert(call.offset)
+            pairedOutputs.insert(index)
+          }
         case .instructions, .response, .reasoning, .data:
           break
         @unknown default:
           break
         }
       }
-
-      self.pairedToolCallIDs = callIDs.intersection(outputIDs)
-      self.lastPromptIndex = lastPromptIndex
     }
   }
 
   let instructions: String?
   let turns: [Turn]
-  let hasImageAttachments: Bool
-  let hasPDFAttachments: Bool
   let schema: GenerationSchema?
   let options: Options
 
@@ -292,7 +285,6 @@ struct BridgedGenerationRequest: Sendable {
     pdfAttachments: PDFAttachmentOptions? = nil,
     capabilities: LanguageModelCapabilities = LanguageModelCapabilities([.vision]),
     replaysPriorTurnReasoning: Bool = false,
-    defaultReasoningEffort: String? = nil,
     imageCache: EncodedImageCache = .shared,
   ) throws {
     let preScan = PreScan(transcript: request.transcript)
@@ -300,8 +292,6 @@ struct BridgedGenerationRequest: Sendable {
     var instructionParts: [String] = []
     var turns: [Turn] = []
     var pendingAssistantItems: [AssistantTurn.Item] = []
-    var hasImageAttachments = false
-    var hasPDFAttachments = false
     var attachmentEncoder = AttachmentEncoder(
       imageEncoding: imageEncoding,
       pdfAttachments: pdfAttachments,
@@ -336,12 +326,6 @@ struct BridgedGenerationRequest: Sendable {
           allowsPDFs: true,
           sourceEntry: entry,
         )
-        if content.hasImages {
-          hasImageAttachments = true
-        }
-        if content.hasPDFs {
-          hasPDFAttachments = true
-        }
         turns.append(.prompt(content))
 
       case .reasoning(let reasoning):
@@ -356,23 +340,19 @@ struct BridgedGenerationRequest: Sendable {
         pendingAssistantItems.append(.response(response, plainText: text, transcriptIndex: index))
 
       case .toolCalls(let calls):
-        for call in calls where preScan.pairedToolCallIDs.contains(call.id) {
+        guard let paired = preScan.pairedCalls[index] else { continue }
+        for (offset, call) in calls.enumerated() where paired.contains(offset) {
           pendingAssistantItems.append(.toolCall(call, transcriptIndex: index))
         }
 
       case .toolOutput(let output):
+        guard preScan.pairedOutputs.contains(index) else { continue }
         flushPendingAssistant()
-        guard preScan.pairedToolCallIDs.contains(output.id) else {
-          continue
-        }
         let content = try attachmentEncoder.encodeContent(
           from: output.segments,
           allowsPDFs: false,
           sourceEntry: entry,
         )
-        if content.hasImages {
-          hasImageAttachments = true
-        }
         turns.append(.toolOutput(id: output.id, toolName: output.toolName, content: content))
 
       case .data:
@@ -387,10 +367,8 @@ struct BridgedGenerationRequest: Sendable {
 
     self.instructions = instructionParts.isEmpty ? nil : instructionParts.joined(separator: "\n\n")
     self.turns = turns
-    self.hasImageAttachments = hasImageAttachments
-    self.hasPDFAttachments = hasPDFAttachments
     self.schema = request.schema
-    self.options = Options(request: request, defaultReasoningEffort: defaultReasoningEffort)
+    self.options = Options(request: request)
   }
 
   /// Returns top-level aggregated instructions optionally followed by `extra` separated by `"\n\n"`.
@@ -431,13 +409,7 @@ struct BridgedGenerationRequest: Sendable {
     return trimmed.isEmpty ? nil : trimmed
   }
 
-  private static func resolveReasoningEffort(
-    requestLevel: ContextOptions.ReasoningLevel?,
-    defaultEffort: String?,
-  ) -> String? {
-    guard let requestLevel else {
-      return trimmedNonEmpty(defaultEffort)
-    }
+  private static func resolveReasoningEffort(_ requestLevel: ContextOptions.ReasoningLevel) -> String? {
     switch requestLevel {
     case .light:
       return "low"

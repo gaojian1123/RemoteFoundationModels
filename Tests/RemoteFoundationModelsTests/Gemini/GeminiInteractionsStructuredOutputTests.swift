@@ -44,10 +44,8 @@ struct GeminiInteractionsStructuredOutputTests {
       )
     ])
     let model = GeminiInteractionsModel(
-      baseURL: GeminiInteractionsModel.defaultBaseURL,
-      modelID: "gemini-4-hydrogen",
-      authentication: .apiKey("gm-key"),
-      transport: transport,
+      id: "gemini-4-hydrogen",
+      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
     )
     let session = LanguageModelSession(model: model)
 
@@ -67,7 +65,8 @@ struct GeminiInteractionsStructuredOutputTests {
     #expect(response.content.rating == 9)
     #expect(response.content.note == nil)
 
-    let body = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    let bytes = try #require(transport.recordedRequests[0].body)
+    let body = try TestJSON.parse(bytes)
     #expect(body["stream"] == .bool(true))
     #expect(body["response_mime_type"] == nil)
 
@@ -78,7 +77,9 @@ struct GeminiInteractionsStructuredOutputTests {
     let schema = try #require(responseFormat["schema"]?.objectValue)
     #expect(schema["x-order"] == nil)
     #expect(schema["additionalProperties"] == .bool(false))
-    #expect(schema["properties"]?.objectValue?.keys == ["merchant", "rating", "note"])
+    // Check order on the actual wire, not a decoded dictionary.
+    let fields = String(decoding: bytes, as: UTF8.self).matches(of: /"(merchant|rating|note)"\s*:/)
+    #expect(fields.map { String($0.1) } == ["merchant", "rating", "note"])
     #expect(schema["required"] == .array([.string("merchant"), .string("rating"), .string("note")]))
     #expect(schema["properties"]?["rating"]?["minimum"] == .integer(1))
     #expect(schema["properties"]?["rating"]?["maximum"] == .integer(10))
@@ -91,11 +92,9 @@ struct GeminiInteractionsStructuredOutputTests {
     ])
 
     let model = GeminiInteractionsModel(
-      baseURL: GeminiInteractionsModel.defaultBaseURL,
-      modelID: "gemini-4-hydrogen",
-      authentication: .apiKey("gm-key"),
-      options: GeminiInteractionsOptions(schemaEncoding: .portable, retryPolicy: .disabled),
-      transport: transport,
+      id: "gemini-4-hydrogen",
+      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
+      options: .init(schemaEncoding: .portable, retryPolicy: .disabled),
     )
     let session = LanguageModelSession(model: model, tools: [ReceiptLookupTool()])
     let response = try await session.respond(
@@ -106,7 +105,7 @@ struct GeminiInteractionsStructuredOutputTests {
     #expect(response.content.rating == 9)
     #expect(transport.recordedRequests.count == 1)
 
-    let reqBody = try JSONObject.parse(try #require(transport.recordedRequests[0].body))
+    let reqBody = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
     let reqFormat = try #require(reqBody["response_format"]?.objectValue)
     #expect(reqFormat["type"] == .string("text"))
     #expect(reqFormat["mime_type"] == .string("application/json"))
@@ -131,11 +130,9 @@ struct GeminiInteractionsStructuredOutputTests {
       try StubHTTPResponse.sseFixture(named: "gemini-structured-output.sse", chunking: .whole),
     ])
     let model = GeminiInteractionsModel(
-      baseURL: GeminiInteractionsModel.defaultBaseURL,
-      modelID: "gemini-4-hydrogen",
-      authentication: .apiKey("gm-key"),
-      options: GeminiInteractionsOptions(retryPolicy: .disabled),
-      transport: transport,
+      id: "gemini-4-hydrogen",
+      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
+      options: .init(retryPolicy: .disabled),
     )
     let session = LanguageModelSession(model: model)
 
@@ -176,10 +173,8 @@ struct GeminiInteractionsStructuredOutputTests {
       )
     ])
     let model = GeminiInteractionsModel(
-      baseURL: GeminiInteractionsModel.defaultBaseURL,
-      modelID: "gemini-4-hydrogen",
-      authentication: .apiKey("gm-key"),
-      transport: transport,
+      id: "gemini-4-hydrogen",
+      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
     )
     let session = LanguageModelSession(model: model)
 
@@ -225,10 +220,8 @@ struct GeminiInteractionsStructuredOutputTests {
       )
     ])
     let model = GeminiInteractionsModel(
-      baseURL: GeminiInteractionsModel.defaultBaseURL,
-      modelID: "gemini-4-hydrogen",
-      authentication: .apiKey("gm-key"),
-      transport: transport,
+      id: "gemini-4-hydrogen",
+      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
       tokenUsageObserver: { usage in
         observedUsage.withLock { $0.append(usage) }
       },
@@ -270,10 +263,8 @@ struct GeminiInteractionsStructuredOutputTests {
       try StubHTTPResponse.sseFixture(named: "gemini-structured-output.sse", chunking: .whole),
     ])
     let model = GeminiInteractionsModel(
-      baseURL: GeminiInteractionsModel.defaultBaseURL,
-      modelID: "gemini-4-hydrogen",
-      authentication: .apiKey("gm-key"),
-      transport: transport,
+      id: "gemini-4-hydrogen",
+      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
     )
     let session = LanguageModelSession(model: model, tools: [ReceiptLookupTool()])
     let response = try await session.respond(
@@ -309,10 +300,8 @@ struct GeminiInteractionsStructuredOutputTests {
     let observedUsage = Mutex<[RemoteTokenUsage]>([])
     let transport = StubHTTPTransport([.json(body: invalidJSON)])
     let model = GeminiInteractionsModel(
-      baseURL: GeminiInteractionsModel.defaultBaseURL,
-      modelID: "gemini-4-hydrogen",
-      authentication: .apiKey("gm-key"),
-      transport: transport,
+      id: "gemini-4-hydrogen",
+      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
       tokenUsageObserver: { usage in
         observedUsage.withLock { $0.append(usage) }
       },

@@ -5,10 +5,10 @@ internal import FoundationModels
 ///
 /// Inference adapters map semantic failures (`rateLimited`, `timeout`, `contextSizeExceeded`,
 /// `guardrailViolation`, `refusal`, `unsupportedTranscriptContent`) to Apple `LanguageModelError`
-/// and surface all other remote or transport failures as `RemoteModelError`. ``ModelDiscoveryClient``
+/// and surface all other remote or transport failures as `RemoteModelError`. Model discovery
 /// stays independent of `FoundationModels` and throws `RemoteModelError`, transport errors (such as
 /// `URLError`), or `CancellationError` directly.
-public enum RemoteModelError: Error, LocalizedError, Sendable, Hashable {
+public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Sendable, Hashable {
   /// Authentication credentials were missing or empty when constructing the request.
   case missingCredentials(message: String)
   /// The remote server rejected authentication credentials (typically HTTP 401).
@@ -24,7 +24,7 @@ public enum RemoteModelError: Error, LocalizedError, Sendable, Hashable {
   /// An HTTP redirect was refused by the transport's redirect policy.
   case redirectRefused(originalURL: URL, redirectedURL: URL, statusCode: Int)
   /// A transport authentication challenge (such as TLS server trust, client certificate,
-  /// or HTTP/proxy authentication) was cancelled by the transport's challenge handler.
+  /// or HTTP/proxy authentication) was cancelled.
   case authenticationChallengeCancelled(authenticationMethod: String, host: String)
   /// The network or remote host could not be reached.
   case networkUnavailable(message: String)
@@ -110,7 +110,10 @@ public enum RemoteModelError: Error, LocalizedError, Sendable, Hashable {
   }
 
   /// Localized English diagnostic summary describing the remote failure.
-  public var errorDescription: String? {
+  public var errorDescription: String? { description }
+
+  /// Diagnostic summary with user information, query, and fragment removed from redirect URLs.
+  public var description: String {
     switch self {
     case .missingCredentials(let message):
       return "Missing credentials: \(message)"
@@ -150,9 +153,45 @@ public enum RemoteModelError: Error, LocalizedError, Sendable, Hashable {
     let header = parts.joined(separator: " ")
     return message.isEmpty ? header : "\(header): \(message)"
   }
+
+  static func redactedRedirect(from source: URL, to target: URL, statusCode: Int) -> Self {
+    guard let original = EndpointURLResolver.credentialFreeComponents(source)?.url,
+      let destination = EndpointURLResolver.credentialFreeComponents(target)?.url
+    else {
+      return .incompatibleEndpoint(statusCode: statusCode, message: "Refused HTTP redirect with an invalid URL.")
+    }
+    return .redirectRefused(originalURL: original, redirectedURL: destination, statusCode: statusCode)
+  }
+
+  func redactingDiagnostics(_ redact: (String) -> String) -> Self {
+    switch self {
+    case .missingCredentials(let message):
+      .missingCredentials(message: redact(message))
+    case .unauthorized(let status, let code, let message):
+      .unauthorized(statusCode: status, providerCode: code.map(redact), message: redact(message))
+    case .forbidden(let status, let code, let message):
+      .forbidden(statusCode: status, providerCode: code.map(redact), message: redact(message))
+    case .quotaExceeded(let status, let code, let message):
+      .quotaExceeded(statusCode: status, providerCode: code.map(redact), message: redact(message))
+    case .incompatibleEndpoint(let status, let code, let message):
+      .incompatibleEndpoint(statusCode: status, providerCode: code.map(redact), message: redact(message))
+    case .streamInterrupted(let message):
+      .streamInterrupted(message: redact(message))
+    case .redirectRefused(let source, let target, let status):
+      .redactedRedirect(from: source, to: target, statusCode: status)
+    case .authenticationChallengeCancelled(let method, let host):
+      .authenticationChallengeCancelled(authenticationMethod: redact(method), host: redact(host))
+    case .networkUnavailable(let message):
+      .networkUnavailable(message: redact(message))
+    case .serverError(let status, let code, let delay, let message):
+      .serverError(statusCode: status, providerCode: code.map(redact), retryAfter: delay, message: redact(message))
+    case .httpError(let status, let code, let delay, let message):
+      .httpError(statusCode: status, providerCode: code.map(redact), retryAfter: delay, message: redact(message))
+    }
+  }
 }
 
-/// Internal dual error classification shared by `ModelDiscoveryClient` (`RemoteModelError`/
+/// Internal dual error classification shared by model discovery (`RemoteModelError`/
 /// `URLError`) and `LanguageModelExecutor` adapters (`LanguageModelError`).
 enum WireErrorClassification: Sendable, Equatable {
   case remote(RemoteModelError)

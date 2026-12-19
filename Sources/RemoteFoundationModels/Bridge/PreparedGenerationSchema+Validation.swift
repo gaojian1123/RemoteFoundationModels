@@ -54,7 +54,7 @@ extension PreparedGenerationSchema {
     )
 
     if !violations.isEmpty {
-      let summary = violations.map(\.description).joined(separator: "; ")
+      let summary = EndpointURLResolver.redactingURLs(in: violations.map(\.description).joined(separator: "; "))
       throw GeneratedContent.ParsingError(
         rawContent: finalJSON,
         debugDescription: "Generated output violated schema constraints: \(summary)",
@@ -167,7 +167,7 @@ extension PreparedGenerationSchema {
       violations.append(
         GuideViolation(
           path: path,
-          reason: "Expected constant value \(expectedConst.encodedString()), got \(value.encodedString()).",
+          reason: "Expected constant value \(expectedConst.encodedString()).",
         ))
     }
 
@@ -178,7 +178,7 @@ extension PreparedGenerationSchema {
       violations.append(
         GuideViolation(
           path: path,
-          reason: "Value \(value.encodedString()) is not in allowed enum [\(allowed)].",
+          reason: "Value is not in allowed enum [\(allowed)].",
         ))
     }
 
@@ -186,7 +186,7 @@ extension PreparedGenerationSchema {
       violations.append(
         GuideViolation(
           path: path,
-          reason: "Value \(value.encodedString()) does not match expected type \(typeNode.encodedString()).",
+          reason: "Value does not match expected type \(typeNode.encodedString()).",
         ))
       return
     }
@@ -347,7 +347,7 @@ extension PreparedGenerationSchema {
         let range = NSRange(value.startIndex..<value.endIndex, in: value)
         if regex.firstMatch(in: value, range: range) == nil {
           violations.append(
-            GuideViolation(path: path, reason: "String '\(value)' does not match pattern '\(pattern)'."))
+            GuideViolation(path: path, reason: "String does not match pattern '\(pattern)'."))
         }
       } catch {
         violations.append(

@@ -2,25 +2,19 @@ import CoreGraphics
 import Foundation
 import FoundationModels
 import Testing
-// Verifies single-import public API ergonomics under Swift 6 MemberImportVisibility without `@testable`.
 import RemoteFoundationModels
 
-private struct DummyConsumerTransport: HTTPTransport {
-  func data(for request: HTTPRequest) async throws -> HTTPResponse {
+private struct ConsumerTransport: HTTPTransport {
+  func send(_ request: HTTPRequest) async throws -> HTTPResponse {
     HTTPResponse(
       statusCode: 200,
       headers: HTTPHeaders(["Content-Type": "application/json"]),
-      body: Data(#"{"data":[{"id":"consumer-model"}]}"#.utf8),
       finalURL: request.url,
-    )
-  }
-
-  func stream(for request: HTTPRequest) async throws -> HTTPStreamResponse {
-    HTTPStreamResponse(
-      statusCode: 200,
-      headers: HTTPHeaders(),
-      finalURL: request.url,
-      chunks: AsyncThrowingStream { $0.finish() },
+      chunks: AsyncThrowingStream {
+        $0.yield(Data(#"{"data":["#.utf8))
+        $0.yield(Data(#"{"id":"consumer-model"}]}"#.utf8))
+        $0.finish()
+      },
     )
   }
 }
@@ -49,272 +43,107 @@ private struct ReadmeWeatherTool: Tool {
   }
 }
 
-@Suite("Single-Import Public API Surface")
+@Suite("Single-import public interface")
 struct PublicAPISurfaceTests {
-  @Test("Consumer importing only RemoteFoundationModels can access all public types and conform to HTTPTransport")
-  func singleImportConsumerErgonomics() async throws {
-    let storage: ServerStoragePolicy = .notStored
-    let cacheControl: ImplicitCacheControl = .providerDefault
-    let retry: RetryPolicy = .default
-    let imageEncoding = ImageEncoding(format: .jpeg(quality: 0.78), maxLongEdge: 1536)
-    let pngEncoding: ImageEncoding = .losslessPNG
-    let unscaledPNGEncoding = ImageEncoding(format: .png, maxLongEdge: nil)
-    let pdfOptions = PDFAttachmentOptions.default
-    #expect(pdfOptions.maxTotalBytes == 10 * 1024 * 1024)
-    let auth: RemoteAuthentication = .apiKey("sk-demo")
-    let observer: OutboundRequestObserver = { snapshot in
-      _ = snapshot.url
-      _ = snapshot.method
-      _ = snapshot.hasImageAttachments
-      _ = snapshot.hasPDFAttachments
-      _ = snapshot.bodyData
-    }
-    let defaultTransport: any HTTPTransport = URLSessionHTTPTransport.shared
-    let configuredTransport = URLSessionHTTPTransport(
-      configuration: .init(
-        maxErrorBodyBytes: 8192,
-        redirectPolicy: .custom { context in
-          context.isSameOrigin ? .follow(preservingCredentials: true) : .refuse
-        },
-        maxRedirects: 5,
-        configureSession: { config in
-          config.waitsForConnectivity = true
-        },
-        authenticationChallengeHandler: { _ in
-          (.performDefaultHandling, nil)
-        },
-      )
+  @Test("A send-only transport supplies a catalog whose identifiers work across model constructors")
+  func consumerTransport() async throws {
+    let endpoint = RemoteEndpoint(
+      baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: ConsumerTransport(),
     )
-    defer { configuredTransport.invalidateAndCancel() }
-    _ = (defaultTransport, pngEncoding, unscaledPNGEncoding)
-    let encodingError = ImageEncodingError.encodingFailed(mimeType: "image/png")
-    #expect(encodingError.errorDescription?.contains("image/png") == true)
-
-    let obj: JSONObject = ["key": .string("value")]
-    let val: JSONValue = .object(obj)
-    #expect(val["key"]?.stringValue == "value")
-    #expect(storage == .notStored)
-    #expect(cacheControl == .providerDefault)
-    #expect(retry.maxRetries == 2)
-    #expect(imageEncoding.format == .jpeg(quality: 0.78))
-    #expect(imageEncoding.maxLongEdge == 1536)
-    #expect(imageEncoding.format.mimeType == "image/jpeg")
-    #expect(pngEncoding.format == .png)
-    #expect(pngEncoding.format.mimeType == "image/png")
-    #expect(unscaledPNGEncoding.maxLongEdge == nil)
-    #expect(configuredTransport.maxErrorBodyBytes == 8192)
-
-    let error = RemoteModelError.quotaExceeded(statusCode: 402, providerCode: "resource_exhausted", message: "Billing")
-    #expect(error.isQuotaExhausted == true)
-    #expect(error.isRetryable == false)
-    let challengeError = RemoteModelError.authenticationChallengeCancelled(
-      authenticationMethod: NSURLAuthenticationMethodServerTrust,
-      host: "api.example.com",
+    let models = try await endpoint.listModels(
+      for: .openAICompatible, requestTimeout: .seconds(15), retryPolicy: .disabled,
     )
-    #expect(challengeError.isRetryable == false)
-
-    let client = ModelDiscoveryClient(
-      transport: DummyConsumerTransport(),
-      retryPolicy: .disabled,
-      requestTimeout: .seconds(15),
-      outboundRequestObserver: observer,
-    )
-    let models: [DiscoveredModel] = try await client.listModels(
-      baseURL: try #require(URL(string: "https://api.example.com")),
-      protocol: .openAICompatible,
-      authentication: auth,
-    )
-    #expect(models.map(\.id) == ["consumer-model"])
-
-    // Newly Hashable public value types and .default enum properties.
-    #expect(ModelDiscoveryAuthStyle.default == .bearer)
-    let sampleURL = try #require(URL(string: "https://api.example.com"))
-    let _: Set<HTTPRequest> = [HTTPRequest(url: sampleURL)]
-    let _: Set<HTTPResponse> = [HTTPResponse(statusCode: 200)]
-    let _: Set<OutboundRequestSnapshot> = [OutboundRequestSnapshot(url: sampleURL, method: "GET")]
-    let _: Set<ImageEncodingError> = [encodingError]
-    let _: Set<RemoteModelError> = [error, challengeError]
-    let _: Set<JSONParsingError> = [JSONParsingError("bad")]
-    let _: Set<URLSessionHTTPTransport.RedirectContext> = [
-      .init(
-        originalURL: sampleURL,
-        currentURL: sampleURL,
-        redirectedURL: sampleURL,
-        statusCode: 302,
-        isSameOrigin: true,
-        isHTTPSDowngrade: false,
-        redirectCount: 1,
-      )
-    ]
-    let _: Set<URLSessionHTTPTransport.RedirectDecision> = [.follow(preservingCredentials: true), .refuse, .stop]
-    let _: Set<ModelDiscoveryPage> = [ModelDiscoveryPage(models: models)]
+    let selected = try #require(models.first)
+    #expect(selected.id == "consumer-model")
+    let model = OpenAIResponsesModel(id: selected.id, endpoint: endpoint)
+    #expect(model.endpoint.baseURL == endpoint.baseURL)
+    #expect(model.id == selected.id)
+    #expect(model.endpointURL.absoluteString == "https://api.openai.com/v1/responses")
+    #expect(OpenAIChatCompletionsModel(id: selected.id, endpoint: endpoint).endpointURL.path == "/v1/chat/completions")
   }
 
-  @Test("README Quick Start, guides, authentication, observability, and discovery signatures compile cleanly")
-  func readmeQuickStartSignaturesCompile() throws {
-    let apiKey = "sk-readme"
+  @Test("Runtime credentials, headers, transports and observers do not participate in executor identity")
+  func keylessConfigurations() {
+    let first = RemoteEndpoint(
+      baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("test"), extraHeaders: ["X-Tenant": "a"],
+    )
+    let second = RemoteEndpoint(
+      baseURL: first.baseURL, authentication: .headers { ["api-key": "other"] }, extraHeaders: ["X-Tenant": "b"],
+      transport: ConsumerTransport(),
+    )
+    let a = OpenAIResponsesModel(id: "sample", endpoint: first, tokenUsageObserver: { _ in })
+    let b = OpenAIResponsesModel(id: "sample", endpoint: second)
+    #expect(Set([a.executorConfiguration, b.executorConfiguration]).count == 1)
+    #expect(
+      OpenAIChatCompletionsModel(id: "sample", endpoint: first).executorConfiguration
+        == OpenAIChatCompletionsModel(id: "sample", endpoint: second).executorConfiguration)
+    #expect(
+      GeminiInteractionsModel(id: "sample", endpoint: first).executorConfiguration
+        == GeminiInteractionsModel(id: "sample", endpoint: second).executorConfiguration)
+    #expect(a.executorConfiguration != OpenAIResponsesModel(id: "other", endpoint: first).executorConfiguration)
+    #expect(
+      a.executorConfiguration
+        != OpenAIResponsesModel(
+          id: "sample", endpoint: first, options: .init(schemaEncoding: .portable),
+        ).executorConfiguration)
+  }
+
+  @Test("README model, discovery and session examples compile without importing test support")
+  func readmeExamples() throws {
+    let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("test"))
     let responses = OpenAIResponsesModel(
-      baseURL: OpenAIResponsesModel.defaultBaseURL,
-      modelID: "gpt-5",
-      authentication: .apiKey(apiKey),
-      options: OpenAIResponsesOptions(pdfAttachments: .default),
-      outboundRequestObserver: { snapshot in
-        _ = (snapshot.method, snapshot.url, snapshot.hasImageAttachments, snapshot.hasPDFAttachments)
-      },
+      id: "gpt-5", endpoint: endpoint,
+      options: OpenAIResponsesModel.Options(pdfAttachments: .default),
       tokenUsageObserver: { usage in
         _ = (usage.inputTokens, usage.outputTokens, usage.cachedInputTokens, usage.reasoningTokens)
       },
     )
-    let openRouterResponses = OpenAIResponsesModel(
-      baseURL: URL(string: "https://openrouter.ai/api/v1")!,
-      modelID: "openai/gpt-5-mini",
-      authentication: .apiKey(apiKey),
-      options: OpenAIResponsesOptions(
-        includesEncryptedReasoning: false,
-        replaysItemIDs: false,
-      ),
-    )
-    let ollamaResponses = OpenAIResponsesModel(
-      baseURL: URL(string: "http://localhost:11434/v1")!,
-      modelID: "qwen3:8b",
-      authentication: .none,
-      options: OpenAIResponsesOptions(
-        includesEncryptedReasoning: false,
-        replaysItemIDs: false,
-        usesStrictToolSchemas: false,
-      ),
-    )
-    let vllmResponses = OpenAIResponsesModel(
-      baseURL: URL(string: "http://localhost:8000/v1")!,
-      modelID: "Qwen/Qwen3-8B",
-      authentication: .none,
-      options: OpenAIResponsesOptions(
-        includesEncryptedReasoning: false,
-        replaysItemIDs: false,
-      ),
-    )
-    let chat = OpenAIChatCompletionsModel(
-      baseURL: OpenAIChatCompletionsModel.defaultBaseURL,
-      modelID: "gpt-4.1",
-      authentication: .apiKey(apiKey),
-      options: OpenAIChatCompletionsOptions(pdfAttachments: .default),
-    )
+    let chat = OpenAIChatCompletionsModel(id: "gpt-4.1", endpoint: endpoint)
+    let geminiEndpoint = RemoteEndpoint(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey { "test" })
     let gemini = GeminiInteractionsModel(
-      baseURL: GeminiInteractionsModel.defaultBaseURL,
-      modelID: "gemini-2.5-flash",
-      authentication: .apiKey(apiKey),
-      options: GeminiInteractionsOptions(
-        schemaEncoding: .portable,
-        pdfAttachments: .default,
+      id: "gemini-2.5-flash", endpoint: geminiEndpoint,
+      options: GeminiInteractionsModel.Options(schemaEncoding: .portable, pdfAttachments: .default),
+    )
+    let local = OpenAIChatCompletionsModel(
+      id: "qwen3:8b",
+      endpoint: .init(baseURL: try #require(URL(string: "http://localhost:11434/v1")), authentication: .none),
+      options: OpenAIChatCompletionsModel.Options(
+        schemaEncoding: .portable, usesStrictToolSchemas: false, usesLegacyMaxTokens: true, includesStreamUsage: false,
       ),
     )
-    let localModel = OpenAIChatCompletionsModel(
-      baseURL: URL(string: "http://localhost:11434/v1")!,
-      modelID: "qwen3:8b",
-      authentication: .none,
-      options: OpenAIChatCompletionsOptions(
-        schemaEncoding: .portable,
-        usesStrictToolSchemas: false,
-        usesLegacyMaxTokens: true,
-        includesStreamUsage: false,
-      ),
-    )
-    let openAISchemaModes: [OpenAISchemaEncoding] = [.strict, .portable, .jsonObject]
-    let geminiSchemaModes: [GeminiSchemaEncoding] = [.strict, .portable]
-    #expect(openAISchemaModes.count == 3)
-    #expect(geminiSchemaModes.count == 2)
-
-    // Symmetric public API surface across all three adapters.
-    #expect(responses.baseURL == OpenAIResponsesModel.defaultBaseURL)
-    #expect(responses.modelID == "gpt-5")
-    #expect(responses.options.pdfAttachments == .default)
-    #expect(OpenAIResponsesModel.defaultCapabilities.contains(.vision))
-    #expect(responses.capabilities.contains(.toolCalling))
-    #expect(chat.baseURL == OpenAIChatCompletionsModel.defaultBaseURL)
-    #expect(chat.modelID == "gpt-4.1")
-    #expect(chat.options.pdfAttachments == .default)
-    #expect(OpenAIChatCompletionsModel.defaultCapabilities.contains(.vision))
-    #expect(chat.capabilities.contains(.toolCalling))
-    #expect(gemini.baseURL == GeminiInteractionsModel.defaultBaseURL)
-    #expect(gemini.modelID == "gemini-2.5-flash")
-    #expect(gemini.options.pdfAttachments == .default)
-    #expect(GeminiInteractionsModel.defaultCapabilities.contains(.vision))
-    #expect(gemini.capabilities.contains(.toolCalling))
-    #expect(OpenAIResponsesOptions.default == OpenAIResponsesOptions())
-    #expect(OpenAIChatCompletionsOptions.default == OpenAIChatCompletionsOptions())
-    #expect(GeminiInteractionsOptions.default == GeminiInteractionsOptions())
-
-    let _: Set<OpenAIResponsesModel.Executor.Configuration> = [responses.executorConfiguration]
-    let _: Set<OpenAIChatCompletionsModel.Executor.Configuration> = [chat.executorConfiguration]
-    let _: Set<GeminiInteractionsModel.Executor.Configuration> = [gemini.executorConfiguration]
-    _ = try JSONEncoder().encode(responses.options)
-    _ = try JSONEncoder().encode(chat.options)
-    _ = try JSONEncoder().encode(gemini.options)
-
-    #expect(responses.endpointURL.absoluteString == "https://api.openai.com/v1/responses")
-    #expect(openRouterResponses.endpointURL.absoluteString == "https://openrouter.ai/api/v1/responses")
-    #expect(ollamaResponses.endpointURL.absoluteString == "http://localhost:11434/v1/responses")
-    #expect(vllmResponses.endpointURL.absoluteString == "http://localhost:8000/v1/responses")
-    #expect(chat.endpointURL.absoluteString == "https://api.openai.com/v1/chat/completions")
     #expect(gemini.endpointURL.absoluteString == "https://generativelanguage.googleapis.com/v1beta/interactions")
-    #expect(localModel.endpointURL.absoluteString == "http://localhost:11434/v1/chat/completions")
-
-    let authVariants: [RemoteAuthentication] = [
-      .apiKey("..."),
-      .apiKey { apiKey },
-      .header(name: "api-key", value: apiKey),
-      .header(name: "api-key") { apiKey },
-      .headers(["X-Gateway-Token": apiKey]),
-      .headers { ["X-Gateway-Token": apiKey] },
-      .none,
-    ]
-    #expect(authVariants.count == 7)
+    #expect(local.endpointURL.absoluteString == "http://localhost:11434/v1/chat/completions")
+    #expect(responses.options.pdfAttachments == .default)
+    #expect(chat.capabilities.contains(.toolCalling))
 
     let responsesSession = LanguageModelSession(model: responses, instructions: "Answer concisely.")
     let chatSession = LanguageModelSession(model: chat)
     let geminiSession = LanguageModelSession(model: gemini, instructions: "Answer concisely.")
     let toolSession = LanguageModelSession(model: responses, tools: [ReadmeWeatherTool()])
-    _ = (responsesSession, chatSession, geminiSession, toolSession)
-
-    // Compile-check README call patterns without performing network I/O.
+    // Compile-check the session calls without performing network I/O.
     let _: @Sendable (CGImage) async throws -> Void = { cgImage in
-      let _ = try await responsesSession.respond(to: Prompt("Summarize the latest meeting notes."))
+      _ = try await responsesSession.respond(to: Prompt("Summarize the latest meeting notes."))
       for try await snapshot in chatSession.streamResponse(to: Prompt("Write a haiku about Swift.")) {
         _ = snapshot.content
       }
-      let _ = try await geminiSession.respond(
+      _ = try await geminiSession.respond(
         to: Prompt("Explain structured concurrency in one paragraph."),
         contextOptions: ContextOptions(reasoningLevel: .moderate),
       )
-      let structured = try await responsesSession.respond(
-        to: Prompt("Extract the merchant from: Blue Bottle Coffee, $6.50."),
-        generating: ReadmeReceiptSummary.self,
-      )
+      let prompt = Prompt("Extract the merchant from: Blue Bottle Coffee, $6.50.")
+      let structured = try await responsesSession.respond(to: prompt, generating: ReadmeReceiptSummary.self)
       _ = (structured.content.merchant, structured.content.confidence)
-      let structuredStream = responsesSession.streamResponse(
-        to: Prompt("Extract the merchant from: Blue Bottle Coffee, $6.50."),
-        generating: ReadmeReceiptSummary.self,
-      )
-      for try await partial in structuredStream {
+      for try await partial in responsesSession.streamResponse(to: prompt, generating: ReadmeReceiptSummary.self) {
         _ = partial.content.merchant
       }
-      let _ = try await toolSession.respond(to: "What's the weather in Tokyo?")
-      let prompt = Prompt {
+      _ = try await toolSession.respond(to: "What's the weather in Tokyo?")
+      let imagePrompt = Prompt {
         "Extract line items from this receipt."
         Attachment(cgImage).label("Receipt photo")
       }
-      let _ = try await chatSession.respond(to: prompt)
-      let client = ModelDiscoveryClient()
-      _ = try await client.listModels(
-        baseURL: OpenAIResponsesModel.defaultBaseURL,
-        protocol: .openAICompatible,
-        authentication: .apiKey(apiKey),
-      )
-      _ = try await client.listModels(
-        baseURL: GeminiInteractionsModel.defaultBaseURL,
-        protocol: .geminiNative(apiVersion: .v1beta),
-        authentication: .apiKey(apiKey),
-      )
+      _ = try await chatSession.respond(to: imagePrompt)
+      _ = try await endpoint.listModels(for: .openAICompatible)
+      _ = try await geminiEndpoint.listModels(for: .geminiNative(apiVersion: .v1beta))
     }
   }
 }

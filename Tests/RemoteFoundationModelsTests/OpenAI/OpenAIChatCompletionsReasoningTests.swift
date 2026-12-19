@@ -28,10 +28,12 @@ struct OpenAIChatCompletionsReasoningTests {
       try .sseFixture(named: "openai-chat-think-split.sse", chunking: .singleByte)
     ])
     let model = OpenAIChatCompletionsModel(
-      baseURL: try #require(URL(string: "https://api.example.com/v1")),
-      modelID: "deepseek-r1-local",
-      authentication: .none,
-      transport: transport,
+      id: "deepseek-r1-local",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://api.example.com/v1")),
+        authentication: .none,
+        transport: transport,
+      ),
     )
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(to: "Compute")
@@ -56,11 +58,13 @@ struct OpenAIChatCompletionsReasoningTests {
       try .sseFixture(named: "openai-chat-think-split.sse", chunking: .whole)
     ])
     let disabledModel = OpenAIChatCompletionsModel(
-      baseURL: try #require(URL(string: "https://api.example.com/v1")),
-      modelID: "plain-model",
-      authentication: .none,
+      id: "plain-model",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://api.example.com/v1")),
+        authentication: .none,
+        transport: disabledTransport,
+      ),
       options: .init(extractsTaggedReasoning: false),
-      transport: disabledTransport,
     )
     let disabledSession = LanguageModelSession(model: disabledModel)
     let disabledReply = try await disabledSession.respond(to: "Keep tags")
@@ -79,10 +83,12 @@ struct OpenAIChatCompletionsReasoningTests {
       .stream(chunks: [Data(structuredSSE.utf8)])
     ])
     let structuredModel = OpenAIChatCompletionsModel(
-      baseURL: try #require(URL(string: "https://api.deepseek.com/v1")),
-      modelID: "deepseek-reasoner",
-      authentication: .apiKey("sk-test"),
-      transport: structuredTransport,
+      id: "deepseek-reasoner",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://api.deepseek.com/v1")),
+        authentication: .apiKey("sk-test"),
+        transport: structuredTransport,
+      ),
     )
     let structuredSession = LanguageModelSession(model: structuredModel)
     let structuredReply = try await structuredSession.respond(to: "Explain")
@@ -122,11 +128,13 @@ struct OpenAIChatCompletionsReasoningTests {
       .stream(chunks: [Data(turn2AnswerSSE.utf8)]),
     ])
     let model = OpenAIChatCompletionsModel(
-      baseURL: try #require(URL(string: "https://api.deepseek.com/v1")),
-      modelID: "deepseek-reasoner",
-      authentication: .apiKey("sk-ds"),
+      id: "deepseek-reasoner",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://api.deepseek.com/v1")),
+        authentication: .apiKey("sk-ds"),
+        transport: transport,
+      ),
       options: .init(reasoningDialect: .auto, replaysPriorTurnReasoning: false),
-      transport: transport,
     )
     let session = LanguageModelSession(model: model, tools: [EchoPriceTool()])
     let turn1 = try await session.respond(to: "How much is a latte?")
@@ -138,13 +146,13 @@ struct OpenAIChatCompletionsReasoningTests {
     #expect(transport.recordedRequests.count == 3)
 
     // Request 2 (inside Turn 1 active tool loop): MUST preserve reasoning_content
-    let req2Body = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+    let req2Body = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let req2Messages = try #require(req2Body["messages"]?.arrayValue)
     let req2Assistant = try #require(req2Messages.first(where: { $0["role"] == .string("assistant") })?.objectValue)
     #expect(req2Assistant["reasoning_content"] == .string("Need price lookup"))
 
     // Request 3 (Turn 2 after a new user prompt): prior-turn reasoning MUST be pruned by default!
-    let req3Body = try JSONObject.parse(try #require(transport.recordedRequests[2].body))
+    let req3Body = try TestJSON.parse(try #require(transport.recordedRequests[2].body))
     let req3Messages = try #require(req3Body["messages"]?.arrayValue)
     for msg in req3Messages where msg["role"] == .string("assistant") {
       #expect(msg["reasoning_content"] == nil)
@@ -155,11 +163,13 @@ struct OpenAIChatCompletionsReasoningTests {
       .stream(chunks: [Data(turn2AnswerSSE.utf8)])
     ])
     let replayModel = OpenAIChatCompletionsModel(
-      baseURL: try #require(URL(string: "https://api.deepseek.com/v1")),
-      modelID: "deepseek-reasoner",
-      authentication: .apiKey("sk-ds"),
+      id: "deepseek-reasoner",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://api.deepseek.com/v1")),
+        authentication: .apiKey("sk-ds"),
+        transport: replayTransport,
+      ),
       options: .init(reasoningDialect: .reasoningContent, replaysPriorTurnReasoning: true),
-      transport: replayTransport,
     )
     let replaySession = LanguageModelSession(
       model: replayModel,
@@ -167,7 +177,7 @@ struct OpenAIChatCompletionsReasoningTests {
       transcript: session.transcript,
     )
     _ = try await replaySession.respond(to: "Another turn")
-    let replayBody = try JSONObject.parse(try #require(replayTransport.recordedRequests[0].body))
+    let replayBody = try TestJSON.parse(try #require(replayTransport.recordedRequests[0].body))
     let replayMessages = try #require(replayBody["messages"]?.arrayValue)
     let assistantWithReasoning = replayMessages.filter {
       $0["role"] == .string("assistant") && $0["reasoning_content"] != nil
@@ -188,17 +198,19 @@ struct OpenAIChatCompletionsReasoningTests {
       .stream(chunks: [Data(finalSSE.utf8)]),
     ])
     let model = OpenAIChatCompletionsModel(
-      baseURL: try #require(URL(string: "https://openrouter.ai/api/v1")),
-      modelID: "anthropic/claude-opus",
-      authentication: .apiKey("sk-or"),
+      id: "anthropic/claude-opus",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://openrouter.ai/api/v1")),
+        authentication: .apiKey("sk-or"),
+        transport: transport,
+      ),
       options: .init(reasoningDialect: .reasoning),
-      transport: transport,
     )
     let session = LanguageModelSession(model: model, tools: [EchoPriceTool()])
     let reply = try await session.respond(to: "Espresso price?")
     #expect(reply.content == "Done.")
 
-    let req2 = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+    let req2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let req2Messages = try #require(req2["messages"]?.arrayValue)
     let assistant = try #require(req2Messages.first(where: { $0["role"] == .string("assistant") })?.objectValue)
     let details = try #require(assistant["reasoning_details"]?.arrayValue)
@@ -213,11 +225,13 @@ struct OpenAIChatCompletionsReasoningTests {
       .stream(chunks: [Data(finalSSE.utf8)])
     ])
     let notSentModel = OpenAIChatCompletionsModel(
-      baseURL: try #require(URL(string: "https://openrouter.ai/api/v1")),
-      modelID: "anthropic/claude-opus",
-      authentication: .apiKey("sk-or"),
+      id: "anthropic/claude-opus",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://openrouter.ai/api/v1")),
+        authentication: .apiKey("sk-or"),
+        transport: notSentTransport,
+      ),
       options: .init(reasoningDialect: .notSent, replaysPriorTurnReasoning: true),
-      transport: notSentTransport,
     )
     let notSentSession = LanguageModelSession(
       model: notSentModel,
@@ -225,12 +239,48 @@ struct OpenAIChatCompletionsReasoningTests {
       transcript: session.transcript,
     )
     _ = try await notSentSession.respond(to: "Continue")
-    let notSentBody = try JSONObject.parse(try #require(notSentTransport.recordedRequests[0].body))
+    let notSentBody = try TestJSON.parse(try #require(notSentTransport.recordedRequests[0].body))
     for msg in (notSentBody["messages"]?.arrayValue ?? []) where msg["role"] == .string("assistant") {
       #expect(msg["reasoning"] == nil)
       #expect(msg["reasoning_content"] == nil)
       #expect(msg["reasoning_details"] == nil)
     }
+  }
+
+  @Test("Automatic replay retains mixed reasoning and Google signatures on ordinary messages")
+  func automaticPriorMessageSignature() async throws {
+    let first =
+      #"{"choices":[{"message":{"content":"Done","reasoning":"Explanation","extra_content":{"google":{"thought_signature":"same-origin"}}},"finish_reason":"stop"}]}"#
+    let transport = StubHTTPTransport([.json(body: first), try .sseFixture(named: "openai-chat-basic-stream.sse")])
+    let model = OpenAIChatCompletionsModel(
+      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+      options: .init(replaysPriorTurnReasoning: true),
+    )
+    let session = LanguageModelSession(model: model)
+    _ = try await session.respond(to: "First")
+    _ = try await session.respond(to: "Next")
+    try #require(transport.recordedRequests.count == 2)
+    let next = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let assistant = try #require(next["messages"]?.arrayValue?.first { $0["role"] == .string("assistant") })
+    #expect(assistant["reasoning"] == .string("Explanation"))
+    #expect(assistant["extra_content"]?["google"]?["thought_signature"] == .string("same-origin"))
+  }
+
+  @Test("Automatic replay retains Google signatures with or without textual reasoning", arguments: [true, false])
+  func automaticMessageSignature(hasReasoning: Bool) async throws {
+    let reasoning = hasReasoning ? #""reasoning":"Look up price","# : ""
+    let body =
+      #"{"choices":[{"message":{\#(reasoning)"extra_content":{"google":{"thought_signature":"same-origin"}},"tool_calls":[{"id":"price","function":{"name":"lookup_price","arguments":"{\"item\":\"mocha\"}"}}]},"finish_reason":"tool_calls"}]}"#
+    let transport = StubHTTPTransport([.json(body: body), try .sseFixture(named: "openai-chat-basic-stream.sse")])
+    let model = OpenAIChatCompletionsModel(
+      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+    )
+    _ = try await LanguageModelSession(model: model, tools: [EchoPriceTool()]).respond(to: "Price?")
+    try #require(transport.recordedRequests.count == 2)
+    let next = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let assistant = try #require(next["messages"]?.arrayValue?.first { $0["role"] == .string("assistant") })
+    if hasReasoning { #expect(assistant["reasoning"] == .string("Look up price")) }
+    #expect(assistant["tool_calls"]?[0]?["extra_content"]?["google"]?["thought_signature"] == .string("same-origin"))
   }
 
   @Test(
@@ -254,18 +304,20 @@ struct OpenAIChatCompletionsReasoningTests {
       .stream(chunks: [Data(finalSSE.utf8)]),
     ])
     let geminiModel = OpenAIChatCompletionsModel(
-      baseURL: try #require(URL(string: "https://generativelanguage.googleapis.com/v1beta/openai")),
-      modelID: "gemini-3-pro",
-      authentication: .apiKey("sk-gem"),
+      id: "gemini-3-pro",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://generativelanguage.googleapis.com/v1beta/openai")),
+        authentication: .apiKey("sk-gem"),
+        transport: transport,
+      ),
       options: .init(reasoningDialect: .googleThoughtSignature),
-      transport: transport,
     )
     let session = LanguageModelSession(model: geminiModel, tools: [EchoPriceTool()])
     let reply = try await session.respond(to: "Mocha?")
     #expect(reply.content == "Mocha costs 5.")
 
     // Same-origin tool loop replays the exact `thought_signature`
-    let req2 = try JSONObject.parse(try #require(transport.recordedRequests[1].body))
+    let req2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let req2Assistant = try #require(
       req2["messages"]?.arrayValue?.first(where: { $0["role"] == .string("assistant") })?.objectValue)
     let req2Call0 = try #require(req2Assistant["tool_calls"]?.arrayValue?.first?.objectValue)
@@ -277,11 +329,13 @@ struct OpenAIChatCompletionsReasoningTests {
       .stream(chunks: [Data(finalSSE.utf8)])
     ])
     let foreignModel = OpenAIChatCompletionsModel(
-      baseURL: try #require(URL(string: "https://generativelanguage.googleapis.com/v1beta/openai")),
-      modelID: "gemini-4-flash",
-      authentication: .apiKey("sk-gem"),
+      id: "gemini-4-flash",
+      endpoint: .init(
+        baseURL: try #require(URL(string: "https://generativelanguage.googleapis.com/v1beta/openai")),
+        authentication: .apiKey("sk-gem"),
+        transport: foreignTransport,
+      ),
       options: .init(reasoningDialect: .googleThoughtSignature, replaysPriorTurnReasoning: true),
-      transport: foreignTransport,
     )
     let foreignSession = LanguageModelSession(
       model: foreignModel,
@@ -289,7 +343,7 @@ struct OpenAIChatCompletionsReasoningTests {
       transcript: session.transcript,
     )
     _ = try await foreignSession.respond(to: "Another question")
-    let foreignReq = try JSONObject.parse(try #require(foreignTransport.recordedRequests[0].body))
+    let foreignReq = try TestJSON.parse(try #require(foreignTransport.recordedRequests[0].body))
     let foreignAssistant = try #require(
       foreignReq["messages"]?.arrayValue?.first(where: { $0["role"] == .string("assistant") })?.objectValue)
     let foreignCall0 = try #require(foreignAssistant["tool_calls"]?.arrayValue?.first?.objectValue)
@@ -301,11 +355,13 @@ struct OpenAIChatCompletionsReasoningTests {
       .stream(chunks: [Data(finalSSE.utf8)])
     ])
     let openaiModel = OpenAIChatCompletionsModel(
-      baseURL: try #require(URL(string: "https://api.openai.com/v1")),
-      modelID: "gpt-5.2",
-      authentication: .apiKey("sk-oa"),
+      id: "gpt-5.2",
+      endpoint: .init(
+        baseURL: RemoteEndpoint.openAIBaseURL,
+        authentication: .apiKey("sk-oa"),
+        transport: openaiTransport,
+      ),
       options: .init(reasoningDialect: .auto, replaysPriorTurnReasoning: true),
-      transport: openaiTransport,
     )
     let openaiSession = LanguageModelSession(
       model: openaiModel,
@@ -313,7 +369,7 @@ struct OpenAIChatCompletionsReasoningTests {
       transcript: session.transcript,
     )
     _ = try await openaiSession.respond(to: "Summarize")
-    let openaiReq = try JSONObject.parse(try #require(openaiTransport.recordedRequests[0].body))
+    let openaiReq = try TestJSON.parse(try #require(openaiTransport.recordedRequests[0].body))
     let openaiAssistant = try #require(
       openaiReq["messages"]?.arrayValue?.first(where: { $0["role"] == .string("assistant") })?.objectValue)
     let openaiCall0 = try #require(openaiAssistant["tool_calls"]?.arrayValue?.first?.objectValue)

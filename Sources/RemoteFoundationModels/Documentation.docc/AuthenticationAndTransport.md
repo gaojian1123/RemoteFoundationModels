@@ -1,110 +1,92 @@
 # Authentication, Privacy, and Custom Transport
 
-Configure lazy credential providers, protect secrets across mobile proxies and request observers, customize `URLSessionHTTPTransport`, or plug in your own `HTTPTransport`.
+Reuse an endpoint for discovery and inference, observe token usage, and choose who owns the network connection pool.
 
 ## Overview
 
-`RemoteFoundationModels` separates keyless executor identity from credentials, networking, and observability so `FoundationModels` executor caching remains safe and deterministic while privacy protections stay active by default.
-
-### Keyless Executor Configurations and `RemoteAuthentication`
-
-Every protocol's `Executor.Configuration` (``OpenAIResponsesModel/Executor/Configuration``, ``OpenAIChatCompletionsModel/Executor/Configuration``, and ``GeminiInteractionsModel/Executor/Configuration``) is an opaque `Hashable & Sendable` handle containing **zero secrets and zero closures** (mirroring Apple's `SystemLanguageModel.Executor.Configuration`). Configure endpoint URLs, model IDs, and `Codable` protocol options directly on each model instance, and attach credentials via ``RemoteAuthentication``:
+``RemoteEndpoint`` holds the base URL, credentials, additional headers, and transport. You can share it across models without sharing their timeouts, retry budgets, or protocol options.
 
 ```swift
-// Static API key (mapped to `Authorization: Bearer` or `x-goog-api-key`)
-RemoteAuthentication.apiKey("...")
-
-// Per-request async Keychain or secret-store lookup
-RemoteAuthentication.apiKey {
-  try await secretStore.loadAPIKey()
-}
-
-// Custom single header (static or async, such as Azure OpenAI `api-key`)
-RemoteAuthentication.header(name: "api-key", value: "...")
-RemoteAuthentication.header(name: "api-key") {
-  try await secretStore.loadAzureKey()
-}
-
-// Multi-header backend proxy authentication (static or async)
-RemoteAuthentication.headers(["X-Gateway-Token": token, "X-Tenant-ID": tenant])
-RemoteAuthentication.headers {
-  ["X-Gateway-Token": try await secretStore.loadToken(), "X-Tenant-ID": tenant]
-}
-
-// Unauthenticated local servers (Ollama, vLLM, LM Studio)
-RemoteAuthentication.none
+let endpoint = RemoteEndpoint(
+  baseURL: proxyURL,
+  authentication: .apiKey { try await tokenStore.currentToken() },
+  extraHeaders: ["X-Tenant-ID": tenant]
+)
+let available = try await endpoint.listModels(for: .openAICompatible)
+let model = OpenAIResponsesModel(id: "gpt-5", endpoint: endpoint)
 ```
 
-Empty or whitespace-only API keys (``RemoteAuthentication/apiKey(_:)``, ``RemoteAuthentication/apiKey(provider:)``), empty or whitespace-only names or values in ``RemoteAuthentication/header(name:value:)`` / ``RemoteAuthentication/header(name:valueProvider:)``, and conflicting values for case-insensitively colliding header names supplied to ``RemoteAuthentication/headers(_:)`` or ``RemoteAuthentication/headers(provider:)`` fail fast with ``RemoteModelError/missingCredentials(message:)``.
+Executor configurations are opaque `Hashable & Sendable` values. Credentials, additional headers, transports, callbacks, and URL user information, query, and fragment are not part of executor identity. Routing queries such as `api-version` come from the runtime endpoint. A direct executor call rejects a model with a different scheme, host, or effective port before looking up credentials. Store application preferences separately from model options.
 
-### Short-Lived Backend Proxy Tokens for Distributed Apps
+### Authentication
 
-For shipped iOS, macOS, visionOS, and watchOS apps, keep long-lived upstream provider API keys strictly on your backend rather than embedding them in client binaries. Point `baseURL` at your backend proxy and mint short-lived per-user tokens dynamically:
+Use ``RemoteAuthentication/apiKey(_:)`` for the protocol's standard header: `Authorization: Bearer` for OpenAI or `x-goog-api-key` for Gemini. Its asynchronous form resolves a credential when preparing a turn or catalog lookup. Keep long-lived provider keys on your backend when distributing an app.
 
-- Use ``RemoteAuthentication/apiKey(provider:)`` when your proxy accepts the protocol's standard header (`Authorization: Bearer` for OpenAI endpoints, `x-goog-api-key` for Gemini).
-- Use ``RemoteAuthentication/headers(provider:)`` when your proxy requires custom headers (such as `X-Gateway-Token` and `X-Tenant-ID`).
+```swift
+let standard = RemoteAuthentication.apiKey(key)
+let azure = RemoteAuthentication.headers(["api-key": key])
+let gateway = RemoteAuthentication.headers {
+  ["X-Gateway-Token": try await tokenStore.currentToken(), "X-Account": account]
+}
+let local = RemoteAuthentication.none
+```
 
-### Request Observation, Sanitization, and Token Usage
+The endpoint marks authentication headers as sensitive. Use `extraHeaders` only for nonsecret metadata. Header names are case-insensitive: authentication takes precedence over required protocol headers, then extra headers, then defaults. Blank credentials and conflicting authentication header values fail before dispatch.
 
-Attach ``OutboundRequestObserver`` and ``TokenUsageObserver`` to any model (and ``OutboundRequestObserver`` to ``ModelDiscoveryClient``):
+### Usage and privacy
+
+Pass a ``TokenUsageObserver`` to a model to receive ``RemoteTokenUsage`` for completed attempts, including output that subsequently fails client-side validation. Failed or cancelled attempts do not contribute usage. If a Gemini continuation fails, the observer still receives the total from previously completed hops once. Output tokens include reasoning tokens.
 
 ```swift
 let model = OpenAIResponsesModel(
-  baseURL: OpenAIResponsesModel.defaultBaseURL,
-  modelID: "gpt-5",
-  authentication: .apiKey(apiKey),
-  outboundRequestObserver: { snapshot in
-    print(
-      snapshot.method,
-      snapshot.url,
-      "hasImages:", snapshot.hasImageAttachments,
-      "hasPDFs:", snapshot.hasPDFAttachments
-    )
-  },
+  id: "gpt-5",
+  endpoint: endpoint,
   tokenUsageObserver: { usage in
-    print(
-      "in=\(usage.inputTokens) out=\(usage.outputTokens)",
-      "cached=\(usage.cachedInputTokens) reasoning=\(usage.reasoningTokens)"
-    )
+    print("Input: \(usage.inputTokens), output: \(usage.outputTokens)")
   }
 )
 ```
 
-> Important: ``OutboundRequestObserver`` strips standard sensitive headers (`Authorization`, `Proxy-Authorization`, `x-goog-api-key`, `x-api-key`, `api-key`, `x-auth-token`, `Cookie`) and any headers supplied through ``RemoteAuthentication`` from ``OutboundRequestSnapshot/headers``. Non-standard headers in `extraHeaders`, along with ``OutboundRequestSnapshot/url`` and ``OutboundRequestSnapshot/bodyData``, remain intact for request inspection. Always supply custom credentials via ``RemoteAuthentication`` rather than `extraHeaders`, and avoid placing secrets in query strings or request bodies if your observer logs them.
+Responses and Gemini Interactions send `"store": false`. Gemini's implicit prefix cache is separate: use ``GeminiInteractionsModel/Options/cacheControl`` to request `.off`.
 
-``TokenUsageObserver`` receives ``RemoteTokenUsage`` after each completed inference attempt—including attempts whose output later fails client-side `@Guide` validation—while excluding failed or cancelled attempts. Output counts follow Apple's inclusive convention (``RemoteTokenUsage/outputTokens`` includes ``RemoteTokenUsage/reasoningTokens``).
+### Borrow or own a transport
 
-### Privacy-First Storage and Transport Defaults
+Endpoints borrow ``HTTPTransports/shared`` by default. Both built-in choices use ephemeral sessions without a URL cache, cookies, or shared credential storage. They restore credentials on same-origin redirects and refuse cross-origin redirects.
 
-- **Stateless server defaults**: ``OpenAIResponsesModel`` and ``GeminiInteractionsModel`` default to ``ServerStoragePolicy/notStored`` (`"store": false`). Gemini also exposes ``GeminiInteractionsOptions/cacheControl`` (``ImplicitCacheControl``) to explicitly disable server-side implicit prefix caching via `.off`.
-- **Ephemeral `URLSession` pools**: ``URLSessionHTTPTransport/shared`` pools `URLSession` instances by timeout bucket using `URLSessionConfiguration.ephemeral`, `urlCache = nil`, disabled cookie/credential storage, and `waitsForConnectivity = false`.
-- **Same-origin redirect protection**: By default (``URLSessionHTTPTransport/RedirectPolicy/sameOrigin``), credentials are restored across same-origin 30x redirects and any cross-origin redirect fails with ``RemoteModelError/redirectRefused(originalURL:redirectedURL:statusCode:)``.
-
-### Customizing `URLSessionHTTPTransport`
-
-Configure proxies, connectivity waiting, TLS certificate pinning / mTLS, redirect handling, and error-body limits via ``URLSessionHTTPTransport/Configuration`` without re-implementing ``HTTPTransport``:
+To isolate an account, keep the closure returned by ``HTTPTransports/makeDedicated()`` with the account owner, and pass only the transport to its endpoints:
 
 ```swift
-let transport = URLSessionHTTPTransport(
-  configuration: .init(
-    maxErrorBodyBytes: 32_768,
-    redirectPolicy: .followCrossOriginStrippingCredentials,
-    maxRedirects: 5,
-    configureSession: { sessionConfig in
-      sessionConfig.waitsForConnectivity = true
-    },
-    authenticationChallengeHandler: { challenge in
-      // Handle TLS pinning, mTLS client certificates, or proxy auth
-      (.performDefaultHandling, nil)
-    }
-  )
+let dedicated = HTTPTransports.makeDedicated()
+let endpoint = RemoteEndpoint(
+  baseURL: proxyURL,
+  authentication: .apiKey(token),
+  transport: dedicated.transport
 )
+// At sign-out, after using the endpoint:
+dedicated.close()
 ```
 
-When using ``URLSessionHTTPTransport/RedirectPolicy/followCrossOriginStrippingCredentials`` or ``URLSessionHTTPTransport/RedirectPolicy/custom(_:)``, ``URLSessionHTTPTransport`` enforces a one-way credential-stripping latch: once credentials are stripped on an earlier redirect hop, subsequent hops (even back to the original origin) never re-attach them. Cancelled authentication challenges surface as ``RemoteModelError/authenticationChallengeCancelled(authenticationMethod:host:)``.
+Closing is permanent and idempotent. It cancels pending requests and open response streams. The next read throws `CancellationError` even when the stream has queued bytes or events. Closing from a usage callback also prevents delivery of tool calls that have not yet been emitted. Further sends fail without retrying. Other transports remain usable.
 
-Call ``URLSessionHTTPTransport/invalidateAndCancel()`` when tearing down a dedicated transport instance early.
+### Custom transport
 
-### Implementing a Custom `HTTPTransport`
+Implement ``HTTPTransport/send(_:)`` to integrate a networking stack or wrap a built-in transport:
 
-To integrate a custom networking layer or inject deterministic offline stubs in tests, conform to ``HTTPTransport`` (implementing ``HTTPTransport/data(for:)`` and ``HTTPTransport/stream(for:)``, plus optionally overriding ``HTTPTransport/maxErrorBodyBytes``) and pass it to any model or ``ModelDiscoveryClient``. Shared protections—including sanitized request observation, pre-commit ``RetryPolicy`` arbitration, WHATWG SSE framing, and the frame-level `sseIdleTimeout` watchdog—continue to run automatically on top of any ``HTTPTransport``.
+```swift
+import Foundation
+import RemoteFoundationModels
+
+struct TracingTransport: HTTPTransport {
+  let base: any HTTPTransport
+
+  func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+    var traced = request
+    traced.headers["X-Request-ID"] = UUID().uuidString
+    return try await base.send(traced)
+  }
+}
+```
+
+The transport receives **unredacted** credentials and content. Do not log headers, URLs, prompts, or attachments without appropriate redaction. A replacement network stack is responsible for redirect safety, credential protection, and propagating cancellation to the underlying transfer.
+
+Return ``HTTPResponse`` with headers and a single stream of byte chunks, including for non-2xx statuses. The library collects catalog pages, handles SSE and JSON responses, and reads at most 64 KiB of error content. ``HTTPResponse/cancel()`` must stop the producer and unblock pending reads. The library still enforces frame-level idle timeouts and the committed output barrier with any transport.

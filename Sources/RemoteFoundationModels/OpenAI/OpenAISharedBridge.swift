@@ -1,6 +1,43 @@
 import Foundation
 import FoundationModels
 
+/// Keep malformed wire values invalid until the driver reports usage and validates all calls.
+struct OpenAIToolArguments: Sendable, Equatable {
+  private(set) var text = ""
+  private(set) var corruptionDetail: String?
+
+  var trimmed: String {
+    text.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  mutating func append(_ fragment: JSONValue?) {
+    guard let fragment, !fragment.isNull else { return }
+    guard let string = fragment.stringValue else {
+      corruptionDetail = "non-string argument fragment"
+      return
+    }
+    text += string
+  }
+
+  mutating func mergeFinal(_ value: JSONValue?) {
+    guard let value else { return }
+    guard let final = value.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !final.isEmpty else {
+      corruptionDetail = "empty or non-string final arguments"
+      return
+    }
+    let streamed = trimmed
+    if !streamed.isEmpty && streamed != final {
+      guard let earlier = try? JSONValue.parse(streamed), let later = try? JSONValue.parse(final),
+        earlier.isJSONSchemaEqual(to: later)
+      else {
+        corruptionDetail = "conflicting done arguments"
+        return
+      }
+    }
+    text = final
+  }
+}
+
 /// Parses OpenAI Chat Completions and Responses usage objects into `RemoteTokenUsage`.
 enum OpenAITokenUsageParser {
   static func parse(from usage: JSONObject) -> RemoteTokenUsage {

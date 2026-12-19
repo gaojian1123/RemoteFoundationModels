@@ -23,7 +23,11 @@ private enum OpenAILiveSmokeEnvironment {
     if !raw.isEmpty, let url = URL(string: raw) {
       return url
     }
-    return OpenAIResponsesModel.defaultBaseURL
+    return RemoteEndpoint.openAIBaseURL
+  }
+
+  static var endpoint: RemoteEndpoint {
+    RemoteEndpoint(baseURL: baseURL, authentication: .apiKey(apiKey))
   }
 
   static var modelID: String {
@@ -59,9 +63,8 @@ struct OpenAILiveSmokeTests {
   @Test("Live Chat Completions smoke")
   func liveChatCompletions() async throws {
     let model = OpenAIChatCompletionsModel(
-      baseURL: OpenAILiveSmokeEnvironment.baseURL,
-      modelID: OpenAILiveSmokeEnvironment.modelID,
-      authentication: .apiKey(OpenAILiveSmokeEnvironment.apiKey),
+      id: OpenAILiveSmokeEnvironment.modelID,
+      endpoint: OpenAILiveSmokeEnvironment.endpoint,
     )
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(
@@ -74,10 +77,8 @@ struct OpenAILiveSmokeTests {
   @Test("Live Responses stateless smoke")
   func liveResponses() async throws {
     let model = OpenAIResponsesModel(
-      baseURL: OpenAILiveSmokeEnvironment.baseURL,
-      modelID: OpenAILiveSmokeEnvironment.modelID,
-      authentication: .apiKey(OpenAILiveSmokeEnvironment.apiKey),
-      options: .init(storagePolicy: .notStored),
+      id: OpenAILiveSmokeEnvironment.modelID,
+      endpoint: OpenAILiveSmokeEnvironment.endpoint,
     )
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(
@@ -89,22 +90,15 @@ struct OpenAILiveSmokeTests {
 
   @Test("Live OpenAI-compatible listModels smoke")
   func liveListModels() async throws {
-    let client = ModelDiscoveryClient()
-    let models = try await client.listModels(
-      baseURL: OpenAILiveSmokeEnvironment.baseURL,
-      protocol: .openAICompatible,
-      authentication: .apiKey(OpenAILiveSmokeEnvironment.apiKey),
-    )
+    let models = try await OpenAILiveSmokeEnvironment.endpoint.listModels(for: .openAICompatible)
     #expect(!models.isEmpty)
   }
 
   @Test("Live OpenAI image attachment smoke")
   func liveImageAttachment() async throws {
     let model = OpenAIResponsesModel(
-      baseURL: OpenAILiveSmokeEnvironment.baseURL,
-      modelID: OpenAILiveSmokeEnvironment.modelID,
-      authentication: .apiKey(OpenAILiveSmokeEnvironment.apiKey),
-      options: .init(storagePolicy: .notStored),
+      id: OpenAILiveSmokeEnvironment.modelID,
+      endpoint: OpenAILiveSmokeEnvironment.endpoint,
     )
     let image = try OpenAILiveSmokeEnvironment.makeSolidRedImage()
     let session = LanguageModelSession(model: model)

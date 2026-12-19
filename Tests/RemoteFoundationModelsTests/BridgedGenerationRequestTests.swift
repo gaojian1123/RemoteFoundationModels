@@ -69,8 +69,35 @@ struct BridgedGenerationRequestTests {
 
   // MARK: - Tool Pairing & Filter-Before-Encode
 
-  @Test("Filters orphaned tool calls and outputs before encoding images so hasImageAttachments stays clean")
-  func filtersOrphanedToolsWithoutPollutingHasImageAttachments() throws {
+  @Test("A result matches one earlier call, never a future call with the same ID")
+  func chronologicalToolPairing() throws {
+    let arguments = try GeneratedContent(json: #"{"query":"coffee"}"#)
+    func call(_ id: String) -> Transcript.Entry {
+      .toolCalls(.init([.init(id: id, toolName: "lookup", arguments: arguments)]))
+    }
+    func output(_ id: String, _ text: String) -> Transcript.Entry {
+      .toolOutput(.init(id: id, toolName: "lookup", segments: [.text(.init(content: text))]))
+    }
+    let request = makeRequest(entries: [
+      output("later", "early"), call("later"),
+      call("reused"), output("reused", "first"), output("reused", "duplicate"),
+      call("reused"), output("reused", "second"), call("reused"),
+    ])
+    let turns = try BridgedGenerationRequest(request).turns
+    let calls = turns.flatMap { turn -> [String] in
+      guard case .assistant(let assistant) = turn else { return [] }
+      return assistant.toolCalls.map(\.id)
+    }
+    let results = turns.compactMap { turn -> String? in
+      guard case .toolOutput(_, _, let content) = turn else { return nil }
+      return content.plainText
+    }
+    #expect(calls == ["reused", "reused"])
+    #expect(results == ["first", "second"])
+  }
+
+  @Test("Filters orphaned tool calls and outputs before encoding their attachments")
+  func filtersOrphanedToolsBeforeEncodingAttachments() throws {
     let pairedArgs = try GeneratedContent(json: #"{"query":"coffee"}"#)
     let orphanArgs = try GeneratedContent(json: #"{"query":"orphan"}"#)
     let orphanImage = try makeCGImage(width: 64, height: 64)
@@ -121,8 +148,6 @@ struct BridgedGenerationRequestTests {
     ])
 
     let bridged = try BridgedGenerationRequest(request, imageCache: cache)
-    #expect(bridged.hasImageAttachments == false)
-    #expect(bridged.hasPDFAttachments == false)
     #expect(cache.entryCount == 0)
     #expect(bridged.turns.count == 3)
 
@@ -132,8 +157,7 @@ struct BridgedGenerationRequestTests {
       pdfAttachments: .default,
       imageCache: cache,
     )
-    #expect(bridgedWithPDFEnabled.hasImageAttachments == false)
-    #expect(bridgedWithPDFEnabled.hasPDFAttachments == false)
+    #expect(cache.entryCount == 0)
     #expect(bridgedWithPDFEnabled.turns.count == 3)
 
     guard case .prompt(let promptContent) = bridged.turns[0] else {
@@ -156,9 +180,9 @@ struct BridgedGenerationRequestTests {
     #expect(id == "call_paired")
     #expect(toolName == "lookup")
     #expect(outputContent.plainText == "ok")
-    #expect(outputContent.hasImages == false)
+    #expect(!outputContent.hasAttachments)
 
-    // Conversely, a paired toolOutput with an image attachment DOES encode and set hasImageAttachments.
+    // Conversely, a paired tool output retains and encodes its image attachment.
     let pairedImageCache = EncodedImageCache(maxBytes: 1_000_000, maxEntries: 8)
     let pairedStructured = try GeneratedContent(json: #"{"ok":true}"#)
     let pairedImageRequest = makeRequest(entries: [
@@ -185,7 +209,6 @@ struct BridgedGenerationRequestTests {
       ),
     ])
     let bridgedWithToolImage = try BridgedGenerationRequest(pairedImageRequest, imageCache: pairedImageCache)
-    #expect(bridgedWithToolImage.hasImageAttachments == true)
     #expect(pairedImageCache.entryCount == 1)
     guard case .toolOutput(let imgOutID, let imgToolName, let imgOutContent) = bridgedWithToolImage.turns[2] else {
       Issue.record("Expected paired multimodal toolOutput turn")
@@ -193,7 +216,7 @@ struct BridgedGenerationRequestTests {
     }
     #expect(imgOutID == "call_img")
     #expect(imgToolName == "screenshot")
-    #expect(imgOutContent.hasImages == true)
+    #expect(imgOutContent.hasAttachments)
     #expect(imgOutContent.plainText == pairedStructured.jsonString)
     if case .image(_, let toolLabel) = imgOutContent.parts.last {
       #expect(toolLabel == "Tool capture")
@@ -436,23 +459,21 @@ struct BridgedGenerationRequestTests {
 
   // MARK: - Options Normalization
 
-  @Test("Normalizes reasoningEffort: explicit whitespace .custom does not fall back to defaultReasoningEffort")
-  func normalizesReasoningEffortAndFallback() {
-    let cases: [(ContextOptions.ReasoningLevel?, String?, String?)] = [
-      (.light, "high", "low"),
-      (.moderate, "low", "medium"),
-      (.deep, "low", "high"),
-      (.custom("  minimal \n\t "), "high", "minimal"),
-      (.custom("   \n "), "high", nil),
-      (.custom(""), "high", nil),
-      (nil, "  high  ", "high"),
-      (nil, "   \t ", nil),
-      (nil, nil, nil),
+  @Test("Normalizes ContextOptions reasoning levels and omits missing or blank values")
+  func normalizesReasoningEffort() {
+    let cases: [(ContextOptions.ReasoningLevel?, String?)] = [
+      (.light, "low"),
+      (.moderate, "medium"),
+      (.deep, "high"),
+      (.custom("  minimal \n\t "), "minimal"),
+      (.custom("   \n "), nil),
+      (.custom(""), nil),
+      (nil, nil),
     ]
 
-    for (level, defaultEffort, expected) in cases {
+    for (level, expected) in cases {
       let req = makeRequest(entries: [], contextOptions: ContextOptions(reasoningLevel: level))
-      let options = BridgedGenerationRequest.Options(request: req, defaultReasoningEffort: defaultEffort)
+      let options = BridgedGenerationRequest.Options(request: req)
       #expect(options.reasoningEffort == expected)
     }
   }
@@ -593,7 +614,6 @@ struct BridgedGenerationRequestTests {
     let encoding = ImageEncoding(format: .jpeg(quality: 0.8), maxLongEdge: 120)
     let bridged = try BridgedGenerationRequest(request, imageEncoding: encoding, imageCache: cacheA)
 
-    #expect(bridged.hasImageAttachments == true)
     #expect(cacheA.entryCount == 2)
     #expect(cacheB.entryCount == 0)
 
@@ -601,7 +621,7 @@ struct BridgedGenerationRequestTests {
       Issue.record("Expected multimodal prompt at index 0")
       return
     }
-    #expect(multiContent.hasImages == true)
+    #expect(multiContent.hasAttachments)
     #expect(multiContent.plainText == "Describe these")
     #expect(multiContent.parts.count == 3)
 
@@ -645,8 +665,7 @@ struct BridgedGenerationRequestTests {
       Issue.record("Expected text-only prompt at index 1")
       return
     }
-    #expect(textContent.hasImages == false)
-    #expect(textContent.hasPDFs == false)
+    #expect(!textContent.hasAttachments)
     #expect(textContent.plainText == "Line 1\nLine 2")
     let foldedText = textContent.fold(
       plainText: { "PLAIN:\($0)" },
@@ -794,7 +813,6 @@ struct BridgedGenerationRequestTests {
     ])
     let bridged = try BridgedGenerationRequest(imageRequest, imageCache: cache)
     let bridgedRepeat = try BridgedGenerationRequest(imageRequest, imageCache: cache)
-    #expect(bridged.hasImageAttachments == true)
     #expect(cache.entryCount == 1)
     #expect(untouchedCache.entryCount == 0)
     guard case .prompt(let content) = bridged.turns.first,
@@ -884,7 +902,7 @@ struct BridgedGenerationRequestTests {
     let pdfB = Data("%PDF-1.4\nworld!".utf8)
     let pngData = try makePNGData(width: 32, height: 24)
 
-    // 1. PDF-only prompt bypasses image cache, sets hasPDFAttachments only, and stays multimodal in fold().
+    // 1. PDF-only prompt bypasses the image cache and stays multimodal in fold().
     let pdfOnlyCache = EncodedImageCache(maxBytes: 1_000_000, maxEntries: 8)
     let pdfOnlyReq = makeRequest(entries: [
       .prompt(
@@ -904,15 +922,12 @@ struct BridgedGenerationRequestTests {
       capabilities: visionCaps,
       imageCache: pdfOnlyCache,
     )
-    #expect(pdfOnlyBridged.hasImageAttachments == false)
-    #expect(pdfOnlyBridged.hasPDFAttachments == true)
     #expect(pdfOnlyCache.entryCount == 0)
     guard case .prompt(let pdfOnlyContent) = pdfOnlyBridged.turns.first else {
       Issue.record("Expected PDF-only prompt")
       return
     }
-    #expect(pdfOnlyContent.hasImages == false)
-    #expect(pdfOnlyContent.hasPDFs == true)
+    #expect(pdfOnlyContent.parts == [.pdf(pdfA, label: "Contract")])
     let foldedPDFOnly = pdfOnlyContent.fold(
       plainText: { _ in "UNEXPECTED_PLAIN" },
       multimodal: { $0.joined(separator: "|") },
@@ -960,8 +975,6 @@ struct BridgedGenerationRequestTests {
       capabilities: visionCaps,
       imageCache: mixedCache,
     )
-    #expect(mixedBridged.hasImageAttachments == true)
-    #expect(mixedBridged.hasPDFAttachments == true)
     #expect(mixedCache.entryCount == 1)
     guard case .prompt(let firstMixed) = mixedBridged.turns[0] else {
       Issue.record("Expected mixed prompt at index 0")
@@ -1115,7 +1128,12 @@ struct BridgedGenerationRequestTests {
       capabilities: textOnlyCaps,
       imageCache: EncodedImageCache(maxBytes: 1_000_000, maxEntries: 8),
     )
-    #expect(imageWithoutVision.hasImageAttachments == true)
-    #expect(imageWithoutVision.hasPDFAttachments == false)
+    guard case .prompt(let content) = imageWithoutVision.turns.first,
+      case .image = content.parts.first
+    else {
+      Issue.record("Expected an image part even without the vision capability")
+      return
+    }
+    #expect(content.parts.count == 1)
   }
 }

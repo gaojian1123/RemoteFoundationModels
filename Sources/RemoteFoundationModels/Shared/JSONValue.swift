@@ -1,20 +1,20 @@
-public import Foundation
+import Foundation
 
 /// Error raised when parsing malformed RFC 8259 JSON data.
-public struct JSONParsingError: Error, LocalizedError, Sendable, Hashable {
+struct JSONParsingError: Error, LocalizedError, Sendable, Hashable {
   /// Human-readable description of the parse failure.
-  public var message: String
+  var message: String
   /// Zero-based UTF-8 byte offset where parsing failed, if known.
-  public var byteOffset: Int?
+  var byteOffset: Int?
 
   /// Creates a JSON parsing error with an optional byte offset.
-  public init(_ message: String, byteOffset: Int? = nil) {
+  init(_ message: String, byteOffset: Int? = nil) {
     self.message = message
     self.byteOffset = byteOffset
   }
 
   /// Localized human-readable description including `byteOffset` when present.
-  public var errorDescription: String? {
+  var errorDescription: String? {
     if let byteOffset {
       return "Invalid JSON at byte \(byteOffset): \(message)"
     }
@@ -23,20 +23,20 @@ public struct JSONParsingError: Error, LocalizedError, Sendable, Hashable {
 }
 
 /// An insertion-order-preserving JSON object for deterministic serialization and prefix caching.
-public struct JSONObject: Sendable, Hashable, Sequence, ExpressibleByDictionaryLiteral, Codable,
+struct JSONObject: Sendable, Hashable, Sequence, ExpressibleByDictionaryLiteral, Codable,
   CustomDebugStringConvertible
 {
   private var orderedKeys: [String]
   private var storage: [String: JSONValue]
 
   /// Creates an empty JSON object.
-  public init() {
+  init() {
     self.orderedKeys = []
     self.storage = [:]
   }
 
   /// Creates a JSON object from ordered key/value pairs, updating existing keys in place.
-  public init(_ entries: [(String, JSONValue)]) {
+  init(_ entries: [(String, JSONValue)]) {
     self.orderedKeys = []
     self.storage = [:]
     self.orderedKeys.reserveCapacity(entries.count)
@@ -47,19 +47,19 @@ public struct JSONObject: Sendable, Hashable, Sequence, ExpressibleByDictionaryL
   }
 
   /// Creates a JSON object from a dictionary literal while preserving literal key order.
-  public init(dictionaryLiteral elements: (String, JSONValue)...) {
+  init(dictionaryLiteral elements: (String, JSONValue)...) {
     self.init(elements)
   }
 
   /// Ordered list of keys currently stored in this object.
-  public var keys: [String] { orderedKeys }
+  var keys: [String] { orderedKeys }
   /// Number of key/value pairs in this object.
-  public var count: Int { orderedKeys.count }
+  var count: Int { orderedKeys.count }
   /// Whether this object contains no entries.
-  public var isEmpty: Bool { orderedKeys.isEmpty }
+  var isEmpty: Bool { orderedKeys.isEmpty }
 
   /// Key/value pairs in insertion order.
-  public var entries: [(key: String, value: JSONValue)] {
+  var entries: [(key: String, value: JSONValue)] {
     orderedKeys.compactMap { key in
       guard let value = storage[key] else { return nil }
       return (key: key, value: value)
@@ -67,7 +67,7 @@ public struct JSONObject: Sendable, Hashable, Sequence, ExpressibleByDictionaryL
   }
 
   /// Accesses or updates the value for `key`, appending new keys in insertion order.
-  public subscript(key: String) -> JSONValue? {
+  subscript(key: String) -> JSONValue? {
     get { storage[key] }
     set {
       if let newValue {
@@ -83,7 +83,7 @@ public struct JSONObject: Sendable, Hashable, Sequence, ExpressibleByDictionaryL
 
   /// Removes and returns the value stored for `key`, if present.
   @discardableResult
-  public mutating func removeValue(forKey key: String) -> JSONValue? {
+  mutating func removeValue(forKey key: String) -> JSONValue? {
     guard let removed = storage.removeValue(forKey: key) else { return nil }
     if let idx = orderedKeys.firstIndex(of: key) {
       orderedKeys.remove(at: idx)
@@ -92,24 +92,24 @@ public struct JSONObject: Sendable, Hashable, Sequence, ExpressibleByDictionaryL
   }
 
   /// Inserts or replaces `key` only when `value` is non-`nil`.
-  public mutating func setIfPresent(_ key: String, _ value: JSONValue?) {
+  mutating func setIfPresent(_ key: String, _ value: JSONValue?) {
     if let value {
       self[key] = value
     }
   }
 
   /// Returns an iterator over `(key, value)` pairs in insertion order.
-  public func makeIterator() -> IndexingIterator<[(key: String, value: JSONValue)]> {
+  func makeIterator() -> IndexingIterator<[(key: String, value: JSONValue)]> {
     entries.makeIterator()
   }
 
   /// Returns whether two JSON objects have identical keys in the same order and equal values.
-  public static func == (lhs: JSONObject, rhs: JSONObject) -> Bool {
+  static func == (lhs: JSONObject, rhs: JSONObject) -> Bool {
     lhs.orderedKeys == rhs.orderedKeys && lhs.storage == rhs.storage
   }
 
   /// Hashes this object's ordered keys and corresponding values.
-  public func hash(into hasher: inout Hasher) {
+  func hash(into hasher: inout Hasher) {
     hasher.combine(orderedKeys)
     for key in orderedKeys {
       hasher.combine(storage[key])
@@ -117,12 +117,12 @@ public struct JSONObject: Sendable, Hashable, Sequence, ExpressibleByDictionaryL
   }
 
   /// Compact serialized JSON representation for debugging.
-  public var debugDescription: String {
+  var debugDescription: String {
     encodedString()
   }
 
   /// Parses UTF-8 JSON bytes into a top-level `JSONObject`.
-  public static func parse(_ data: Data) throws -> JSONObject {
+  static func parse(_ data: Data) throws -> JSONObject {
     let value = try JSONValue.parse(data)
     guard case .object(let object) = value else {
       throw JSONParsingError("Expected top-level JSON object")
@@ -131,7 +131,7 @@ public struct JSONObject: Sendable, Hashable, Sequence, ExpressibleByDictionaryL
   }
 
   /// Parses a JSON string into a top-level `JSONObject`.
-  public static func parse(_ string: String) throws -> JSONObject {
+  static func parse(_ string: String) throws -> JSONObject {
     try parse(Data(string.utf8))
   }
 
@@ -148,17 +148,17 @@ public struct JSONObject: Sendable, Hashable, Sequence, ExpressibleByDictionaryL
   }
 
   /// Serializes this object to deterministic UTF-8 JSON bytes.
-  public func encodedData(prettyPrinted: Bool = false) -> Data {
+  func encodedData(prettyPrinted: Bool = false) -> Data {
     JSONValue.object(self).encodedData(prettyPrinted: prettyPrinted)
   }
 
   /// Serializes this object to a deterministic JSON string.
-  public func encodedString(prettyPrinted: Bool = false) -> String {
+  func encodedString(prettyPrinted: Bool = false) -> String {
     JSONValue.object(self).encodedString(prettyPrinted: prettyPrinted)
   }
 
   /// Decodes a `JSONObject` from a `Decoder` keyed container.
-  public init(from decoder: any Decoder) throws {
+  init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: DynamicCodingKey.self)
     var keys: [String] = []
     var map: [String: JSONValue] = [:]
@@ -174,7 +174,7 @@ public struct JSONObject: Sendable, Hashable, Sequence, ExpressibleByDictionaryL
   }
 
   /// Encodes this object's entries in insertion order into an `Encoder` keyed container.
-  public func encode(to encoder: any Encoder) throws {
+  func encode(to encoder: any Encoder) throws {
     var container = encoder.container(keyedBy: DynamicCodingKey.self)
     for key in orderedKeys {
       guard let value = storage[key] else { continue }
@@ -186,7 +186,7 @@ public struct JSONObject: Sendable, Hashable, Sequence, ExpressibleByDictionaryL
 /// Deterministic JSON AST preserving object key insertion order and exact numeric/boolean fidelity.
 ///
 /// Intentionally does NOT conform to `ExpressibleByNilLiteral` to prevent `compactMap` nil-to-null bugs.
-public enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
+enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible,
   ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, ExpressibleByFloatLiteral,
   ExpressibleByBooleanLiteral, ExpressibleByArrayLiteral, ExpressibleByDictionaryLiteral
 {
@@ -206,55 +206,55 @@ public enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible
   case object(JSONObject)
 
   /// Creates a `.string` JSON value from a string literal.
-  public init(stringLiteral value: String) {
+  init(stringLiteral value: String) {
     self = .string(value)
   }
 
   /// Creates an `.integer` JSON value from an integer literal.
-  public init(integerLiteral value: Int64) {
+  init(integerLiteral value: Int64) {
     self = .integer(value)
   }
 
   /// Creates a `.double` JSON value from a floating-point literal.
-  public init(floatLiteral value: Double) {
+  init(floatLiteral value: Double) {
     self = .double(value)
   }
 
   /// Creates a `.bool` JSON value from a boolean literal.
-  public init(booleanLiteral value: Bool) {
+  init(booleanLiteral value: Bool) {
     self = .bool(value)
   }
 
   /// Creates an `.array` JSON value from an array literal.
-  public init(arrayLiteral elements: JSONValue...) {
+  init(arrayLiteral elements: JSONValue...) {
     self = .array(elements)
   }
 
   /// Creates an `.object` JSON value from a dictionary literal, preserving key order.
-  public init(dictionaryLiteral elements: (String, JSONValue)...) {
+  init(dictionaryLiteral elements: (String, JSONValue)...) {
     self = .object(JSONObject(elements))
   }
 
   /// Whether this value is `.null`.
-  public var isNull: Bool {
+  var isNull: Bool {
     if case .null = self { return true }
     return false
   }
 
   /// Underlying `Bool` if this value is `.bool`, otherwise `nil`.
-  public var boolValue: Bool? {
+  var boolValue: Bool? {
     if case .bool(let v) = self { return v }
     return nil
   }
 
   /// Underlying `String` if this value is `.string`, otherwise `nil`.
-  public var stringValue: String? {
+  var stringValue: String? {
     if case .string(let v) = self { return v }
     return nil
   }
 
   /// Exact `Int64` representation if this value is `.integer` or an integral `.double`.
-  public var int64Value: Int64? {
+  var int64Value: Int64? {
     switch self {
     case .integer(let v):
       return v
@@ -266,12 +266,12 @@ public enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible
   }
 
   /// Exact `Int` representation if this value fits in `Int`.
-  public var intValue: Int? {
+  var intValue: Int? {
     int64Value.flatMap { Int(exactly: $0) }
   }
 
   /// `Double` representation if this value is numeric (`.integer` or `.double`).
-  public var doubleValue: Double? {
+  var doubleValue: Double? {
     switch self {
     case .integer(let v):
       return Double(v)
@@ -283,19 +283,19 @@ public enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible
   }
 
   /// Underlying array if this value is `.array`, otherwise `nil`.
-  public var arrayValue: [JSONValue]? {
+  var arrayValue: [JSONValue]? {
     if case .array(let v) = self { return v }
     return nil
   }
 
   /// Underlying object if this value is `.object`, otherwise `nil`.
-  public var objectValue: JSONObject? {
+  var objectValue: JSONObject? {
     if case .object(let v) = self { return v }
     return nil
   }
 
   /// Looks up `key` if this value is `.object`, otherwise returns `nil`.
-  public subscript(key: String) -> JSONValue? {
+  subscript(key: String) -> JSONValue? {
     if case .object(let obj) = self {
       return obj[key]
     }
@@ -303,7 +303,7 @@ public enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible
   }
 
   /// Looks up `index` if this value is `.array` and `index` is in bounds, otherwise returns `nil`.
-  public subscript(index: Int) -> JSONValue? {
+  subscript(index: Int) -> JSONValue? {
     if case .array(let arr) = self, arr.indices.contains(index) {
       return arr[index]
     }
@@ -311,12 +311,12 @@ public enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible
   }
 
   /// Compact serialized JSON representation for debugging.
-  public var debugDescription: String {
+  var debugDescription: String {
     encodedString()
   }
 
   /// Parses UTF-8 RFC 8259 JSON bytes into a `JSONValue`.
-  public static func parse(_ data: Data) throws -> JSONValue {
+  static func parse(_ data: Data) throws -> JSONValue {
     try data.withUnsafeBytes { rawBuffer in
       let bytes = rawBuffer.bindMemory(to: UInt8.self)
       var parser = RFC8259Parser(bytes: bytes)
@@ -325,18 +325,18 @@ public enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible
   }
 
   /// Parses an RFC 8259 JSON string into a `JSONValue`.
-  public static func parse(_ string: String) throws -> JSONValue {
+  static func parse(_ string: String) throws -> JSONValue {
     try parse(Data(string.utf8))
   }
 
   /// Encodes an `Encodable` value with `encoder` and parses the result into a `JSONValue`.
-  public static func fromEncodable<T: Encodable>(_ value: T, encoder: JSONEncoder = JSONEncoder()) throws -> JSONValue {
+  static func fromEncodable<T: Encodable>(_ value: T, encoder: JSONEncoder = JSONEncoder()) throws -> JSONValue {
     let data = try encoder.encode(value)
     return try parse(data)
   }
 
   /// Serializes this JSON value to deterministic UTF-8 bytes.
-  public func encodedData(prettyPrinted: Bool = false) -> Data {
+  func encodedData(prettyPrinted: Bool = false) -> Data {
     var bytes: [UInt8] = []
     bytes.reserveCapacity(128)
     let writer = DeterministicJSONWriter(prettyPrinted: prettyPrinted)
@@ -345,7 +345,7 @@ public enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible
   }
 
   /// Serializes this JSON value to a deterministic JSON string.
-  public func encodedString(prettyPrinted: Bool = false) -> String {
+  func encodedString(prettyPrinted: Bool = false) -> String {
     String(decoding: encodedData(prettyPrinted: prettyPrinted), as: UTF8.self)
   }
 
@@ -358,9 +358,9 @@ public enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible
     case (.integer(let a), .integer(let b)):
       return a == b
     case (.integer(let a), .double(let b)):
-      return Double(a) == b
+      return a == Int64(exactly: b)
     case (.double(let a), .integer(let b)):
-      return a == Double(b)
+      return Int64(exactly: a) == b
     case (.double(let a), .double(let b)):
       return a == b
     case (.string(let a), .string(let b)):
@@ -382,7 +382,7 @@ public enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible
   }
 
   /// Decodes a `JSONValue` from a single-value `Decoder` container.
-  public init(from decoder: any Decoder) throws {
+  init(from decoder: any Decoder) throws {
     let container = try decoder.singleValueContainer()
     if container.decodeNil() {
       self = .null
@@ -407,7 +407,7 @@ public enum JSONValue: Sendable, Hashable, Codable, CustomDebugStringConvertible
   }
 
   /// Encodes this `JSONValue` into a single-value `Encoder` container.
-  public func encode(to encoder: any Encoder) throws {
+  func encode(to encoder: any Encoder) throws {
     var container = encoder.singleValueContainer()
     switch self {
     case .null:

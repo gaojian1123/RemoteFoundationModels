@@ -95,17 +95,17 @@ struct ImageEncodingTests {
       try .sseFixture(named: "openai-responses-basic-stream.sse", chunking: .whole)
     ])
     let model = OpenAIResponsesModel(
-      baseURL: OpenAIResponsesModel.defaultBaseURL,
-      modelID: "gpt-5",
-      authentication: .apiKey("sk-img-test"),
-      options: OpenAIResponsesOptions(imageEncoding: encoding),
-      transport: transport,
+      id: "gpt-5",
+      endpoint: .init(
+        baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("sk-img-test"), transport: transport,
+      ),
+      options: .init(imageEncoding: encoding),
     )
     let transcript = Transcript(entries: [.prompt(.init(segments: [.attachment(segment)]))])
     let session = LanguageModelSession(model: model, transcript: transcript)
     _ = try await session.respond(to: "Inspect")
 
-    let body = try JSONObject.parse(try #require(transport.recordedRequests.first?.body))
+    let body = try TestJSON.parse(try #require(transport.recordedRequests.first?.body))
     let inputItems = try #require(body["input"]?.arrayValue)
     let contentParts = try #require(inputItems.first?["content"]?.arrayValue)
     let imagePart = try #require(contentParts.first(where: { $0["type"] == .string("input_image") }))
@@ -513,11 +513,11 @@ struct ImageEncodingTests {
         for badBytes in [Data(), Data("not-an-image".utf8)] {
           let transport = StubHTTPTransport()
           let model = OpenAIResponsesModel(
-            baseURL: OpenAIResponsesModel.defaultBaseURL,
-            modelID: "gpt-5",
-            authentication: .apiKey("sk-test"),
-            options: OpenAIResponsesOptions(imageEncoding: encoding),
-            transport: transport,
+            id: "gpt-5",
+            endpoint: .init(
+              baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("sk-test"), transport: transport,
+            ),
+            options: .init(imageEncoding: encoding),
           )
           let session = LanguageModelSession(model: model)
           let badPrompt = Prompt {

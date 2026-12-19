@@ -1,7 +1,7 @@
 import Foundation
 
 extension RemoteHTTPClient {
-  private struct ExtractedErrorPayload {
+  private struct ExtractedErrorPayload: Equatable {
     var code: String?
     var numericStatus: Int?
     var type: String?
@@ -9,17 +9,54 @@ extension RemoteHTTPClient {
     var status: String?
     var reason: String?
     var message: String?
+    var classificationOnlyText: String?
     var retryDelay: Duration?
   }
 
-  /// Returns `true` when `root` carries an explicit non-null error field (`error`, `errors`,
-  /// `response.error`, or `interaction.error` / `interaction.errors`).
+  /// Checks explicit errors on the root and its protocol envelope.
   static func hasExplicitEmbeddedError(in root: JSONObject) -> Bool {
     isNonEmptyErrorValue(root["error"])
       || isNonEmptyErrorValue(root["errors"])
       || isNonEmptyErrorValue(root["response"]?["error"])
+      || isNonEmptyErrorValue(root["response"]?["errors"])
       || isNonEmptyErrorValue(root["interaction"]?["error"])
       || isNonEmptyErrorValue(root["interaction"]?["errors"])
+  }
+
+  static func hasCancellationStatus(in root: JSONObject) -> Bool {
+    if hasStatus(in: root, matching: "cancelled", or: "canceled") { return true }
+    guard let choice = root["choices"]?.arrayValue?.first else { return false }
+    return [choice["status"], choice["finish_reason"]].contains {
+      let marker = $0?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      return marker == "cancelled" || marker == "canceled"
+    }
+  }
+
+  static func hasFailureStatus(in root: JSONObject) -> Bool {
+    if hasStatus(in: root, matching: "failed", or: "error") { return true }
+    for object in [root, root["response"]?.objectValue, root["interaction"]?.objectValue] {
+      if let status = object?["status"]?.intValue, (400...599).contains(status) { return true }
+      if object?["type"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "error" {
+        return true
+      }
+    }
+    return false
+  }
+
+  static func completionStatuses(in root: JSONObject, nested: JSONObject?) -> [String] {
+    [nested?["status"], root["status"]].compactMap {
+      $0?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+  }
+
+  private static func hasStatus(in root: JSONObject, matching first: String, or second: String) -> Bool {
+    for value in [root["status"], root["response"]?["status"], root["interaction"]?["status"]] {
+      guard let status = value?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+        continue
+      }
+      if status == first || status == second { return true }
+    }
+    return false
   }
 
   static func isNonEmptyErrorValue(_ value: JSONValue?) -> Bool {
@@ -38,7 +75,10 @@ extension RemoteHTTPClient {
 
   /// Returns `true` when a payload-less HTTP 200 JSON object carries a flat top-level error
   /// indicator (`detail`, `message`, `type == "error"`, or `status == "error"`).
-  static func hasFlatErrorEnvelope(in root: JSONObject) -> Bool {
+  static func hasFlatErrorEnvelope(in root: JSONObject, unlessPresent payloadKeys: [String] = []) -> Bool {
+    for key in payloadKeys {
+      if let value = root[key], !value.isNull { return false }
+    }
     if let detail = root["detail"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
       return true
     }
@@ -64,6 +104,7 @@ extension RemoteHTTPClient {
     statusCode: Int? = nil,
     headers: HTTPHeaders = HTTPHeaders(),
     now: Date = Date(),
+    redact: (String) -> String = EndpointURLResolver.redactingURLs(in:),
   ) -> RemoteHTTPFailure {
     let extracted = extractFromJSON(.object(payload))
     let classificationStatus = statusCode ?? extracted.numericStatus
@@ -75,6 +116,7 @@ extension RemoteHTTPClient {
       rawBody: nil,
       hadCommittedOutput: false,
       now: now,
+      redact: redact,
     )
   }
 
@@ -83,7 +125,8 @@ extension RemoteHTTPClient {
     headers: HTTPHeaders,
     body: Data,
     hadCommittedOutput: Bool,
-    now: Date = Date(),
+    now: Date,
+    redact: (String) -> String,
   ) -> RemoteHTTPFailure {
     let extracted = extractPayload(from: body, contentType: headers["content-type"])
     return buildFailure(
@@ -94,18 +137,21 @@ extension RemoteHTTPClient {
       rawBody: body,
       hadCommittedOutput: hadCommittedOutput,
       now: now,
+      redact: redact,
     )
   }
 
   static func classifyTransportFailure(
     _ error: any Error,
     hadCommittedOutput: Bool,
+    redact: (String) -> String = EndpointURLResolver.redactingURLs(in:),
   ) -> RemoteHTTPFailure {
     if var existing = error as? RemoteHTTPFailure {
       existing.hadCommittedOutput = hadCommittedOutput
       return existing
     }
-    if let remote = error as? RemoteModelError {
+    if let original = error as? RemoteModelError {
+      let remote = original.redactingDiagnostics(redact)
       return RemoteHTTPFailure(
         classification: .remote(remote),
         statusCode: remote.statusCode,
@@ -114,7 +160,8 @@ extension RemoteHTTPClient {
         hadCommittedOutput: hadCommittedOutput,
       )
     }
-    if let urlError = error as? URLError {
+    if let original = error as? URLError {
+      let urlError = EndpointURLResolver.redactedTransportError(original)
       switch urlError.code {
       case .cancelled:
         return RemoteHTTPFailure(
@@ -151,11 +198,20 @@ extension RemoteHTTPClient {
         )
       }
     }
+    let original = error.localizedDescription
+    let message = redact(original)
+    let underlying: any Error
+    if message == original {
+      underlying = error
+    } else {
+      let nsError = error as NSError
+      underlying = NSError(domain: nsError.domain, code: nsError.code, userInfo: [NSLocalizedDescriptionKey: message])
+    }
     return RemoteHTTPFailure(
-      classification: .remote(.networkUnavailable(message: error.localizedDescription)),
-      message: error.localizedDescription,
+      classification: .remote(.networkUnavailable(message: message)),
+      message: message,
       hadCommittedOutput: hadCommittedOutput,
-      underlyingTransportError: error,
+      underlyingTransportError: underlying,
     )
   }
 
@@ -183,29 +239,32 @@ extension RemoteHTTPClient {
     rawBody: Data?,
     hadCommittedOutput: Bool,
     now: Date,
+    redact: (String) -> String,
   ) -> RemoteHTTPFailure {
     let retryAfter = extractRetryAfter(headers: headers, rpcRetryDelay: extracted.retryDelay, now: now)
     let shouldRetryHeader = parseShouldRetryHeader(headers)
     let effectiveCode =
-      extracted.reason ?? extracted.code ?? extracted.status ?? extracted.type ?? extracted.validationCode
+      (extracted.reason ?? extracted.code ?? extracted.status ?? extracted.type ?? extracted.validationCode)
+      .map(redact)
 
     let rawMessage = extracted.message?.trimmingCharacters(in: .whitespacesAndNewlines)
     let message: String
     if let rawMessage, !rawMessage.isEmpty {
-      message = rawMessage
+      message = redact(rawMessage)
     } else if let status = classificationStatus {
-      message = rawBody.flatMap(fallbackSnippet) ?? "HTTP \(status) error"
+      message = "HTTP \(status) error"
     } else if let effectiveCode, !effectiveCode.isEmpty {
       message = "Stream error [\(effectiveCode)]"
     } else {
-      message = rawBody.flatMap(fallbackSnippet) ?? "Stream error"
+      message = "Stream error"
     }
 
     let loweredCodes = Set(
       [extracted.code, extracted.type, extracted.status, extracted.reason]
         .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
     )
-    let loweredMessage = message.lowercased()
+    // Redacting an echoed credential must not change whether this failure can retry.
+    let loweredMessage = (rawMessage ?? extracted.classificationOnlyText ?? "").lowercased()
 
     let classification = classify(
       resolvedStatus: classificationStatus,
@@ -225,6 +284,7 @@ extension RemoteHTTPClient {
       rawBody: rawBody,
       hadCommittedOutput: hadCommittedOutput,
       shouldRetryHeader: shouldRetryHeader,
+      serverWait: retryAfter,
     )
   }
 
@@ -287,7 +347,7 @@ extension RemoteHTTPClient {
 
     // 5. Context window exceeded
     if isContextLengthExceeded(loweredCodes: loweredCodes, loweredMessage: loweredMessage) {
-      let (contextSize, tokenCount) = parseContextTokens(from: message)
+      let (contextSize, tokenCount) = parseContextTokens(from: loweredMessage)
       return .contextSizeExceeded(
         contextSize: contextSize,
         tokenCount: tokenCount,
@@ -388,17 +448,33 @@ extension RemoteHTTPClient {
       || bodyStartsLikeSSE(body)
     if looksLikeSSE {
       let events = parseSSEEvents(from: body)
+      var fallback: ExtractedErrorPayload?
       for event in events.reversed() where !event.isDoneSentinel {
+        let payload: ExtractedErrorPayload
         if let json = try? JSONValue.parse(event.data) {
-          let payload = extractFromJSON(json)
-          if payload.message != nil || payload.code != nil || payload.status != nil {
+          payload = extractFromJSON(json)
+          if let obj = json.objectValue,
+            hasExplicitEmbeddedError(in: obj) || hasFailureStatus(in: obj)
+              || hasCancellationStatus(in: obj)
+          {
             return payload
           }
+        } else {
+          payload = extractPlainText(event.data)
         }
+        if event.isErrorEvent { return payload }
+        if fallback == nil, payload != ExtractedErrorPayload() { fallback = payload }
       }
+      return fallback ?? ExtractedErrorPayload()
     }
+    return extractPlainText(String(decoding: body, as: UTF8.self))
+  }
 
-    return ExtractedErrorPayload()
+  // A gateway may return plain text such as "insufficient_quota". Never publish it.
+  private static func extractPlainText(_ raw: String) -> ExtractedErrorPayload {
+    let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty, !text.hasPrefix("{"), !text.hasPrefix("[") else { return ExtractedErrorPayload() }
+    return ExtractedErrorPayload(classificationOnlyText: text)
   }
 
   private static func bodyStartsLikeSSE(_ body: Data) -> Bool {
@@ -421,7 +497,8 @@ extension RemoteHTTPClient {
     }
 
     let firstErrorItem = root["errors"]?.arrayValue?.first(where: { !$0.isNull })
-    let firstInteractionErrorItem = root["interaction"]?["errors"]?.arrayValue?.first(where: { !$0.isNull })
+    let envelope = root["response"]?.objectValue ?? root["interaction"]?.objectValue
+    let firstEnvelopeError = envelope?["errors"]?.arrayValue?.first(where: { !$0.isNull })
 
     let errorObj: JSONObject
     let hasNestedErrorObject: Bool
@@ -437,14 +514,21 @@ extension RemoteHTTPClient {
     } else if let firstError = firstErrorItem?.objectValue {
       errorObj = firstError
       hasNestedErrorObject = true
-    } else if let firstInteractionError = firstInteractionErrorItem?.objectValue {
-      errorObj = firstInteractionError
+    } else if let firstError = firstEnvelopeError?.objectValue {
+      errorObj = firstError
+      hasNestedErrorObject = true
+    } else if let nested = root["response"]?.objectValue, hasFailureStatus(in: nested) {
+      errorObj = nested
+      hasNestedErrorObject = true
+    } else if let nested = root["interaction"]?.objectValue, hasFailureStatus(in: nested) {
+      errorObj = nested
       hasNestedErrorObject = true
     } else {
       errorObj = root
       hasNestedErrorObject = false
     }
 
+    let sources = [errorObj, envelope, root].compactMap { $0 }
     var payload = ExtractedErrorPayload()
     let objectMessage = errorObj["message"]?.stringValue ?? errorObj["detail"]?.stringValue
     let rootMessage = root["message"]?.stringValue ?? root["detail"]?.stringValue
@@ -453,8 +537,9 @@ extension RemoteHTTPClient {
       ?? root["response"]?["error"]?.stringValue
       ?? root["interaction"]?["error"]?.stringValue
       ?? firstErrorItem?.stringValue
-      ?? firstInteractionErrorItem?.stringValue
-    let directMessage = objectMessage ?? rootMessage ?? inlineErrorString
+      ?? firstEnvelopeError?.stringValue
+    let envelopeMessage = envelope?["message"]?.stringValue ?? envelope?["detail"]?.stringValue
+    let directMessage = objectMessage ?? envelopeMessage ?? rootMessage ?? inlineErrorString
     let directType = errorObj["type"]?.stringValue
     let validationDetail: (code: String?, message: String)? =
       (directMessage == nil || directType == nil)
@@ -464,33 +549,24 @@ extension RemoteHTTPClient {
     payload.message = directMessage ?? validationDetail?.message
     payload.type = directType
     payload.validationCode = validationDetail?.code
-    let envelopeStatus =
-      (root["status"]?.stringValue
-      ?? root["response"]?["status"]?.stringValue
-      ?? root["interaction"]?["status"]?.stringValue)?
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-      .lowercased()
-    if envelopeStatus == "cancelled" || envelopeStatus == "canceled" {
-      payload.status = envelopeStatus
+    if hasCancellationStatus(in: root) {
+      payload.status = "cancelled"
     } else {
       payload.status = errorObj["status"]?.stringValue
     }
 
-    if let codeInt = errorObj["code"]?.intValue, (400...599).contains(codeInt) {
-      payload.numericStatus = codeInt
-    } else if let statusInt = errorObj["status"]?.intValue, (400...599).contains(statusInt) {
-      payload.numericStatus = statusInt
-    } else if let statusCodeInt = errorObj["status_code"]?.intValue, (400...599).contains(statusCodeInt) {
-      payload.numericStatus = statusCodeInt
-    } else if let rootStatus = root["status"]?.intValue, (400...599).contains(rootStatus) {
-      payload.numericStatus = rootStatus
-    } else if let rootStatusCode = root["status_code"]?.intValue, (400...599).contains(rootStatusCode) {
-      payload.numericStatus = rootStatusCode
+    for source in sources {
+      let status = ["code", "status", "status_code"].compactMap { source[$0]?.intValue }
+      if let numeric = status.first(where: { (400...599).contains($0) }) {
+        payload.numericStatus = numeric
+        break
+      }
     }
 
-    if let codeString = errorObj["code"]?.stringValue {
+    let code = sources.compactMap { $0["code"] }.first { !$0.isNull }
+    if let codeString = code?.stringValue {
       payload.code = codeString
-    } else if let codeInt = errorObj["code"]?.intValue, payload.status == nil {
+    } else if let codeInt = code?.intValue, payload.status == nil {
       payload.code = String(codeInt)
     }
 
@@ -611,22 +687,21 @@ extension RemoteHTTPClient {
       "resource_exhausted",
       "billing_not_active",
     ]
-    if !loweredCodes.isDisjoint(with: quotaExactCodes) {
-      if loweredCodes.contains("rate_limit_exceeded") && statusCode != 402 {
-        return false
-      }
-      return true
+    var signals = loweredCodes
+    if loweredMessage.contains("_") {
+      let words = loweredMessage.split { !$0.isLetter && !$0.isNumber && $0 != "_" }
+      for word in words where word.contains("_") { signals.insert(String(word)) }
     }
-    for code in loweredCodes
-    where code.hasSuffix("_spend_limit_exceeded")
-      || code.contains("quota_exhausted")
-      || code.contains("billing_disabled")
-    {
+    // Google also uses RESOURCE_EXHAUSTED for temporary throttling.
+    if loweredCodes.contains("rate_limit_exceeded") { signals.remove("resource_exhausted") }
+    if !signals.isDisjoint(with: quotaExactCodes) { return true }
+    if signals.contains(where: {
+      $0.hasSuffix("_spend_limit_exceeded") || $0.contains("quota_exhausted") || $0.contains("billing_disabled")
+    }) {
       return true
     }
     let quotaPhrases = [
       "exceeded your current quota",
-      "insufficient_quota",
       "credit balance is too low",
       "billing hard limit",
       "check your plan and billing details",
@@ -695,33 +770,20 @@ extension RemoteHTTPClient {
   }
 
   private static func parseContextTokens(from message: String) -> (contextSize: Int, tokenCount: Int) {
-    let numbers = extractPositiveIntegers(from: message)
-    if numbers.count >= 2 {
-      return (numbers[0], numbers[1])
+    func count(_ value: Substring?) -> Int {
+      guard let value else { return 0 }
+      return Int(value.replacingOccurrences(of: ",", with: "")) ?? 0
     }
-    if numbers.count == 1 {
-      return (numbers[0], 0)
-    }
-    return (0, 0)
-  }
-
-  private static func extractPositiveIntegers(from text: String) -> [Int] {
-    var result: [Int] = []
-    var digits = ""
-    for ch in text {
-      if ch.isASCII && ch.isNumber {
-        digits.append(ch)
-      } else if !digits.isEmpty {
-        if let value = Int(digits) {
-          result.append(value)
-        }
-        digits.removeAll(keepingCapacity: true)
-      }
-    }
-    if !digits.isEmpty, let value = Int(digits) {
-      result.append(value)
-    }
-    return result
+    let text = EndpointURLResolver.redactingURLs(in: message)
+    let limit = text.firstMatch(
+      of:
+        /\b(?:maximum context length|maximum number of tokens|context size|token limit)(?:\s+(?:is|of|allowed))?[\s:=(]*([0-9][0-9,]*)/
+    )
+    let input = text.firstMatch(
+      of:
+        /\b(?:input token count|requested|resulted in|input tokens|prompt tokens)(?:\s+(?:is|of))?[\s:=(]*([0-9][0-9,]*)/
+    )
+    return (count(limit?.1), count(input?.1))
   }
 
   // MARK: - Retry Delay Parsing
@@ -783,12 +845,5 @@ extension RemoteHTTPClient {
       }
     }
     return nil
-  }
-
-  private static func fallbackSnippet(from body: Data) -> String? {
-    guard !body.isEmpty else { return nil }
-    let snippet = String(decoding: body.prefix(512), as: UTF8.self)
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    return snippet.isEmpty ? nil : snippet
   }
 }

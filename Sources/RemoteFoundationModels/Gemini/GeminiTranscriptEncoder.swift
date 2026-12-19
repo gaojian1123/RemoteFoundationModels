@@ -19,7 +19,7 @@ enum GeminiTranscriptEncoder {
     bridged: BridgedGenerationRequest,
     schemas: PreparedTurnSchemas,
     modelID: String,
-    options: GeminiInteractionsOptions,
+    options: GeminiInteractionsModel.Options,
     expectedOrigin: String,
     continuationToken: String? = nil,
   ) -> JSONObject {
@@ -71,15 +71,7 @@ enum GeminiTranscriptEncoder {
     var body = JSONObject()
     body["model"] = .string(modelID)
 
-    switch options.storagePolicy {
-    case .notStored:
-      body["store"] = .bool(false)
-    case .stored:
-      body["store"] = .bool(true)
-    case .providerDefault:
-      break
-    }
-
+    body["store"] = .bool(false)
     body["stream"] = .bool(true)
 
     switch options.cacheControl {
@@ -319,7 +311,7 @@ enum GeminiTranscriptEncoder {
 
   private static func contentBlocks(
     from content: BridgedGenerationRequest.Content,
-    imageResolution: GeminiImageResolution,
+    imageResolution: GeminiInteractionsModel.ImageResolution,
     emptyTextFallback: Bool,
   ) -> [JSONValue] {
     content.mapParts(
@@ -355,7 +347,7 @@ enum GeminiTranscriptEncoder {
 
   private static func buildGenerationConfig(
     requestOptions: BridgedGenerationRequest.Options,
-    options: GeminiInteractionsOptions,
+    options: GeminiInteractionsModel.Options,
   ) -> JSONObject {
     var config = JSONObject()
 

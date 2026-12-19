@@ -5,29 +5,6 @@ import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
 import UniformTypeIdentifiers
 
-/// Verifies legacy JSON missing `pdfAttachments` or encoding `null` decodes as `nil`,
-/// and that an explicit `PDFAttachmentOptions` value round-trips intact.
-func assertLegacyPDFAttachmentsDecoding<Options: Codable & Equatable>(
-  defaultOptions: Options,
-  withPDFOptions: Options,
-  extractPDF: (Options) -> PDFAttachmentOptions?,
-  expectedRoundTripped: PDFAttachmentOptions,
-  sourceLocation: SourceLocation = #_sourceLocation,
-) throws {
-  let encodedDefault = try JSONEncoder().encode(defaultOptions)
-  var jsonObject = try JSONObject.parse(encodedDefault)
-  jsonObject.removeValue(forKey: "pdfAttachments")
-  let missingDecoded = try JSONDecoder().decode(Options.self, from: jsonObject.encodedData())
-  #expect(extractPDF(missingDecoded) == nil, sourceLocation: sourceLocation)
-
-  jsonObject["pdfAttachments"] = .null
-  let nullDecoded = try JSONDecoder().decode(Options.self, from: jsonObject.encodedData())
-  #expect(extractPDF(nullDecoded) == nil, sourceLocation: sourceLocation)
-
-  let roundTripped = try JSONDecoder().decode(Options.self, from: try JSONEncoder().encode(withPDFOptions))
-  #expect(extractPDF(roundTripped) == expectedRoundTripped, sourceLocation: sourceLocation)
-}
-
 @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
 struct TestDataAttachment: DataAttachmentRepresentable {
   let contentType: UTType

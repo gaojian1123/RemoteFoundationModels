@@ -121,12 +121,17 @@ struct PreparedTurnSchemas: Sendable, Equatable {
     self.init(output: preparedOutput, tools: preparedTools)
   }
 
-  /// Validates raw JSON arguments for `toolName` against the original tool `GenerationSchema`, if registered.
+  /// Accepts only tools enabled for this turn, with arguments valid under their original schema.
   func validateToolArguments(
     _ arguments: String,
     forToolNamed toolName: String,
   ) throws(GeneratedContent.ParsingError) {
-    guard let toolSchema = toolSchemasByName[toolName] else { return }
+    guard let toolSchema = toolSchemasByName[toolName] else {
+      throw GeneratedContent.ParsingError(
+        rawContent: arguments,
+        debugDescription: "The requested tool is not enabled for this turn.",
+      )
+    }
     try toolSchema.validateOutput(arguments, for: .strict)
   }
 }
