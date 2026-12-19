@@ -45,7 +45,7 @@ struct GeminiInteractionsStructuredOutputTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
     )
     let session = LanguageModelSession(model: model)
 
@@ -85,7 +85,7 @@ struct GeminiInteractionsStructuredOutputTests {
     #expect(schema["properties"]?["rating"]?["maximum"] == .integer(10))
   }
 
-  @Test("Explicit schemaEncoding .portable emits 13-keyword portableSchema for output and tools without HTTP 400 retry")
+  @Test("Explicit schemaEncoding .reduced emits 13-keyword portableSchema for output and tools without HTTP 400 retry")
   func explicitPortableSchemaEncodingForOutputAndTools() async throws {
     let transport = StubHTTPTransport([
       try StubHTTPResponse.sseFixture(named: "gemini-structured-output.sse", chunking: .whole)
@@ -93,8 +93,8 @@ struct GeminiInteractionsStructuredOutputTests {
 
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
-      options: .init(schemaEncoding: .portable, retryPolicy: .disabled),
+      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      options: .init(execution: .init(retryPolicy: .disabled), schemaEncoding: .reduced),
     )
     let session = LanguageModelSession(model: model, tools: [ReceiptLookupTool()])
     let response = try await session.respond(
@@ -131,8 +131,8 @@ struct GeminiInteractionsStructuredOutputTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
-      options: .init(retryPolicy: .disabled),
+      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      options: .init(execution: .init(retryPolicy: .disabled)),
     )
     let session = LanguageModelSession(model: model)
 
@@ -174,7 +174,7 @@ struct GeminiInteractionsStructuredOutputTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
     )
     let session = LanguageModelSession(model: model)
 
@@ -221,7 +221,7 @@ struct GeminiInteractionsStructuredOutputTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
       tokenUsageObserver: { usage in
         observedUsage.withLock { $0.append(usage) }
       },
@@ -264,7 +264,7 @@ struct GeminiInteractionsStructuredOutputTests {
     ])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
     )
     let session = LanguageModelSession(model: model, tools: [ReceiptLookupTool()])
     let response = try await session.respond(
@@ -301,7 +301,7 @@ struct GeminiInteractionsStructuredOutputTests {
     let transport = StubHTTPTransport([.json(body: invalidJSON)])
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: .init(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey("gm-key"), transport: transport),
+      endpoint: try .gemini(authentication: .apiKey("gm-key"), transport: transport),
       tokenUsageObserver: { usage in
         observedUsage.withLock { $0.append(usage) }
       },

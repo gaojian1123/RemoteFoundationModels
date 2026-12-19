@@ -8,8 +8,12 @@ The domain of bridging Apple's local language-model session abstraction to state
 A single end-to-end model invocation from a prepared conversation history through final assistant output, potentially spanning multiple network attempts or **Continuation Hop** exchanges behind one caller-visible response.
 _Avoid_: Request, round-trip, API call
 
+**Protocol Family**:
+A group of **Wire Protocol Dialects** sharing the same access and **Model Discovery** conventions. OpenAI-compatible and native Gemini are different families even when served by the same provider.
+_Avoid_: Provider, vendor, host
+
 **Wire Protocol Dialect**:
-The provider-specific request and streaming response grammar through which an **Inference Turn** is exchanged with a remote service (such as chat-completions, responses, or interactions).
+The request and streaming response grammar through which an **Inference Turn** is exchanged with a remote service (such as Chat Completions, Responses, or Interactions).
 _Avoid_: Provider SDK, API wrapper, client
 
 **Wire Variation**:
@@ -17,7 +21,7 @@ A difference in how endpoints using the same **Wire Protocol Dialect** express o
 _Avoid_: Compatibility mode, transport customization
 
 **Remote Endpoint**:
-A destination and the access context used to reach it for **Model Discovery** or an **Inference Turn**. A single endpoint can serve multiple models and more than one **Wire Protocol Dialect**, so it does not by itself identify a **Canonical Origin**.
+A destination and access context for one **Protocol Family**, shared by **Model Discovery** and inference. A single endpoint can serve multiple models and more than one **Wire Protocol Dialect**, so it does not by itself identify a **Canonical Origin**.
 _Avoid_: Base URL, model, canonical origin
 
 **Model Identifier**:
@@ -48,12 +52,12 @@ _Avoid_: First byte, streaming started, response received
 The invariant that every tool result sent to a remote model matches a retained tool invocation from an earlier assistant step, dropping orphaned results and dangling invocations before encoding.
 _Avoid_: Tool matching, history filtering
 
-**Prior-Turn Reasoning Pruning**:
-The default policy of discarding reasoning traces from earlier user turns while preserving current-turn reasoning across multi-round tool execution so intermediate chain-of-thought does not accumulate unboundedly.
-_Avoid_: Reasoning truncation, thinking cleanup
+**Reasoning Replay Scope**:
+The span of reasoning history eligible for reuse within a **Canonical Origin**. Current-turn replay includes the active tool loop; all-turn replay also includes earlier user turns, as required by stateless Gemini Interactions.
+_Avoid_: Reasoning level, summary visibility
 
 **Schema Encoding**:
-The caller-selected wire strategy for serializing output and tool parameter schemas against a remote service—full strict schema, reduced universal-keyword portable schema with constraints folded into descriptions, or (for OpenAI protocols) prompt-guided plain JSON mode—always backed by full client-side verification against the original schema.
+The representation of structured output and tool parameter constraints sent to a **Remote Endpoint**: normalized schemas, reduced schemas with descriptive hints, or prompt-guided JSON objects for the OpenAI-compatible **Protocol Family**. The original constraints remain the local acceptance criteria.
 _Avoid_: Structured output tiers, fallback levels, schema fallback, JSON mode
 
 **Continuation Hop**:

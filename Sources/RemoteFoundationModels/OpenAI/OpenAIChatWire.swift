@@ -20,11 +20,28 @@ struct TaggedReasoningSplitter: Sendable {
     ("<thinking>", "</thinking>"),
   ]
 
-  private var state: State = .opening(buffer: "")
+  private var state: State
   private(set) var capturedVerbatimBlock: String = ""
-  private(set) var didMatchTag: Bool = false
 
-  init() {}
+  init(enabled: Bool) {
+    state = enabled ? .opening(buffer: "") : .answer
+  }
+
+  /// Restore a literal prefix only before the first tagged reasoning text has streamed.
+  mutating func preferStructuredReasoning() -> String {
+    let prefix: String
+    switch state {
+    case .opening(let buffer):
+      prefix = buffer
+    case .inside(let openTag, _, let lookahead) where capturedVerbatimBlock == openTag:
+      prefix = openTag + lookahead
+      capturedVerbatimBlock = ""
+    default:
+      return ""
+    }
+    state = .answer
+    return prefix
+  }
 
   mutating func feed(_ chunk: String) -> Output {
     guard !chunk.isEmpty else { return Output() }
@@ -54,10 +71,9 @@ struct TaggedReasoningSplitter: Sendable {
 
       // Check exact opening tag match.
       for pair in Self.openTags where trimmed.hasPrefix(pair.open) {
-        didMatchTag = true
-        capturedVerbatimBlock += pair.open
+        capturedVerbatimBlock = String(buffer.prefix(while: \.isWhitespace)) + pair.open
         let remainder = String(trimmed.dropFirst(pair.open.count))
-        state = .inside(openTag: pair.open, closeTag: pair.close, lookahead: "")
+        state = .inside(openTag: capturedVerbatimBlock, closeTag: pair.close, lookahead: "")
         if !remainder.isEmpty {
           let sub = feed(remainder)
           out.reasoningDelta += sub.reasoningDelta
@@ -447,16 +463,13 @@ struct OpenAIChatSSEAccumulator: Sendable {
     case textDelta(String)
   }
 
-  var extractsTaggedReasoning: Bool
-  private var taggedSplitter = TaggedReasoningSplitter()
-  private(set) var hasStructuredReasoning: Bool = false
+  private var taggedSplitter: TaggedReasoningSplitter
+  var taggedVerbatimBlock: String { taggedSplitter.capturedVerbatimBlock }
 
   private(set) var reasoningContentText: String = ""
   private(set) var genericReasoningText: String = ""
   private(set) var reasoningDetailsMerger = OpenRouterReasoningDetailsMerger()
   private(set) var messageGoogleThoughtSignature: String?
-  private(set) var taggedReasoningText: String = ""
-  private(set) var taggedVerbatimBlock: String = ""
 
   private(set) var answerText: String = ""
   private(set) var refusalText: String = ""
@@ -469,8 +482,8 @@ struct OpenAIChatSSEAccumulator: Sendable {
   private var pendingChoice = false
   private static let pendingError: JSONObject = ["message": "Chat Completions ended with a pending choice."]
 
-  init(extractsTaggedReasoning: Bool = true) {
-    self.extractsTaggedReasoning = extractsTaggedReasoning
+  init(extractsTaggedReasoning: Bool) {
+    taggedSplitter = TaggedReasoningSplitter(enabled: extractsTaggedReasoning)
   }
 
   mutating func process(event: SSEEvent) -> [Emission] {
@@ -549,48 +562,46 @@ struct OpenAIChatSSEAccumulator: Sendable {
   }
 
   mutating func finish() -> [Emission] {
-    guard extractsTaggedReasoning && !hasStructuredReasoning else {
-      return []
-    }
-    let tail = taggedSplitter.finish()
     var emissions: [Emission] = []
-    if !tail.reasoningDelta.isEmpty {
-      taggedReasoningText += tail.reasoningDelta
-      emissions.append(.reasoningDelta(tail.reasoningDelta))
-    }
-    if !tail.answerDelta.isEmpty {
-      answerText += tail.answerDelta
-      emissions.append(.textDelta(tail.answerDelta))
-    }
-    if taggedSplitter.didMatchTag {
-      taggedVerbatimBlock = taggedSplitter.capturedVerbatimBlock
-    }
+    append(taggedSplitter.finish(), to: &emissions)
     return emissions
+  }
+
+  private mutating func append(_ split: TaggedReasoningSplitter.Output, to emissions: inout [Emission]) {
+    if !split.reasoningDelta.isEmpty {
+      emissions.append(.reasoningDelta(split.reasoningDelta))
+    }
+    if !split.answerDelta.isEmpty {
+      answerText += split.answerDelta
+      emissions.append(.textDelta(split.answerDelta))
+    }
   }
 
   private mutating func ingestMessageOrDelta(_ delta: JSONObject) -> [Emission] {
     var emissions: [Emission] = []
 
     // Structured reasoning fields (DeepSeek `reasoning_content`, Groq/Ollama/vLLM `reasoning`, OpenRouter `reasoning_details`)
-    if let rc = delta["reasoning_content"]?.stringValue, !rc.isEmpty {
-      hasStructuredReasoning = true
-      reasoningContentText += rc
-      emissions.append(.reasoningDelta(rc))
+    let contentReasoning = delta["reasoning_content"]?.stringValue ?? ""
+    let reasoning = delta["reasoning"]?.stringValue ?? ""
+    let details = delta["reasoning_details"]?.arrayValue ?? []
+    if !contentReasoning.isEmpty || !reasoning.isEmpty || !details.isEmpty {
+      let prefix = taggedSplitter.preferStructuredReasoning()
+      append(.init(answerDelta: prefix), to: &emissions)
     }
-    if let r = delta["reasoning"]?.stringValue, !r.isEmpty {
-      hasStructuredReasoning = true
-      genericReasoningText += r
-      if delta["reasoning_content"]?.stringValue?.isEmpty ?? true {
-        emissions.append(.reasoningDelta(r))
+    if !contentReasoning.isEmpty {
+      reasoningContentText += contentReasoning
+      emissions.append(.reasoningDelta(contentReasoning))
+    }
+    if !reasoning.isEmpty {
+      genericReasoningText += reasoning
+      if contentReasoning.isEmpty {
+        emissions.append(.reasoningDelta(reasoning))
       }
     }
-    if let details = delta["reasoning_details"]?.arrayValue, !details.isEmpty {
-      hasStructuredReasoning = true
+    if !details.isEmpty {
       reasoningDetailsMerger.ingest(details)
       // Extract visible reasoning text when neither `reasoning_content` nor `reasoning` carried it
-      if (delta["reasoning_content"]?.stringValue?.isEmpty ?? true)
-        && (delta["reasoning"]?.stringValue?.isEmpty ?? true)
-      {
+      if contentReasoning.isEmpty && reasoning.isEmpty {
         for item in details {
           if let text = item["text"]?.stringValue ?? item["summary"]?.stringValue, !text.isEmpty {
             emissions.append(.reasoningDelta(text))
@@ -618,25 +629,8 @@ struct OpenAIChatSSEAccumulator: Sendable {
       }
     }
 
-    // Content (either raw text or `<think>`-split when structured reasoning is absent)
     if let content = delta["content"]?.stringValue, !content.isEmpty {
-      if extractsTaggedReasoning && !hasStructuredReasoning {
-        let split = taggedSplitter.feed(content)
-        if !split.reasoningDelta.isEmpty {
-          taggedReasoningText += split.reasoningDelta
-          emissions.append(.reasoningDelta(split.reasoningDelta))
-        }
-        if !split.answerDelta.isEmpty {
-          answerText += split.answerDelta
-          emissions.append(.textDelta(split.answerDelta))
-        }
-        if taggedSplitter.didMatchTag {
-          taggedVerbatimBlock = taggedSplitter.capturedVerbatimBlock
-        }
-      } else {
-        answerText += content
-        emissions.append(.textDelta(content))
-      }
+      append(taggedSplitter.feed(content), to: &emissions)
     }
 
     return emissions

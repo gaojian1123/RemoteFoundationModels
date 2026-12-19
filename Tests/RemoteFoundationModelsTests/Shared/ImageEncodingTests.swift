@@ -96,10 +96,10 @@ struct ImageEncodingTests {
     ])
     let model = OpenAIResponsesModel(
       id: "gpt-5",
-      endpoint: .init(
-        baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("sk-img-test"), transport: transport,
+      endpoint: try .openAI(
+        authentication: .apiKey("sk-img-test"), transport: transport,
       ),
-      options: .init(imageEncoding: encoding),
+      options: .init(attachments: .init(imageEncoding: encoding)),
     )
     let transcript = Transcript(entries: [.prompt(.init(segments: [.attachment(segment)]))])
     let session = LanguageModelSession(model: model, transcript: transcript)
@@ -514,10 +514,10 @@ struct ImageEncodingTests {
           let transport = StubHTTPTransport()
           let model = OpenAIResponsesModel(
             id: "gpt-5",
-            endpoint: .init(
-              baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("sk-test"), transport: transport,
+            endpoint: try .openAI(
+              authentication: .apiKey("sk-test"), transport: transport,
             ),
-            options: .init(imageEncoding: encoding),
+            options: .init(attachments: .init(imageEncoding: encoding)),
           )
           let session = LanguageModelSession(model: model)
           let badPrompt = Prompt {

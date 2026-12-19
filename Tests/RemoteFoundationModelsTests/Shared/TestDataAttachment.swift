@@ -31,7 +31,7 @@ struct TestDataAttachment: DataAttachmentRepresentable {
 func assertPDFRejectionsDispatchZeroRequests<Model: LanguageModel>(
   pdfA: Data,
   pdfB: Data,
-  makeModel: (PDFAttachmentOptions?, LanguageModelCapabilities, any HTTPTransport) -> Model,
+  makeModel: (PDFAttachmentOptions?, LanguageModelCapabilities, any HTTPTransport) throws -> Model,
   sourceLocation: SourceLocation = #_sourceLocation,
 ) async throws {
   let rejectTransport = StubHTTPTransport()
@@ -53,7 +53,7 @@ func assertPDFRejectionsDispatchZeroRequests<Model: LanguageModel>(
       )),
   ])
 
-  let rejectCases: [(Model, Transcript?, Prompt)] = [
+  let rejectCases: [(Model, Transcript?, Prompt)] = try [
     (makeModel(nil, defaultCaps, rejectTransport), nil, pdfPrompt),
     (makeModel(.default, noVisionCaps, rejectTransport), nil, pdfPrompt),
     (

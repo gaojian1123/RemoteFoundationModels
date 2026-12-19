@@ -1,11 +1,25 @@
 public import Foundation
 
-/// Reusable access settings for model discovery and inference at a single destination.
-///
-/// Pass this value directly to a model if you already know its identifier. Credentials,
-/// headers, and transport are runtime dependencies, not part of executor configurations.
-public struct RemoteEndpoint: Sendable {
-  /// Official base URL for OpenAI Responses, Chat Completions, and model discovery.
+/// The OpenAI-compatible protocol family, including Chat Completions and Responses.
+public struct OpenAICompatible: Sendable {
+  let chatCompletions: InferenceRoute
+  let responses: InferenceRoute
+}
+
+/// The native Gemini protocol family, including Interactions and versioned model discovery.
+public struct GeminiNative: Sendable {
+  let apiVersion: GeminiAPIVersion
+  let interactions: InferenceRoute
+}
+
+/// An endpoint for OpenAI-compatible model discovery, Chat Completions and Responses.
+public typealias OpenAIEndpoint = RemoteEndpoint<OpenAICompatible>
+
+/// An endpoint for native Gemini model discovery and Interactions.
+public typealias GeminiEndpoint = RemoteEndpoint<GeminiNative>
+
+extension RemoteEndpoint where API == OpenAICompatible {
+  /// The complete official OpenAI API prefix, including `/v1`.
   public static let openAIBaseURL: URL = {
     guard let url = URL(string: "https://api.openai.com/v1") else {
       preconditionFailure("Invalid OpenAI base URL literal.")
@@ -13,7 +27,39 @@ public struct RemoteEndpoint: Sendable {
     return url
   }()
 
-  /// Official base URL for Google Gemini Interactions and model discovery.
+  /// Creates an OpenAI-compatible endpoint for discovery and inference.
+  ///
+  /// Supply the complete API prefix for a custom server, including any version segment.
+  /// The endpoint only appends `models`, `chat/completions` or `responses`.
+  ///
+  /// - Throws: `RemoteModelError.incompatibleEndpoint` for an invalid HTTP(S) address.
+  public static func openAI(
+    baseURL: URL = openAIBaseURL,
+    authentication: RemoteAuthentication,
+    extraHeaders: [String: String] = [:],
+    transport: any HTTPTransport = HTTPTransports.shared,
+  ) throws -> Self {
+    let prefix = try EndpointURLResolver.requestPrefix(baseURL)
+    return try Self(
+      baseURL: baseURL,
+      api: OpenAICompatible(
+        chatCompletions: InferenceRoute(prefix: prefix, path: "chat/completions"),
+        responses: InferenceRoute(prefix: prefix, path: "responses"),
+      ),
+      authentication: authentication,
+      authStyle: .bearer,
+      extraHeaders: extraHeaders,
+      transport: transport,
+      catalog: Catalog(
+        url: prefix.appending(path: "models", directoryHint: .notDirectory),
+        pageTokenName: "page_token", resourcePrefix: nil,
+      ),
+    )
+  }
+}
+
+extension RemoteEndpoint where API == GeminiNative {
+  /// The official Gemini service root, without a version or operation suffix.
   public static let geminiBaseURL: URL = {
     guard let url = URL(string: "https://generativelanguage.googleapis.com") else {
       preconditionFailure("Invalid Gemini base URL literal.")
@@ -21,30 +67,69 @@ public struct RemoteEndpoint: Sendable {
     return url
   }()
 
-  /// Address from which each protocol resolves its request URL.
-  public let baseURL: URL
-  let authentication: RemoteAuthentication
-  let extraHeaders: [String: String]
-  let transport: any HTTPTransport
+  /// The API version shared by discovery and inference.
+  public var apiVersion: GeminiAPIVersion { api.apiVersion }
 
-  var executorBaseURL: URL? {
-    EndpointURLResolver.credentialFreeComponents(baseURL)?.url
-  }
-
-  /// Creates an endpoint.
+  /// Creates a native Gemini endpoint for discovery and inference.
   ///
-  /// Use `authentication` for credentials and `extraHeaders` for
-  /// nonsecret metadata. Authentication and required protocol headers take precedence.
-  public init(
-    baseURL: URL,
+  /// Supply a service root or proxy prefix. The endpoint always appends the version,
+  /// then `models` or `interactions`, even if the prefix already contains these segments.
+  ///
+  /// - Throws: `RemoteModelError.incompatibleEndpoint` for an invalid HTTP(S) address.
+  public static func gemini(
+    baseURL: URL = geminiBaseURL,
+    apiVersion: GeminiAPIVersion = .v1beta,
     authentication: RemoteAuthentication,
     extraHeaders: [String: String] = [:],
     transport: any HTTPTransport = HTTPTransports.shared,
-  ) {
-    self.baseURL = baseURL
-    self.authentication = authentication
-    self.extraHeaders = extraHeaders
-    self.transport = transport
+  ) throws -> Self {
+    let prefix = try EndpointURLResolver.requestPrefix(baseURL)
+      .appending(path: apiVersion.rawValue, directoryHint: .notDirectory)
+    let models = prefix.appending(path: "models", directoryHint: .notDirectory)
+    guard var components = URLComponents(url: models, resolvingAgainstBaseURL: true) else {
+      throw RemoteModelError.incompatibleEndpoint(message: "Invalid Gemini catalog address.")
+    }
+    EndpointURLResolver.setPaginationItem(
+      URLQueryItem(name: "pageSize", value: "1000"), in: &components, removing: ["pageToken"],
+    )
+    guard let catalogURL = components.url else {
+      throw RemoteModelError.incompatibleEndpoint(message: "Unable to construct the Gemini catalog address.")
+    }
+    return try Self(
+      baseURL: baseURL,
+      api: GeminiNative(apiVersion: apiVersion, interactions: InferenceRoute(prefix: prefix, path: "interactions")),
+      authentication: authentication,
+      authStyle: .googleAPIKey,
+      extraHeaders: extraHeaders,
+      transport: transport,
+      catalog: Catalog(url: catalogURL, pageTokenName: "pageToken", resourcePrefix: "models/"),
+    )
+  }
+}
+
+/// Reusable access settings for one protocol family at a single destination.
+///
+/// Use `RemoteEndpoint.openAI(...)` or `RemoteEndpoint.gemini(...)` to select the family.
+/// Authentication overrides extra headers. Keep credentials in `authentication`, not in
+/// `extraHeaders`. Neither headers nor transport are part of executor identity.
+public struct RemoteEndpoint<API: Sendable>: Sendable {
+  /// The caller-provided, opaque path prefix, including any routing query.
+  public let baseURL: URL
+  let api: API
+  private let authentication: RemoteAuthentication
+  private let authStyle: ProtocolAuthHeaderStyle
+  let extraHeaders: [String: String]
+  let transport: any HTTPTransport
+  private let catalog: Catalog
+
+  private struct Catalog: Sendable {
+    let url: URL
+    let pageTokenName: String
+    let resourcePrefix: String?
+  }
+
+  func resolvedAuthenticationHeaders() async throws -> ResolvedAuthenticationHeaders {
+    try await authentication.resolvedHeaders(style: authStyle)
   }
 
   /// Lists models advertised by an OpenAI-compatible or native Gemini directory.
@@ -56,27 +141,12 @@ public struct RemoteEndpoint: Sendable {
   /// - Throws: ``RemoteModelError``, underlying transport errors (such as `URLError`), or
   ///   `CancellationError`.
   public func listModels(
-    for discoveryProtocol: ModelDiscoveryProtocol,
     requestTimeout: Duration = .seconds(30),
     retryPolicy: RetryPolicy = .default,
     maxPages: Int = 20,
   ) async throws -> [DiscoveredModel] {
     try Task.checkCancellation()
-    try EndpointURLResolver.validateBaseURL(baseURL)
-    let target: EndpointTarget
-    let authStyle: ProtocolAuthHeaderStyle
-    let pageTokenName: String
-    switch discoveryProtocol {
-    case .openAICompatible:
-      target = .openAIModels
-      authStyle = .bearer
-      pageTokenName = "page_token"
-    case .geminiNative(let apiVersion):
-      target = .geminiModels(apiVersion: apiVersion)
-      authStyle = .googleAPIKey
-      pageTokenName = "pageToken"
-    }
-    let authHeaders = try await authentication.resolvedHeaders(style: authStyle)
+    let authHeaders = try await resolvedAuthenticationHeaders()
     let requestHeaders = try authHeaders.mergedRequestHeaders(
       defaults: [("Accept", "application/json")],
       extraHeaders: extraHeaders,
@@ -86,7 +156,7 @@ public struct RemoteEndpoint: Sendable {
     var collected: [DiscoveredModel] = []
     var seenModelIDs: Set<String> = []
     var seenPageURLs: Set<String> = []
-    var currentURL: URL? = EndpointURLResolver.resolve(baseURL: baseURL, target: target)
+    var currentURL: URL? = catalog.url
 
     for _ in 0..<max(1, maxPages) {
       try Task.checkCancellation()
@@ -111,7 +181,7 @@ public struct RemoteEndpoint: Sendable {
           guard EndpointURLResolver.isSameOrigin(url, response.finalURL) else {
             throw RemoteModelError.incompatibleEndpoint(message: "The catalog response changed HTTP origin.")
           }
-          return try Self.parsePage(from: response, for: discoveryProtocol, attempt: attempt)
+          return try Self.parsePage(from: response, resourcePrefix: catalog.resourcePrefix, attempt: attempt)
         }
       } catch let failure as RemoteHTTPFailure {
         throw failure.toRemoteError()
@@ -122,7 +192,7 @@ public struct RemoteEndpoint: Sendable {
         collected.append(model)
       }
 
-      currentURL = nextPageURL(from: page, pageTokenName: pageTokenName)
+      currentURL = nextPageURL(from: page, pageTokenName: catalog.pageTokenName)
     }
 
     return collected
@@ -177,7 +247,7 @@ public struct RemoteEndpoint: Sendable {
 
   private static func parsePage(
     from response: BufferedHTTPResponse,
-    for discoveryProtocol: ModelDiscoveryProtocol,
+    resourcePrefix: String?,
     attempt: RemoteHTTPAttempt,
   ) throws -> Page {
     let root: JSONValue
@@ -233,7 +303,7 @@ public struct RemoteEndpoint: Sendable {
 
     if rawItems.count == 1,
       let first = rawItems[0].objectValue,
-      modelIdentity(in: first, for: discoveryProtocol) == nil,
+      modelIdentity(in: first, resourcePrefix: resourcePrefix) == nil,
       RemoteHTTPClient.hasCancellationStatus(in: first) || RemoteHTTPClient.hasFailureStatus(in: first)
         || RemoteHTTPClient.hasExplicitEmbeddedError(in: first) || RemoteHTTPClient.hasFlatErrorEnvelope(in: first)
     {
@@ -241,7 +311,7 @@ public struct RemoteEndpoint: Sendable {
     }
     let models = rawItems.compactMap { item -> DiscoveredModel? in
       guard let obj = item.objectValue else { return nil }
-      return normalizeModel(from: obj, for: discoveryProtocol)
+      return normalizeModel(from: obj, resourcePrefix: resourcePrefix)
     }
 
     return Page(
@@ -255,13 +325,13 @@ public struct RemoteEndpoint: Sendable {
 
   private static func modelIdentity(
     in obj: JSONObject,
-    for discoveryProtocol: ModelDiscoveryProtocol,
+    resourcePrefix: String?,
   ) -> (id: String, displayName: String?)? {
     let explicitID = nonEmptyString(obj["id"]) ?? nonEmptyString(obj["slug"]) ?? nonEmptyString(obj["model"])
     let name = nonEmptyString(obj["name"])
     guard var id = explicitID ?? name else { return nil }
-    if explicitID == nil, case .geminiNative = discoveryProtocol, id.hasPrefix("models/") {
-      id.removeFirst("models/".count)
+    if explicitID == nil, let resourcePrefix, id.hasPrefix(resourcePrefix) {
+      id.removeFirst(resourcePrefix.count)
       guard !id.isEmpty else { return nil }
     }
     let displayName =
@@ -273,9 +343,9 @@ public struct RemoteEndpoint: Sendable {
 
   private static func normalizeModel(
     from obj: JSONObject,
-    for discoveryProtocol: ModelDiscoveryProtocol,
+    resourcePrefix: String?,
   ) -> DiscoveredModel? {
-    guard let identity = modelIdentity(in: obj, for: discoveryProtocol) else { return nil }
+    guard let identity = modelIdentity(in: obj, resourcePrefix: resourcePrefix) else { return nil }
     let ownedBy = nonEmptyString(obj["owned_by"]) ?? nonEmptyString(obj["provider"])
 
     let contextWindow =

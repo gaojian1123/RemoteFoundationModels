@@ -26,7 +26,7 @@ let response = try await session.respond(to: prompt)
 
 ### Customizing `ImageEncoding`
 
-Override `imageEncoding` on ``OpenAIResponsesModel/Options``, ``OpenAIChatCompletionsModel/Options``, or ``GeminiInteractionsModel/Options`` when your workflow requires alpha preservation, different JPEG compression quality, or full native resolution:
+Set ``AttachmentPolicy/imageEncoding`` through `options.attachments` on any adapter for alpha preservation, different JPEG compression quality, or full native resolution:
 
 ```swift
 // Lossless alpha-preserving PNG (still downscaled to 2048px and stripped of metadata)
@@ -37,6 +37,8 @@ let fullResolutionPNG = ImageEncoding(format: .png, maxLongEdge: nil)
 
 // Compact JPEG tuned for lower payload size
 let compactJPEG = ImageEncoding(format: .jpeg(quality: 0.75), maxLongEdge: 1536)
+let attachments = AttachmentPolicy(imageEncoding: compactJPEG)
+let options = GeminiInteractionsModel.Options(attachments: attachments, imageResolution: .high)
 ```
 
 ### Protocol Wire Representation and Gemini Resolution
@@ -48,13 +50,13 @@ Decoding or encoding failures surface as ``ImageEncodingError``.
 
 ### Opt-In Inline PDF Attachments (OS 27.2+)
 
-Inline PDF prompt attachments (`UTType.pdf` via `Transcript.DataAttachment`) are **disabled by default** (`pdfAttachments == nil`) across all three adapters. Opt in by setting `pdfAttachments` to a ``PDFAttachmentOptions`` value (``PDFAttachmentOptions/maxTotalBytes`` defaults to `10 MiB`, clamped to `>= 1`) on a model whose `capabilities` include `.vision`:
+Inline PDF prompt attachments (`UTType.pdf` via `Transcript.DataAttachment`) are **disabled by default** across all three adapters. Opt in by setting ``AttachmentPolicy/pdfAttachments`` to a ``PDFAttachmentOptions`` value (``PDFAttachmentOptions/maxTotalBytes`` defaults to `10 MiB`, clamped to `>= 1`) on a model whose `capabilities` include `.vision`:
 
 ```swift
 let model = OpenAIResponsesModel(
   id: "gpt-5",
-  endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey(apiKey)),
-  options: .init(pdfAttachments: .default)
+  endpoint: try .openAI(authentication: .apiKey(apiKey)),
+  options: .init(attachments: .init(pdfAttachments: .default))
 )
 ```
 
@@ -63,7 +65,7 @@ let model = OpenAIResponsesModel(
 Before any HTTP request is dispatched, every inline PDF attachment is validated:
 
 1. **Prompt-only scope**: Accepted only inside user `.prompt` entries; rejected inside system instructions and paired `.toolOutput` entries.
-2. **Model opt-in and capability**: Requires `pdfAttachments != nil` (with `maxTotalBytes >= 5` to fit the `%PDF-` header; `supportsDataAttachmentType(.pdf)` returns `false` for limits below `5` bytes) and `capabilities.contains(.vision)`.
+2. **Model opt-in and capability**: Requires `attachments.pdfAttachments != nil` (with `maxTotalBytes >= 5` to fit the `%PDF-` header; `supportsDataAttachmentType(.pdf)` returns `false` for limits below `5` bytes) and `capabilities.contains(.vision)`.
 3. **Format header**: Each attachment must be non-empty and begin with the 5-byte `%PDF-` header.
 4. **Aggregate byte budget**: The sum of raw bytes across all retained PDFs in the outbound request must not exceed `maxTotalBytes` (measured before Base64 encoding; exact-limit payloads are accepted).
 

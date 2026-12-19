@@ -73,7 +73,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let tool = ParallelPriceTool()
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("sk-test"), transport: transport),
+      endpoint: try .openAI(authentication: .apiKey("sk-test"), transport: transport),
     )
     let session = LanguageModelSession(model: model, tools: [tool])
     let response = try await session.respond(to: "Price coffee and tea")
@@ -115,7 +115,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     ])
     let tool = ParallelPriceTool()
     let model = OpenAIChatCompletionsModel(
-      id: "test", endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport),
+      id: "test", endpoint: try .openAI(authentication: .none, transport: transport),
     )
     _ = try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Coffee and tea")
     #expect(tool.calls.withLock { $0.sorted() } == ["coffee", "tea"])
@@ -146,7 +146,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let transport = StubHTTPTransport([.stream(chunks: [Data(replySSE.utf8)])])
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("sk-test"), transport: transport),
+      endpoint: try .openAI(authentication: .apiKey("sk-test"), transport: transport),
     )
     let session = LanguageModelSession(model: model, transcript: transcript)
     let reply = try await session.respond(to: "Continue")
@@ -164,15 +164,14 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     #expect(outputs[0]["tool_call_id"] == .string("call_ok"))
   }
 
-  @Test("Streams structured output with strict & portable schemaEncoding and enforces client-side GuideViolations")
+  @Test("Streams normalized and reduced schemas and enforces client-side GuideViolations")
   func streamsStructuredOutputStrictPortableAndGuideCheck() async throws {
     let strictTransport = StubHTTPTransport([
       try .sseFixture(named: "openai-chat-structured-stream.sse", chunking: .splitUTF8AndCRLF)
     ])
     let strictModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: .init(
-        baseURL: RemoteEndpoint.openAIBaseURL,
+      endpoint: try .openAI(
         authentication: .apiKey("sk-test"),
         transport: strictTransport,
       ),
@@ -198,18 +197,17 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     #expect(strictBody["stream"] == .bool(true))
     #expect(strictBody["response_format"]?["json_schema"]?["schema"]?["properties"]?["score"]?["minimum"] != nil)
 
-    // Explicit `.portable` schemaEncoding strips constraint keywords into `description` on first request
+    // Explicit `.reduced` schemaEncoding strips constraint keywords into `description` on first request
     let portableTransport = StubHTTPTransport([
       try .sseFixture(named: "openai-chat-structured-stream.sse", chunking: .whole)
     ])
     let portableModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: .init(
-        baseURL: RemoteEndpoint.openAIBaseURL,
+      endpoint: try .openAI(
         authentication: .apiKey("sk-test"),
         transport: portableTransport,
       ),
-      options: .init(schemaEncoding: .portable),
+      options: .init(schemaEncoding: .reduced),
     )
     let portableResult = try await LanguageModelSession(model: portableModel).respond(
       to: "Parse receipt",
@@ -237,8 +235,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     ])
     let errorModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: .init(
-        baseURL: RemoteEndpoint.openAIBaseURL,
+      endpoint: try .openAI(
         authentication: .apiKey("sk-test"),
         transport: errorTransport,
       ),
@@ -254,7 +251,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       #expect(errorTransport.recordedRequests.count == 1)
     }
 
-    // Verify client-side GuideViolations throws GeneratedContent.ParsingError even under `.portable`
+    // Verify client-side GuideViolations throws GeneratedContent.ParsingError even under `.reduced`
     let invalidRangeSSE = """
       data: {"choices":[{"index":0,"delta":{"content":"{\\"merchant\\":\\"Cafe\\",\\"score\\":42,\\"note\\":null}"},"finish_reason":"stop"}]}
 
@@ -264,12 +261,11 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let violationTransport = StubHTTPTransport([.stream(chunks: [Data(invalidRangeSSE.utf8)])])
     let violationModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: .init(
-        baseURL: RemoteEndpoint.openAIBaseURL,
+      endpoint: try .openAI(
         authentication: .apiKey("sk-test"),
         transport: violationTransport,
       ),
-      options: .init(schemaEncoding: .portable),
+      options: .init(schemaEncoding: .reduced),
     )
     let violationSession = LanguageModelSession(model: violationModel)
     do {
@@ -303,7 +299,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     ])
     let model = OpenAIChatCompletionsModel(
       id: "legacy-model",
-      endpoint: .init(
+      endpoint: try .openAI(
         baseURL: try #require(URL(string: "https://api.example.com/v1")),
         authentication: .apiKey("sk-test"),
         transport: transport,
@@ -339,7 +335,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let passTransport = StubHTTPTransport([.stream(chunks: [Data(omittedOptionalSSE.utf8)])])
     let passModel = OpenAIChatCompletionsModel(
       id: "legacy-model",
-      endpoint: .init(
+      endpoint: try .openAI(
         baseURL: try #require(URL(string: "https://api.example.com/v1")),
         authentication: .apiKey("sk-test"),
         transport: passTransport,
@@ -362,7 +358,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let failTransport = StubHTTPTransport([.stream(chunks: [Data(invalidGuideSSE.utf8)])])
     let failModel = OpenAIChatCompletionsModel(
       id: "legacy-model",
-      endpoint: .init(
+      endpoint: try .openAI(
         baseURL: try #require(URL(string: "https://api.example.com/v1")),
         authentication: .apiKey("sk-test"),
         transport: failTransport,
@@ -398,8 +394,8 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let transport = StubHTTPTransport([.stream(chunks: [Data(invalidSSE.utf8)])])
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("sk-test"), transport: transport),
-      options: .init(includesStreamUsage: requestUsage),
+      endpoint: try .openAI(authentication: .apiKey("sk-test"), transport: transport),
+      options: .init(compatibility: .init(includesStreamUsage: requestUsage)),
       tokenUsageObserver: { usage in
         observedUsage.withLock { $0.append(usage) }
       },
@@ -427,8 +423,8 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let transport = StubHTTPTransport([.stream(chunks: [Data(replySSE.utf8)])])
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: .init(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey("sk-img"), transport: transport),
-      options: .init(imageEncoding: ImageEncoding(format: .jpeg(quality: 0.8), maxLongEdge: 16)),
+      endpoint: try .openAI(authentication: .apiKey("sk-img"), transport: transport),
+      options: .init(attachments: .init(imageEncoding: ImageEncoding(format: .jpeg(quality: 0.8), maxLongEdge: 16))),
     )
 
     let cgImage = try makeSampleCGImage(width: 64, height: 32)
@@ -456,12 +452,11 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let pngTransport = StubHTTPTransport([.stream(chunks: [Data(replySSE.utf8)])])
     let pngModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: .init(
-        baseURL: RemoteEndpoint.openAIBaseURL,
+      endpoint: try .openAI(
         authentication: .apiKey("sk-img"),
         transport: pngTransport,
       ),
-      options: .init(imageEncoding: .losslessPNG),
+      options: .init(attachments: .init(imageEncoding: .losslessPNG)),
     )
     _ = try await LanguageModelSession(model: pngModel).respond(to: prompt)
     let pngReqBody = try TestJSON.parse(try #require(pngTransport.recordedRequests[0].body))
@@ -475,8 +470,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let rejectTransport = StubHTTPTransport([])
     let rejectModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: .init(
-        baseURL: RemoteEndpoint.openAIBaseURL,
+      endpoint: try .openAI(
         authentication: .apiKey("sk-img"),
         transport: rejectTransport,
       ),
@@ -526,15 +520,15 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     ])
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-chat"), transport: transport),
-      options: .init(pdfAttachments: .init(maxTotalBytes: pdfBytes.count)),
+      endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-chat"), transport: transport),
+      options: .init(attachments: .init(pdfAttachments: .init(maxTotalBytes: pdfBytes.count))),
     )
     #expect(try await model.supportsDataAttachmentType(.pdf) == true)
 
     let noVisionModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-chat")),
-      options: .init(pdfAttachments: .default),
+      endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-chat")),
+      options: .init(attachments: .init(pdfAttachments: .default)),
       capabilities: LanguageModelCapabilities([.toolCalling]),
     )
     #expect(try await noVisionModel.supportsDataAttachmentType(.pdf) == false)
@@ -585,8 +579,8 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       pdfOptions, caps, transport in
       OpenAIChatCompletionsModel(
         id: "gpt-5.2",
-        endpoint: .init(baseURL: baseURL, authentication: .apiKey("sk-chat"), transport: transport),
-        options: .init(pdfAttachments: pdfOptions),
+        endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-chat"), transport: transport),
+        options: .init(attachments: .init(pdfAttachments: pdfOptions)),
         capabilities: caps,
       )
     }
@@ -605,8 +599,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       """
     let refusalModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: .init(
-        baseURL: RemoteEndpoint.openAIBaseURL,
+      endpoint: try .openAI(
         authentication: .apiKey("sk-test"),
         transport: StubHTTPTransport([.stream(chunks: [Data(refusalSSE.utf8)])]),
       ),
@@ -627,8 +620,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       """
     let filterModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: .init(
-        baseURL: RemoteEndpoint.openAIBaseURL,
+      endpoint: try .openAI(
         authentication: .apiKey("sk-test"),
         transport: StubHTTPTransport([.stream(chunks: [Data(filterSSE.utf8)])]),
       ),
@@ -650,12 +642,11 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     ])
     let quotaModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: .init(
-        baseURL: RemoteEndpoint.openAIBaseURL,
+      endpoint: try .openAI(
         authentication: .apiKey("sk-test"),
         transport: quotaTransport,
       ),
-      options: .init(retryPolicy: .init(maxRetries: 2)),
+      options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     do {
       _ = try await LanguageModelSession(model: quotaModel).respond(to: "Quota check")
@@ -688,8 +679,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     ])
     let trickyModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: .init(
-        baseURL: RemoteEndpoint.openAIBaseURL,
+      endpoint: try .openAI(
         authentication: .apiKey("sk-test"),
         transport: trickyTransport,
       ),

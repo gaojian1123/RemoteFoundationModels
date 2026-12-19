@@ -1,6 +1,6 @@
 # Choosing a Protocol and Configuring Gateways
 
-Select the right wire protocol adapter, understand smart endpoint URL normalization, configure explicit static options for third-party or local servers, and discover remote models dynamically.
+Choose a protocol family, migrate custom URL prefixes and configure model-specific behavior.
 
 ## Overview
 
@@ -12,101 +12,103 @@ Select the right wire protocol adapter, understand smart endpoint URL normalizat
 | ``OpenAIChatCompletionsModel`` | `POST .../chat/completions` | `Authorization: Bearer` | OpenAI-compatible gateways and local servers (OpenRouter, Azure, Ollama, vLLM, LM Studio) |
 | ``GeminiInteractionsModel`` | `POST .../{version}/interactions` | `x-goog-api-key` | Google Gemini models via the native Interactions `steps` SSE protocol |
 
-Each adapter defaults strictly to its official specification without runtime HTTP 400 error-probing or shared mutable capability latches. When targeting non-standard gateways or local servers, configure wire differences explicitly up front via pure-value options.
-
-### Endpoint URL Normalization
-
-Create a ``RemoteEndpoint`` with an explicit `baseURL`. Use ``RemoteEndpoint/openAIBaseURL`` or ``RemoteEndpoint/geminiBaseURL`` for an official service. Discovery and inference resolve their own paths from that address without duplicating version or endpoint segments:
-
-- **OpenAI adapters and discovery** recognize existing version or stage segments (`v1`, `v1.0`, `v2`, `v1beta`, `openai`, `beta`, `compatible-mode`) and append `/v1` only when none is present. Passing an already-resolved path ending in `/chat/completions`, `/responses`, or `/models` is also accepted cleanly.
-- **Gemini Interactions and native discovery** strip trailing `/interactions`, `/openai`, or `/models` suffixes, reuse an explicit version segment if already present in `baseURL`, and otherwise append ``GeminiInteractionsModel/Options/apiVersion`` (default ``GeminiAPIVersion/v1beta``). Both preserve routing queries. Discovery manages `pageSize` and `pageToken` itself.
-
-Discovery and inference recognize percent-encoded unreserved characters, so `/%76%31/%72esponses` resolves like `/v1/responses`. An encoded slash (`%2F`) stays inside its path segment.
-
-Inspect ``OpenAIResponsesModel/endpointURL``, ``OpenAIChatCompletionsModel/endpointURL``, or ``GeminiInteractionsModel/endpointURL`` to verify the resolved target URL. Invalid non-HTTP(S) or hostless URLs throw ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` when initializing the executor or starting a turn.
-
-### Local and OpenAI-Compatible Chat Completions Servers
-
-Local inference servers and third-party gateways sometimes differ from official OpenAI Chat Completions defaults (for example, rejecting `max_completion_tokens`, `stream_options`, or strict tool schemas). Configure those differences explicitly with ``OpenAIChatCompletionsModel/Options``:
+The generic parameter of ``RemoteEndpoint`` identifies a protocol family, not a provider. Swift infers the type from the factory. For stored properties and return types use ``OpenAIEndpoint`` (`RemoteEndpoint<OpenAICompatible>`) or ``GeminiEndpoint`` (`RemoteEndpoint<GeminiNative>`). The two OpenAI models accept the former; native Interactions accepts only the latter. Even a Google-hosted **OpenAI-compatible** route uses the OpenAI factory.
 
 ```swift
-let local = RemoteEndpoint(baseURL: URL(string: "http://localhost:11434/v1")!, authentication: .none)
+let openAI = try RemoteEndpoint.openAI(authentication: .apiKey(openAIKey))
+let chat = OpenAIChatCompletionsModel(id: chatID, endpoint: openAI)
+let responses = OpenAIResponsesModel(id: responsesID, endpoint: openAI)
+
+let gemini = try RemoteEndpoint.gemini(apiVersion: .v1, authentication: .apiKey(geminiKey))
+let interactions = GeminiInteractionsModel(id: geminiID, endpoint: gemini)
+```
+
+### Supply an opaque path prefix
+
+Both factories require an HTTP(S) address with a host. Invalid addresses throw ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` at creation, before credentials are resolved. The factories join paths at a slash, preserve encoded path components and routing queries, and drop the fragment. They **never** infer a version from a host or path, or remove a version or operation suffix.
+
+- **OpenAI-compatible**: The default prefix is `https://api.openai.com/v1`. Any custom `baseURL` replaces that entire prefix. The adapter appends only `models`, `responses`, or `chat/completions`.
+- **Native Gemini**: The default root is `https://generativelanguage.googleapis.com`. The endpoint appends the selected ``GeminiAPIVersion`` (`.v1beta` by default or `.v1`), then `models` or `interactions`. The version applies to both operations.
+
+| Supplied prefix | Operation | Resulting path and query |
+| --- | --- | --- |
+| `https://example.test` | Chat | `/chat/completions` |
+| `https://example.test/team/v1/` | Responses | `/team/v1/responses` |
+| `https://example.test/v1/responses` | Responses | `/v1/responses/responses` |
+| `https://example.test/a%2Fb?tenant=A%2BB` | Gemini discovery, `.v1` | `/a%2Fb/v1/models?tenant=A%2BB&pageSize=1000` |
+| `https://example.test/proxy/v1` | Gemini Interactions, `.v1beta` | `/proxy/v1/v1beta/interactions` |
+
+Inspect the model's nonthrowing `endpointURL` before deploying. A prefix ending in `responses`, `models` or `v1` can be a legitimate proxy address and doesn't cause a configuration error.
+
+### Migrating existing configurations
+
+Replace `RemoteEndpoint(baseURL:authentication:...)` with `try RemoteEndpoint.openAI(...)` or `try RemoteEndpoint.gemini(...)`. Remove the operation from a previously complete URL. Include any required OpenAI version in the prefix; move a native Gemini version to the factory argument. For example, to keep `/team/v1/interactions`, pass `/team` and `.v1`.
+
+Only `.v1` and `.v1beta` are supported on native Gemini. There is no replacement for `.v1alpha` or `.custom`. If your app persists URLs, `ModelDiscoveryProtocol` values or encoded enum cases, migrate them explicitly. The library doesn't reinterpret old settings.
+
+| Previous model option | Replacement |
+| --- | --- |
+| `requestTimeout`, `sseIdleTimeout`, `retryPolicy` | Group under `execution` using ``ExecutionPolicy``. |
+| `imageEncoding`, `pdfAttachments` | Group under `attachments` using ``AttachmentPolicy``. |
+| `schemaEncoding: .strict` or `.portable` | Use `.normalized` or `.reduced`. OpenAI also supports `.jsonObject`. |
+| `usesStrictToolSchemas`, `parallelToolCalls` | Group under `tools` using ``OpenAIToolOptions``. |
+| Chat `reasoningDialect`, `replaysPriorTurnReasoning` | Use `reasoningReplay: .replay(scope: .allTurns, dialect: .auto)` for earlier turns or `.disabled` instead of `.notSent`. |
+| Chat `extractsTaggedReasoning`, `usesLegacyMaxTokens`, `includesStreamUsage` | Group under `compatibility`. Tag extraction now requires explicit opt-in. |
+| Responses `replaysPriorTurnReasoning` | `reasoningScope: .currentTurn` (default) or `.allTurns`. |
+| Responses `includesEncryptedReasoning`, `replaysItemIDs` | Remove both. The request omits `include` and preserves returned item IDs on same-origin replay. |
+| Gemini `apiVersion`, `replaysPriorTurnReasoning` | Select the version on the endpoint. All same-origin thought steps are replayed. |
+| Gemini `cacheControl`, `streamsFunctionCallArguments` | Use `cacheWrites` and `functionCallArguments: .streamingPreview` for opt-in streaming. |
+| Gemini `sendsDeprecatedSamplingParameters` | Remove it and omit explicit `temperature` and `samplingMode` on turns. |
+
+### Local and OpenAI-compatible servers
+
+Only configure differences your server needs. The adapter doesn't infer capabilities from a model ID or retry HTTP 400 errors with fewer parameters.
+
+Neither OpenAI protocol has a field for a fixed top-K count. Omit `samplingMode` or explicitly choose a different strategy such as `.random(probabilityThreshold: 0.9)` for top-P. Only Chat Completions accepts a seed with top-P, up to `Int64.max`. Both adapters reject unsupported requests with `RemoteModelError.incompatibleEndpoint` before credential lookup or HTTP. They don't convert top-K to top-P, drop a seed or clamp it to a different value.
+
+```swift
+let local = try RemoteEndpoint.openAI(baseURL: localAPIPrefix, authentication: .none)
 let localModel = OpenAIChatCompletionsModel(
-  id: "qwen3:8b",
+  id: localModelID,
   endpoint: local,
   options: .init(
-    schemaEncoding: .portable,
-    usesStrictToolSchemas: false,
-    usesLegacyMaxTokens: true,
-    includesStreamUsage: false
+    schemaEncoding: .reduced,
+    tools: .init(usesStrictToolSchemas: false),
+    compatibility: .init(extractsTaggedReasoning: true)
   )
 )
 ```
 
+``OpenAIChatCompletionsModel/Compatibility/usesLegacyMaxTokens`` changes only the field name for a requested token limit. ``OpenAIChatCompletionsModel/Compatibility/includesStreamUsage`` requests a final usage frame by default. Disabling it omits `stream_options` but doesn't discard usage a server sends anyway.
+
 For gateways requiring a custom authentication header (such as Azure OpenAI's `api-key`), use ``RemoteAuthentication/headers(provider:)``:
 
 ```swift
-let azure = RemoteEndpoint(
+let azure = try RemoteEndpoint.openAI(
   baseURL: azureDeploymentBaseURL,
   authentication: .headers { ["api-key": try await secretStore.loadAzureKey()] }
 )
 let azureModel = OpenAIChatCompletionsModel(id: "gpt-4.1", endpoint: azure)
 ```
 
-### Stateless Responses Gateways (OpenRouter, Ollama, vLLM)
-
-``OpenAIResponsesModel`` always sends `"store": false` and never emits `previous_response_id` or `conversation`. When targeting third-party or local Responses gateways, disable encrypted reasoning inclusion, replayed item IDs, or strict tool schemas as needed via ``OpenAIResponsesModel/Options``:
-
-```swift
-let openRouter = OpenAIResponsesModel(
-  id: "openai/gpt-5-mini",
-  endpoint: .init(baseURL: URL(string: "https://openrouter.ai/api/v1")!, authentication: .apiKey(openRouterKey)),
-  options: .init(
-    includesEncryptedReasoning: false,
-    replaysItemIDs: false
-  )
-)
-
-let ollama = OpenAIResponsesModel(
-  id: "qwen3:8b",
-  endpoint: .init(baseURL: URL(string: "http://localhost:11434/v1")!, authentication: .none),
-  options: .init(
-    includesEncryptedReasoning: false,
-    replaysItemIDs: false,
-    usesStrictToolSchemas: false
-  )
-)
-
-let vllm = OpenAIResponsesModel(
-  id: "Qwen/Qwen3-8B",
-  endpoint: .init(baseURL: URL(string: "http://localhost:8000/v1")!, authentication: .none),
-  options: .init(
-    includesEncryptedReasoning: false,
-    replaysItemIDs: false
-  )
-)
-```
-
-> Note: Offline unit tests verify endpoint resolution, stateless `"store": false` payloads, explicit static wire options, and tool `call_id` round-trips, but do not certify live third-party gateway behavior or full Open Responses conformance. Verify against your live server using the gated `ResponsesGatewayLiveSmokeTests` suite (`RFM_LIVE_TESTS=1`, `RFM_LIVE_RESPONSES_BASE_URL`, `RFM_LIVE_RESPONSES_MODEL`, and optional `RFM_LIVE_RESPONSES_API_KEY`).
+``OpenAIResponsesModel`` always sends `"store": false` and never emits `previous_response_id` or `conversation`. [OpenAI stateless reasoning](https://developers.openai.com/api/docs/guides/reasoning#preserve-reasoning-without-stored-responses) no longer requires an explicit `include`. Verify multi-turn reasoning and tool replay on your own gateway: a single successful text prompt doesn't establish support for replaying IDs or encrypted items.
 
 ### Gemini Interactions Options
 
-Pass ``RemoteEndpoint/geminiBaseURL`` (`https://generativelanguage.googleapis.com`) for Google's official endpoint; ``GeminiInteractionsModel/Options/apiVersion`` defaults to ``GeminiAPIVersion/v1beta``. Key protocol switches on ``GeminiInteractionsModel/Options`` include:
-
-- ``GeminiInteractionsModel/Options/cacheControl`` (``GeminiInteractionsModel/ImplicitCacheControl``): defaults to `.providerDefault`; set `.off` to emit `"cache_control": "off"`.
+- ``GeminiInteractionsModel/Options/cacheWrites`` defaults to `.providerDefault`; `.off` requests no new implicit cache writes, not removal of existing entries or disabling cached reads.
 - ``GeminiInteractionsModel/Options/thinkingSummaries`` controls summary emission. Set reasoning strength on each turn with `ContextOptions.reasoningLevel`; when unset, the adapter omits `thinking_level`.
-- ``GeminiInteractionsModel/Options/sendsDeprecatedSamplingParameters``: defaults to `false` (omitting `temperature`, `top_p`, and `top_k`); enable only for legacy Gemini 2.5 models.
+- ``GeminiInteractionsModel/Options/functionCallArguments`` defaults to `.providerDefault`. The [streaming preview](https://aistudio.google.com/docs/function-calling#stream-function-call-arguments) requires `v1beta` and a supporting model. Selecting it on `v1` fails at executor creation. With no active functions the adapter omits the field, even on `v1beta`.
 - ``GeminiInteractionsModel/Options/maxContinuations``: bounds automatic intra-turn `requires_continuation` hops (default `4`; set `0` to disable).
+
+Explicit sampling, including greedy or random modes, throws `RemoteModelError.incompatibleEndpoint` before credential lookup or network I/O. This adapter policy avoids silently changing the caller's intent on models that [ignore or reject sampling parameters](https://aistudio.google.com/docs/whats-new-gemini-3.6#sampling-parameter-deprecation). You can still set `maximumResponseTokens`, `toolCallingMode`, and `ContextOptions.reasoningLevel`.
 
 ### Dynamic Model Discovery
 
-If your app needs a model picker, call ``RemoteEndpoint/listModels(for:requestTimeout:retryPolicy:maxPages:)`` on the same endpoint you use for inference. Relative pagination links resolve against the final page URL after redirects. Only same-origin links are followed. Same-path links retain configured routing parameters that the link does not override. Skip discovery when you already know the model identifier.
+For a model picker, call ``RemoteEndpoint/listModels(requestTimeout:retryPolicy:maxPages:)`` on the same endpoint you use for inference. The former `for:` selector is gone. Relative pagination links resolve against the final page URL after redirects. Only same-origin links are followed. Same-path links retain configured routing parameters that the link does not override. Skip discovery when you already know the model identifier.
 
 ```swift
-let openAI = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .apiKey(openAIKey))
-let openAIModels = try await openAI.listModels(for: .openAICompatible)
-let gemini = RemoteEndpoint(baseURL: RemoteEndpoint.geminiBaseURL, authentication: .apiKey(geminiKey))
-let geminiModels = try await gemini.listModels(for: .geminiNative(apiVersion: .v1beta), maxPages: 5)
+let openAIModels = try await openAI.listModels()
+let geminiModels = try await gemini.listModels(maxPages: 5)
 ```
 
 Pass the selected ``DiscoveredModel/id``, not its display name, to the model initializer. A `models/` prefix is removed only from native Gemini resource names, not OpenAI-compatible IDs. The directory can also report ownership, context and output limits, and optional support for vision, tools, structured output, and reasoning. Missing capability information stays `nil`, not `false`. These hints never override the `capabilities` you declare when creating a model. For an application-specific directory, supply identifiers from your own catalog.

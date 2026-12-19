@@ -159,9 +159,9 @@ struct HTTPTransportsTests {
       )
     }
     defer { server.stop() }
-    let endpoint = RemoteEndpoint(baseURL: server.baseURL, authentication: .none)
+    let endpoint = try RemoteEndpoint.openAI(baseURL: server.baseURL, authentication: .none)
     do {
-      _ = try await endpoint.listModels(for: .openAICompatible, retryPolicy: .init(maxRetries: 1))
+      _ = try await endpoint.listModels(retryPolicy: .init(maxRetries: 1))
       Issue.record("Expected redirect refusal")
     } catch RemoteModelError.redirectRefused(_, let destination, let status) {
       #expect(destination == destinationURL)

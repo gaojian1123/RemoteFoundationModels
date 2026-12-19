@@ -6,45 +6,21 @@ struct ResolvedInferenceEndpoint: Sendable, Equatable {
   let canonicalOrigin: String
 }
 
-/// Supported inference endpoint protocols for validated resolution and origin derivation.
-enum InferenceEndpointTarget: Sendable, Equatable {
-  case openAIChatCompletions
-  case openAIResponses
-  case geminiInteractions(apiVersion: GeminiAPIVersion)
+/// An operation URL and the address safe to include in executor identity.
+struct InferenceRoute: Sendable {
+  let url: URL
+  let executorURL: URL
 
-  var protocolID: String {
-    switch self {
-    case .openAIChatCompletions:
-      "chat_completions"
-    case .openAIResponses:
-      "responses"
-    case .geminiInteractions:
-      "gemini-interactions"
+  init(prefix: URL, path: String) throws {
+    url = prefix.appending(path: path, directoryHint: .notDirectory)
+    guard let address = EndpointURLResolver.credentialFreeComponents(url)?.url else {
+      throw RemoteModelError.incompatibleEndpoint(message: "Unable to construct the inference address.")
     }
-  }
-
-  var endpointTarget: EndpointTarget {
-    switch self {
-    case .openAIChatCompletions:
-      .openAIChatCompletions
-    case .openAIResponses:
-      .openAIResponses
-    case .geminiInteractions(let apiVersion):
-      .geminiInteractions(apiVersion: apiVersion)
-    }
+    executorURL = address
   }
 }
 
-/// Supported remote inference and model-discovery endpoint targets.
-enum EndpointTarget: Sendable, Equatable {
-  case openAIChatCompletions
-  case openAIResponses
-  case openAIModels
-  case geminiInteractions(apiVersion: GeminiAPIVersion)
-  case geminiModels(apiVersion: GeminiAPIVersion)
-}
-
-/// Canonical URL validator, endpoint normalizer, and origin builder shared across protocols.
+/// URL validation, opaque path composition and origin comparison shared across protocols.
 enum EndpointURLResolver {
   static func isSameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
     guard let scheme = lhs.scheme?.lowercased(), scheme == "http" || scheme == "https",
@@ -84,22 +60,28 @@ enum EndpointURLResolver {
     components.percentEncodedQueryItems = existing + (components.percentEncodedQueryItems ?? [])
   }
 
-  /// Validates that `baseURL` uses `http` or `https` and includes a non-empty host.
-  static func validateBaseURL(_ baseURL: URL) throws {
-    guard validatedComponents(for: baseURL) != nil else {
+  /// Prepare the separator for appending paths without interpreting or decoding the prefix.
+  static func requestPrefix(_ baseURL: URL) throws -> URL {
+    guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: true),
+      let scheme = components.scheme?.lowercased(), scheme == "https" || scheme == "http",
+      let host = components.host, !host.isEmpty
+    else {
       throw RemoteModelError.incompatibleEndpoint(
         statusCode: nil,
         message: "Invalid base URL '\(redactedURLDescription(baseURL))': expected http or https URL with host.",
       )
     }
+    components.fragment = nil
+    var path = components.percentEncodedPath
+    while path.last == "/" { path.removeLast() }
+    components.percentEncodedPath = path
+    guard let prefix = components.url else {
+      throw RemoteModelError.incompatibleEndpoint(message: "Unable to construct the request prefix.")
+    }
+    return prefix
   }
 
-  /// Validates both `baseURL` and a non-blank `modelID`.
-  static func validate(baseURL: URL?, modelID: String) throws {
-    guard let baseURL else {
-      throw RemoteModelError.incompatibleEndpoint(message: "Invalid base URL.")
-    }
-    try validateBaseURL(baseURL)
+  static func validate(modelID: String) throws {
     guard !modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
       throw RemoteModelError.incompatibleEndpoint(
         statusCode: nil,
@@ -108,35 +90,20 @@ enum EndpointURLResolver {
     }
   }
 
-  /// Resolves `target` from `baseURL` without throwing, returning `baseURL` unchanged if invalid.
-  static func resolve(baseURL: URL, target: EndpointTarget) -> URL {
-    resolveComponents(baseURL: baseURL, target: target) ?? baseURL
-  }
-
-  /// Validates inputs, resolves the inference endpoint URL, and derives its canonical origin.
+  /// Use runtime routing parameters only for the executor's original operation.
   static func resolveInference(
-    baseURL: URL?,
-    endpoint: RemoteEndpoint,
-    target: InferenceEndpointTarget,
+    executorURL: URL,
+    runtimeURL: URL,
+    protocolID: String,
     modelID: String,
   ) throws -> ResolvedInferenceEndpoint {
-    try validate(baseURL: baseURL, modelID: modelID)
-    guard let baseURL, isSameOrigin(baseURL, endpoint.baseURL) else {
+    guard isSameOrigin(executorURL, runtimeURL) else {
       throw RemoteModelError.incompatibleEndpoint(message: "The model and executor must use the same HTTP origin.")
     }
-    guard let configured = resolveComponents(baseURL: baseURL, target: target.endpointTarget),
-      let runtime = resolveComponents(baseURL: endpoint.baseURL, target: target.endpointTarget)
-    else {
-      throw RemoteModelError.incompatibleEndpoint(
-        statusCode: nil,
-        message: "Unable to construct endpoint URL from '\(redactedURLDescription(baseURL))'.",
-      )
-    }
-    // Both a base address and a full operation URL may select the same route.
-    let resolvedURL = isSamePath(configured, runtime) ? runtime : configured
+    let resolvedURL = isSamePath(executorURL, runtimeURL) ? runtimeURL : executorURL
     let origin = makeCanonicalOrigin(
       endpointURL: resolvedURL,
-      protocolID: target.protocolID,
+      protocolID: protocolID,
       modelID: modelID,
     )
     return ResolvedInferenceEndpoint(url: resolvedURL, canonicalOrigin: origin)
@@ -159,6 +126,31 @@ enum EndpointURLResolver {
     credentialFreeComponents(url)?.string ?? "<invalid URL>"
   }
 
+  /// Sanitize structured references in provider metadata, never the model's text or inline data.
+  static func redactingReplayURLs(in value: JSONValue) -> JSONValue {
+    switch value {
+    case .array(let parts):
+      return .array(parts.map(redactingReplayURLs))
+    case .object(let object):
+      var result = JSONObject()
+      for (key, field) in object {
+        if (key == "url" || key == "uri"), let address = field.stringValue {
+          guard let url = URL(string: address) else {
+            result[key] = "<invalid URL>"
+            continue
+          }
+          let safe = redactedURLDescription(url)
+          result[key] = safe == url.absoluteString ? field : .string(safe)
+        } else {
+          result[key] = redactingReplayURLs(in: field)
+        }
+      }
+      return .object(result)
+    default:
+      return value
+    }
+  }
+
   static func redactingURLs(in message: String) -> String {
     guard message.contains("://") else { return message }
     return message.replacing(#/(?i:https?)://[^\s<>"`]+/#) { match in
@@ -173,146 +165,6 @@ enum EndpointURLResolver {
       return URLError(error.code)
     }
     return URLError(error.code, userInfo: [NSURLErrorFailingURLErrorKey: url])
-  }
-
-  private static func validatedComponents(for baseURL: URL) -> URLComponents? {
-    guard let components = URLComponents(url: baseURL, resolvingAgainstBaseURL: true),
-      let scheme = components.scheme?.lowercased(),
-      scheme == "https" || scheme == "http",
-      let host = components.host, !host.isEmpty
-    else {
-      return nil
-    }
-    return components
-  }
-
-  private static func resolveComponents(baseURL: URL, target: EndpointTarget) -> URL? {
-    guard var components = validatedComponents(for: baseURL) else {
-      return nil
-    }
-    components.fragment = nil
-
-    // An escaped slash belongs to its segment and must not change the destination.
-    var segments = normalizedEscapes(components.percentEncodedPath)
-      .split(separator: "/")
-      .map(String.init)
-
-    switch target {
-    case .openAIChatCompletions:
-      resolveOpenAISegments(&segments, targetSuffix: ["chat", "completions"])
-
-    case .openAIResponses:
-      resolveOpenAISegments(&segments, targetSuffix: ["responses"])
-
-    case .openAIModels:
-      resolveOpenAISegments(&segments, targetSuffix: ["models"])
-
-    case .geminiInteractions(let apiVersion):
-      resolveGeminiSegments(&segments, apiVersion: apiVersion, endpointSegment: "interactions")
-
-    case .geminiModels(let apiVersion):
-      resolveGeminiSegments(&segments, apiVersion: apiVersion, endpointSegment: "models")
-      setPaginationItem(URLQueryItem(name: "pageSize", value: "1000"), in: &components, removing: ["pageToken"])
-    }
-
-    components.percentEncodedPath = "/" + segments.joined(separator: "/")
-    return components.url
-  }
-
-  private static func resolveOpenAISegments(_ segments: inout [String], targetSuffix: [String]) {
-    if hasTrailingSuffix(segments, targetSuffix) {
-      return
-    }
-    stripTrailingOpenAISuffixes(&segments)
-    if let last = segments.last, isOpenAIVersionOrStageSegment(last) {
-      segments.append(contentsOf: targetSuffix)
-    } else {
-      segments.append("v1")
-      segments.append(contentsOf: targetSuffix)
-    }
-  }
-
-  private static func stripTrailingOpenAISuffixes(_ segments: inout [String]) {
-    while true {
-      if hasTrailingSuffix(segments, ["chat", "completions"]) {
-        segments.removeLast(2)
-      } else if hasTrailingSuffix(segments, ["responses"]) || hasTrailingSuffix(segments, ["models"]) {
-        segments.removeLast()
-      } else {
-        break
-      }
-    }
-  }
-
-  private static func resolveGeminiSegments(
-    _ segments: inout [String],
-    apiVersion: GeminiAPIVersion,
-    endpointSegment: String,
-  ) {
-    while let last = segments.last?.lowercased(),
-      last == "interactions" || last == "openai" || last == "models"
-    {
-      segments.removeLast()
-    }
-
-    var version = URLComponents()
-    version.path = apiVersion.pathSegment
-    let effectiveVersion = version.percentEncodedPath
-
-    let hasMatchingVersionOrStage =
-      segments.last.map {
-        isStrictVersionSegment($0) || $0.lowercased() == effectiveVersion.lowercased()
-      } ?? false
-    if !hasMatchingVersionOrStage {
-      segments.append(effectiveVersion)
-    }
-
-    segments.append(endpointSegment)
-  }
-
-  private static func hasTrailingSuffix(_ segments: [String], _ suffix: [String]) -> Bool {
-    guard segments.count >= suffix.count else { return false }
-    let offset = segments.count - suffix.count
-    for index in suffix.indices where segments[offset + index].lowercased() != suffix[index] {
-      return false
-    }
-    return true
-  }
-
-  private static func isOpenAIVersionOrStageSegment(_ segment: String) -> Bool {
-    let lower = segment.lowercased()
-    if lower == "openai" || lower == "beta" || lower == "compatible-mode" {
-      return true
-    }
-    return isStrictVersionSegment(lower)
-  }
-
-  private static func isStrictVersionSegment(_ segment: String) -> Bool {
-    let lower = segment.lowercased()
-    guard lower.hasPrefix("v") else { return false }
-
-    var index = lower.index(after: lower.startIndex)
-    let majorStart = index
-    while index < lower.endIndex, isASCIIDigit(lower[index]) {
-      lower.formIndex(after: &index)
-    }
-    guard index > majorStart else { return false }
-
-    while index < lower.endIndex, lower[index] == "." {
-      lower.formIndex(after: &index)
-      let partStart = index
-      while index < lower.endIndex, isASCIIDigit(lower[index]) {
-        lower.formIndex(after: &index)
-      }
-      guard index > partStart else { return false }
-    }
-
-    let suffix = lower[index...]
-    return suffix.isEmpty || suffix == "alpha" || suffix == "beta"
-  }
-
-  private static func isASCIIDigit(_ character: Character) -> Bool {
-    character.isASCII && character.isNumber
   }
 
   // MARK: - Canonical Origin

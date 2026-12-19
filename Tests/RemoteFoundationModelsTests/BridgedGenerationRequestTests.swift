@@ -154,7 +154,7 @@ struct BridgedGenerationRequestTests {
     // Orphaned toolOutput PDF is also skipped cleanly when opt-in pdfAttachments is enabled.
     let bridgedWithPDFEnabled = try BridgedGenerationRequest(
       request,
-      pdfAttachments: .default,
+      attachments: .init(pdfAttachments: .default),
       imageCache: cache,
     )
     #expect(cache.entryCount == 0)
@@ -246,7 +246,7 @@ struct BridgedGenerationRequestTests {
 
     let pruned = try BridgedGenerationRequest(
       makeRequest(entries: entries),
-      replaysPriorTurnReasoning: false,
+      reasoningScope: .currentTurn,
     )
     #expect(pruned.turns.count == 6)
 
@@ -289,10 +289,10 @@ struct BridgedGenerationRequestTests {
     #expect(finalAssistant.reasonings.count == 1)
     #expect(finalAssistant.joinedResponseText == "Final")
 
-    // With replaysPriorTurnReasoning == true, prior-turn reasoning is preserved too.
+    // With .allTurns, prior-turn reasoning is preserved too.
     let replayed = try BridgedGenerationRequest(
       makeRequest(entries: entries),
-      replaysPriorTurnReasoning: true,
+      reasoningScope: .allTurns,
     )
     guard case .assistant(let replayedTurn1) = replayed.turns[1] else {
       Issue.record("Expected turn 1 assistant when replaying prior reasoning")
@@ -314,7 +314,7 @@ struct BridgedGenerationRequestTests {
       .response(Transcript.Response(segments: [.text(.init(content: "Standalone response"))])),
     ])
 
-    let bridged = try BridgedGenerationRequest(request, replaysPriorTurnReasoning: false)
+    let bridged = try BridgedGenerationRequest(request, reasoningScope: .currentTurn)
     guard case .assistant(let assistant) = bridged.turns.first else {
       Issue.record("Expected single assistant turn")
       return
@@ -460,7 +460,7 @@ struct BridgedGenerationRequestTests {
   // MARK: - Options Normalization
 
   @Test("Normalizes ContextOptions reasoning levels and omits missing or blank values")
-  func normalizesReasoningEffort() {
+  func normalizesReasoningEffort() throws {
     let cases: [(ContextOptions.ReasoningLevel?, String?)] = [
       (.light, "low"),
       (.moderate, "medium"),
@@ -473,7 +473,7 @@ struct BridgedGenerationRequestTests {
 
     for (level, expected) in cases {
       let req = makeRequest(entries: [], contextOptions: ContextOptions(reasoningLevel: level))
-      let options = BridgedGenerationRequest.Options(request: req)
+      let options = try BridgedGenerationRequest.Options(request: req)
       #expect(options.reasoningEffort == expected)
     }
   }
@@ -488,7 +488,7 @@ struct BridgedGenerationRequestTests {
       tools: [],
       generationOptions: GenerationOptions(toolCallingMode: .required),
     )
-    let noToolsOpts = BridgedGenerationRequest.Options(request: noToolsReq)
+    let noToolsOpts = try BridgedGenerationRequest.Options(request: noToolsReq)
     #expect(noToolsOpts.toolChoice == .none)
     #expect(noToolsOpts.hasActiveTools == false)
     #expect(noToolsOpts.activeTools == nil)
@@ -499,7 +499,7 @@ struct BridgedGenerationRequestTests {
       tools: [tool],
       generationOptions: GenerationOptions(toolCallingMode: .disallowed),
     )
-    let disallowedOpts = BridgedGenerationRequest.Options(request: disallowedReq)
+    let disallowedOpts = try BridgedGenerationRequest.Options(request: disallowedReq)
     #expect(disallowedOpts.effectiveTools.isEmpty)
     #expect(disallowedOpts.toolChoice == .none)
     #expect(disallowedOpts.hasActiveTools == false)
@@ -507,7 +507,7 @@ struct BridgedGenerationRequestTests {
 
     // Tools + nil mode -> .allowed.
     let defaultModeReq = makeRequest(entries: [], tools: [tool])
-    let defaultModeOpts = BridgedGenerationRequest.Options(request: defaultModeReq)
+    let defaultModeOpts = try BridgedGenerationRequest.Options(request: defaultModeReq)
     #expect(defaultModeOpts.toolChoice == .allowed)
     #expect(defaultModeOpts.hasActiveTools == true)
     #expect(defaultModeOpts.activeTools?.choice == .allowed)
@@ -532,11 +532,11 @@ struct BridgedGenerationRequestTests {
     #expect(bridgedRequired.options.maximumResponseTokens == 512)
     #expect(
       bridgedRequired.options.sampling
-        == BridgedGenerationRequest.Options.Sampling(temperature: 0.0, topP: nil, topK: nil, seed: nil)
+        == BridgedGenerationRequest.Options.Sampling(temperature: 0.0, topP: nil, seed: nil)
     )
 
     // Explicit temperature wins over .greedy folding.
-    let explicitTempOpts = BridgedGenerationRequest.Options(
+    let explicitTempOpts = try BridgedGenerationRequest.Options(
       request: makeRequest(
         entries: [],
         generationOptions: GenerationOptions(samplingMode: .greedy, temperature: 0.65),
@@ -545,7 +545,7 @@ struct BridgedGenerationRequestTests {
     #expect(explicitTempOpts.sampling.temperature == 0.65)
 
     // Probability threshold + seed.
-    let topPOpts = BridgedGenerationRequest.Options(
+    let topPOpts = try BridgedGenerationRequest.Options(
       request: makeRequest(
         entries: [],
         generationOptions: GenerationOptions(
@@ -556,21 +556,7 @@ struct BridgedGenerationRequestTests {
     )
     #expect(
       topPOpts.sampling
-        == BridgedGenerationRequest.Options.Sampling(temperature: 0.7, topP: 0.9, topK: nil, seed: 42)
-    )
-
-    // Top-K + UInt64.max seed clamps safely to Int64.max.
-    let topKOpts = BridgedGenerationRequest.Options(
-      request: makeRequest(
-        entries: [],
-        generationOptions: GenerationOptions(
-          samplingMode: .random(top: 40, seed: UInt64.max)
-        ),
-      )
-    )
-    #expect(
-      topKOpts.sampling
-        == BridgedGenerationRequest.Options.Sampling(temperature: nil, topP: nil, topK: 40, seed: Int64.max)
+        == BridgedGenerationRequest.Options.Sampling(temperature: 0.7, topP: 0.9, seed: 42)
     )
   }
 
@@ -612,7 +598,9 @@ struct BridgedGenerationRequestTests {
     ])
 
     let encoding = ImageEncoding(format: .jpeg(quality: 0.8), maxLongEdge: 120)
-    let bridged = try BridgedGenerationRequest(request, imageEncoding: encoding, imageCache: cacheA)
+    let bridged = try BridgedGenerationRequest(
+      request, attachments: .init(imageEncoding: encoding), imageCache: cacheA,
+    )
 
     #expect(cacheA.entryCount == 2)
     #expect(cacheB.entryCount == 0)
@@ -735,12 +723,13 @@ struct BridgedGenerationRequestTests {
         ])
       )
     ])
-    let rotatedBridged = try BridgedGenerationRequest(rotatedRequest, imageEncoding: encoding, imageCache: cache)
+    let attachments = AttachmentPolicy(imageEncoding: encoding)
+    let rotatedBridged = try BridgedGenerationRequest(rotatedRequest, attachments: attachments, imageCache: cache)
     #expect(cache.entryCount == 1)
     #expect(isolatedCache.entryCount == 0)
 
     // Repeated bridge with the same file URL reuses the injected cache without inserting a second entry.
-    let repeatedRotated = try BridgedGenerationRequest(rotatedRequest, imageEncoding: encoding, imageCache: cache)
+    let repeatedRotated = try BridgedGenerationRequest(rotatedRequest, attachments: attachments, imageCache: cache)
     #expect(cache.entryCount == 1)
     #expect(isolatedCache.entryCount == 0)
 
@@ -768,7 +757,7 @@ struct BridgedGenerationRequestTests {
         ])
       )
     ])
-    let upBridged = try BridgedGenerationRequest(upRequest, imageEncoding: encoding, imageCache: cache)
+    let upBridged = try BridgedGenerationRequest(upRequest, attachments: attachments, imageCache: cache)
     guard case .prompt(let upContent) = upBridged.turns.first,
       case .image(let upImage, _) = upContent.parts.first
     else {
@@ -918,7 +907,7 @@ struct BridgedGenerationRequestTests {
     ])
     let pdfOnlyBridged = try BridgedGenerationRequest(
       pdfOnlyReq,
-      pdfAttachments: PDFAttachmentOptions(maxTotalBytes: pdfA.count),
+      attachments: .init(pdfAttachments: PDFAttachmentOptions(maxTotalBytes: pdfA.count)),
       capabilities: visionCaps,
       imageCache: pdfOnlyCache,
     )
@@ -971,7 +960,7 @@ struct BridgedGenerationRequestTests {
     ])
     let mixedBridged = try BridgedGenerationRequest(
       mixedReq,
-      pdfAttachments: PDFAttachmentOptions(maxTotalBytes: exactLimit),
+      attachments: .init(pdfAttachments: PDFAttachmentOptions(maxTotalBytes: exactLimit)),
       capabilities: visionCaps,
       imageCache: mixedCache,
     )
@@ -991,7 +980,7 @@ struct BridgedGenerationRequestTests {
     do {
       _ = try BridgedGenerationRequest(
         mixedReq,
-        pdfAttachments: PDFAttachmentOptions(maxTotalBytes: exactLimit - 1),
+        attachments: .init(pdfAttachments: PDFAttachmentOptions(maxTotalBytes: exactLimit - 1)),
         capabilities: visionCaps,
         imageCache: EncodedImageCache(maxBytes: 1_000_000, maxEntries: 8),
       )
@@ -1077,7 +1066,7 @@ struct BridgedGenerationRequestTests {
       do {
         _ = try BridgedGenerationRequest(
           makeRequest(entries: [entry]),
-          pdfAttachments: pdfOpts,
+          attachments: .init(pdfAttachments: pdfOpts),
           capabilities: caps,
           imageCache: EncodedImageCache(maxBytes: 1_000_000, maxEntries: 8),
         )
@@ -1102,7 +1091,7 @@ struct BridgedGenerationRequestTests {
     do {
       _ = try BridgedGenerationRequest(
         pairedToolPDFReq,
-        pdfAttachments: enabledPDF,
+        attachments: .init(pdfAttachments: enabledPDF),
         capabilities: visionCaps,
         imageCache: EncodedImageCache(maxBytes: 1_000_000, maxEntries: 8),
       )
@@ -1124,7 +1113,7 @@ struct BridgedGenerationRequestTests {
             .attachment(.init(content: .data(.init(contentType: .png, content: pngData))))
           ]))
       ]),
-      pdfAttachments: enabledPDF,
+      attachments: .init(pdfAttachments: enabledPDF),
       capabilities: textOnlyCaps,
       imageCache: EncodedImageCache(maxBytes: 1_000_000, maxEntries: 8),
     )

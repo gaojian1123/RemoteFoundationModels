@@ -14,23 +14,19 @@ private struct DiagnosticScore {
 struct AuthenticationTests {
   @Test("Protocol keys, custom headers and unauthenticated access use the endpoint's credentials")
   func resolvesAuthentication() async throws {
-    let cases: [(ModelDiscoveryProtocol, RemoteAuthentication, [String: String])] = [
-      (.openAICompatible, .apiKey("openai"), ["Authorization": "Bearer openai"]),
-      (.geminiNative(), .apiKey { "gemini" }, ["x-goog-api-key": "gemini"]),
-      (.openAICompatible, .headers(["api-key": "azure"]), ["api-key": "azure"]),
-      (
-        .openAICompatible, .headers { ["X-Tenant": "acme", "X-Token": "proxy"] },
-        ["X-Tenant": "acme", "X-Token": "proxy"],
-      ),
-      (.openAICompatible, .none, [:]),
+    let cases: [(RemoteAuthentication, [String: String])] = [
+      (.apiKey("openai"), ["Authorization": "Bearer openai"]),
+      (.headers(["api-key": "azure"]), ["api-key": "azure"]),
+      (.headers { ["X-Tenant": "acme", "X-Token": "proxy"] }, ["X-Tenant": "acme", "X-Token": "proxy"]),
+      (.none, [:]),
     ]
-    for (dialect, authentication, credentials) in cases {
+    for (authentication, credentials) in cases {
       let transport = StubHTTPTransport([.json(body: #"{"data":[{"id":"example"}]}"#)])
-      let endpoint = RemoteEndpoint(
-        baseURL: RemoteEndpoint.openAIBaseURL, authentication: authentication,
+      let endpoint = try RemoteEndpoint.openAI(
+        authentication: authentication,
         extraHeaders: ["X-Trace": "sample"], transport: transport,
       )
-      _ = try await endpoint.listModels(for: dialect)
+      _ = try await endpoint.listModels()
       let request = try #require(transport.recordedRequests.first)
       var expected = credentials
       expected["X-Trace"] = "sample"
@@ -49,11 +45,9 @@ struct AuthenticationTests {
       .headers(["X-Token": "a", "x-token": "b"]), .headers { ["X-Token": "a", "x-token": "b"] },
     ]
     for authentication in invalid {
-      let endpoint = RemoteEndpoint(
-        baseURL: RemoteEndpoint.openAIBaseURL, authentication: authentication, transport: transport,
-      )
+      let endpoint = try RemoteEndpoint.openAI(authentication: authentication, transport: transport)
       do {
-        _ = try await endpoint.listModels(for: .openAICompatible)
+        _ = try await endpoint.listModels()
         Issue.record("Expected missing credentials")
       } catch let error as RemoteModelError {
         guard case .missingCredentials = error else { throw error }
@@ -69,13 +63,14 @@ struct AuthenticationTests {
       .json(body: #"{"data":[{"id":"selected"}]}"#),
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
-    let endpoint = RemoteEndpoint(
-      baseURL: RemoteEndpoint.openAIBaseURL, authentication: .headers { ["X-Token": "current"] },
+    let endpoint = try RemoteEndpoint.openAI(
+      authentication: .headers { ["X-Token": "current"] },
       extraHeaders: ["X-Tenant": "tenant", "x-token": "stale"], transport: transport,
     )
-    let models = try await endpoint.listModels(for: .openAICompatible, requestTimeout: .seconds(7))
+    let models = try await endpoint.listModels(requestTimeout: .seconds(7))
     let model = OpenAIResponsesModel(
-      id: try #require(models.first?.id), endpoint: endpoint, options: .init(requestTimeout: .seconds(90)),
+      id: try #require(models.first?.id), endpoint: endpoint,
+      options: .init(execution: .init(requestTimeout: .seconds(90))),
     )
     _ = try await LanguageModelSession(model: model).respond(to: "Hi")
     let requests = transport.recordedRequests
@@ -124,8 +119,13 @@ struct AuthenticationTests {
       from: Data(#"{"inputTokens":-1,"outputTokens":-2,"cachedInputTokens":-3,"reasoningTokens":-4}"#.utf8),
     )
     #expect(decodedUsage == .zero)
-    let dialect = ModelDiscoveryProtocol.geminiNative(apiVersion: .custom("v2beta"))
-    #expect(try JSONDecoder().decode(ModelDiscoveryProtocol.self, from: JSONEncoder().encode(dialect)) == dialect)
+    var execution = ExecutionPolicy(requestTimeout: .seconds(-2), sseIdleTimeout: .zero)
+    #expect(execution.requestTimeout == .zero)
+    #expect(execution.sseIdleTimeout == nil)
+    execution.requestTimeout = .milliseconds(-5)
+    execution.sseIdleTimeout = .seconds(-1)
+    #expect(execution.requestTimeout == .zero)
+    #expect(execution.sseIdleTimeout == nil)
   }
 
   @Test("Executors use their own address and model ID, but runtime headers come from the supplied model")
@@ -140,17 +140,22 @@ struct AuthenticationTests {
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
       try .sseFixture(named: "gemini-text-streaming.sse"),
     ])
-    let access = RemoteEndpoint(
+    let access = try RemoteEndpoint.openAI(
       baseURL: try #require(URL(string: "https://example.com/model")), authentication: .none,
       extraHeaders: ["X-Source": "model"], transport: transport,
     )
-    let config = RemoteEndpoint(
+    let config = try RemoteEndpoint.openAI(
       baseURL: try #require(URL(string: "https://example.com/executor")), authentication: .none,
       extraHeaders: ["X-Source": "executor"],
     )
     let chat = OpenAIChatCompletionsModel(id: "chat", endpoint: config)
     let responses = OpenAIResponsesModel(id: "responses", endpoint: config)
-    let gemini = GeminiInteractionsModel(id: "gemini", endpoint: config, options: .init(apiVersion: .v1))
+    let gemini = GeminiInteractionsModel(
+      id: "gemini", endpoint: try .gemini(baseURL: config.baseURL, apiVersion: .v1, authentication: .none),
+    )
+    let geminiAccess = try RemoteEndpoint.gemini(
+      baseURL: access.baseURL, authentication: .none, extraHeaders: ["X-Source": "model"], transport: transport,
+    )
     let channel = LanguageModelExecutorGenerationChannel()
     let drain = Task { for try await _ in channel {} }
     defer { drain.cancel() }
@@ -159,11 +164,11 @@ struct AuthenticationTests {
     try await OpenAIResponsesModel.Executor(configuration: responses.executorConfiguration)
       .respond(to: request, model: .init(id: "other", endpoint: access), streamingInto: channel)
     try await GeminiInteractionsModel.Executor(configuration: gemini.executorConfiguration)
-      .respond(to: request, model: .init(id: "other", endpoint: access), streamingInto: channel)
+      .respond(to: request, model: .init(id: "other", endpoint: geminiAccess), streamingInto: channel)
     let requests = transport.recordedRequests
     #expect(
       requests.map(\.url.path) == [
-        "/executor/v1/chat/completions", "/executor/v1/responses", "/executor/v1/interactions",
+        "/executor/chat/completions", "/executor/responses", "/executor/v1/interactions",
       ])
     for (request, id) in zip(requests, ["chat", "responses", "gemini"]) {
       #expect(request.headers["X-Source"] == "model")
@@ -180,23 +185,27 @@ struct AuthenticationTests {
     )
     let transport = StubHTTPTransport(Array(repeating: .error(CancellationError()), count: 3))
     let lookups = Mutex(0)
-    let endpoint = RemoteEndpoint(
+    let auth = RemoteAuthentication.apiKey {
+      lookups.withLock { $0 += 1 }
+      return "test"
+    }
+    let endpoint = try RemoteEndpoint.openAI(
       baseURL: try #require(URL(string: "https://example.com/v1")),
-      authentication: .apiKey {
-        lookups.withLock { $0 += 1 }
-        return "test"
-      },
+      authentication: auth,
       extraHeaders: ["X-Tenant": "sample"],
       transport: transport,
     )
-    let otherHost = RemoteEndpoint(
+    let native = try RemoteEndpoint.gemini(
+      baseURL: #require(URL(string: "https://example.com")), authentication: auth, transport: transport,
+    )
+    let otherHost = try RemoteEndpoint.openAI(
       baseURL: try #require(URL(string: "https://other.example/v1")), authentication: .none,
     )
-    let otherPort = RemoteEndpoint(
+    let otherPort = try RemoteEndpoint.openAI(
       baseURL: try #require(URL(string: "https://example.com:8443/v1")), authentication: .none,
     )
-    let otherScheme = RemoteEndpoint(
-      baseURL: try #require(URL(string: "http://example.com/v1")), authentication: .none,
+    let otherScheme = try RemoteEndpoint.gemini(
+      baseURL: #require(URL(string: "http://example.com")), authentication: .none,
     )
     let chat = OpenAIChatCompletionsModel(id: "chat", endpoint: otherHost)
     let responses = OpenAIResponsesModel(id: "responses", endpoint: otherPort)
@@ -211,7 +220,7 @@ struct AuthenticationTests {
     }
     await #expect(throws: RemoteModelError.self) {
       try await GeminiInteractionsModel.Executor(configuration: gemini.executorConfiguration)
-        .respond(to: request, model: .init(id: gemini.id, endpoint: endpoint), streamingInto: .init())
+        .respond(to: request, model: .init(id: gemini.id, endpoint: native), streamingInto: .init())
     }
     #expect(lookups.withLock { $0 } == 0)
     #expect(transport.recordedRequests.isEmpty)
@@ -224,32 +233,38 @@ struct AuthenticationTests {
     parts.user = "fixture"
     parts.password = UUID().uuidString
     let transport = StubHTTPTransport([try .sseFixture(named: "openai-responses-basic-stream.sse")])
-    let withUserInfo = RemoteEndpoint(baseURL: try #require(parts.url), authentication: .none, transport: transport)
-    let clean = RemoteEndpoint(baseURL: try #require(URL(string: "https://example.com/openai")), authentication: .none)
+    let withUserInfo = try RemoteEndpoint.openAI(
+      baseURL: #require(parts.url), authentication: .none, transport: transport,
+    )
+    let clean = try RemoteEndpoint.openAI(
+      baseURL: #require(URL(string: "https://example.com/openai")), authentication: .none,
+    )
     let responses = OpenAIResponsesModel(id: "test", endpoint: withUserInfo)
     #expect(responses.executorConfiguration == OpenAIResponsesModel(id: "test", endpoint: clean).executorConfiguration)
     #expect(
       OpenAIChatCompletionsModel(id: "test", endpoint: withUserInfo).executorConfiguration
         == OpenAIChatCompletionsModel(id: "test", endpoint: clean).executorConfiguration)
+    let native = try RemoteEndpoint.gemini(baseURL: withUserInfo.baseURL, authentication: .none)
+    let nativeClean = try RemoteEndpoint.gemini(baseURL: clean.baseURL, authentication: .none)
     #expect(
-      GeminiInteractionsModel(id: "test", endpoint: withUserInfo).executorConfiguration
-        == GeminiInteractionsModel(id: "test", endpoint: clean).executorConfiguration)
+      GeminiInteractionsModel(id: "test", endpoint: native).executorConfiguration
+        == GeminiInteractionsModel(id: "test", endpoint: nativeClean).executorConfiguration)
     _ = try await LanguageModelSession(model: responses).respond(to: "Hi")
     let sent = try #require(transport.recordedRequests.first)
     #expect(sent.url.query == "api-version=2025-04-01")
   }
 
   @Test(
-    "Equivalent origins and paths retain the runtime endpoint's routing query",
+    "The runtime routing query is used only for equivalent operation paths",
     arguments: ["openai", "openai/responses", "acme%2feast"],
   )
   func equivalentOriginRouting(_ path: String) async throws {
     let transport = StubHTTPTransport([try .sseFixture(named: "openai-responses-basic-stream.sse")])
     let configuredPath = path.hasPrefix("acme") ? "acme%2Feast" : "openai"
-    let configured = RemoteEndpoint(
+    let configured = try RemoteEndpoint.openAI(
       baseURL: try #require(URL(string: "https://example.com:443/\(configuredPath)/")), authentication: .none,
     )
-    let access = RemoteEndpoint(
+    let access = try RemoteEndpoint.openAI(
       baseURL: try #require(URL(string: "https://example.com/\(path)?api-version=2025-04-01")),
       authentication: .none, transport: transport,
     )
@@ -265,7 +280,10 @@ struct AuthenticationTests {
     let drain = Task { for try await _ in channel {} }
     defer { drain.cancel() }
     try await executor.respond(to: request, model: .init(id: "model", endpoint: access), streamingInto: channel)
-    #expect(transport.recordedRequests.first?.url.query == "api-version=2025-04-01")
+    let sent = try #require(transport.recordedRequests.first?.url)
+    #expect(sent.query == (path == "openai/responses" ? nil : "api-version=2025-04-01"))
+    let sentPrefix = path.hasPrefix("acme") ? path : "openai"
+    #expect(sent.path(percentEncoded: true) == "/\(sentPrefix)/responses")
   }
 
   @Test("Canonical origins omit only the scheme's default port")
@@ -276,7 +294,7 @@ struct AuthenticationTests {
       ("https://example.com:8443", "https://example.com:8443"),
     ] {
       let transport = StubHTTPTransport([try .sseFixture(named: "openai-responses-basic-stream.sse")])
-      let endpoint = RemoteEndpoint(
+      let endpoint = try RemoteEndpoint.openAI(
         baseURL: try #require(URL(string: address)), authentication: .none, transport: transport,
       )
       let session = LanguageModelSession(model: OpenAIResponsesModel(id: "sample", endpoint: endpoint))
@@ -285,30 +303,31 @@ struct AuthenticationTests {
         guard case .response(let response) = entry else { return nil }
         return try response.metadata["rfm.origin"]?.value(String.self)
       }
-      #expect(origins == ["\(expected)/v1/responses|responses|sample"])
+      #expect(origins == ["\(expected)/responses|responses|sample"])
     }
   }
 
   @Test(
-    "Inference recognizes escaped routes without splitting an escaped tenant name",
+    "Inference preserves escaped prefixes and only normalizes escapes for origin comparison",
     arguments: ["v1", "%76%31", "v1/%72esponses"],
   )
   func escapedEndpointPath(_ route: String) async throws {
     let baseURL = try #require(URL(string: "https://example.test/acme%2Feast/\(route)"))
     let transport = StubHTTPTransport([try .sseFixture(named: "openai-responses-basic-stream.sse")])
     let model = OpenAIResponsesModel(
-      id: "test", endpoint: .init(baseURL: baseURL, authentication: .none, transport: transport),
+      id: "test", endpoint: try .openAI(baseURL: baseURL, authentication: .none, transport: transport),
     )
     let session = LanguageModelSession(model: model)
     _ = try await session.respond(to: "Hello")
-    let expected = "https://example.test/acme%2Feast/v1/responses"
+    let expected = "https://example.test/acme%2Feast/\(route)/responses"
     #expect(model.endpointURL.absoluteString == expected)
     #expect(transport.recordedRequests.first?.url.absoluteString == expected)
     let origins = try session.transcript.compactMap { entry -> String? in
       guard case .response(let response) = entry else { return nil }
       return try response.metadata["rfm.origin"]?.value(String.self)
     }
-    #expect(origins == ["\(expected)|responses|test"])
+    let canonical = route == "v1/%72esponses" ? "v1/responses" : "v1"
+    #expect(origins == ["https://example.test/acme%2Feast/\(canonical)/responses|responses|test"])
   }
 
   @Test("An exhausted stub only prints the safe parts of a URL")
@@ -346,16 +365,17 @@ struct AuthenticationTests {
       (embedded, 401, "Incorrect API key provided"),
     ]
     for (reply, status, detail) in cases {
-      let endpoint = RemoteEndpoint(
-        baseURL: RemoteEndpoint.openAIBaseURL,
+      let endpoint = try RemoteEndpoint.openAI(
         authentication: discovery ? .headers { ["X-Token": marker] } : .apiKey { marker },
         transport: StubHTTPTransport([reply]),
       )
       do {
         if discovery {
-          _ = try await endpoint.listModels(for: .openAICompatible, retryPolicy: .disabled)
+          _ = try await endpoint.listModels(retryPolicy: .disabled)
         } else {
-          let model = OpenAIResponsesModel(id: "test", endpoint: endpoint, options: .init(retryPolicy: .disabled))
+          let model = OpenAIResponsesModel(
+            id: "test", endpoint: endpoint, options: .init(execution: .init(retryPolicy: .disabled)),
+          )
           _ = try await LanguageModelSession(model: model).respond(to: "Hi")
         }
         Issue.record("Expected an error")
@@ -381,9 +401,10 @@ struct AuthenticationTests {
       .json(
         body: #"{"status":"requires_action","steps":[{"type":"function_call","name":"\#(address)","arguments":[]}]}"#),
     ])
-    let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport)
+    let endpoint = try RemoteEndpoint.openAI(authentication: .none, transport: transport)
     let chat = LanguageModelSession(model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint))
-    let gemini = LanguageModelSession(model: GeminiInteractionsModel(id: "test", endpoint: endpoint))
+    let native = try RemoteEndpoint.gemini(authentication: .none, transport: transport)
+    let gemini = LanguageModelSession(model: GeminiInteractionsModel(id: "test", endpoint: native))
     do {
       _ = try await chat.respond(to: "Score", generating: DiagnosticScore.self)
       Issue.record("Expected invalid score")
@@ -409,11 +430,12 @@ struct AuthenticationTests {
       : "Gateway error: https://\(marker)@api.example.test/path?key=\(marker)#\(marker)"
     let payload = Data("event: error\ndata: \(message)\n\n".utf8)
     let transport = StubHTTPTransport(Array(repeating: .stream(chunks: [payload]), count: 3))
-    let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport)
+    let endpoint = try RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let native = try RemoteEndpoint.gemini(authentication: .none, transport: transport)
     let sessions = [
       LanguageModelSession(model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint)),
       LanguageModelSession(model: OpenAIResponsesModel(id: "test", endpoint: endpoint)),
-      LanguageModelSession(model: GeminiInteractionsModel(id: "test", endpoint: endpoint)),
+      LanguageModelSession(model: GeminiInteractionsModel(id: "test", endpoint: native)),
     ]
     for session in sessions {
       do {
@@ -436,14 +458,16 @@ struct AuthenticationTests {
     let reply: StubHTTPResponse =
       streaming ? .stream(chunks: [Data("data: \(message)\n\n".utf8)]) : .json(body: message)
     let transport = StubHTTPTransport(Array(repeating: reply, count: 3))
-    let endpoint = RemoteEndpoint(baseURL: RemoteEndpoint.openAIBaseURL, authentication: .none, transport: transport)
+    let endpoint = try RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let native = try RemoteEndpoint.gemini(authentication: .none, transport: transport)
+    let execution = ExecutionPolicy(retryPolicy: .disabled)
     let sessions = [
       LanguageModelSession(
-        model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint, options: .init(retryPolicy: .disabled))),
+        model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint, options: .init(execution: execution))),
       LanguageModelSession(
-        model: OpenAIResponsesModel(id: "test", endpoint: endpoint, options: .init(retryPolicy: .disabled))),
+        model: OpenAIResponsesModel(id: "test", endpoint: endpoint, options: .init(execution: execution))),
       LanguageModelSession(
-        model: GeminiInteractionsModel(id: "test", endpoint: endpoint, options: .init(retryPolicy: .disabled))),
+        model: GeminiInteractionsModel(id: "test", endpoint: native, options: .init(execution: execution))),
     ]
     for session in sessions {
       do {
@@ -462,15 +486,15 @@ struct AuthenticationTests {
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
       try .sseFixture(named: "gemini-text-streaming.sse"),
     ])
-    func endpoint(_ baseURL: URL, stale: String) -> RemoteEndpoint {
-      RemoteEndpoint(
-        baseURL: baseURL, authentication: .apiKey("current"),
-        extraHeaders: [stale: "old", "content-type": "text/plain", "accept": "application/json", "X-Trace": "sample"],
-        transport: transport,
-      )
+    func headers(stale: String) -> [String: String] {
+      [stale: "old", "content-type": "text/plain", "accept": "application/json", "X-Trace": "sample"]
     }
-    let openAI = endpoint(RemoteEndpoint.openAIBaseURL, stale: "authorization")
-    let gemini = endpoint(RemoteEndpoint.geminiBaseURL, stale: "X-Goog-Api-Key")
+    let openAI = try RemoteEndpoint.openAI(
+      authentication: .apiKey("current"), extraHeaders: headers(stale: "authorization"), transport: transport,
+    )
+    let gemini = try RemoteEndpoint.gemini(
+      authentication: .apiKey("current"), extraHeaders: headers(stale: "X-Goog-Api-Key"), transport: transport,
+    )
     _ = try await LanguageModelSession(model: OpenAIChatCompletionsModel(id: "chat", endpoint: openAI)).respond(
       to: "Hi")
     _ = try await LanguageModelSession(model: OpenAIResponsesModel(id: "responses", endpoint: openAI)).respond(to: "Hi")
