@@ -221,6 +221,40 @@ struct RemoteEndpointTests {
     }
   }
 
+  @Test(
+    "Catalog links take precedence over page tokens, and tokens over cursors",
+    arguments: [("?page=2", "t", "page=2"), (" ", "t", "page_token=t"), ("", "", "after_id=one")],
+  )
+  func paginationPrecedence(_ link: String, _ token: String, expectedQuery: String) async throws {
+    let transport = StubHTTPTransport([
+      .json(
+        body: #"""
+          {"data":[{"id":"one"}],"links":{"next":"\#(link)"},"next_page_token":"\#(token)",
+           "has_more":true,"last_id":"one"}
+          """#),
+      .json(body: #"{"data":[{"id":"two"}]}"#),
+    ])
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let models = try await endpoint.listModels(retryPolicy: .disabled)
+    #expect(transport.recordedRequests.map(\.url.query) == [nil, expectedQuery])
+    #expect(models.map(\.id) == ["one", "two"])
+  }
+
+  @Test(
+    "Unresolvable and cross-origin catalog links stop pagination even with a valid token",
+    arguments: ["https://api.openai.com:invalid/models", "//other.example/models"],
+  )
+  func unusablePageLink(_ link: String) async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"data":[{"id":"one"}],"links":{"next":"\#(link)"},"next_page_token":"t"}"#),
+      .json(body: #"{"data":[{"id":"unexpected"}]}"#),
+    ])
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let models = try await endpoint.listModels(retryPolicy: .disabled)
+    #expect(models.map(\.id) == ["one"])
+    #expect(transport.recordedRequests.count == 1)
+  }
+
   @Test("Relative catalog links use the current page; network-path links to other origins stop pagination")
   func relativePageLinks() async throws {
     let transport = StubHTTPTransport([
@@ -242,20 +276,29 @@ struct RemoteEndpointTests {
     #expect(transport.recordedRequests.count == 2)
   }
 
-  @Test("Links on a redirected catalog page resolve against the final same-origin URL")
+  @Test("Links resolve against the final catalog URL and a redirect back to it ends pagination")
   func redirectedCatalog() async throws {
+    let firstPageVisits = Mutex(0)
     let server = try await LoopbackHTTPServer.start { request, connection in
       switch request.path {
-      case "/models":
+      case "/models", "/catalog/back":
         try? await connection.sendResponse(
           statusCode: 302, statusText: "Found", headers: [("Location", "/catalog/p1")],
         )
       case "/catalog/p1":
-        try? await connection.sendResponse(
-          statusCode: 200, body: Data(#"{"data":[{"id":"a"}],"links":{"next":"p2"}}"#.utf8),
-        )
+        let firstVisit = firstPageVisits.withLock { visits in
+          visits += 1
+          return visits == 1
+        }
+        let body =
+          firstVisit
+          ? #"{"data":[{"id":"a"}],"links":{"next":"p2"}}"#
+          : #"{"data":[{"id":"unexpected"}]}"#
+        try? await connection.sendResponse(statusCode: 200, body: Data(body.utf8))
       case "/catalog/p2":
-        try? await connection.sendResponse(statusCode: 200, body: Data(#"{"data":[{"id":"b"}]}"#.utf8))
+        try? await connection.sendResponse(
+          statusCode: 200, body: Data(#"{"data":[{"id":"b"}],"links":{"next":"back"}}"#.utf8),
+        )
       default:
         try? await connection.sendResponse(statusCode: 404)
       }
@@ -263,7 +306,37 @@ struct RemoteEndpointTests {
     defer { server.stop() }
     let endpoint = try RemoteEndpoint.openAI(baseURL: server.baseURL, authentication: .none)
     let models = try await endpoint.listModels(retryPolicy: .disabled)
+    #expect(firstPageVisits.withLock { $0 } == 2)
     #expect(models.map(\.id) == ["a", "b"])
+  }
+
+  @Test("Empty and duplicate-only pages advance the catalog until a page URL repeats")
+  func pagesWithoutNewModels() async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"data":[{"id":"one"}],"links":{"next":"?page=2"}}"#),
+      .json(body: #"{"data":[],"links":{"next":"?page=3"}}"#),
+      .json(body: #"{"data":[{"id":"one"}],"links":{"next":"?page=4"}}"#),
+      .json(body: #"{"data":[{"id":"two"}],"links":{"next":"?page=2"}}"#),
+    ])
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let models = try await endpoint.listModels(retryPolicy: .disabled)
+    #expect(models.map(\.id) == ["one", "two"])
+    #expect(transport.recordedRequests.map(\.url.query) == [nil, "page=2", "page=3", "page=4"])
+  }
+
+  @Test("Each catalog page has its own retry budget and retries don't count toward maxPages")
+  func pageRetryBudget() async throws {
+    let busy = StubHTTPResponse.json(statusCode: 503, headers: ["Retry-After": "0"], body: "{}")
+    let transport = StubHTTPTransport([
+      busy,
+      .json(body: #"{"data":[{"id":"one"}],"links":{"next":"?page=2"}}"#),
+      busy,
+      .json(body: #"{"data":[{"id":"two"}],"links":{"next":"?page=3"}}"#),
+    ])
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let models = try await endpoint.listModels(retryPolicy: .init(maxRetries: 1), maxPages: 2)
+    #expect(models.map(\.id) == ["one", "two"])
+    #expect(transport.recordedRequests.map(\.url.query) == [nil, nil, "page=2", "page=2"])
   }
 
   @Test("Gemini pagination preserves encoded route values and escapes a plus in the page token")
