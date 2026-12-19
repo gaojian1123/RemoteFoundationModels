@@ -292,6 +292,9 @@ struct PreparedGenerationSchemaTests {
             "description": "Should be stripped next to $ref",
             "title": "Also stripped"
           },
+          "emptyObj": {
+            "type": "object"
+          },
           "alreadyNullable": {
             "type": ["string", "null"]
           },
@@ -306,9 +309,6 @@ struct PreparedGenerationSchemaTests {
           "amount": {
             "type": "integer",
             "minimum": 1
-          },
-          "emptyObj": {
-            "type": "object"
           }
         },
         "required": ["amount", "emptyObj"],
@@ -340,17 +340,13 @@ struct PreparedGenerationSchemaTests {
     #expect(normalized["additionalProperties"] == .bool(false))
 
     let props = try #require(normalized["properties"]?.objectValue)
-    #expect(props.keys == ["amount", "note", "category", "nested", "alreadyNullable", "emptyObj"])
-    #expect(
-      normalized["required"]
-        == .array([
-          .string("amount"),
-          .string("note"),
-          .string("category"),
-          .string("nested"),
-          .string("alreadyNullable"),
-          .string("emptyObj"),
-        ]))
+    let order = ["amount", "note", "category", "nested", "alreadyNullable", "emptyObj"]
+    for schema in [normalized, prepared.portableSchema] {
+      let encoded = try #require(schema["properties"]?.encodedString())
+      let fields = encoded.matches(of: /"(amount|note|category|nested|alreadyNullable|emptyObj)":/)
+      #expect(fields.map { String($0.1) } == order)
+      #expect(schema["required"] == .array(order.map(JSONValue.string)))
+    }
 
     // Required primitive stays single type
     #expect(props["amount"]?["type"] == .string("integer"))
@@ -1061,6 +1057,7 @@ struct PreparedGenerationSchemaTests {
     #expect(JSONObject.isValidJSONObjectString("{}"))
     #expect(JSONObject.isValidJSONObjectString(#"{"a":1,"b":[true,null,"ok"]}"#))
     #expect(JSONObject.isValidJSONObjectString("  \n\t {\"nested\":{\"x\":42}} \r\n "))
+    #expect(JSONObject.isValidJSONObjectString(#"{"text":"escaped \",} and ,] and \\"}"#))
 
     #expect(!JSONObject.isValidJSONObjectString(""))
     #expect(!JSONObject.isValidJSONObjectString("   \n\t  "))
@@ -1073,8 +1070,21 @@ struct PreparedGenerationSchemaTests {
     #expect(!JSONObject.isValidJSONObjectString("null"))
     #expect(!JSONObject.isValidJSONObjectString(#"{"unterminated":1"#))
     #expect(!JSONObject.isValidJSONObjectString(#"{"a":1} trailing"#))
+    #expect(!JSONObject.isValidJSONObjectString("{\"nested\":[{\"a\":1, \r\n}]}"))
+    #expect(!JSONObject.isValidJSONObjectString(#"{"nested":["a\\", ]}"#))
     #expect(!JSONObject.isValidJSONObjectString("{'a':1}"))
     #expect(!JSONObject.isValidJSONObjectString("{a:1}"))
+  }
+
+  @Test("Wire JSON accepts a UTF-8 BOM but not UTF-16 or UTF-32")
+  func wireJSONEncoding() throws {
+    let text = #"{"id":9223372036854775807}"#
+    let bytes = Data([0xEF, 0xBB, 0xBF]) + Data(text.utf8)
+    #expect(try JSONObject.parse(bytes)["id"] == .integer(.max))
+    for encoding in [String.Encoding.utf16LittleEndian, .utf16BigEndian, .utf32LittleEndian, .utf32BigEndian] {
+      let data = try #require(text.data(using: encoding))
+      #expect(throws: JSONParsingError.self) { try JSONObject.parse(data) }
+    }
   }
 
   private func assertSchemaInvariants(
@@ -1200,6 +1210,8 @@ struct PreparedGenerationSchemaTests {
       invalidExamples: [
         // 9007199254740992 rounds to the exact same Double as 9007199254740993!
         #"{"id":9007199254740992,"strictID":9007199254740993,"mixedBound":9007199254740993}"#,
+        // Decoding this fraction as Int64 can truncate it to the permitted multiple of three.
+        #"{"id":9007199254740993,"strictID":9007199254740993.1,"mixedBound":9007199254740993}"#,
         #"{"id":9007199254740996,"strictID":9007199254740993,"mixedBound":9007199254740993}"#,
         #"{"id":9007199254740993,"strictID":9007199254740992,"mixedBound":9007199254740993}"#,
         #"{"id":9007199254740993,"strictID":9007199254740995,"mixedBound":9007199254740993}"#,

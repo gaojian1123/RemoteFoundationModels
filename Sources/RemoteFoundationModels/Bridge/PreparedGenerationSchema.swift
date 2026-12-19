@@ -32,10 +32,7 @@ struct PreparedGenerationSchema: Sendable, Equatable {
 
   /// Encodes a `FoundationModels.GenerationSchema` once and prepares it for wire transmission and validation.
   init(_ schema: GenerationSchema) throws {
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys]
-    let data = try encoder.encode(schema)
-    let raw = try JSONObject.parse(data)
+    let raw = try JSONObject.parse(JSONEncoder().encode(schema))
     self.init(rawJSONObject: raw, name: schema.name)
   }
 

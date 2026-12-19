@@ -18,6 +18,8 @@ Every adapter exposes an explicit `schemaEncoding` option—``OpenAISchemaEncodi
 
 The 13 universal structural keywords retained in `.portable` mode are `$defs`, `$ref`, `additionalProperties`, `allOf`, `anyOf`, `const`, `description`, `enum`, `items`, `properties`, `required`, `title`, and `type`.
 
+For output and tool schemas, the adapters write `properties` in the order specified by the framework's `x-order` array, followed by any unlisted properties in sorted key order. They omit `x-order` itself from the outgoing schema.
+
 For OpenAI function tools, `schemaEncoding` controls the **shape** of each tool's parameter schema, whereas ``OpenAIChatCompletionsModel/Options/usesStrictToolSchemas`` and ``OpenAIResponsesModel/Options/usesStrictToolSchemas`` independently control whether `"strict": true` is emitted on function definitions. Note that OpenAI Responses defaults an omitted `strict` field to `true`, so setting ``OpenAIResponsesModel/Options/usesStrictToolSchemas`` to `false` explicitly emits `"strict": false`. ``GeminiInteractionsModel`` never emits `strict` or `parallel_tool_calls`.
 
 ### Client-Side `@Guide` Validation
