@@ -130,10 +130,8 @@ struct PreparedGenerationSchemaTests {
     #expect(gemini.wireSchema["properties"]?["score"] == strict["properties"]?["score"])
     try assertSchemaInvariants(
       JSONObject.parse(JSONEncoder().encode(schema)),
-      validExamples: [
-        #"{"merchant":"Cafe","score":8,"note":null}"#,
-        #"{"merchant":"Cafe","score":1,"note":"fresh"}"#,
-      ],
+      validExamples: [#"{"merchant":"Cafe","score":1,"note":"fresh"}"#],
+      optionalExamples: [(#"{"merchant":"Cafe","score":8,"note":null}"#, #"{"merchant":"Cafe","score":8}"#)],
       invalidExamples: [
         #"{"merchant":"Cafe","score":99,"note":null}"#
       ],
@@ -172,14 +170,14 @@ struct PreparedGenerationSchemaTests {
   @Test("PreparedTurnSchemas filters disabled tools and keeps JSON prompt handling out of tool validation")
   func preparedTurnSchemasFilteringAndInitializers() async throws {
     // Default empty initializer
-    let empty = PreparedTurnSchemas()
+    let empty = try PreparedTurnSchemas()
     #expect(empty.output == nil)
     #expect(empty.tools.isEmpty)
     #expect(empty.hasTools == false)
 
     // Explicit memberwise initializer
     let manualSchema = try PreparedGenerationSchema(rawJSONObject: ["type": .string("object")], name: "Manual")
-    let manual = PreparedTurnSchemas(
+    let manual = try PreparedTurnSchemas(
       output: manualSchema,
       tools: [.init(name: "ping", description: "Ping", parameters: manualSchema)],
     )
@@ -217,15 +215,15 @@ struct PreparedGenerationSchemaTests {
     #expect(allowedTurn.tools[0].parameters.wireSchema["properties"]?.objectValue?.keys == ["id", "locale"])
     try assertSchemaInvariants(
       JSONObject.parse(JSONEncoder().encode(PreparedReceiptSample.generationSchema)),
-      validExamples: [#"{"merchant":"Blue Bottle","score":9,"note":null}"#],
+      optionalExamples: [
+        (#"{"merchant":"Blue Bottle","score":9,"note":null}"#, #"{"merchant":"Blue Bottle","score":9}"#)
+      ],
       invalidExamples: [#"{"merchant":"Blue Bottle","score":0,"note":null}"#],
     )
     try assertSchemaInvariants(
       JSONObject.parse(JSONEncoder().encode(PreparedProbeTool.Arguments.generationSchema)),
-      validExamples: [
-        #"{"id":"r-1","locale":null}"#,
-        #"{"id":"r-1","locale":"en-US"}"#,
-      ],
+      validExamples: [#"{"id":"r-1","locale":"en-US"}"#],
+      optionalExamples: [(#"{"id":"r-1","locale":null}"#, #"{"id":"r-1"}"#)],
       invalidExamples: [#"{"locale":"en-US"}"#],
     )
 
@@ -386,8 +384,13 @@ struct PreparedGenerationSchemaTests {
     try assertSchemaInvariants(
       raw,
       validExamples: [
-        #"{"amount":10,"note":"lunch","category":"food","nested":{"label":"coffee","choice":"hot"},"alreadyNullable":null,"emptyObj":{}}"#,
-        #"{"amount":1,"note":null,"category":null,"nested":null,"alreadyNullable":"ok","emptyObj":{}}"#,
+        #"{"amount":10,"note":"lunch","category":"food","nested":{"label":"coffee","choice":"hot"},"alreadyNullable":null,"emptyObj":{}}"#
+      ],
+      optionalExamples: [
+        (
+          #"{"amount":1,"note":null,"category":null,"nested":null,"alreadyNullable":"ok","emptyObj":{}}"#,
+          #"{"amount":1,"alreadyNullable":"ok","emptyObj":{}}"#,
+        )
       ],
       invalidExamples: [
         #"{"amount":0,"note":null,"category":"food","nested":null,"alreadyNullable":null,"emptyObj":{}}"#,
@@ -449,8 +452,11 @@ struct PreparedGenerationSchemaTests {
     let gemini = try PreparedGenerationSchema(rawJSONObject: raw, encoding: .gemini).wireSchema
     try assertSchemaInvariants(
       raw,
-      validExamples: [
-        #"{"score":3,"email":"user@example.com","date":null,"tags":["swift","ios"],"duplicatesAllowed":["a","a"]}"#
+      optionalExamples: [
+        (
+          #"{"score":3,"email":"user@example.com","date":null,"tags":["swift","ios"],"duplicatesAllowed":["a","a"]}"#,
+          #"{"score":3,"email":"user@example.com","tags":["swift","ios"],"duplicatesAllowed":["a","a"]}"#,
+        )
       ],
       invalidExamples: [
         #"{"score":0,"email":"user@example.com","tags":["swift"],"duplicatesAllowed":[]}"#,
@@ -514,7 +520,9 @@ struct PreparedGenerationSchemaTests {
     ]
     try assertSchemaInvariants(
       raw,
-      validExamples: [#"{"allOf":"receipt","minimum":"tea","optional":null}"#],
+      optionalExamples: [
+        (#"{"allOf":"receipt","minimum":"tea","optional":null}"#, #"{"allOf":"receipt","minimum":"tea"}"#)
+      ],
       invalidExamples: [#"{"allOf":"receipt","minimum":"food","optional":null}"#],
     )
     for encoding in [
@@ -583,6 +591,78 @@ struct PreparedGenerationSchemaTests {
     )
   }
 
+  @Test("Local root aliases preserve definitions and the original tool constraints")
+  func referencedToolRoot() throws {
+    let raw: JSONObject = [
+      "$ref": "#/definitions/Alias",
+      "definitions": [
+        "Alias": ["$ref": "#/definitions/Args~1v1~0"],
+        "Args/v1~": [
+          "type": "object",
+          "properties": [
+            "count": ["type": "integer", "minimum": 1],
+            "children": ["type": "array", "items": ["$ref": "#"]],
+          ],
+          "required": ["count", "children"],
+        ],
+      ],
+    ]
+    let valid = #"{"count":1,"children":[{"count":2,"children":[]}]}"#
+    let invalid = #"{"count":1,"children":[{"count":0,"children":[]}]}"#
+    try assertSchemaInvariants(raw, validExamples: [valid], invalidExamples: [invalid])
+    for encoding in [
+      PreparedGenerationSchema.Encoding.openAI(.init(constraintEncoding: .descriptionHints)),
+      .openAI(.init(strict: false)), .gemini,
+    ] {
+      let schema = try PreparedGenerationSchema(rawJSONObject: raw, encoding: encoding)
+      let turn = try PreparedTurnSchemas(
+        output: schema, tools: [.init(name: "lookup", description: "Lookup", parameters: schema)],
+      )
+      let wire = turn.tools[0].parameters.wireSchema
+      #expect(wire["$ref"] == "#/$defs/Alias")
+      #expect(wire["$defs"]?["Alias"]?["$ref"] == "#/$defs/Args~1v1~0")
+      #expect(wire["$defs"]?["Args/v1~"]?["type"] == "object")
+      try turn.validateToolArguments(valid, forToolNamed: "lookup")
+      #expect(throws: GeneratedContent.ParsingError.self) {
+        try turn.validateToolArguments(invalid, forToolNamed: "lookup")
+      }
+    }
+  }
+
+  @Test("Referenced root unions obey the same restrictions as inline unions")
+  func referencedRootUnion() throws {
+    let raw: JSONObject = [
+      "$ref": "#/$defs/Alias",
+      "$defs": [
+        "Alias": ["$ref": "#/$defs/Choice"],
+        "Choice": ["anyOf": [["type": "string"], ["type": "integer"]]],
+      ],
+    ]
+    try assertSchemaInvariants(raw, validExamples: ["1"], invalidExamples: ["true"])
+    let strict = try PreparedGenerationSchema(rawJSONObject: raw)
+    #expect(throws: LanguageModelError.self) { try PreparedTurnSchemas(output: strict) }
+    for encoding in [PreparedGenerationSchema.Encoding.openAI(.init(strict: false)), .gemini] {
+      let schema = try PreparedGenerationSchema(rawJSONObject: raw, encoding: encoding)
+      _ = try PreparedTurnSchemas(output: schema)
+      #expect(throws: LanguageModelError.self) {
+        try PreparedTurnSchemas(tools: [.init(name: "choose", description: "Choose", parameters: schema)])
+      }
+    }
+  }
+
+  @Test("A root alias chain must lead to an existing schema", arguments: ["#/$defs/Missing", "#/$defs/A", "#"])
+  func invalidRootReferences(_ target: String) throws {
+    let raw: JSONObject = [
+      "$ref": "#/$defs/A",
+      "$defs": ["A": ["$ref": "#/$defs/B"], "B": ["$ref": .string(target)]],
+    ]
+    let schema = try PreparedGenerationSchema(rawJSONObject: raw)
+    #expect(throws: LanguageModelError.self) { try PreparedTurnSchemas(output: schema) }
+    #expect(throws: LanguageModelError.self) {
+      try PreparedTurnSchemas(tools: [.init(name: "lookup", description: "Lookup", parameters: schema)])
+    }
+  }
+
   @Test("Projection doesn't erase structural constraints or exclude an optional enum's null value")
   func structuralConstraints() throws {
     try assertSchemaInvariants(
@@ -598,7 +678,8 @@ struct PreparedGenerationSchemaTests {
       "type": "object", "properties": ["color": ["type": ["string", "null"], "enum": ["red", "blue"]]],
     ]
     try assertSchemaInvariants(
-      raw, validExamples: [#"{"color":null}"#, #"{"color":"red"}"#], invalidExamples: [#"{"color":"green"}"#],
+      raw, validExamples: [#"{"color":"red"}"#], optionalExamples: [(#"{"color":null}"#, "{}")],
+      invalidExamples: [#"{"color":"green"}"#],
     )
   }
 
@@ -742,7 +823,16 @@ struct PreparedGenerationSchemaTests {
     // Invalid JSON hitting multiple constraint paths including nested $ref item path
     let invalidJSON =
       #"{"kind":"invoice","currency":"EUR","amount":0.35,"code":"a","choice":7,"items":[{"name":""},{"name":""}],"extra":true}"#
-    try assertSchemaInvariants(raw, validExamples: [validJSON], invalidExamples: [invalidJSON])
+    try assertSchemaInvariants(
+      raw,
+      optionalExamples: [
+        (
+          validJSON,
+          #"{"kind":"receipt","currency":"CNY","amount":0.3,"code":"A👍好","choice":3,"items":[{"name":"Coffee"}]}"#,
+        )
+      ],
+      invalidExamples: [invalidJSON],
+    )
     do {
       try prepared.validateOutput(invalidJSON)
       Issue.record("Expected GeneratedContent.ParsingError")
@@ -937,10 +1027,8 @@ struct PreparedGenerationSchemaTests {
     let prompted = try PreparedGenerationSchema(rawJSONObject: raw, encoding: .jsonObject)
     try assertSchemaInvariants(
       raw,
-      validExamples: [
-        #"{"title":"Ok","code":null,"count":1}"#,
-        #"{"title":"Snippet","code":"x","count":2}"#,
-      ],
+      validExamples: [#"{"title":"Snippet","code":"x","count":2}"#],
+      optionalExamples: [(#"{"title":"Ok","code":null,"count":1}"#, #"{"title":"Ok","count":1}"#)],
       invalidExamples: [
         #"{"title":"Bad","code":null,"count":0}"#
       ],
@@ -1139,11 +1227,8 @@ struct PreparedGenerationSchemaTests {
       validExamples: [#"{"x":{"a":1,"b":2}}"#],
       invalidExamples: [#"{"x":{"a":1,"b":2},"extra":true}"#],
     )
-    let nestedWireValidator = try PreparedGenerationSchema(
-      rawJSONObject: nestedPrepared.wireSchema, encoding: .jsonObject,
-    )
     #expect(throws: GeneratedContent.ParsingError.self) {
-      try nestedWireValidator.validateOutput(#"{"x":{"a":1,"b":2},"extra":true}"#)
+      try validateWire(#"{"x":{"a":1,"b":2},"extra":true}"#, against: nestedPrepared.wireSchema)
     }
 
     // Optional properties inside `allOf` branches must not be forced into `required` or made nullable,
@@ -1190,14 +1275,11 @@ struct PreparedGenerationSchemaTests {
     #expect(branches[1]["required"] == .array([.string("extra")]))
     #expect(branches[2]["additionalProperties"] == .bool(false))
 
-    let wireValidator = try PreparedGenerationSchema(
-      rawJSONObject: typelessPrepared.wireSchema, encoding: .jsonObject,
-    )
     #expect(throws: GeneratedContent.ParsingError.self) {
-      try wireValidator.validateOutput(#"{"a":"ok"}"#)
+      try validateWire(#"{"a":"ok"}"#, against: typelessPrepared.wireSchema)
     }
     #expect(throws: GeneratedContent.ParsingError.self) {
-      try wireValidator.validateOutput(#"{"a":"ok","extra":"yes","bogus":1}"#)
+      try validateWire(#"{"a":"ok","extra":"yes","bogus":1}"#, against: typelessPrepared.wireSchema)
     }
 
     // A root `$ref` needs its sibling definitions in every encoding.
@@ -1305,10 +1387,15 @@ struct PreparedGenerationSchemaTests {
     case strict, declared, gemini
   }
 
+  private func validateWire(_ json: String, against schema: JSONObject) throws {
+    _ = try PreparedGenerationSchema.validateOutput(json, against: .init(schema: schema, source: .wireSchema))
+  }
+
   private func assertSchemaInvariants(
     _ original: JSONObject,
     rejecting: [Shape] = [],
     validExamples: [String] = [],
+    optionalExamples: [(explicitNull: String, omitted: String)] = [],
     invalidExamples: [String] = [],
     sourceLocation: SourceLocation = #_sourceLocation,
   ) throws {
@@ -1333,10 +1420,17 @@ struct PreparedGenerationSchemaTests {
       if !encoding.keepsAllConstraintKeywords {
         verifyProjectedKeywords(wire, for: shape, sourceLocation: sourceLocation)
       }
-      let wireValidator = try PreparedGenerationSchema(rawJSONObject: wire, encoding: .openAI(.init(strict: false)))
       for validExample in validExamples {
         try prepared.validateOutput(validExample)
-        try wireValidator.validateOutput(validExample)
+        try validateWire(validExample, against: wire)
+      }
+      for (explicitNull, omitted) in optionalExamples {
+        try prepared.validateOutput(explicitNull)
+        try prepared.validateOutput(omitted)
+        try validateWire(shape == .strict ? explicitNull : omitted, against: wire)
+        #expect(throws: GeneratedContent.ParsingError.self, sourceLocation: sourceLocation) {
+          try validateWire(shape == .strict ? omitted : explicitNull, against: wire)
+        }
       }
       for invalidExample in invalidExamples {
         #expect(throws: GeneratedContent.ParsingError.self, sourceLocation: sourceLocation) {

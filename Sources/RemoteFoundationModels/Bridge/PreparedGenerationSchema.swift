@@ -31,24 +31,30 @@ struct PreparedGenerationSchema: Sendable, Equatable {
   }
 
   struct ValidationContext: Sendable, Equatable {
+    enum Source: Sendable, Equatable {
+      case generationSchema
+      case rawGuide
+      case wireSchema
+    }
+
     let schema: JSONObject
-    let forGeneratedContent: Bool
+    let source: Source
   }
 
   private let validation: ValidationContext
-  private let encoding: Encoding
+  fileprivate let encoding: Encoding
   let sanitizedName: String
   let wireSchema: JSONObject
 
   /// Encodes a `FoundationModels.GenerationSchema` once and prepares it for wire transmission and validation.
   init(_ schema: GenerationSchema, encoding: Encoding = .openAI()) throws {
     let raw = try JSONObject.parse(JSONEncoder().encode(schema))
-    try self.init(validation: .init(schema: raw, forGeneratedContent: true), name: schema.name, encoding: encoding)
+    try self.init(validation: .init(schema: raw, source: .generationSchema), name: schema.name, encoding: encoding)
   }
 
   /// Prepares a raw JSON schema without the numeric limits of `GeneratedContent`.
   init(rawJSONObject: JSONObject, name: String = "structured_output", encoding: Encoding = .openAI()) throws {
-    let validation = ValidationContext(schema: rawJSONObject, forGeneratedContent: false)
+    let validation = ValidationContext(schema: rawJSONObject, source: .rawGuide)
     try self.init(validation: validation, name: name, encoding: encoding)
   }
 
@@ -72,7 +78,7 @@ struct PreparedGenerationSchema: Sendable, Equatable {
   /// Cleans, parses, and validates the response against the original schema.
   @discardableResult
   func validateOutput(_ rawText: String) throws(GeneratedContent.ParsingError) -> String {
-    try Self.validateOutput(rawText, for: encoding, against: validation)
+    try Self.validateOutput(rawText, strippingCodeFence: encoding == .jsonObject, against: validation)
   }
 
   static func unsupportedGuide(_ reason: String) -> LanguageModelError {
@@ -100,7 +106,23 @@ struct PreparedTurnSchemas: Sendable, Equatable {
 
   var hasTools: Bool { !tools.isEmpty }
 
-  init(output: PreparedGenerationSchema? = nil, tools: [Tool] = []) {
+  init(output: PreparedGenerationSchema? = nil, tools: [Tool] = []) throws {
+    if let output {
+      let root = try output.resolvedWireRoot()
+      if output.encoding.requiresStrictObjects, root["anyOf"]?.arrayValue != nil {
+        throw PreparedGenerationSchema.unsupportedGuide(
+          "OpenAI structured outputs can't use a root anyOf. Nest the union in an object property."
+        )
+      }
+    }
+    for tool in tools {
+      let root = try tool.parameters.resolvedWireRoot()
+      guard root["type"] == "object", root["anyOf"]?.arrayValue == nil else {
+        throw PreparedGenerationSchema.unsupportedGuide(
+          "Function parameters require an object root. Nest unions in an object property."
+        )
+      }
+    }
     self.output = output
     self.tools = tools
     self.toolSchemasByName = Dictionary(
@@ -131,21 +153,13 @@ struct PreparedTurnSchemas: Sendable, Equatable {
     }
 
     let preparedOutput = try schema.map { try PreparedGenerationSchema($0, encoding: outputEncoding) }
-    if outputEncoding.requiresStrictObjects, preparedOutput?.wireSchema["anyOf"]?.arrayValue != nil {
-      throw PreparedGenerationSchema.unsupportedGuide(
-        "OpenAI structured outputs can't use a root anyOf. Nest the union in an object property."
+    let preparedTools = try tools.map { tool in
+      Tool(
+        name: tool.name, description: tool.description,
+        parameters: try PreparedGenerationSchema(tool.parameters, encoding: toolEncoding),
       )
     }
-    let preparedTools = try tools.map { tool in
-      let parameters = try PreparedGenerationSchema(tool.parameters, encoding: toolEncoding)
-      guard parameters.wireSchema["type"] == "object", parameters.wireSchema["anyOf"]?.arrayValue == nil else {
-        throw PreparedGenerationSchema.unsupportedGuide(
-          "Function parameters require an object root. Nest unions in an object property."
-        )
-      }
-      return Tool(name: tool.name, description: tool.description, parameters: parameters)
-    }
-    self.init(output: preparedOutput, tools: preparedTools)
+    try self.init(output: preparedOutput, tools: preparedTools)
   }
 
   /// Accepts only tools enabled for this turn, with arguments valid under their original schema.

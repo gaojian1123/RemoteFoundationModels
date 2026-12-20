@@ -79,7 +79,7 @@ final class GeminiStreamTranslator {
   init(
     turnID: String = UUID().uuidString,
     canonicalOrigin: String,
-    schemas: PreparedTurnSchemas = PreparedTurnSchemas(),
+    schemas: PreparedTurnSchemas,
     sink: GenerationChannelSink,
   ) {
     self.turnID = turnID
