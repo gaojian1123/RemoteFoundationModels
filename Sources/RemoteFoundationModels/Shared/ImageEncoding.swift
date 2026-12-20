@@ -268,6 +268,13 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     source: CGImageSource,
     orientationOverride: CGImagePropertyOrientation?,
   ) throws -> EncodedImage {
+    let imageCount = CGImageSourceGetCount(source)
+    guard imageCount > 0 else {
+      throw ImageEncodingError.unreadableImageData
+    }
+    let primaryIndex = CGImageSourceGetPrimaryImageIndex(source)
+    let index = (0..<imageCount).contains(primaryIndex) ? primaryIndex : 0
+
     if let maxLongEdge {
       let options: [CFString: Any] = [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -276,7 +283,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
         kCGImageSourceShouldCacheImmediately: true,
         kCGImageSourceThumbnailMaxPixelSize: maxLongEdge,
       ]
-      guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+      guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) else {
         throw ImageEncodingError.unreadableImageData
       }
       return try encode(
@@ -288,14 +295,14 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     let fullOptions: [CFString: Any] = [
       kCGImageSourceShouldCacheImmediately: true
     ]
-    guard let fullImage = CGImageSourceCreateImageAtIndex(source, 0, fullOptions as CFDictionary) else {
+    guard let fullImage = CGImageSourceCreateImageAtIndex(source, index, fullOptions as CFDictionary) else {
       throw ImageEncodingError.unreadableImageData
     }
     let effectiveOrientation: CGImagePropertyOrientation
     if let orientationOverride {
       effectiveOrientation = orientationOverride
     } else {
-      let sourceProperties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
+      let sourceProperties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any]
       effectiveOrientation = Self.sourceOrientation(from: sourceProperties)
     }
 

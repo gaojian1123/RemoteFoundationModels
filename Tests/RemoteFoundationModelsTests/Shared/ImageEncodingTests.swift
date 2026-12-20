@@ -87,6 +87,30 @@ struct ImageEncodingTests {
     return data as Data
   }
 
+  private func makeHEICWithSecondImagePrimary() throws -> Data {
+    let strip = try makeTestCGImage(width: 256, height: 64)
+    let red = try #require(strip.cropping(to: CGRect(x: 0, y: 0, width: 128, height: 64)))
+    let blue = try #require(strip.cropping(to: CGRect(x: 128, y: 0, width: 128, height: 64)))
+    let data = NSMutableData()
+    let dest = try #require(CGImageDestinationCreateWithData(data, UTType.heic.identifier as CFString, 2, nil))
+    CGImageDestinationAddImage(dest, red, [kCGImagePropertyPrimaryImage: false] as CFDictionary)
+    let primaryProperties: [CFString: Any] = [
+      kCGImagePropertyPrimaryImage: true,
+      kCGImagePropertyOrientation: CGImagePropertyOrientation.right.rawValue,
+    ]
+    CGImageDestinationAddImage(dest, blue, primaryProperties as CFDictionary)
+    try #require(CGImageDestinationFinalize(dest))
+
+    let source = try #require(CGImageSourceCreateWithData(data, nil))
+    try #require(CGImageSourceGetCount(source) == 2)
+    try #require(CGImageSourceGetPrimaryImageIndex(source) == 1)
+    let first = try decodeSinglePixelRGBA(data as Data, at: 0)
+    let primary = try decodeSinglePixelRGBA(data as Data, at: 1)
+    try #require(first.r > 180 && first.b < 80)
+    try #require(primary.b > 180 && primary.r < 80)
+    return data as Data
+  }
+
   private func captureEncodedImage(
     segment: Transcript.AttachmentSegment,
     encoding: ImageEncoding,
@@ -129,9 +153,11 @@ struct ImageEncodingTests {
     )
   }
 
-  private func decodeSinglePixelRGBA(_ imageData: Data) throws -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+  private func decodeSinglePixelRGBA(_ imageData: Data, at index: Int = 0) throws -> (
+    r: UInt8, g: UInt8, b: UInt8, a: UInt8
+  ) {
     let source = try #require(CGImageSourceCreateWithData(imageData as CFData, nil))
-    let decoded = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    let decoded = try #require(CGImageSourceCreateImageAtIndex(source, index, nil))
     let colorSpace = try #require(CGColorSpace(name: CGColorSpace.sRGB))
     var pixel = [UInt8](repeating: 0, count: 4)
     let ctx = try #require(
@@ -241,6 +267,41 @@ struct ImageEncodingTests {
       #expect(encoded.pixelHeight == 160)
       #expect(encoded.dataURI.hasPrefix("data:image/jpeg;base64,"))
       try assertMetadataStripped(from: encoded.data)
+    }
+  }
+
+  @Test(
+    "HEIC attachments use the primary image and respect orientation overrides",
+    arguments: [(64, 64, 32), (nil, 128, 64)],
+  )
+  func encodesPrimaryHEICImage(maxLongEdge: Int?, longEdge: Int, shortEdge: Int) async throws {
+    let heic = try makeHEICWithSecondImagePrimary()
+    let encoding = ImageEncoding(format: .png, maxLongEdge: maxLongEdge)
+
+    func expectBlueImage(_ segment: Transcript.AttachmentSegment, width: Int, height: Int) async throws {
+      let encoded = try await captureEncodedImage(segment: segment, encoding: encoding)
+      #expect(encoded.pixelWidth == width)
+      #expect(encoded.pixelHeight == height)
+      let pixel = try decodeSinglePixelRGBA(encoded.data)
+      #expect(pixel.b > 180 && pixel.r < 80)
+      try assertMetadataStripped(from: encoded.data)
+    }
+
+    try await withTempImageFile(data: heic, extension: "heic") { fileURL in
+      let attachment = Transcript.ImageAttachment(imageURL: fileURL)
+      let (width, height) = attachment.orientation == .right ? (shortEdge, longEdge) : (longEdge, shortEdge)
+      try await expectBlueImage(.init(content: .image(attachment)), width: width, height: height)
+
+      try await expectBlueImage(
+        .init(content: .image(.init(imageURL: fileURL, orientation: .up))),
+        width: longEdge, height: shortEdge,
+      )
+    }
+    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      try await expectBlueImage(
+        .init(content: .data(.init(contentType: .heic, content: heic))),
+        width: shortEdge, height: longEdge,
+      )
     }
   }
 
