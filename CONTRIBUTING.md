@@ -54,7 +54,7 @@ To run only the fast cross-platform static guardrails (including self-tests) and
 
 Individual stages can also be run with `--self-test`, `--test`, `--release`, or `--docc`.
 
-On pull requests and pushes to `main`, CI skips macOS when only root-level Markdown files, Markdown files under `docs/`, or `.github/PULL_REQUEST_TEMPLATE.md` change. If all changes are under `Sources/RemoteFoundationModels/Documentation.docc/`, macOS runs only `./scripts/check.sh --docc`. All other changes, including mixed or unclassified changes, run the full suite.
+On pull requests and pushes to `main`, CI skips macOS when changes are limited to root-level Markdown files, Markdown files under `docs/`, `.github/PULL_REQUEST_TEMPLATE.md`, or `.github/ISSUE_TEMPLATE/*.yml`. If all changes are under `Sources/RemoteFoundationModels/Documentation.docc/`, macOS runs only `./scripts/check.sh --docc`. All other changes, including mixed or unclassified changes, run the full suite.
 
 Scheduled and manual runs always use the full suite. The PR label check runs independently.
 
