@@ -75,7 +75,7 @@ https://github.com/gaojian1123/RemoteFoundationModels.git
 
 ## 快速开始
 
-所有适配器均遵循 `FoundationModels.LanguageModel`，可直接传入 `LanguageModelSession`。通过工厂方法选择协议族，再传入当前账号可用的模型 ID，无需先查询目录。省略 `baseURL` 即使用官方端点，不需要 `try`。Swift 自动推断泛型；需要显式声明类型时，用 `OpenAIEndpoint` 或 `GeminiEndpoint`。
+所有适配器均遵循 `FoundationModels.LanguageModel`，可直接传入 `LanguageModelSession`。创建模型时，指定当前账号可用的模型 ID，并在 `endpoint:` 参数中直接传入 `.openAI(...)` 或 `.gemini(...)`，无需先查询目录。省略 `baseURL` 即使用官方端点，不需要 `try`。Swift 会根据模型推断端点类型；需要显式声明类型时，用 `OpenAIEndpoint` 或 `GeminiEndpoint`。
 
 ### OpenAI Responses（`OpenAIResponsesModel`）
 
@@ -83,9 +83,10 @@ https://github.com/gaojian1123/RemoteFoundationModels.git
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
-let responsesID = "gpt-6.2-sol"
-let model = OpenAIResponsesModel(id: responsesID, endpoint: endpoint)
+let model = OpenAIResponsesModel(
+  id: "gpt-6.2-sol",
+  endpoint: .openAI(authentication: .apiKey(apiKey))
+)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
 let response = try await session.respond(to: Prompt("Summarize the latest meeting notes."))
@@ -97,8 +98,10 @@ let response = try await session.respond(to: Prompt("Summarize the latest meetin
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
-let model = OpenAIChatCompletionsModel(id: "gpt-5.4-mini", endpoint: endpoint)
+let model = OpenAIChatCompletionsModel(
+  id: "gpt-5.4-mini",
+  endpoint: .openAI(authentication: .apiKey(apiKey))
+)
 
 let session = LanguageModelSession(model: model)
 for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about Swift.")) {
@@ -112,8 +115,10 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = RemoteEndpoint.gemini(authentication: .apiKey(geminiKey))
-let model = GeminiInteractionsModel(id: "gemini-3.5-flash-lite", endpoint: endpoint)
+let model = GeminiInteractionsModel(
+  id: "gemini-3.5-flash-lite",
+  endpoint: .gemini(authentication: .apiKey(geminiKey))
+)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
 let response = try await session.respond(
