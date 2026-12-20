@@ -75,7 +75,7 @@ Choose **Branch** (`main`) for the development examples or **Up to Next Minor Ve
 
 ## Quick Start
 
-Every adapter conforms to `FoundationModels.LanguageModel`. Pick a protocol family, then supply a model ID available to your account. Omit `baseURL` to use the official endpoint without `try`. Swift infers the generic argument; use `OpenAIEndpoint` or `GeminiEndpoint` when spelling out the type. Discovery is optional.
+Every adapter conforms to `FoundationModels.LanguageModel`. Supply a model ID available to your account and pass `.openAI(...)` or `.gemini(...)` directly to `endpoint:`. Omit `baseURL` to use the official endpoint without `try`. Swift infers the endpoint type from the model; use `OpenAIEndpoint` or `GeminiEndpoint` when spelling out the type. Discovery is optional.
 
 ### OpenAI Responses (`OpenAIResponsesModel`)
 
@@ -83,9 +83,10 @@ Every adapter conforms to `FoundationModels.LanguageModel`. Pick a protocol fami
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
-let responsesID = "gpt-6.2-sol"
-let model = OpenAIResponsesModel(id: responsesID, endpoint: endpoint)
+let model = OpenAIResponsesModel(
+  id: "gpt-6.2-sol",
+  endpoint: .openAI(authentication: .apiKey(apiKey))
+)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
 let response = try await session.respond(to: Prompt("Summarize the latest meeting notes."))
@@ -97,8 +98,10 @@ let response = try await session.respond(to: Prompt("Summarize the latest meetin
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
-let model = OpenAIChatCompletionsModel(id: "gpt-5.4-mini", endpoint: endpoint)
+let model = OpenAIChatCompletionsModel(
+  id: "gpt-5.4-mini",
+  endpoint: .openAI(authentication: .apiKey(apiKey))
+)
 
 let session = LanguageModelSession(model: model)
 for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about Swift.")) {
@@ -112,8 +115,10 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 import FoundationModels
 import RemoteFoundationModels
 
-let endpoint = RemoteEndpoint.gemini(authentication: .apiKey(geminiKey))
-let model = GeminiInteractionsModel(id: "gemini-3.5-flash-lite", endpoint: endpoint)
+let model = GeminiInteractionsModel(
+  id: "gemini-3.5-flash-lite",
+  endpoint: .gemini(authentication: .apiKey(geminiKey))
+)
 
 let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
 let response = try await session.respond(
