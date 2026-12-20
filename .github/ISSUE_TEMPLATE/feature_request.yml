@@ -1,12 +1,10 @@
 name: Feature or Provider Compatibility Request
 description: Propose a new feature, API enhancement, or third-party provider / gateway compatibility improvement.
-title: "[Feature]: "
-labels: ["enhancement"]
+labels: ["enhancement", "needs-triage"]
 body:
   - type: markdown
     attributes:
       value: |
-        Please keep `RemoteFoundationModels`'s core invariants in mind: zero `UIKit`/`AppKit` imports, Apple OS 27+ `FoundationModels` baseline, keyless `Hashable & Sendable` configurations, and stateless/privacy-preserving defaults.
         For open-ended usage questions, please use [GitHub Discussions](https://github.com/gaojian1123/RemoteFoundationModels/discussions).
 
   - type: dropdown
