@@ -54,6 +54,10 @@ To run only the fast cross-platform static guardrails (including self-tests) and
 
 Individual stages can also be run with `--self-test`, `--test`, `--release`, or `--docc`.
 
+On pull requests and pushes to `main`, CI skips macOS when only root-level Markdown files, Markdown files under `docs/`, or `.github/PULL_REQUEST_TEMPLATE.md` change. If all changes are under `Sources/RemoteFoundationModels/Documentation.docc/`, macOS runs only `./scripts/check.sh --docc`. All other changes, including mixed or unclassified changes, run the full suite.
+
+Scheduled and manual runs always use the full suite. The PR label check runs independently.
+
 ### Live smoke tests
 
 The [live suites](Tests/RemoteFoundationModelsTests/Live/) use `.tags(.liveNetwork)` and run only when `RFM_LIVE_TESTS=1` and the required settings are present. They make real requests and may incur charges. For OpenAI or Gemini, set `RFM_LIVE_OPENAI_API_KEY` or `RFM_LIVE_GEMINI_API_KEY` in your environment, respectively.
