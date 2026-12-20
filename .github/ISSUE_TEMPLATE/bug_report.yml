@@ -1,7 +1,6 @@
 name: Bug Report
 description: Report a bug, crash, wire decoding issue, or unexpected behavior in RemoteFoundationModels.
-title: "[Bug]: "
-labels: ["bug"]
+labels: ["bug", "needs-triage"]
 body:
   - type: markdown
     attributes:
@@ -79,13 +78,3 @@ body:
       render: text
     validations:
       required: false
-
-  - type: checkboxes
-    id: checklist
-    attributes:
-      label: Pre-submission checklist
-      options:
-        - label: I have searched existing issues and Discussions to avoid duplicates.
-          required: true
-        - label: I have redacted all API keys, tokens, and private credentials from this report.
-          required: true
