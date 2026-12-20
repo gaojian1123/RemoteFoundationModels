@@ -18,7 +18,7 @@ Plug any supported remote model straight into `LanguageModelSession` using the s
 - **Native `FoundationModels` ergonomics**: Single-module `import RemoteFoundationModels` exposes all adapters, model discovery, image encoding, and transport types under Swift 6 strict concurrency.
 - **Cross-platform Apple OS 27.0+**: Runs identically across iOS, macOS, visionOS, and watchOS using `CoreGraphics` and `ImageIO` (no `UIKit` / `AppKit`).
 - **Privacy-first transport**: Built-in transports use ephemeral sessions without cookies or disk cache and refuse cross-origin redirects. Images are stripped of EXIF/GPS metadata. Responses and Gemini Interactions always request `store: false`.
-- **Deterministic structured output & tool calling**: Choose `.normalized` or `.reduced` schemas, or `.jsonObject` on OpenAI-compatible models. The adapters validate outputs and tool arguments against the original `@Guide` constraints.
+- **Structured output & tool calling**: Configure OpenAI output and tool constraints independently. Gemini uses its native schema rules. All adapters validate answers and tool arguments against the original `@Guide` constraints.
 - **Typed endpoints**: `RemoteEndpoint<API>` shares authentication, headers, transport and discovery within a protocol family. Swift rejects mismatched model and endpoint types.
 
 ## Choosing a Protocol
@@ -130,14 +130,12 @@ For protocol-specific details, see [gateway and Gemini options](Sources/RemoteFo
 
 Choose the factory by protocol, not provider. Use `try` when passing a custom HTTP(S) `baseURL`. For `.openAI`, supply the full API prefix, including any required version. For `.gemini`, supply the service root or proxy prefix and select `apiVersion` separately. See [URL examples](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md#supply-an-opaque-path-prefix).
 
-All three adapters accept `ExecutionPolicy` and `AttachmentPolicy`. Chat Completions and Responses also share `OpenAIToolOptions` through `tools`.
+All three adapters accept `ExecutionPolicy` and `AttachmentPolicy`. Chat Completions and Responses share `OpenAIStructuredOutput` through `structuredOutput` and `OpenAIToolOptions` through `tools`.
 
 ```swift
 let execution = ExecutionPolicy(requestTimeout: .seconds(90), retryPolicy: .disabled)
 let attachments = AttachmentPolicy(pdfAttachments: .default)
-let options = OpenAIResponsesModel.Options(
-  execution: execution, attachments: attachments, schemaEncoding: .reduced
-)
+let options = OpenAIResponsesModel.Options(execution: execution, attachments: attachments)
 ```
 
 Both OpenAI adapters reject top-K sampling (`.random(top:seed:)`) and accept top-P. Only Chat accepts a seed, which must fit in `Int64`. Gemini Interactions rejects explicit `temperature` and `samplingMode`. Unsupported combinations throw `RemoteModelError.incompatibleEndpoint` before authentication.
@@ -163,12 +161,22 @@ let response = try await session.respond(
 print(response.content.merchant, response.content.confidence)
 ```
 
-Configure wire **Schema Encoding** explicitly via `schemaEncoding` on model options (`OpenAISchemaEncoding` on `OpenAIResponsesModel.Options` / `OpenAIChatCompletionsModel.Options`, and `GeminiInteractionsModel.SchemaEncoding` on `GeminiInteractionsModel.Options`), applied consistently to both structured output and tool parameter schemas without runtime HTTP 400 guessing:
-- **`.normalized` (default)**: Sends the normalized JSON Schema (`json_schema` with `strict: true` for OpenAI structured outputs). `tools.usesStrictToolSchemas` independently controls strict function arguments.
-- **`.reduced`**: Keeps 13 structural keywords and folds selected constraints into `description` hints. Server support varies. OpenAI structured outputs still use `json_schema` with `strict: true`.
-- **`.jsonObject` (`OpenAISchemaEncoding` only)**: Uses prompt-guided `json_object` and strips outer Markdown fences for structured outputs. Tool parameters use the reduced schema.
+**OpenAI-compatible endpoints** use `OpenAIJSONSchemaOptions` for both `.jsonSchema()` answers and function parameters. Each defaults to `strict: true` and `constraintEncoding: .keywords`. Only strict schemas require optional fields to appear with a value or `null`. Use `.jsonSchema(.init(strict: false))` for a best-effort answer schema, or `.jsonObject` to put the schema with its constraint keywords in the prompt instead. Neither changes tools.
 
-Every `schemaEncoding` mode runs full **client-side `@Guide` validation** against the original schema, throwing `GeneratedContent.ParsingError` on constraint violations or truncated JSON.
+For a server that needs bounds expressed as `description` hints, reuse one preset. Each destination gets its own copy, so changing `options.tools.schema.strict` only affects function parameters:
+
+```swift
+let schema = OpenAIJSONSchemaOptions(constraintEncoding: .descriptionHints)
+var options = OpenAIResponsesModel.Options(
+  structuredOutput: .jsonSchema(schema),
+  tools: .init(schema: schema)
+)
+options.tools.schema.strict = false
+```
+
+**Gemini Interactions** preserves optional fields, numeric bounds, and array counts automatically. It expresses constraints such as regular expressions as description hints.
+
+All adapters [validate against the original guides](Sources/RemoteFoundationModels/Documentation.docc/StructuredOutputAndTools.md#schema-encoding-strategies). Unsupported schema shapes detected before dispatch throw `LanguageModelError.unsupportedGenerationGuide`; invalid answers and arguments throw `GeneratedContent.ParsingError`. No adapter retries HTTP 400 with a different schema.
 
 ### Tool Calling (`Tool`)
 
@@ -233,7 +241,7 @@ Key validation and privacy characteristics:
 
 ### Third-Party & Local OpenAI-Compatible Endpoints
 
-Configure only the differences your server needs. For example, if a server emits tagged reasoning and doesn't enforce strict tool schemas:
+Configure only the differences your server needs. For example, this endpoint emits tagged reasoning, needs hints for output constraints, and accepts non-strict tools:
 
 ```swift
 import Foundation
@@ -244,8 +252,8 @@ let localModel = OpenAIChatCompletionsModel(
   id: "qwen3:8b",
   endpoint: local,
   options: .init(
-    schemaEncoding: .reduced,
-    tools: .init(usesStrictToolSchemas: false),
+    structuredOutput: .jsonSchema(.init(constraintEncoding: .descriptionHints)),
+    tools: .init(schema: .init(strict: false)),
     compatibility: .init(extractsTaggedReasoning: true)
   )
 )
@@ -257,7 +265,7 @@ let localModel = OpenAIChatCompletionsModel(
 
 ```swift
 let gatewayResponses = OpenAIResponsesModel(
-  id: "qwen3:8b", endpoint: local, options: .init(tools: .init(usesStrictToolSchemas: false))
+  id: "qwen3:8b", endpoint: local, options: .init(tools: .init(schema: .init(strict: false)))
 )
 ```
 
@@ -343,7 +351,7 @@ Inference adapters map remote failures to the errors below. Model discovery repo
 
 | Layer | Error Types | Notes |
 | --- | --- | --- |
-| **Apple `FoundationModels`** | `LanguageModelError.rateLimited`, `.timeout`, `.contextSizeExceeded`, `.guardrailViolation`, `.refusal`, `.unsupportedTranscriptContent`, `GeneratedContent.ParsingError`, `CancellationError` | Honors `Retry-After`, `retry-after-ms`, `google.rpc.RetryInfo`, and `x-should-retry`; `CancellationError` is strictly propagated and never retried. |
+| **Apple `FoundationModels`** | `LanguageModelError.rateLimited`, `.timeout`, `.contextSizeExceeded`, `.guardrailViolation`, `.refusal`, `.unsupportedTranscriptContent`, `.unsupportedGenerationGuide`, `GeneratedContent.ParsingError`, `CancellationError` | Honors `Retry-After`, `retry-after-ms`, `google.rpc.RetryInfo`, and `x-should-retry`; `CancellationError` is strictly propagated and never retried. |
 | **Structured `RemoteModelError`** | `missingCredentials`, `unauthorized`, `forbidden`, `quotaExceeded`, `incompatibleEndpoint`, `streamInterrupted`, `redirectRefused`, `authenticationChallengeCancelled`, `networkUnavailable`, `serverError`, `httpError` | Exposes `statusCode`, `providerCode`, `retryAfter`, `isRetryable`, and `isQuotaExhausted`. |
 
 Key reliability guarantees:

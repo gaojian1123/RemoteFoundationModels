@@ -116,7 +116,8 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         execution: options.execution,
         attachments: options.attachments,
         reasoningScope: options.reasoningScope,
-        schemaEncoding: options.schemaEncoding,
+        structuredOutput: options.structuredOutput,
+        toolSchema: options.tools.schema,
         tokenUsageObserver: tokenUsageObserver,
       ),
       dialect: Dialect(configuration: configuration),
@@ -133,24 +134,24 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       OpenAIResponsesModel.buildRequestBody(context: context, configuration: configuration)
     }
 
-    func makeTurnDecoder(outputEncoding: OpenAISchemaEncoding?) -> TurnDecoder {
-      TurnDecoder(outputEncoding: outputEncoding)
+    func makeTurnDecoder(outputFormat: OpenAIStructuredOutput?) -> TurnDecoder {
+      TurnDecoder(outputFormat: outputFormat)
     }
   }
 
   struct TurnDecoder: OpenAITurnDecoder {
     private var accumulator: OpenAIResponsesSSEAccumulator
-    private let outputEncoding: OpenAISchemaEncoding?
+    private let outputFormat: OpenAIStructuredOutput?
 
-    private var structuredEntryKey: String? { outputEncoding == nil ? nil : "resp_structured" }
+    private var structuredEntryKey: String? { outputFormat == nil ? nil : "resp_structured" }
 
     var isTerminal: Bool {
       accumulator.seenCompleted || accumulator.incompleteReason != nil || accumulator.seenDoneSentinel
     }
 
-    init(outputEncoding: OpenAISchemaEncoding?) {
-      self.accumulator = OpenAIResponsesSSEAccumulator(suppressesCommentaryForStructuredOutput: outputEncoding != nil)
-      self.outputEncoding = outputEncoding
+    init(outputFormat: OpenAIStructuredOutput?) {
+      self.accumulator = OpenAIResponsesSSEAccumulator(suppressesCommentaryForStructuredOutput: outputFormat != nil)
+      self.outputFormat = outputFormat
     }
 
     mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
@@ -222,7 +223,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
       var messages = Self.buildMessages(from: accumulator, origin: origin)
       // Tool rounds only retain a response entry when text reached the generation channel.
-      let displaysResponse = toolCalls.isEmpty || (outputEncoding != .jsonObject && accumulator.hasEmittedText)
+      let displaysResponse = toolCalls.isEmpty || (outputFormat != .jsonObject && accumulator.hasEmittedText)
       let displayedKeys: Set<String>
       if let structuredEntryKey, var last = messages.last {
         displayedKeys = displaysResponse ? [last.entryKey] : []

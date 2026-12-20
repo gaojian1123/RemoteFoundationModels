@@ -4,19 +4,29 @@ import FoundationModels
 /// Immutable, lock-free prepared representation of a JSON Schema or `FoundationModels.GenerationSchema`.
 ///
 /// Encodes and parses a `GenerationSchema` once at construction time, keeping the original schema
-/// private for full client-side `@Guide` / JSON Schema validation while eagerly precomputing the
-/// sanitized schema name and strict normalized wire schema.
+/// private for client-side validation and preparing the selected wire schema before authentication.
 struct PreparedGenerationSchema: Sendable, Equatable {
-  /// Wire schema encoding strategy for remote providers.
   enum Encoding: Sendable, Equatable {
-    case strict
-    case portable
+    case openAI(OpenAIJSONSchemaOptions = .default)
     case jsonObject
+    case gemini
+
+    var requiresStrictObjects: Bool {
+      if case .openAI(let options) = self { return options.strict }
+      return false
+    }
+
+    var keepsAllConstraintKeywords: Bool {
+      switch self {
+      case .openAI(let options): options.constraintEncoding == .keywords
+      case .jsonObject: true
+      case .gemini: false
+      }
+    }
   }
 
-  /// Provider-ready wire format derived for a specific `Encoding`.
   enum WireFormat: Sendable, Equatable {
-    case jsonSchema(name: String, schema: JSONObject)
+    case jsonSchema(name: String, schema: JSONObject, strict: Bool)
     case jsonObject(promptInstruction: String)
   }
 
@@ -26,73 +36,57 @@ struct PreparedGenerationSchema: Sendable, Equatable {
   }
 
   private let validation: ValidationContext
+  private let encoding: Encoding
   let sanitizedName: String
-  let strictSchema: JSONObject
-
-  /// 13-keyword portable schema derived on demand from `strictSchema`, folding unsupported
-  /// validation constraints into natural-language English hints inside `description`.
-  var portableSchema: JSONObject {
-    Self.makePortableNode(strictSchema)
-  }
+  let wireSchema: JSONObject
 
   /// Encodes a `FoundationModels.GenerationSchema` once and prepares it for wire transmission and validation.
-  init(_ schema: GenerationSchema) throws {
+  init(_ schema: GenerationSchema, encoding: Encoding = .openAI()) throws {
     let raw = try JSONObject.parse(JSONEncoder().encode(schema))
-    self.init(validation: .init(schema: raw, forGeneratedContent: true), name: schema.name)
+    try self.init(validation: .init(schema: raw, forGeneratedContent: true), name: schema.name, encoding: encoding)
   }
 
   /// Prepares a raw JSON schema without the numeric limits of `GeneratedContent`.
-  init(rawJSONObject: JSONObject, name: String = "structured_output") {
-    self.init(validation: .init(schema: rawJSONObject, forGeneratedContent: false), name: name)
+  init(rawJSONObject: JSONObject, name: String = "structured_output", encoding: Encoding = .openAI()) throws {
+    let validation = ValidationContext(schema: rawJSONObject, forGeneratedContent: false)
+    try self.init(validation: validation, name: name, encoding: encoding)
   }
 
-  private init(validation: ValidationContext, name: String) {
+  private init(validation: ValidationContext, name: String, encoding: Encoding) throws {
     self.validation = validation
+    self.encoding = encoding
     self.sanitizedName = Self.sanitizeSchemaName(name)
-    self.strictSchema = Self.normalizeRoot(validation.schema)
+    self.wireSchema = try Self.normalizeNode(validation.schema, for: encoding)
   }
 
-  /// Returns the wire JSON Schema object for `encoding` without building prompt instructions.
-  func wireSchema(for encoding: Encoding = .strict) -> JSONObject {
-    switch encoding {
-    case .strict:
-      strictSchema
-    case .portable, .jsonObject:
-      portableSchema
+  var wireFormat: WireFormat {
+    if case .jsonObject = encoding {
+      return .jsonObject(
+        promptInstruction:
+          "Respond with a single valid JSON object matching this schema:\n\(wireSchema.encodedString())"
+      )
     }
+    return .jsonSchema(name: sanitizedName, schema: wireSchema, strict: encoding.requiresStrictObjects)
   }
 
-  /// Produces the wire payload format for `encoding`.
-  func wireFormat(for encoding: Encoding = .strict) -> WireFormat {
-    switch encoding {
-    case .strict:
-      .jsonSchema(name: sanitizedName, schema: strictSchema)
-    case .portable:
-      .jsonSchema(name: sanitizedName, schema: portableSchema)
-    case .jsonObject:
-      makeJSONObjectWireFormat()
-    }
-  }
-
-  /// Cleans (unwrapping an outer Markdown fence in `.jsonObject` encoding), parses, and validates `rawText`
-  /// against the original schema.
+  /// Cleans, parses, and validates the response against the original schema.
   @discardableResult
-  func validateOutput(
-    _ rawText: String,
-    for encoding: Encoding = .strict,
-  ) throws(GeneratedContent.ParsingError) -> String {
+  func validateOutput(_ rawText: String) throws(GeneratedContent.ParsingError) -> String {
     try Self.validateOutput(rawText, for: encoding, against: validation)
   }
 
-  private func makeJSONObjectWireFormat() -> WireFormat {
-    let promptInstruction =
-      "Respond with a single valid JSON object matching this schema:\n\(portableSchema.encodedString())"
-    return .jsonObject(promptInstruction: promptInstruction)
+  static func unsupportedGuide(_ reason: String) -> LanguageModelError {
+    .unsupportedGenerationGuide(.init(schemaName: nil, debugDescription: reason))
   }
 }
 
 /// Prepared structured output and tool parameter schemas for a single generation turn.
 struct PreparedTurnSchemas: Sendable, Equatable {
+  enum Target {
+    case openAI(output: OpenAIStructuredOutput, toolSchema: OpenAIJSONSchemaOptions)
+    case gemini
+  }
+
   /// Prepared schema bundle for one enabled tool definition.
   struct Tool: Sendable, Equatable {
     let name: String
@@ -115,14 +109,41 @@ struct PreparedTurnSchemas: Sendable, Equatable {
     )
   }
 
-  init(schema: GenerationSchema?, tools: [Transcript.ToolDefinition]) throws {
-    let preparedOutput = try schema.map { try PreparedGenerationSchema($0) }
-    let preparedTools = try tools.map { tool in
-      Tool(
-        name: tool.name,
-        description: tool.description,
-        parameters: try PreparedGenerationSchema(tool.parameters),
+  init(
+    schema: GenerationSchema?,
+    tools: [Transcript.ToolDefinition],
+    target: Target,
+  ) throws {
+    let outputEncoding: PreparedGenerationSchema.Encoding
+    let toolEncoding: PreparedGenerationSchema.Encoding
+    switch target {
+    case .openAI(let output, let toolSchema):
+      switch output {
+      case .jsonSchema(let schema):
+        outputEncoding = .openAI(schema)
+      case .jsonObject:
+        outputEncoding = .jsonObject
+      }
+      toolEncoding = .openAI(toolSchema)
+    case .gemini:
+      outputEncoding = .gemini
+      toolEncoding = .gemini
+    }
+
+    let preparedOutput = try schema.map { try PreparedGenerationSchema($0, encoding: outputEncoding) }
+    if outputEncoding.requiresStrictObjects, preparedOutput?.wireSchema["anyOf"]?.arrayValue != nil {
+      throw PreparedGenerationSchema.unsupportedGuide(
+        "OpenAI structured outputs can't use a root anyOf. Nest the union in an object property."
       )
+    }
+    let preparedTools = try tools.map { tool in
+      let parameters = try PreparedGenerationSchema(tool.parameters, encoding: toolEncoding)
+      guard parameters.wireSchema["type"] == "object", parameters.wireSchema["anyOf"]?.arrayValue == nil else {
+        throw PreparedGenerationSchema.unsupportedGuide(
+          "Function parameters require an object root. Nest unions in an object property."
+        )
+      }
+      return Tool(name: tool.name, description: tool.description, parameters: parameters)
     }
     self.init(output: preparedOutput, tools: preparedTools)
   }
@@ -138,6 +159,6 @@ struct PreparedTurnSchemas: Sendable, Equatable {
         debugDescription: "The requested tool is not enabled for this turn.",
       )
     }
-    try toolSchema.validateOutput(arguments, for: .strict)
+    try toolSchema.validateOutput(arguments)
   }
 }

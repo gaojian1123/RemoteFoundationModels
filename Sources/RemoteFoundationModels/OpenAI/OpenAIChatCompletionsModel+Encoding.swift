@@ -10,7 +10,6 @@ extension OpenAIChatCompletionsModel {
   ) -> JSONObject {
     let options = configuration.options
     let bridged = context.bridged
-    let schemaEncoding = options.schemaEncoding.preparedEncoding
 
     var body = JSONObject()
     body["model"] = .string(configuration.id)
@@ -18,13 +17,13 @@ extension OpenAIChatCompletionsModel {
     // Structured output wire format (reusing pre-encoded `PreparedGenerationSchema`).
     var jsonObjectInstruction: String?
     if let preparedOutput = context.preparedSchemas.output {
-      switch preparedOutput.wireFormat(for: schemaEncoding) {
-      case .jsonSchema(let name, let schema):
+      switch preparedOutput.wireFormat {
+      case .jsonSchema(let name, let schema, let strict):
         body["response_format"] = .object([
           "type": .string("json_schema"),
           "json_schema": .object([
             "name": .string(name),
-            "strict": .bool(true),
+            "strict": .bool(strict),
             "schema": .object(schema),
           ]),
         ])
@@ -82,8 +81,8 @@ extension OpenAIChatCompletionsModel {
         var fnObj = JSONObject()
         fnObj["name"] = .string(tool.name)
         fnObj["description"] = .string(tool.description)
-        fnObj["parameters"] = .object(tool.parameters.wireSchema(for: schemaEncoding))
-        if options.tools.usesStrictToolSchemas {
+        fnObj["parameters"] = .object(tool.parameters.wireSchema)
+        if options.tools.schema.strict {
           fnObj["strict"] = .bool(true)
         }
         wireTools.append(

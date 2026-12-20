@@ -19,7 +19,7 @@ extension PreparedGenerationSchema {
     against root: ValidationContext,
   ) throws(GeneratedContent.ParsingError) -> String {
     let finalJSON: String
-    if encoding == .jsonObject {
+    if case .jsonObject = encoding {
       finalJSON = stripMarkdownCodeFence(rawText)
     } else {
       finalJSON = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -386,17 +386,24 @@ extension PreparedGenerationSchema {
         }
       }
     }
-    if let itemSchema = schema["items"]?.objectValue {
-      for (idx, item) in items.enumerated() {
-        validate(
-          value: item,
-          schema: itemSchema,
-          root: root,
-          path: "\(path)[\(idx)]",
-          refDepth: refDepth,
-          into: &violations,
-        )
+    let prefix = schema["prefixItems"]?.arrayValue ?? []
+    let rest = schema["items"]
+    guard !prefix.isEmpty || rest?.isNull == false else { return }
+    for (idx, item) in items.enumerated() {
+      let constraint = idx < prefix.count ? prefix[idx] : rest
+      if constraint == .bool(false) {
+        violations.append(GuideViolation(path: "\(path)[\(idx)]", reason: "Array item is not allowed."))
+        break
       }
+      guard let itemSchema = constraint?.objectValue else { continue }
+      validate(
+        value: item,
+        schema: itemSchema,
+        root: root,
+        path: "\(path)[\(idx)]",
+        refDepth: refDepth,
+        into: &violations,
+      )
     }
   }
 

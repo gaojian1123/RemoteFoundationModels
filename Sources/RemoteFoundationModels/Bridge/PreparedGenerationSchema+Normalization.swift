@@ -1,23 +1,6 @@
 import Foundation
 
 extension PreparedGenerationSchema {
-  /// Structural keywords retained by the reduced schema encoding.
-  static let portableKeywords: Set<String> = [
-    "$defs",
-    "$ref",
-    "additionalProperties",
-    "allOf",
-    "anyOf",
-    "const",
-    "description",
-    "enum",
-    "items",
-    "properties",
-    "required",
-    "title",
-    "type",
-  ]
-
   /// Sanitizes a schema name to ASCII `[A-Za-z0-9_-]`, trims leading/trailing `_`,
   /// falls back to `"structured_output"` if empty, and truncates to 64 characters.
   static func sanitizeSchemaName(_ raw: String) -> String {
@@ -34,252 +17,122 @@ extension PreparedGenerationSchema {
     return String(trimmed.prefix(64))
   }
 
-  // MARK: - Strict Normalization
-
-  /// Normalizes a root JSON Schema document, tracking any `$defs`/`definitions` reachable from
-  /// an `allOf` intersection context so referenced definitions do not gain `additionalProperties: false`.
-  static func normalizeRoot(_ root: JSONObject) -> JSONObject {
-    let allOfDefs = collectAllOfReferencedDefinitions(in: root)
-    return normalizeNode(root, isRoot: true, inAllOfBranch: false, allOfReferencedDefs: allOfDefs)
-  }
-
-  /// Normalizes a JSON Schema node for strict remote structured-output compatibility.
-  ///
-  /// - Reorders `properties` and `required` according to `x-order`
-  /// - Strips `$schema`, `x-order`, and any sibling keywords next to `$ref` (preserving root `$defs`/`definitions`)
-  /// - Rewrites `oneOf` to `anyOf` and `definitions` to `$defs`
-  /// - Enforces `additionalProperties: false` and full `required` on non-intersected object nodes
-  /// - Marks originally optional properties nullable
-  static func normalizeNode(
-    _ node: JSONObject,
-    isRoot: Bool = false,
-    inAllOfBranch: Bool = false,
-    allOfReferencedDefs: Set<String> = [],
-  ) -> JSONObject {
-    // `$ref` must have zero sibling keywords under strict remote JSON Schema (except root `$defs`/
-    // `definitions`, which define the `$ref` target itself); also rewrite Draft-07 `#/definitions/...`
-    // pointers because `definitions` is migrated to `$defs`.
-    if let ref = node["$ref"]?.stringValue {
-      let rewritten =
-        ref.hasPrefix("#/definitions/")
-        ? "#/$defs/" + ref.dropFirst("#/definitions/".count)
-        : ref
-      var refObject = JSONObject([("$ref", .string(rewritten))])
-      if isRoot {
-        var normalizedDefs = JSONObject()
-        for defsKey in ["$defs", "definitions"] {
-          if let defs = node[defsKey]?.objectValue {
-            for (defName, defVal) in defs {
-              normalizedDefs[defName] = normalizeValue(
-                defVal,
-                inAllOfBranch: allOfReferencedDefs.contains(defName),
-              )
-            }
-          }
-        }
-        if !normalizedDefs.isEmpty {
-          refObject["$defs"] = .object(normalizedDefs)
-        }
-      }
-      return refObject
+  /// Project only schema positions, keeping property names and literal values intact.
+  static func normalizeNode(_ node: JSONObject, for encoding: Encoding, isRoot: Bool = true) throws -> JSONObject {
+    func project(_ value: JSONValue) throws -> JSONValue {
+      guard let child = value.objectValue else { return value }
+      return .object(try normalizeNode(child, for: encoding, isRoot: false))
     }
 
+    let strict = encoding.requiresStrictObjects
+    let required = Set(node["required"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+    let ref = node["$ref"]?.stringValue
     var result = JSONObject()
-    let xOrder = node["x-order"]?.arrayValue?.compactMap(\.stringValue) ?? []
-    let originalRequired = Set(node["required"]?.arrayValue?.compactMap(\.stringValue) ?? [])
-
-    let childInAllOf = inAllOfBranch || (node["allOf"] != nil)
-
-    var combinedAnyOf: [JSONValue] = []
-    if let anyOf = node["anyOf"]?.arrayValue {
-      combinedAnyOf.append(contentsOf: anyOf.map { normalizeValue($0, inAllOfBranch: childInAllOf) })
-    }
-    if let oneOf = node["oneOf"]?.arrayValue {
-      combinedAnyOf.append(contentsOf: oneOf.map { normalizeValue($0, inAllOfBranch: childInAllOf) })
-    }
-
-    var hasObjectProperties = false
-    var orderedPropertyNames: [String] = []
-
+    var hints: [String] = []
     for (key, value) in node {
-      switch key {
-      case "$schema", "x-order", "oneOf", "anyOf", "required", "additionalProperties":
+      // A root reference still needs the definitions it points to.
+      if ref != nil, key != "$ref", !(isRoot && (key == "$defs" || key == "definitions")) {
+        guard key == "$schema" || key == "title" || key == "description" || isAnnotation(key) else {
+          throw unsupportedGuide("Place constraints in the referenced schema, not alongside $ref.")
+        }
         continue
-
-      case "allOf":
-        if let branches = value.arrayValue {
-          result["allOf"] = .array(branches.map { normalizeValue($0, inAllOfBranch: true) })
+      }
+      switch key {
+      case "$schema", "x-order", "const":
+        continue
+      case "$ref":
+        if let ref, ref.hasPrefix("#/definitions/") {
+          result[key] = .string("#/$defs/" + ref.dropFirst("#/definitions/".count))
+        } else {
+          result[key] = value
         }
-
-      case "properties":
-        guard let rawProps = value.objectValue else { continue }
-        hasObjectProperties = true
-        orderedPropertyNames = orderedKeys(for: rawProps, preferredOrder: xOrder)
-
-        var normalizedProps = JSONObject()
-        for propName in orderedPropertyNames {
-          guard let propValue = rawProps[propName] else { continue }
-          let normalizedProp: JSONValue
-          if case .object(let propObj) = propValue {
-            let base = normalizeNode(propObj, inAllOfBranch: childInAllOf)
-            if childInAllOf || originalRequired.contains(propName) {
-              normalizedProp = .object(base)
-            } else {
-              normalizedProp = .object(makeNullable(base))
-            }
-          } else {
-            normalizedProp = propValue
-          }
-          normalizedProps[propName] = normalizedProp
-        }
-        result["properties"] = .object(normalizedProps)
-
-      case "items":
-        result["items"] = normalizeValue(value, inAllOfBranch: childInAllOf)
-
       case "$defs", "definitions":
-        if let defs = value.objectValue {
-          var normalizedDefs = result["$defs"]?.objectValue ?? JSONObject()
-          for (defName, defVal) in defs {
-            normalizedDefs[defName] = normalizeValue(
-              defVal,
-              inAllOfBranch: allOfReferencedDefs.contains(defName),
-            )
-          }
-          result["$defs"] = .object(normalizedDefs)
+        guard let definitions = value.objectValue else { throw unsupportedGuide("Expected a map of definitions.") }
+        var projected = result["$defs"]?.objectValue ?? JSONObject()
+        for (name, child) in definitions {
+          projected[name] = try project(child)
         }
-
-      default:
+        result["$defs"] = .object(projected)
+      case "properties":
+        guard let properties = value.objectValue else { throw unsupportedGuide("Expected a map of properties.") }
+        let order = node["x-order"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        var projected = JSONObject()
+        for name in orderedKeys(for: properties, preferredOrder: order) {
+          guard let property = properties[name] else { continue }
+          let child = try project(property)
+          if strict, !required.contains(name), let schema = child.objectValue {
+            projected[name] = .object(makeNullable(schema))
+          } else {
+            projected[name] = child
+          }
+        }
+        result[key] = .object(projected)
+      case "additionalProperties":
+        if strict, value.objectValue != nil {
+          throw unsupportedGuide("Strict OpenAI schemas can't represent schema-valued additionalProperties.")
+        }
+        result[key] = try project(value)
+      case "items":
+        guard value.arrayValue == nil else { throw unsupportedGuide("Expected a single schema for items.") }
+        result[key] = try project(value)
+      case "prefixItems", "allOf", "anyOf", "oneOf":
+        guard let branches = value.arrayValue else { throw unsupportedGuide("Expected an array for \(key).") }
+        if strict, key == "prefixItems" || key == "allOf" {
+          throw unsupportedGuide("Strict OpenAI schemas can't represent \(key).")
+        }
+        if encoding == .gemini {
+          if key == "allOf" {
+            throw unsupportedGuide("Gemini ignores allOf. Supply a schema without intersections.")
+          }
+          if key == "anyOf" || key == "oneOf", let type = node["type"], !type.isNull {
+            throw unsupportedGuide("Gemini ignores unions alongside type. Use a standalone union.")
+          }
+        }
+        // Moving bounds to text can make formerly exclusive branches overlap. Check oneOf locally.
+        let wireKey = key == "oneOf" && (strict || !encoding.keepsAllConstraintKeywords) ? "anyOf" : key
+        guard result[wireKey] == nil else {
+          throw unsupportedGuide("Can't combine oneOf and anyOf in the same schema.")
+        }
+        result[wireKey] = .array(try branches.map(project))
+      case "type", "title", "description", "required", "enum":
         result[key] = value
+      default:
+        if encoding.keepsAllConstraintKeywords || (encoding == .gemini && isGeminiConstraint(key, value: value)) {
+          result[key] = value
+        } else if let hint = constraintHint(forKeyword: key, value: value) {
+          hints.append(hint)
+        } else if !isAnnotation(key), !(key == "uniqueItems" && value == false) {
+          throw unsupportedGuide("The schema contains a constraint that can't be expressed by this encoding.")
+        }
       }
     }
+    if ref != nil { return result }
 
-    if !combinedAnyOf.isEmpty {
-      result["anyOf"] = .array(combinedAnyOf)
+    if strict, result["properties"]?.objectValue != nil || isObjectType(result["type"]) {
+      let properties = result["properties"]?.objectValue ?? JSONObject()
+      guard required.isSubset(of: properties.keys) else {
+        throw unsupportedGuide("Strict OpenAI schemas must declare every required property.")
+      }
+      result["required"] = .array(properties.keys.map(JSONValue.string))
+      result["additionalProperties"] = false
     }
-
-    let isObjectNode = hasObjectProperties || isObjectType(node["type"])
-    if childInAllOf {
-      // Preserve authored `required` and `additionalProperties` verbatim (even on typeless branches
-      // such as `{"required": ["extra"]}` or `{"additionalProperties": false}`), never auto-closing
-      // objects or forcing optional fields into `required` across `allOf` intersections.
-      if let req = node["required"] {
-        result["required"] = req
+    // FoundationModels emits a bare string const for @Guide(.constant) and enum discriminators.
+    if let constant = node["const"] {
+      if let values = node["enum"]?.arrayValue, !values.contains(where: { $0.isJSONSchemaEqual(to: constant) }) {
+        throw unsupportedGuide("Schema const conflicts with enum.")
       }
-      if let explicitAdditionalProperties = node["additionalProperties"] {
-        result["additionalProperties"] = normalizeValue(explicitAdditionalProperties, inAllOfBranch: true)
-      }
-    } else if isObjectNode {
-      if hasObjectProperties {
-        result["required"] = .array(orderedPropertyNames.map { .string($0) })
-      } else if let req = node["required"] {
-        result["required"] = req
-      } else {
-        result["required"] = .array([])
-      }
-      result["additionalProperties"] = .bool(false)
-    } else {
-      if let req = node["required"] {
-        result["required"] = req
-      }
-      if let explicitAdditionalProperties = node["additionalProperties"] {
-        result["additionalProperties"] = normalizeValue(explicitAdditionalProperties, inAllOfBranch: false)
+      result["enum"] = .array([constant])
+      if case .string = constant, result["type"] == nil, result["anyOf"] == nil {
+        result["type"] = "string"
       }
     }
-
+    if !hints.isEmpty {
+      if let description = node["description"]?.stringValue, !description.isEmpty {
+        hints.insert(description, at: 0)
+      }
+      result["description"] = .string(hints.joined(separator: " "))
+    }
     return result
-  }
-
-  private static func normalizeValue(_ value: JSONValue, inAllOfBranch: Bool = false) -> JSONValue {
-    if case .object(let obj) = value {
-      return .object(normalizeNode(obj, inAllOfBranch: inAllOfBranch))
-    }
-    return value
-  }
-
-  /// Collects root local definition names (`$defs` / `definitions`) transitively reachable from
-  /// any `allOf` intersection branch across `allOf` / `anyOf` / `oneOf` / `$ref`.
-  private static func collectAllOfReferencedDefinitions(in root: JSONObject) -> Set<String> {
-    var allDefs: [String: JSONObject] = [:]
-    for defsKey in ["$defs", "definitions"] {
-      if let defs = root[defsKey]?.objectValue {
-        for (name, value) in defs {
-          if let obj = value.objectValue {
-            allDefs[name] = obj
-          }
-        }
-      }
-    }
-    guard !allDefs.isEmpty else { return [] }
-
-    var referenced: Set<String> = []
-    var visitedDefs: Set<String> = []
-
-    func localDefinitionName(from ref: String) -> String? {
-      let rawSuffix: Substring
-      if ref.hasPrefix("#/$defs/") {
-        rawSuffix = ref.dropFirst("#/$defs/".count)
-      } else if ref.hasPrefix("#/definitions/") {
-        rawSuffix = ref.dropFirst("#/definitions/".count)
-      } else {
-        return nil
-      }
-      // Only match direct single-segment root definition pointers; decode RFC 6901 escapes.
-      guard !rawSuffix.isEmpty, !rawSuffix.contains("/") else {
-        return nil
-      }
-      return String(rawSuffix)
-        .replacingOccurrences(of: "~1", with: "/")
-        .replacingOccurrences(of: "~0", with: "~")
-    }
-
-    func walk(_ node: JSONObject, inAllOf: Bool) {
-      let childInAllOf = inAllOf || (node["allOf"] != nil)
-      if childInAllOf, let ref = node["$ref"]?.stringValue, let defName = localDefinitionName(from: ref) {
-        referenced.insert(defName)
-        if visitedDefs.insert(defName).inserted, let defObj = allDefs[defName] {
-          walk(defObj, inAllOf: true)
-        }
-        return
-      }
-      if let branches = node["allOf"]?.arrayValue {
-        for case .object(let branch) in branches {
-          walk(branch, inAllOf: true)
-        }
-      }
-      for key in ["anyOf", "oneOf"] {
-        if let branches = node[key]?.arrayValue {
-          for case .object(let branch) in branches {
-            walk(branch, inAllOf: childInAllOf)
-          }
-        }
-      }
-      if let props = node["properties"]?.objectValue {
-        for (_, propVal) in props {
-          if case .object(let propObj) = propVal {
-            walk(propObj, inAllOf: childInAllOf)
-          }
-        }
-      }
-      if case .object(let itemsObj) = node["items"] {
-        walk(itemsObj, inAllOf: childInAllOf)
-      }
-      if case .object(let addPropsObj) = node["additionalProperties"] {
-        walk(addPropsObj, inAllOf: childInAllOf)
-      }
-      for defsKey in ["$defs", "definitions"] {
-        if let defs = node[defsKey]?.objectValue {
-          for (_, defVal) in defs {
-            if case .object(let defObj) = defVal {
-              walk(defObj, inAllOf: false)
-            }
-          }
-        }
-      }
-    }
-
-    walk(root, inAllOf: false)
-    return referenced
   }
 
   private static func orderedKeys(for props: JSONObject, preferredOrder: [String]) -> [String] {
@@ -310,6 +163,9 @@ extension PreparedGenerationSchema {
   }
 
   private static func isAlreadyNullable(_ schema: JSONObject) -> Bool {
+    if let values = schema["enum"]?.arrayValue, !values.contains(.null) {
+      return false
+    }
     if case .string("null") = schema["type"] {
       return true
     }
@@ -331,13 +187,7 @@ extension PreparedGenerationSchema {
       return schema
     }
 
-    let isCompositeOrRestricted =
-      schema["$ref"] != nil
-      || schema["anyOf"] != nil
-      || schema["allOf"] != nil
-      || schema["enum"] != nil
-      || schema["const"] != nil
-
+    let isCompositeOrRestricted = schema["$ref"] != nil || schema["anyOf"] != nil || schema["enum"] != nil
     if !isCompositeOrRestricted, case .string(let primitiveType) = schema["type"] {
       var updated = schema
       updated["type"] = .array([.string(primitiveType), .string("null")])
@@ -349,93 +199,25 @@ extension PreparedGenerationSchema {
       return JSONObject([("anyOf", .array(existingAnyOf))])
     }
 
-    return JSONObject([
-      (
-        "anyOf",
-        .array([
-          .object(schema),
-          .object(["type": .string("null")]),
-        ]),
-      )
-    ])
+    return ["anyOf": [.object(schema), ["type": "null"]]]
   }
 
-  // MARK: - Portable 13-Keyword Downgrade
-
-  static func makePortableNode(_ node: JSONObject) -> JSONObject {
-    if let ref = node["$ref"]?.stringValue {
-      var refObject = JSONObject([("$ref", .string(ref))])
-      if let defs = node["$defs"]?.objectValue, !defs.isEmpty {
-        var portableDefs = JSONObject()
-        for (defName, defVal) in defs {
-          portableDefs[defName] = makePortableValue(defVal)
-        }
-        refObject["$defs"] = .object(portableDefs)
-      }
-      return refObject
+  private static func isGeminiConstraint(_ key: String, value: JSONValue) -> Bool {
+    switch key {
+    case "minimum", "maximum", "minItems", "maxItems":
+      true
+    case "format":
+      value == "date-time" || value == "date" || value == "time"
+    default:
+      false
     }
-
-    var result = JSONObject()
-    var constraintHints: [String] = []
-    var existingDescription: String?
-
-    for (key, value) in node {
-      if key == "description" {
-        existingDescription = value.stringValue
-        continue
-      }
-
-      if portableKeywords.contains(key) {
-        switch key {
-        case "properties":
-          if let props = value.objectValue {
-            var portableProps = JSONObject()
-            for (propName, propVal) in props {
-              portableProps[propName] = makePortableValue(propVal)
-            }
-            result["properties"] = .object(portableProps)
-          }
-        case "$defs":
-          if let defs = value.objectValue {
-            var portableDefs = JSONObject()
-            for (defName, defVal) in defs {
-              portableDefs[defName] = makePortableValue(defVal)
-            }
-            result["$defs"] = .object(portableDefs)
-          }
-        case "items", "additionalProperties":
-          result[key] = makePortableValue(value)
-        case "anyOf", "allOf":
-          if let branches = value.arrayValue {
-            result[key] = .array(branches.map(makePortableValue))
-          }
-        default:
-          result[key] = value
-        }
-      } else if let hint = constraintHint(forKeyword: key, value: value) {
-        constraintHints.append(hint)
-      }
-    }
-
-    if existingDescription != nil || !constraintHints.isEmpty {
-      var parts: [String] = []
-      if let existingDescription, !existingDescription.isEmpty {
-        parts.append(existingDescription)
-      }
-      if !constraintHints.isEmpty {
-        parts.append(constraintHints.joined(separator: " "))
-      }
-      result["description"] = .string(parts.joined(separator: " "))
-    }
-
-    return result
   }
 
-  private static func makePortableValue(_ value: JSONValue) -> JSONValue {
-    if case .object(let obj) = value {
-      return .object(makePortableNode(obj))
+  private static func isAnnotation(_ key: String) -> Bool {
+    switch key {
+    case "$comment", "default", "examples", "deprecated", "readOnly", "writeOnly": true
+    default: key.hasPrefix("x-")
     }
-    return value
   }
 
   private static func constraintHint(forKeyword key: String, value: JSONValue) -> String? {

@@ -8,25 +8,74 @@ Configure deterministic wire schema encoding, rely on full client-side `@Guide` 
 
 ### Schema Encoding Strategies
 
-Every adapter exposes an explicit `schemaEncoding` option—``OpenAISchemaEncoding`` on ``OpenAIResponsesModel/Options`` and ``OpenAIChatCompletionsModel/Options``, and ``GeminiInteractionsModel/SchemaEncoding`` on ``GeminiInteractionsModel/Options``—that controls wire serialization for **both** structured output schemas and tool parameter schemas:
+Use ``OpenAIJSONSchemaOptions`` for both ``OpenAIStructuredOutput/jsonSchema(_:)`` and ``OpenAIToolOptions/schema``. The same value can configure both destinations without coupling them. For example, start with description hints for both, then let only the tools omit optional fields:
 
-| Strategy | Structured Output Wire Format | Tool Parameter Wire Format |
+```swift
+let schema = OpenAIJSONSchemaOptions(constraintEncoding: .descriptionHints)
+var options = OpenAIResponsesModel.Options(
+  structuredOutput: .jsonSchema(schema),
+  tools: .init(schema: schema, parallelToolCalls: false)
+)
+options.tools.schema.strict = false
+```
+
+Both ``OpenAIResponsesModel/Options`` and ``OpenAIChatCompletionsModel/Options`` accept ``OpenAIStructuredOutput`` and ``OpenAIToolOptions``. The output format is used only when the session requests structured output. A plain-text turn is unaffected.
+
+| Destination | Wire representation | Optional properties |
 | --- | --- | --- |
-| `.normalized` (default) | Full normalized JSON Schema (OpenAI `json_schema` with `strict: true`; Gemini `response_format.schema`) | Full normalized JSON Schema |
-| `.reduced` | Smaller set of keywords with hints about selected constraints in `description` (OpenAI still emits `json_schema` with `strict: true`) | Reduced schema |
-| `.jsonObject` (``OpenAISchemaEncoding`` only) | `json_object` with prompt-guided schema instructions and Markdown code fence stripping | Reduced schema |
+| `structuredOutput: .jsonSchema()` (default) | `json_schema` with `strict: true` in Chat `response_format` or Responses `text.format` | Required, with `null` for a missing value |
+| `structuredOutput: .jsonSchema(.init(strict: false))` | `json_schema` with `strict: false`; the server makes a best effort to follow the schema | May be omitted |
+| `structuredOutput: .jsonObject` | `json_object` with the schema in the prompt, not in the format field | May be omitted |
+| `tools: .init()` (default) | Strict function `parameters` | Required, with `null` for a missing value |
+| `tools: .init(schema: .init(strict: false))` | Non-strict function `parameters` | May be omitted |
+| Gemini Interactions | `response_format.schema` and function `parameters` | May be omitted |
 
-The library's `.reduced` set contains `$defs`, `$ref`, `additionalProperties`, `allOf`, `anyOf`, `const`, `description`, `enum`, `items`, `properties`, `required`, `title`, and `type`. This is not a guarantee of server support. For example, [OpenAI strict output](https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas) doesn't support `allOf`, and [Gemini](https://aistudio.google.com/docs/structured-output#json-schema-support) doesn't enforce it.
+Only [strict OpenAI schemas](https://developers.openai.com/api/docs/guides/function-calling#strict-mode) force every object to set `additionalProperties: false` and require every property. Other destinations keep the declared `required` and `additionalProperties`, including in nested definitions. A prompt-guided answer doesn't make tools non-strict or move their constraints to descriptions.
 
-For output and tool schemas, the adapters write `properties` in the order specified by the framework's `x-order` array, followed by any unlisted properties in sorted key order. They omit `x-order` itself from the outgoing schema.
+Both strict and non-strict `json_schema` send a machine-readable schema. The server may reject unsupported keywords even when strict mode is off. In contrast, `.jsonObject` always keeps the constraint keywords in the prompt and takes no strictness or encoding arguments. For example, request a JSON object while allowing optional function arguments to be omitted and expressing their bounds as hints:
 
-For both OpenAI models, ``OpenAIToolOptions/usesStrictToolSchemas`` controls server enforcement independently of the **shape** of the schema. It defaults to `true`. Disabling it omits `strict` on Chat functions but sends `"strict": false` on Responses functions, because [Responses can normalize an omitted setting to strict](https://developers.openai.com/api/docs/guides/function-calling#strict-mode).
+```swift
+let options = OpenAIChatCompletionsModel.Options(
+  structuredOutput: .jsonObject,
+  tools: .init(schema: .init(strict: false, constraintEncoding: .descriptionHints))
+)
+```
+
+#### Value constraints
+
+``OpenAIJSONSchemaOptions/constraintEncoding`` defaults to ``OpenAIConstraintEncoding/keywords``. Select `.descriptionHints` only for the destination that needs it. [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas) supports many constraints on standard models that fine-tuned models and [Azure OpenAI](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/structured-outputs#unsupported-type-specific-keywords) restrict.
+
+Gemini uses one mapping for output and tools based on [Interactions structured output](https://aistudio.google.com/docs/structured-output#json-schema-support) and [function calling](https://aistudio.google.com/docs/function-calling#limitations). It keeps inclusive numeric bounds, array counts and the three string formats illustrated in the guide. Sending a keyword doesn't guarantee enforcement in every tool mode.
+
+| Constraint | OpenAI `.keywords` | OpenAI `.descriptionHints` | Gemini |
+| --- | --- | --- | --- |
+| `enum`, `const` | Enum | Enum | Enum |
+| `minimum`, `maximum`, `minItems`, `maxItems` | Keyword | Hint | Keyword |
+| `format` | Keyword | Hint | Keyword for `date`, `time`, `date-time`; otherwise hint |
+| `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `minLength`, `maxLength`, `pattern`, `uniqueItems: true` | Keyword | Hint | Hint |
+
+Hints append to any existing `description` without repeating the corresponding keyword. They guide generation but don't constrain it. For example, an answer of `6` for `@Guide(.range(1...5))` fails locally even if the range was only a hint. `format` isn't a separate local validation check.
+
+#### Structural rules
+
+The adapters preserve `type`, `title`, `description`, `properties`, `items`, `enum`, references, and definitions. They use `x-order` to order properties, followed by unlisted properties in sorted key order, and omit `x-order` and `$schema`. They rewrite `definitions` and its references to `$defs` and express `const` as an [equivalent single-value enum](https://json-schema.org/draft/2020-12/json-schema-validation#section-6.1.3). Schema rules apply recursively, not to property names or literal values.
+
+- Put constraints on the referenced schema, not beside `$ref`. A reference retains root definitions, omits sibling annotations, and rejects sibling constraints. Gemini and `.descriptionHints` omit annotations such as `default`, `examples`, and `x-` extensions.
+- Use an object root for OpenAI strict output. The adapters reject a root union but don't wrap scalars for compatible servers that accept them. Function parameters require an object root on both protocols.
+- Strict OpenAI schemas and Gemini reject `allOf` instead of losing whole branches. Gemini also [ignores unions alongside `type`](https://aistudio.google.com/docs/structured-output#combining-schemas), so use a standalone `anyOf`. Strict, Gemini, and hint-based schemas express `oneOf` as `anyOf`; local validation still requires exactly one match.
+- Strict OpenAI schemas reject `prefixItems` and schema-valued `additionalProperties`. Gemini supports both and applies `items` [after the tuple positions](https://json-schema.org/understanding-json-schema/reference/array#additionalitems). All destinations require a single schema for `items`.
+
+When an adapter detects a shape it can't express, it throws [`LanguageModelError.unsupportedGenerationGuide`](https://developer.apple.com/documentation/foundationmodels/languagemodelerror/unsupportedgenerationguide(_:)) before authentication or HTTP. This isn't a complete server-side schema check. No adapter infers capabilities from model names or retries a rejected schema in a different format.
+
+#### Server-side tool settings
+
+Setting `tools.schema.strict` to `false` omits `strict` on Chat functions but sends `"strict": false` on Responses functions, because [Responses can normalize an omitted setting to strict](https://developers.openai.com/api/docs/guides/function-calling#strict-mode).
 
 With active tools, ``OpenAIToolOptions/parallelToolCalls`` can allow multiple calls, limit the model to at most one, or leave the decision to the server (`nil`). This doesn't control local scheduling or replace `GenerationOptions.toolCallingMode`. ``GeminiInteractionsModel`` never sends `strict` or `parallel_tool_calls`.
 
 ### Client-Side `@Guide` Validation
 
-Regardless of which wire `schemaEncoding` is active, all three adapters retain the original un-downgraded `GenerationSchema` and enforce **full client-side validation**:
+All three adapters validate against the original `GenerationSchema`, independently of the format, constraint encoding, or tool strictness:
 
 - **Structured outputs**: Final JSON text (after stripping an outer Markdown fence in `.jsonObject` mode) is parsed and validated against every original `@Guide` constraint. Truncated JSON, missing required fields, or constraint violations throw `GeneratedContent.ParsingError` after notifying ``TokenUsageObserver`` so consumed tokens remain accounted for.
 - **Integer precision**: An integer field accepts `1.0` and `1e3`, but not a fraction that rounds to a whole number. Because `GeneratedContent` stores numbers as `Double`, the adapters reject integers that would change value during delivery. Use a string for identifiers that must preserve every digit.
@@ -56,9 +105,9 @@ Before encoding any outbound transcript, the shared bridge performs a pre-scan t
 - Each tool output (`Transcript.Entry.toolOutput`) consumes one earlier invocation (`Transcript.Entry.toolCalls`) with the same tool name and ID. A result cannot match a future call, and the next prompt starts a new set of pending calls.
 - Orphaned outputs, duplicate results, and invocations without matching outputs are pruned before inspecting attachments.
 
-On ``OpenAIChatCompletionsModel``, streaming parallel tool calls are assembled collision-safely even when OpenAI-compatible gateways reuse `index: 0` across distinct tool invocations. On ``OpenAIResponsesModel``, guided generation suppresses intermediate `commentary` messages. In `.normalized` and `.reduced` modes, `final_answer` text streams immediately. If a gateway omits the phase, the adapter holds that text until completion so a late commentary marker cannot send prose to the JSON parser.
+On ``OpenAIChatCompletionsModel``, streaming parallel tool calls are assembled collision-safely even when OpenAI-compatible gateways reuse `index: 0` across distinct tool invocations. On ``OpenAIResponsesModel``, guided generation suppresses intermediate `commentary` messages. With strict or non-strict `.jsonSchema`, `final_answer` text streams immediately. If a gateway omits the phase, the adapter holds that text until completion so a late commentary marker cannot send prose to the JSON parser.
 
-All three schema encodings join Responses text fragments without inserting separators, even inside a JSON string. The session receives one validated result. In `.jsonObject` mode, text is held until validation. Same-origin replay preserves separate messages and their IDs in order, including empty messages identified only when added. A displayed response retains its fragments even if all tool calls are pruned. When a tool round has no displayed response, its messages are retained as long as one call remains paired.
+Both output formats join Responses text fragments without inserting separators, even inside a JSON string. The session receives one validated result. In `.jsonObject` mode, text is held until validation. Same-origin replay preserves separate messages and their IDs in order, including empty messages identified only when added. A displayed response retains its fragments even if all tool calls are pruned. When a tool round has no displayed response, its messages are retained as long as one call remains paired.
 
 ### Reasoning Continuity, Pruning, and Origin Isolation
 

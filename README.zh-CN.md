@@ -18,7 +18,7 @@
 - **原生 `FoundationModels` 开发体验**：仅需单模块 `import RemoteFoundationModels`，即可在 Swift 6 严格并发下使用全部协议适配器、模型发现、图像编码与传输层类型。
 - **跨 Apple 全平台 OS 27.0+**：基于 `CoreGraphics` 与 `ImageIO` 实现（无 `UIKit` / `AppKit`），在 iOS、macOS、visionOS 和 watchOS 上行为一致。
 - **隐私优先的传输**：内置传输使用不持久化 Cookie 或磁盘缓存的临时会话，拒绝跨源重定向。图像编码会剥离 EXIF/GPS 元数据。Responses 和 Gemini Interactions 始终发送 `store: false`。
-- **确定性的结构化输出与工具调用**：可选 `.normalized` 或 `.reduced`，OpenAI 兼容协议还支持 `.jsonObject`。客户端始终按原始 `@Guide` 约束校验结果和工具参数。
+- **结构化输出与工具调用**：OpenAI 兼容协议可独立配置输出和工具参数的约束，Gemini 采用原生 Schema 规则。所有适配器都按原始 `@Guide` 在客户端校验结果和工具参数。
 - **强类型端点**：`RemoteEndpoint<API>` 让同一协议族的模型发现和推理共用认证、请求头和传输。模型和端点类型不匹配时，编译器会直接报错。
 
 ## 协议选型
@@ -130,14 +130,12 @@ let response = try await session.respond(
 
 按协议族而非服务商选择工厂。显式传入 HTTP(S) `baseURL` 时需要 `try`。`.openAI` 接受完整的 API 路径前缀，包括服务要求的版本号。`.gemini` 接受服务根地址或代理前缀，版本由 `apiVersion` 单独指定。详见 [URL 示例](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md#supply-an-opaque-path-prefix)。
 
-三个适配器都支持 `ExecutionPolicy` 和 `AttachmentPolicy`。Chat Completions 和 Responses 还可通过 `tools` 共用 `OpenAIToolOptions`。
+三个适配器都支持 `ExecutionPolicy` 和 `AttachmentPolicy`。Chat Completions 和 Responses 共用 `structuredOutput`（`OpenAIStructuredOutput`）和 `tools`（`OpenAIToolOptions`）两组选项。
 
 ```swift
 let execution = ExecutionPolicy(requestTimeout: .seconds(90), retryPolicy: .disabled)
 let attachments = AttachmentPolicy(pdfAttachments: .default)
-let options = OpenAIResponsesModel.Options(
-  execution: execution, attachments: attachments, schemaEncoding: .reduced
-)
+let options = OpenAIResponsesModel.Options(execution: execution, attachments: attachments)
 ```
 
 两个 OpenAI 适配器都不支持 Top-K 采样（`.random(top:seed:)`），均支持 Top-P。只有 Chat 接受种子，且数值不能超过 `Int64.max`。Gemini Interactions 不接受显式设置的 `temperature` 和 `samplingMode`。不支持的组合会在读取凭据前抛出 `RemoteModelError.incompatibleEndpoint`。
@@ -163,12 +161,22 @@ let response = try await session.respond(
 print(response.content.merchant, response.content.confidence)
 ```
 
-通过模型选项的 `schemaEncoding` 显式配置线协议 **Schema Encoding**（`OpenAIResponsesModel.Options` / `OpenAIChatCompletionsModel.Options` 使用 `OpenAISchemaEncoding`，`GeminiInteractionsModel.Options` 使用 `GeminiInteractionsModel.SchemaEncoding`），同步作用于结构化输出和工具参数 Schema，不做运行时 HTTP 400 猜测降级：
-- **`.normalized`（默认）**：发送归一化 JSON Schema。OpenAI 结构化输出采用带 `strict: true` 的 `json_schema`，函数参数严格模式由 `tools.usesStrictToolSchemas` 单独控制。
-- **`.reduced`**：保留 13 个结构关键字，将部分约束折叠为 `description` 文本提示。各服务器支持的关键字可能不同；OpenAI 结构化输出仍使用 `json_schema` 和 `strict: true`。
-- **`.jsonObject`（仅 `OpenAISchemaEncoding`）**：结构化输出使用 `json_object`，配合提示词中的 Schema 说明并剥离外层 Markdown 代码围栏；工具参数使用精简版 Schema。
+**OpenAI 兼容协议**的 `.jsonSchema()` 输出和工具参数都使用 `OpenAIJSONSchemaOptions`，各自默认为 `strict: true` 和 `constraintEncoding: .keywords`。只有严格模式才要求可选字段也必须出现，无值时用 `null`。`.jsonSchema(.init(strict: false))` 仍发送 Schema，但不要求服务端严格执行。`.jsonObject` 则把保留约束关键字的 Schema 放进提示词。两者都不改变工具配置。
 
-无论选择哪种 `schemaEncoding` 模式，适配器都会在客户端按原始 Schema 执行**完整 `@Guide` 校验**，约束违例或截断 JSON 均抛出 `GeneratedContent.ParsingError`。
+如果服务端需要把范围约束改写为 `description` 提示，可以复用同一个配置值。输出和工具各持有一份副本，因此修改 `options.tools.schema.strict` 只会影响工具参数：
+
+```swift
+let schema = OpenAIJSONSchemaOptions(constraintEncoding: .descriptionHints)
+var options = OpenAIResponsesModel.Options(
+  structuredOutput: .jsonSchema(schema),
+  tools: .init(schema: schema)
+)
+options.tools.schema.strict = false
+```
+
+**Gemini Interactions** 自动保留可选字段、数值范围和数组长度，将正则表达式等约束写入描述提示。
+
+所有适配器都[按原始约束进行本地校验](Sources/RemoteFoundationModels/Documentation.docc/StructuredOutputAndTools.md#schema-encoding-strategies)。发送前发现无法表达的 Schema 结构时抛出 `LanguageModelError.unsupportedGenerationGuide`；返回值或工具参数违反约束时抛出 `GeneratedContent.ParsingError`。收到 HTTP 400 后不会改用其他 Schema 重试。
 
 ### 工具调用（`Tool`）
 
@@ -233,7 +241,7 @@ let pdfModel = OpenAIResponsesModel(
 
 ### 第三方与本地 OpenAI 兼容端点
 
-只配置目标服务实际需要的差异。例如，服务器在正文中输出思考标签，且不强制执行工具参数 Schema：
+只配置目标服务实际需要的差异。下面的服务器在正文中输出思考标签，输出约束需要写入描述，并使用非严格工具参数：
 
 ```swift
 import Foundation
@@ -244,8 +252,8 @@ let localModel = OpenAIChatCompletionsModel(
   id: "qwen3:8b",
   endpoint: local,
   options: .init(
-    schemaEncoding: .reduced,
-    tools: .init(usesStrictToolSchemas: false),
+    structuredOutput: .jsonSchema(.init(constraintEncoding: .descriptionHints)),
+    tools: .init(schema: .init(strict: false)),
     compatibility: .init(extractsTaggedReasoning: true)
   )
 )
@@ -257,7 +265,7 @@ let localModel = OpenAIChatCompletionsModel(
 
 ```swift
 let gatewayResponses = OpenAIResponsesModel(
-  id: "qwen3:8b", endpoint: local, options: .init(tools: .init(usesStrictToolSchemas: false))
+  id: "qwen3:8b", endpoint: local, options: .init(tools: .init(schema: .init(strict: false)))
 )
 ```
 
@@ -343,7 +351,7 @@ dedicated.close()
 
 | 层级 | 错误类型 | 说明 |
 | --- | --- | --- |
-| **Apple `FoundationModels`** | `LanguageModelError.rateLimited`、`.timeout`、`.contextSizeExceeded`、`.guardrailViolation`、`.refusal`、`.unsupportedTranscriptContent`、`GeneratedContent.ParsingError`、`CancellationError` | 遵循 `Retry-After`、`retry-after-ms`、`google.rpc.RetryInfo` 与 `x-should-retry`；`CancellationError` 严格透传且永不重试。 |
+| **Apple `FoundationModels`** | `LanguageModelError.rateLimited`、`.timeout`、`.contextSizeExceeded`、`.guardrailViolation`、`.refusal`、`.unsupportedTranscriptContent`、`.unsupportedGenerationGuide`、`GeneratedContent.ParsingError`、`CancellationError` | 遵循 `Retry-After`、`retry-after-ms`、`google.rpc.RetryInfo` 与 `x-should-retry`；`CancellationError` 严格透传且永不重试。 |
 | **结构化 `RemoteModelError`** | `missingCredentials`、`unauthorized`、`forbidden`、`quotaExceeded`、`incompatibleEndpoint`、`streamInterrupted`、`redirectRefused`、`authenticationChallengeCancelled`、`networkUnavailable`、`serverError`、`httpError` | 提供 `statusCode`、`providerCode`、`retryAfter`、`isRetryable` 与 `isQuotaExhausted`。 |
 
 关键可靠性保证：

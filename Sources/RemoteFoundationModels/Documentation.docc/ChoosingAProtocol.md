@@ -55,12 +55,14 @@ let localModel = OpenAIChatCompletionsModel(
   id: localModelID,
   endpoint: local,
   options: .init(
-    schemaEncoding: .reduced,
-    tools: .init(usesStrictToolSchemas: false),
+    structuredOutput: .jsonSchema(.init(constraintEncoding: .descriptionHints)),
+    tools: .init(schema: .init(strict: false)),
     compatibility: .init(extractsTaggedReasoning: true)
   )
 )
 ```
+
+Here only output constraints move to descriptions. The non-strict tools keep their constraint keywords and allow optional parameters to be omitted. See <doc:StructuredOutputAndTools> for the independent output and tool settings.
 
 ``OpenAIChatCompletionsModel/Compatibility/usesLegacyMaxTokens`` changes only the field name for a requested token limit. ``OpenAIChatCompletionsModel/Compatibility/includesStreamUsage`` requests a final usage frame by default. Disabling it omits `stream_options` but doesn't discard usage a server sends anyway.
 

@@ -4,6 +4,9 @@ public import UniformTypeIdentifiers
 import os
 
 /// Native Google Gemini Interactions API (`POST /{version}/interactions`) `LanguageModel` bridge.
+///
+/// Output and tool schemas preserve optional properties, numeric bounds, and array counts.
+/// Guides such as regular expressions become description hints and are enforced locally.
 public struct GeminiInteractionsModel: LanguageModel, Sendable {
   /// Default capability set advertised by `GeminiInteractionsModel`.
   public static let defaultCapabilities = LanguageModelCapabilities([
@@ -72,8 +75,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
         reasoningScope: .allTurns,
       )
       let preparedSchemas = try PreparedTurnSchemas(
-        schema: bridged.schema,
-        tools: bridged.options.effectiveTools,
+        schema: bridged.schema, tools: bridged.options.effectiveTools, target: .gemini,
       )
       let headers = try await model.endpoint.prepareHeaders(for: .inference)
       let httpClient = RemoteHTTPClient(
@@ -168,7 +170,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
         !translator.didEmitToolCalls
       {
         let finalText = translator.finalStructuredText ?? ""
-        try outputSchema.validateOutput(finalText, for: options.schemaEncoding.preparedEncoding)
+        try outputSchema.validateOutput(finalText)
       }
     }
 

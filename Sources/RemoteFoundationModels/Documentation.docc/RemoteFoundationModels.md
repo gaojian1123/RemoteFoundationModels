@@ -81,7 +81,9 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 
 - ``OpenAIChatCompletionsModel/Options``
 - ``OpenAIResponsesModel/Options``
-- ``OpenAISchemaEncoding``
+- ``OpenAIStructuredOutput``
+- ``OpenAIJSONSchemaOptions``
+- ``OpenAIConstraintEncoding``
 - ``OpenAIToolOptions``
 - ``OpenAIChatCompletionsModel/Compatibility``
 - ``OpenAIChatCompletionsModel/ReasoningReplay``
@@ -90,7 +92,6 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 ### Gemini Options
 
 - ``GeminiInteractionsModel/Options``
-- ``GeminiInteractionsModel/SchemaEncoding``
 - ``GeminiInteractionsModel/ThinkingSummaries``
 - ``GeminiInteractionsModel/ImageResolution``
 - ``GeminiInteractionsModel/CacheWrites``
