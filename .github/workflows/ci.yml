@@ -44,6 +44,7 @@ jobs:
                   return "docc"
               if all(
                   path == ".github/PULL_REQUEST_TEMPLATE.md"
+                  or (path.endswith(".yml") and os.path.dirname(path) == ".github/ISSUE_TEMPLATE")
                   or (path.endswith(".md") and ("/" not in path or path.startswith("docs/")))
                   for path in paths
               ):
@@ -51,7 +52,10 @@ jobs:
               return "full"
 
           article = "Sources/RemoteFoundationModels/Documentation.docc/Guide.md"
+          issue_template = ".github/ISSUE_TEMPLATE/bug_report.yml"
           assert verification_mode(["README.zh-CN.md", "docs/adr/decision.md"]) == "docs"
+          assert verification_mode([issue_template, ".github/PULL_REQUEST_TEMPLATE.md", "AGENTS.md"]) == "docs"
+          assert verification_mode([issue_template, ".github/workflows/ci.yml"]) == "full"
           assert verification_mode([article]) == "docc"
           assert verification_mode([article, "README.md"]) == "full"
           assert verification_mode(["README.md", "Package.swift"]) == "full"
