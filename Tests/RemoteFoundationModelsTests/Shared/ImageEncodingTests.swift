@@ -288,6 +288,10 @@ struct ImageEncodingTests {
     }
 
     try await withTempImageFile(data: heic, extension: "heic") { fileURL in
+      let attachment = Transcript.ImageAttachment(imageURL: fileURL)
+      let (width, height) = attachment.orientation == .right ? (shortEdge, longEdge) : (longEdge, shortEdge)
+      try await expectBlueImage(.init(content: .image(attachment)), width: width, height: height)
+
       try await expectBlueImage(
         .init(content: .image(.init(imageURL: fileURL, orientation: .up))),
         width: longEdge, height: shortEdge,

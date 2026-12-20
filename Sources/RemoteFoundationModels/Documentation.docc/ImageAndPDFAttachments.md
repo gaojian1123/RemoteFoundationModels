@@ -12,7 +12,7 @@ By default, every model option struct uses ``ImageEncoding/default`` backed by a
 
 - For multi-image HEIF/HEIC files and data, selects the primary image reported by `ImageIO`, or the first image if the primary index is out of range.
 - Downscales images so the longer visual edge is at most ``ImageEncoding/maxLongEdge`` pixels (`2048` by default; `nil` disables downscaling).
-- Bakes the selected image's orientation into the rendered pixels. An explicit orientation overrides the EXIF value.
+- Bakes orientation into the rendered pixels. File URL attachments use the orientation supplied by `FoundationModels`, which may default to the first image's orientation rather than the primary image's.
 - Flattens transparent pixels onto opaque sRGB white for ``ImageEncoding/Format/jpeg(quality:)``, or preserves alpha for ``ImageEncoding/Format/png``.
 - Strips 100% of EXIF, GPS, TIFF, IPTC, and container text metadata, and disables embedded thumbnails.
 - Encodes as sRGB JPEG at `quality: 0.85` by default.
