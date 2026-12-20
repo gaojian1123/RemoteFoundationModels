@@ -24,5 +24,5 @@ Judgment-based review standards for `RemoteFoundationModels` covering defects me
 
 ## 5. Schema Normalization & Validation Parity
 
-- Keep `normalizeNode`, recursive `makePortableNode` downgrade, and client-side `validate*` checks aligned whenever retaining or adding structural keywords (such as object-valued `additionalProperties` or root `$ref` sibling `$defs`).
+- Keep `normalizeNode` and client-side `validate*` checks aligned whenever retaining or adding structural keywords (such as object-valued `additionalProperties` or root `$ref` sibling `$defs`). Exercise strict objects, declaration-preserving schemas, and Gemini independently.
 - Cover every new or preserved schema shape with `assertSchemaInvariants` in `PreparedGenerationSchemaTests`.

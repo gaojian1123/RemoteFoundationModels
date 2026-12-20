@@ -51,39 +51,12 @@ extension GeminiInteractionsModel {
     }
   }
 
-  /// Wire encoding strategy used to serialize structured output and tool parameter schemas
-  /// for Gemini Interactions requests.
-  ///
-  /// Regardless of the selected wire encoding, ``GeminiInteractionsModel/Executor`` always performs
-  /// full client-side `@Guide` validation against the original `GenerationSchema` for both structured
-  /// outputs and tool call arguments.
-  public enum SchemaEncoding: String, Sendable, Hashable, Codable {
-    /// Full normalized JSON Schema for both `response_format.schema` and tool parameters.
-    case normalized
-    /// Send a reduced set of keywords, folding selected constraints into `description` hints.
-    case reduced
-
-    /// Default schema encoding (`.normalized`).
-    public static let `default`: SchemaEncoding = .normalized
-
-    var preparedEncoding: PreparedGenerationSchema.Encoding {
-      switch self {
-      case .normalized:
-        .strict
-      case .reduced:
-        .portable
-      }
-    }
-  }
-
   /// Pure-value protocol options for `GeminiInteractionsModel` (zero credentials or closures).
   public struct Options: Sendable, Hashable {
     /// Inference timeouts and retries.
     public var execution: ExecutionPolicy
     /// Local image encoding and opt-in PDF input.
     public var attachments: AttachmentPolicy
-    /// Wire encoding for structured output and tool parameters.
-    public var schemaEncoding: SchemaEncoding
     /// Whether to request that the service skip new prefix cache writes.
     public var cacheWrites: CacheWrites
     /// Controls `generation_config.thinking_summaries` (default: `.auto`).
@@ -105,7 +78,6 @@ extension GeminiInteractionsModel {
     public init(
       execution: ExecutionPolicy = .default,
       attachments: AttachmentPolicy = .default,
-      schemaEncoding: SchemaEncoding = .default,
       cacheWrites: CacheWrites = .providerDefault,
       thinkingSummaries: ThinkingSummaries = .auto,
       imageResolution: ImageResolution = .providerDefault,
@@ -114,7 +86,6 @@ extension GeminiInteractionsModel {
     ) {
       self.execution = execution
       self.attachments = attachments
-      self.schemaEncoding = schemaEncoding
       self.cacheWrites = cacheWrites
       self.thinkingSummaries = thinkingSummaries
       self.imageResolution = imageResolution

@@ -17,8 +17,8 @@ struct OpenAIChatCompletionsTests {
     #expect(OpenAIChatCompletionsModel.defaultCapabilities.contains(.toolCalling))
 
     let defaultOptions = OpenAIChatCompletionsModel.Options.default
-    #expect(defaultOptions.schemaEncoding == .normalized)
-    #expect(defaultOptions.tools.usesStrictToolSchemas)
+    #expect(defaultOptions.structuredOutput == .default)
+    #expect(defaultOptions.tools.schema.strict)
     #expect(!defaultOptions.compatibility.usesLegacyMaxTokens)
     #expect(defaultOptions.compatibility.includesStreamUsage)
     #expect(!defaultOptions.compatibility.extractsTaggedReasoning)

@@ -112,7 +112,8 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
         execution: options.execution,
         attachments: options.attachments,
         reasoningScope: options.reasoningReplay.scope,
-        schemaEncoding: options.schemaEncoding,
+        structuredOutput: options.structuredOutput,
+        toolSchema: options.tools.schema,
         tokenUsageObserver: tokenUsageObserver,
       ),
       dialect: Dialect(configuration: configuration),
@@ -129,7 +130,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       OpenAIChatCompletionsModel.buildRequestBody(context: context, configuration: configuration)
     }
 
-    func makeTurnDecoder(outputEncoding: OpenAISchemaEncoding?) -> TurnDecoder {
+    func makeTurnDecoder(outputFormat: OpenAIStructuredOutput?) -> TurnDecoder {
       TurnDecoder(extractsTaggedReasoning: configuration.options.compatibility.extractsTaggedReasoning)
     }
   }

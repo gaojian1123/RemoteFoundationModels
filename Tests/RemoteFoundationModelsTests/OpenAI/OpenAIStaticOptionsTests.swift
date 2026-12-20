@@ -153,7 +153,7 @@ struct OpenAIStaticOptionsTests {
     }
   }
 
-  @Test("Chat Completions static options configure max_tokens, stream_options, non-strict tools, and reduced schemas")
+  @Test("Overriding a shared schema preset for Chat tools leaves strict output hints intact")
   func chatStaticOptionsConfigureWirePayload() async throws {
     let okSSE = """
       data: {"choices":[{"index":0,"delta":{"content":"{\\"label\\":\\"ok\\",\\"count\\":3}"},"finish_reason":"stop"}]}
@@ -162,6 +162,14 @@ struct OpenAIStaticOptionsTests {
 
       """
     let transport = StubHTTPTransport([.stream(chunks: [Data(okSSE.utf8)])])
+    let schema = OpenAIJSONSchemaOptions(constraintEncoding: .descriptionHints)
+    var options = OpenAIChatCompletionsModel.Options(
+      structuredOutput: .jsonSchema(schema),
+      tools: .init(schema: schema, parallelToolCalls: false),
+      compatibility: .init(usesLegacyMaxTokens: true, includesStreamUsage: false),
+    )
+    options.tools.schema.strict = false
+    options.tools.schema.constraintEncoding = .keywords
     let model = OpenAIChatCompletionsModel(
       id: "compat-chat",
       endpoint: try .openAI(
@@ -169,10 +177,7 @@ struct OpenAIStaticOptionsTests {
         authentication: .apiKey { "sk-lazy-key" },
         transport: transport,
       ),
-      options: .init(
-        schemaEncoding: .reduced, tools: .init(usesStrictToolSchemas: false, parallelToolCalls: false),
-        compatibility: .init(usesLegacyMaxTokens: true, includesStreamUsage: false),
-      ),
+      options: options,
     )
     let session = LanguageModelSession(model: model, tools: [StaticProbeTool()])
     let response = try await session.respond(
@@ -198,21 +203,21 @@ struct OpenAIStaticOptionsTests {
     #expect(body["parallel_tool_calls"] == .bool(false))
     #expect(body["tool_choice"] == .string("required"))
 
-    // Both output schema and tool parameter schema follow `.reduced` (13-keyword subset, no `minimum`/`maximum`).
+    #expect(body["response_format"]?["json_schema"]?["strict"] == .bool(true))
     let outputSchema = try #require(body["response_format"]?["json_schema"]?["schema"]?.objectValue)
     #expect(outputSchema["properties"]?["count"]?["minimum"] == nil)
-    #expect(outputSchema["properties"]?["count"]?["description"]?.stringValue?.contains("1") == true)
+    #expect(outputSchema["properties"]?["count"]?["description"]?.stringValue?.contains("Minimum value: 1.") == true)
 
     let toolsArr = try #require(body["tools"]?.arrayValue)
     #expect(toolsArr[0]["function"]?["strict"] == nil)
     let toolParams = try #require(toolsArr[0]["function"]?["parameters"]?.objectValue)
-    #expect(toolParams["properties"]?["retries"]?["minimum"] == nil)
-    #expect(toolParams["properties"]?["retries"]?["description"]?.stringValue?.contains("1") == true)
+    #expect(toolParams["required"] == .array([.string("target")]))
+    #expect(toolParams["properties"]?["retries"]?["type"] == .string("integer"))
+    #expect(toolParams["properties"]?["retries"]?["minimum"] == .integer(1))
+    #expect(toolParams["properties"]?["retries"]?["maximum"] == .integer(5))
   }
 
-  @Test(
-    "Responses preserves item IDs independently of non-strict tools and reduced schemas"
-  )
+  @Test("Responses preserves output bounds and item IDs when only non-strict tools request hints")
   func responsesStaticOptionsConfigureWirePayload() async throws {
     let toolSSE = """
       event: response.output_item.done
@@ -245,7 +250,7 @@ struct OpenAIStaticOptionsTests {
         authentication: .headers { ["api-key": "azure-style-key"] },
         transport: transport,
       ),
-      options: .init(schemaEncoding: .reduced, tools: .init(usesStrictToolSchemas: false)),
+      options: .init(tools: .init(schema: .init(strict: false, constraintEncoding: .descriptionHints))),
     )
     let session = LanguageModelSession(model: model, tools: [StaticProbeTool()])
     let result = try await session.respond(
@@ -265,10 +270,15 @@ struct OpenAIStaticOptionsTests {
     #expect(req1["seed"] == nil)
     #expect(req1["include"] == nil)
     #expect(req1["stream"] == .bool(true))
-    #expect(req1["text"]?["format"]?["schema"]?["properties"]?["count"]?["minimum"] == nil)
+    #expect(req1["text"]?["format"]?["strict"] == .bool(true))
+    #expect(req1["text"]?["format"]?["schema"]?["properties"]?["count"]?["minimum"] == .integer(1))
     let toolObj = try #require(req1["tools"]?.arrayValue?.first?.objectValue)
     #expect(toolObj["strict"] == .bool(false))
-    #expect(toolObj["parameters"]?["properties"]?["retries"]?["minimum"] == nil)
+    #expect(toolObj["parameters"]?["required"] == .array([.string("target")]))
+    let retries = try #require(toolObj["parameters"]?["properties"]?["retries"])
+    #expect(retries["type"] == .string("integer"))
+    #expect(retries["minimum"] == nil)
+    #expect(retries["description"]?.stringValue?.contains("Minimum value: 1.") == true)
 
     let req2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let fcItem = try #require(
@@ -937,9 +947,59 @@ struct OpenAIStaticOptionsTests {
   }
 
   @Test(
-    "OpenAI .jsonObject encodes tool parameter schemas as portableSchema and both .reduced/.jsonObject reject out-of-range tool arguments"
+    "Non-strict output preserves optional fields and local validation without changing strict tools",
+    arguments: [true, false], [OpenAIConstraintEncoding.keywords, .descriptionHints],
   )
-  func openAIJSONObjectToolSchemasAndClientSideToolGuideValidation() async throws {
+  func nonStrictOutput(chat: Bool, constraints: OpenAIConstraintEncoding) async throws {
+    let replies = try [#"{"target":"mars"}"#, #"{"target":"mars","retries":99}"#].map { text in
+      let content = String(decoding: try JSONEncoder().encode(text), as: UTF8.self)
+      return StubHTTPResponse.json(
+        body: chat
+          ? #"{"choices":[{"message":{"content":\#(content)},"finish_reason":"stop"}]}"#
+          : #"{"status":"completed","output_text":\#(content)}"#
+      )
+    }
+    let transport = StubHTTPTransport(replies)
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let output = OpenAIStructuredOutput.jsonSchema(.init(strict: false, constraintEncoding: constraints))
+    let session =
+      chat
+      ? LanguageModelSession(
+        model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint, options: .init(structuredOutput: output)),
+        tools: [StaticProbeTool()],
+      )
+      : LanguageModelSession(
+        model: OpenAIResponsesModel(id: "test", endpoint: endpoint, options: .init(structuredOutput: output)),
+        tools: [StaticProbeTool()],
+      )
+    let answer = try await session.respond(to: "Ping", generating: StaticProbeTool.Arguments.self)
+    #expect(answer.content.retries == nil)
+    let body = try TestJSON.parse(try #require(transport.recordedRequests.first?.body))
+    let format = try #require(chat ? body["response_format"] : body["text"]?["format"])
+    #expect(format["type"] == .string("json_schema"))
+    let wrapper = try #require(chat ? format["json_schema"] : format)
+    #expect(wrapper["strict"] == .bool(false))
+    #expect(wrapper["schema"]?["required"] == .array([.string("target")]))
+    let retries = try #require(wrapper["schema"]?["properties"]?["retries"])
+    #expect(retries["type"] == .string("integer"))
+    #expect(retries["minimum"] == (constraints == .keywords ? .integer(1) : nil))
+    let description = try #require(retries["description"]?.stringValue)
+    #expect(description.contains("Minimum value: 1.") == (constraints == .descriptionHints))
+
+    let tool = try #require(chat ? body["tools"]?[0]?["function"] : body["tools"]?[0])
+    #expect(tool["strict"] == .bool(true))
+    #expect(tool["parameters"]?["required"] == .array([.string("target"), .string("retries")]))
+    #expect(tool["parameters"]?["properties"]?["retries"]?["minimum"] == .integer(1))
+    await #expect(throws: GeneratedContent.ParsingError.self) {
+      try await session.respond(to: "Again", generating: StaticProbeTool.Arguments.self)
+    }
+  }
+
+  @Test(
+    "JSON object prompts keep constraint keywords regardless of strict tool encoding",
+    arguments: [OpenAIConstraintEncoding.keywords, .descriptionHints],
+  )
+  func jsonObjectAndToolConstraints(_ toolConstraints: OpenAIConstraintEncoding) async throws {
     let baseURL = try #require(URL(string: "https://proxy.example.com/v1"))
     let chatBadToolSSE = """
       data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_oob_chat","type":"function","function":{"name":"ping_tool","arguments":"{\\"target\\":\\"mars\\",\\"retries\\":99}"}}]},"finish_reason":"tool_calls"}]}
@@ -958,59 +1018,58 @@ struct OpenAIStaticOptionsTests {
 
       """
 
-    for encoding in [OpenAISchemaEncoding.reduced, .jsonObject] {
-      // Chat Completions: tool schema uses portableSchema AND out-of-range tool call fails before invoking tool.
-      let chatTool = StaticProbeTool()
-      let chatTransport = StubHTTPTransport([.stream(chunks: [Data(chatBadToolSSE.utf8)])])
-      let chatModel = OpenAIChatCompletionsModel(
-        id: "compat-chat",
-        endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: chatTransport),
-        options: .init(schemaEncoding: encoding),
-      )
+    let tools = OpenAIToolOptions(schema: .init(constraintEncoding: toolConstraints))
+    for chat in [true, false] {
+      let tool = StaticProbeTool()
+      let events = chat ? chatBadToolSSE : respBadToolSSE
+      let transport = StubHTTPTransport([.stream(chunks: [Data(events.utf8)])])
+      let endpoint = try RemoteEndpoint.openAI(baseURL: baseURL, authentication: .none, transport: transport)
+      let session =
+        chat
+        ? LanguageModelSession(
+          model: OpenAIChatCompletionsModel(
+            id: "test", endpoint: endpoint, options: .init(structuredOutput: .jsonObject, tools: tools),
+          ),
+          tools: [tool],
+        )
+        : LanguageModelSession(
+          model: OpenAIResponsesModel(
+            id: "test", endpoint: endpoint, options: .init(structuredOutput: .jsonObject, tools: tools),
+          ),
+          tools: [tool],
+        )
       do {
-        try await LanguageModelSession(model: chatModel, tools: [chatTool]).respond(to: "Ping mars")
-        Issue.record("Expected GeneratedContent.ParsingError for Chat Completions \(encoding)")
+        try await session.respond(to: "Ping", generating: StaticGuidedOutput.self)
+        Issue.record("Expected invalid tool arguments to fail before invocation")
       } catch let error as GeneratedContent.ParsingError {
         #expect(error.rawContent.contains("99"))
         #expect(error.debugDescription.contains("retries"))
       }
-      #expect(chatTool.callCount == 0)
-      let chatBody = try TestJSON.parse(try #require(chatTransport.recordedRequests[0].body))
-      let chatToolParams = try #require(chatBody["tools"]?[0]?["function"]?["parameters"]?.objectValue)
-      #expect(chatToolParams["properties"]?["retries"]?["minimum"] == nil)
-      #expect(chatToolParams["properties"]?["retries"]?["description"]?.stringValue?.contains("1") == true)
-
-      // Responses API: tool schema uses portableSchema AND out-of-range tool call fails before invoking tool.
-      let respTool = StaticProbeTool()
-      let respTransport = StubHTTPTransport([.stream(chunks: [Data(respBadToolSSE.utf8)])])
-      let respModel = OpenAIResponsesModel(
-        id: "compat-resp",
-        endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: respTransport),
-        options: .init(schemaEncoding: encoding),
-      )
-      do {
-        try await LanguageModelSession(model: respModel, tools: [respTool]).respond(to: "Ping venus")
-        Issue.record("Expected GeneratedContent.ParsingError for Responses \(encoding)")
-      } catch let error as GeneratedContent.ParsingError {
-        #expect(error.rawContent.contains("99"))
-        #expect(error.debugDescription.contains("retries"))
-      }
-      #expect(respTool.callCount == 0)
-      let respBody = try TestJSON.parse(try #require(respTransport.recordedRequests[0].body))
-      let respToolParams = try #require(respBody["tools"]?[0]?["parameters"]?.objectValue)
-      #expect(respToolParams["properties"]?["retries"]?["minimum"] == nil)
-      #expect(respToolParams["properties"]?["retries"]?["description"]?.stringValue?.contains("1") == true)
+      #expect(tool.callCount == 0)
+      let body = try TestJSON.parse(try #require(transport.recordedRequests.first?.body))
+      let instructions = try #require((chat ? body["messages"]?[0]?["content"] : body["instructions"])?.stringValue)
+      #expect(instructions.contains(#""minimum":1"#))
+      #expect(!instructions.contains("Minimum value: 1."))
+      let definition = try #require(chat ? body["tools"]?[0]?["function"] : body["tools"]?[0])
+      #expect(definition["strict"] == .bool(true))
+      let parameters = try #require(definition["parameters"])
+      #expect(parameters["required"] == .array([.string("target"), .string("retries")]))
+      let retries = try #require(parameters["properties"]?["retries"])
+      #expect(retries["type"] == .array([.string("integer"), .string("null")]))
+      #expect(retries["minimum"] == (toolConstraints == .keywords ? .integer(1) : nil))
+      let description = try #require(retries["description"]?.stringValue)
+      #expect(description.contains("Minimum value: 1.") == (toolConstraints == .descriptionHints))
     }
   }
 
   @Test(
-    "OpenAI reduced tool schemas reject out-of-range or lossy IDs before invocation",
+    "OpenAI tool description hints still reject out-of-range or lossy IDs before invocation",
     arguments: [
       "9007199254740992", "9007199254740993", "9007199254740993.0", "9007199254740993e0",
       "9007199254740993.00000000000000000000000000000000000000001",
     ],
   )
-  func openAIReducedToolValidationPreservesLargeIntegerPrecision(id: String) async throws {
+  func openAIToolValidationPreservesLargeIntegerPrecision(id: String) async throws {
     let badLargeIntSSE = """
       data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_big","type":"function","function":{"name":"large_int_tool","arguments":"{\\"id\\":\(id)}"}}]},"finish_reason":"tool_calls"}]}
 
@@ -1028,7 +1087,7 @@ struct OpenAIStaticOptionsTests {
         authentication: .apiKey("sk-test"),
         transport: transport,
       ),
-      options: .init(schemaEncoding: .reduced),
+      options: .init(tools: .init(schema: .init(constraintEncoding: .descriptionHints))),
     )
     do {
       try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Run tool")

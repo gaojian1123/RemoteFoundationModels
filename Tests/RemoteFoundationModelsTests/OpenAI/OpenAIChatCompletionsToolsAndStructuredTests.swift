@@ -164,8 +164,8 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     #expect(outputs[0]["tool_call_id"] == .string("call_ok"))
   }
 
-  @Test("Streams normalized and reduced schemas and enforces client-side GuideViolations")
-  func streamsStructuredOutputStrictPortableAndGuideCheck() async throws {
+  @Test("Streams strict output with keyword or description constraints and enforces the original guides")
+  func streamsStructuredOutputWithConstraints() async throws {
     let strictTransport = StubHTTPTransport([
       try .sseFixture(named: "openai-chat-structured-stream.sse", chunking: .splitUTF8AndCRLF)
     ])
@@ -197,34 +197,30 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     #expect(strictBody["stream"] == .bool(true))
     #expect(strictBody["response_format"]?["json_schema"]?["schema"]?["properties"]?["score"]?["minimum"] != nil)
 
-    // Explicit `.reduced` schemaEncoding strips constraint keywords into `description` on first request
-    let portableTransport = StubHTTPTransport([
+    let hintsTransport = StubHTTPTransport([
       try .sseFixture(named: "openai-chat-structured-stream.sse", chunking: .whole)
     ])
-    let portableModel = OpenAIChatCompletionsModel(
+    let hintsModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
       endpoint: .openAI(
         authentication: .apiKey("sk-test"),
-        transport: portableTransport,
+        transport: hintsTransport,
       ),
-      options: .init(schemaEncoding: .reduced),
+      options: .init(structuredOutput: .jsonSchema(.init(constraintEncoding: .descriptionHints))),
     )
-    let portableResult = try await LanguageModelSession(model: portableModel).respond(
+    let hintsResult = try await LanguageModelSession(model: hintsModel).respond(
       to: "Parse receipt",
       generating: ChatReceiptSummary.self,
     )
-    #expect(portableResult.content.merchant == "Blue Bottle")
-    #expect(portableResult.content.score == 9)
-    #expect(portableTransport.recordedRequests.count == 1)
+    #expect(hintsResult.content.merchant == "Blue Bottle")
+    #expect(hintsResult.content.score == 9)
+    #expect(hintsTransport.recordedRequests.count == 1)
 
-    let portableBody = try TestJSON.parse(try #require(portableTransport.recordedRequests[0].body))
-    #expect(portableBody["response_format"]?["type"] == .string("json_schema"))
-    #expect(portableBody["response_format"]?["json_schema"]?["schema"]?["properties"]?["score"]?["minimum"] == nil)
-    let scoreDesc = try #require(
-      portableBody["response_format"]?["json_schema"]?["schema"]?["properties"]?["score"]?["description"]?.stringValue
-    )
-    #expect(scoreDesc.contains("1"))
-    #expect(scoreDesc.contains("10"))
+    let hintsBody = try TestJSON.parse(try #require(hintsTransport.recordedRequests[0].body))
+    #expect(hintsBody["response_format"]?["type"] == .string("json_schema"))
+    let score = try #require(hintsBody["response_format"]?["json_schema"]?["schema"]?["properties"]?["score"])
+    #expect(score["minimum"] == nil)
+    #expect(score["description"]?.stringValue?.contains("Maximum value: 10.") == true)
 
     // HTTP 400 schema rejection propagates directly without automatic retry
     let errorTransport = StubHTTPTransport([
@@ -251,7 +247,6 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       #expect(errorTransport.recordedRequests.count == 1)
     }
 
-    // Verify client-side GuideViolations throws GeneratedContent.ParsingError even under `.reduced`
     let invalidRangeSSE = """
       data: {"choices":[{"index":0,"delta":{"content":"{\\"merchant\\":\\"Cafe\\",\\"score\\":42,\\"note\\":null}"},"finish_reason":"stop"}]}
 
@@ -265,7 +260,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
         authentication: .apiKey("sk-test"),
         transport: violationTransport,
       ),
-      options: .init(schemaEncoding: .reduced),
+      options: .init(structuredOutput: .jsonSchema(.init(constraintEncoding: .descriptionHints))),
     )
     let violationSession = LanguageModelSession(model: violationModel)
     do {
@@ -310,7 +305,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     #expect(tool.calls.withLock { $0 } == (validFirst.tool ? ["tea"] : []))
   }
 
-  @Test("Explicit schemaEncoding .jsonObject strips Markdown fences and does not suppress free-text streaming")
+  @Test("The JSON object format strips Markdown fences and does not suppress free-text streaming")
   func explicitJSONObjectStripsFencesAndStreamsFreeText() async throws {
     let fencedSSE = """
       data: {"choices":[{"index":0,"delta":{"content":"```json\\n{\\"merchant\\":\\"Roastery\\",\\"score\\":7,\\"note\\":\\"ok\\"}\\n```"},"finish_reason":"stop"}]}
@@ -337,7 +332,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
         authentication: .apiKey("sk-test"),
         transport: transport,
       ),
-      options: .init(schemaEncoding: .jsonObject),
+      options: .init(structuredOutput: .jsonObject),
     )
     let session = LanguageModelSession(model: model)
     let parsed = try await session.respond(to: "Extract", generating: ChatReceiptSummary.self)
@@ -357,7 +352,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     #expect(partials.count >= 2)
   }
 
-  @Test("Explicit schemaEncoding .jsonObject allows omitting optional properties while enforcing @Guide constraints")
+  @Test("The JSON object format allows omitting optional properties while enforcing @Guide constraints")
   func explicitJSONObjectAllowsOmittedOptionalAndEnforcesGuides() async throws {
     let omittedOptionalSSE = """
       data: {"choices":[{"index":0,"delta":{"content":"{\\"merchant\\":\\"Roastery\\",\\"score\\":7}"},"finish_reason":"stop"}]}
@@ -373,7 +368,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
         authentication: .apiKey("sk-test"),
         transport: passTransport,
       ),
-      options: .init(schemaEncoding: .jsonObject),
+      options: .init(structuredOutput: .jsonObject),
     )
     let passSession = LanguageModelSession(model: passModel)
     let parsed = try await passSession.respond(to: "Extract", generating: ChatReceiptSummary.self)
@@ -396,7 +391,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
         authentication: .apiKey("sk-test"),
         transport: failTransport,
       ),
-      options: .init(schemaEncoding: .jsonObject),
+      options: .init(structuredOutput: .jsonObject),
     )
     let failSession = LanguageModelSession(model: failModel)
     do {

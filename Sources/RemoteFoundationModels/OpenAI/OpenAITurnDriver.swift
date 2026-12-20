@@ -68,7 +68,7 @@ protocol OpenAIProtocolDialect: Sendable {
   var roundPrefixTag: String { get }
 
   func buildRequestBody(context: OpenAIRequestBuildContext) -> JSONObject
-  func makeTurnDecoder(outputEncoding: OpenAISchemaEncoding?) -> Decoder
+  func makeTurnDecoder(outputFormat: OpenAIStructuredOutput?) -> Decoder
 }
 
 /// Configuration bundle driving a single `OpenAITurnDriver` execution.
@@ -81,7 +81,8 @@ struct OpenAITurnDriverConfiguration: Sendable {
   var execution: ExecutionPolicy
   var attachments: AttachmentPolicy
   var reasoningScope: ReasoningReplayScope?
-  var schemaEncoding: OpenAISchemaEncoding
+  var structuredOutput: OpenAIStructuredOutput
+  var toolSchema: OpenAIJSONSchemaOptions
   var tokenUsageObserver: TokenUsageObserver?
 }
 
@@ -119,6 +120,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     let preparedSchemas = try PreparedTurnSchemas(
       schema: bridged.schema,
       tools: bridged.options.effectiveTools,
+      target: .openAI(output: configuration.structuredOutput, toolSchema: configuration.toolSchema),
     )
 
     let endpoint = configuration.endpoint
@@ -169,12 +171,12 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
 
   private struct DeliveryEmissionState {
     let roundPrefix: String
-    let outputEncoding: OpenAISchemaEncoding?
+    let outputFormat: OpenAIStructuredOutput?
     var streamedJSON = ""
     var streamedReasoningKeys: Set<String> = []
     let sink: GenerationChannelSink
 
-    var structuredSegmentID: String? { outputEncoding == nil ? nil : roundPrefix }
+    var structuredSegmentID: String? { outputFormat == nil ? nil : roundPrefix }
   }
 
   private nonisolated(nonsending) func consumeDelivery(
@@ -185,10 +187,10 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     preparedSchemas: PreparedTurnSchemas,
     sink: GenerationChannelSink,
   ) async throws {
-    let outputEncoding = preparedSchemas.output == nil ? nil : configuration.schemaEncoding
-    var decoder = dialect.makeTurnDecoder(outputEncoding: outputEncoding)
+    let outputFormat = preparedSchemas.output == nil ? nil : configuration.structuredOutput
+    var decoder = dialect.makeTurnDecoder(outputFormat: outputFormat)
     let isStreaming = delivery.isSSE
-    var emission = DeliveryEmissionState(roundPrefix: roundPrefix, outputEncoding: outputEncoding, sink: sink)
+    var emission = DeliveryEmissionState(roundPrefix: roundPrefix, outputFormat: outputFormat, sink: sink)
 
     switch delivery {
     case .sse(let eventStream):
@@ -242,8 +244,8 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
         try await state.sink.appendReasoningText(text, entryID: "\(state.roundPrefix)_\(entryKey)")
 
       case .text(let entryKey, let text):
-        guard state.outputEncoding != .jsonObject, !text.isEmpty else { continue }
-        if state.outputEncoding != nil { state.streamedJSON.append(text) }
+        guard state.outputFormat != .jsonObject, !text.isEmpty else { continue }
+        if state.outputFormat != nil { state.streamedJSON.append(text) }
         try await state.sink.appendResponseText(
           text, entryID: "\(state.roundPrefix)_\(entryKey)", segmentID: state.structuredSegmentID,
         )
@@ -339,9 +341,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     let streamed = sink.didEmitResponseText
     var finalText = rawText
     if turn.toolCalls.isEmpty {
-      finalText =
-        try preparedSchemas.output?.validateOutput(rawText, for: configuration.schemaEncoding.preparedEncoding)
-        ?? rawText
+      finalText = try preparedSchemas.output?.validateOutput(rawText) ?? rawText
     }
     let tokenCount = max(1, turn.usage.outputTokens)
     if !streamed, turn.toolCalls.isEmpty, let last = turn.messages.last {

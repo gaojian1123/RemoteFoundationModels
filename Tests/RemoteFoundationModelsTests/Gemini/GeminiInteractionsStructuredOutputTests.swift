@@ -7,7 +7,7 @@ import Testing
 
 @Generable
 private struct StructuredReceipt {
-  @Guide(description: "Merchant title")
+  @Guide(description: "Merchant title", .pattern(/^.+$/))
   var merchant: String
 
   @Guide(description: "Rating from 1 to 10", .range(1...10))
@@ -19,8 +19,10 @@ private struct StructuredReceipt {
 
 @Generable
 private struct LookupArgs {
-  @Guide(description: "Receipt ID")
+  @Guide(description: "Receipt ID", .pattern(/^rcpt-[0-9]+$/))
   var id: String
+
+  var locale: String?
 }
 
 private struct ReceiptLookupTool: Tool {
@@ -80,13 +82,14 @@ struct GeminiInteractionsStructuredOutputTests {
     // Check order on the actual wire, not a decoded dictionary.
     let fields = String(decoding: bytes, as: UTF8.self).matches(of: /"(merchant|rating|note)"\s*:/)
     #expect(fields.map { String($0.1) } == ["merchant", "rating", "note"])
-    #expect(schema["required"] == .array([.string("merchant"), .string("rating"), .string("note")]))
+    #expect(schema["required"] == .array([.string("merchant"), .string("rating")]))
+    #expect(schema["properties"]?["note"]?["type"] == .string("string"))
     #expect(schema["properties"]?["rating"]?["minimum"] == .integer(1))
     #expect(schema["properties"]?["rating"]?["maximum"] == .integer(10))
   }
 
-  @Test("Explicit schemaEncoding .reduced emits 13-keyword portableSchema for output and tools without HTTP 400 retry")
-  func explicitPortableSchemaEncodingForOutputAndTools() async throws {
+  @Test("Gemini keeps numeric bounds but describes patterns for both output and tools")
+  func outputAndToolConstraints() async throws {
     let transport = StubHTTPTransport([
       try StubHTTPResponse.sseFixture(named: "gemini-structured-output.sse", chunking: .whole)
     ])
@@ -94,7 +97,7 @@ struct GeminiInteractionsStructuredOutputTests {
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
       endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
-      options: .init(execution: .init(retryPolicy: .disabled), schemaEncoding: .reduced),
+      options: .init(execution: .init(retryPolicy: .disabled)),
     )
     let session = LanguageModelSession(model: model, tools: [ReceiptLookupTool()])
     let response = try await session.respond(
@@ -110,15 +113,46 @@ struct GeminiInteractionsStructuredOutputTests {
     #expect(reqFormat["type"] == .string("text"))
     #expect(reqFormat["mime_type"] == .string("application/json"))
     let reqSchema = try #require(reqFormat["schema"]?.objectValue)
-    #expect(reqSchema["properties"]?["rating"]?["minimum"] == nil)
-    #expect(reqSchema["properties"]?["rating"]?["maximum"] == nil)
-    let ratingDesc = try #require(reqSchema["properties"]?["rating"]?["description"]?.stringValue)
-    #expect(ratingDesc.contains("1"))
-    #expect(ratingDesc.contains("10"))
+    let merchant = try #require(reqSchema["properties"]?["merchant"]?.objectValue)
+    #expect(merchant["pattern"] == nil)
+    #expect(merchant["description"] == .string("Merchant title Must match pattern: ^.+$."))
+    let rating = try #require(reqSchema["properties"]?["rating"]?.objectValue)
+    #expect(rating["minimum"] == .integer(1))
+    #expect(rating["maximum"] == .integer(10))
+    #expect(rating["description"] == .string("Rating from 1 to 10"))
 
     let toolsArr = try #require(reqBody["tools"]?.arrayValue)
     #expect(toolsArr.count == 1)
     #expect(toolsArr[0]["parameters"]?["additionalProperties"] == .bool(false))
+    #expect(toolsArr[0]["parameters"]?["required"] == .array([.string("id")]))
+    #expect(toolsArr[0]["parameters"]?["properties"]?["locale"]?["type"] == .string("string"))
+    let id = try #require(toolsArr[0]["parameters"]?["properties"]?["id"]?.objectValue)
+    let original = try TestJSON.parse(JSONEncoder().encode(LookupArgs.generationSchema))
+    let pattern = try #require(original["properties"]?["id"]?["pattern"]?.stringValue)
+    #expect(id["pattern"] == nil)
+    #expect(id["description"] == .string("Receipt ID Must match pattern: \(pattern)."))
+  }
+
+  @Test("A pattern sent as a hint is still enforced on Gemini answers and tool calls", arguments: [true, false])
+  func enforcesPatternHints(toolCall: Bool) async throws {
+    let step =
+      toolCall
+      ? #"{"type":"function_call","id":"c1","name":"lookup_receipt","arguments":{"id":"wrong"}}"#
+      : #"{"type":"model_output","content":[{"type":"text","text":"{\"merchant\":\"\",\"rating\":3}"}]}"#
+    let status = toolCall ? "requires_action" : "completed"
+    let transport = StubHTTPTransport([
+      .json(body: #"{"status":"\#(status)","steps":[\#(step)]}"#)
+    ])
+    let model = GeminiInteractionsModel(id: "test", endpoint: .gemini(authentication: .none, transport: transport))
+    let session = LanguageModelSession(model: model, tools: [ReceiptLookupTool()])
+    do {
+      try await session.respond(to: "Extract", generating: StructuredReceipt.self)
+      Issue.record("Expected a pattern violation")
+    } catch let error as GeneratedContent.ParsingError {
+      #expect(error.debugDescription.contains(toolCall ? "$.id" : "$.merchant"))
+      #expect(error.debugDescription.contains("pattern"))
+    }
+    #expect(transport.recordedRequests.count == 1)
   }
 
   @Test("HTTP 400 schema rejection propagates immediately in 1 request without automatic fallback")

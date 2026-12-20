@@ -62,8 +62,8 @@ struct OpenAIResponsesTests {
 
     let defaultOptions = OpenAIResponsesModel.Options.default
     #expect(defaultOptions.reasoningScope == .currentTurn)
-    #expect(defaultOptions.schemaEncoding == .normalized)
-    #expect(defaultOptions.tools.usesStrictToolSchemas)
+    #expect(defaultOptions.structuredOutput == .default)
+    #expect(defaultOptions.tools.schema.strict)
     #expect(defaultOptions.attachments.pdfAttachments == nil)
 
     let modelA = OpenAIResponsesModel(
@@ -423,11 +423,17 @@ struct OpenAIResponsesTests {
     #expect(items.compactMap { $0["content"]?[0]?["text"]?.stringValue } == expectedTexts)
   }
 
+  private static let outputFormats: [OpenAIStructuredOutput] = [
+    .default, .jsonSchema(.init(constraintEncoding: .descriptionHints)),
+    .jsonSchema(.init(strict: false)), .jsonSchema(.init(strict: false, constraintEncoding: .descriptionHints)),
+    .jsonObject,
+  ]
+
   @Test(
     "Guided generation combines split strings but replays individual ordered items",
-    arguments: [OpenAISchemaEncoding.normalized, .reduced, .jsonObject], ["buffered", "stream", "late"],
+    arguments: outputFormats, ["buffered", "stream", "late"],
   )
-  func combinedJSONReplay(_ encoding: OpenAISchemaEncoding, delivery: String) async throws {
+  func combinedJSONReplay(_ outputFormat: OpenAIStructuredOutput, delivery: String) async throws {
     let output = #"""
       [
         {"type":"message","role":"assistant","id":"note","phase":"commentary","content":[{"type":"output_text","text":"Checking"}]},
@@ -452,7 +458,7 @@ struct OpenAIResponsesTests {
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
     let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
-    let options = OpenAIResponsesModel.Options(schemaEncoding: encoding, reasoningScope: .allTurns)
+    let options = OpenAIResponsesModel.Options(structuredOutput: outputFormat, reasoningScope: .allTurns)
     let session = LanguageModelSession(model: OpenAIResponsesModel(id: "test", endpoint: endpoint, options: options))
     let review = try await session.streamResponse(to: "Review", generating: ResponsesReview.self).collect()
     #expect(review.content.title == "Tea")
@@ -523,7 +529,7 @@ struct OpenAIResponsesTests {
     ])
     let model = OpenAIResponsesModel(
       id: "test", endpoint: .openAI(authentication: .none, transport: transport),
-      options: .init(schemaEncoding: .jsonObject),
+      options: .init(structuredOutput: .jsonObject),
     )
     let session = LanguageModelSession(model: model, tools: [StockLookupTool()])
     let answer = try await session.respond(to: "Review", generating: ResponsesReview.self)
@@ -551,9 +557,9 @@ struct OpenAIResponsesTests {
 
   @Test(
     "Only displayed structured fragments survive pruning every tool call",
-    arguments: [OpenAISchemaEncoding.normalized, .reduced], ["final_answer", "commentary"],
+    arguments: [OpenAIConstraintEncoding.keywords, .descriptionHints], ["final_answer", "commentary"],
   )
-  func displayedFragmentsAfterToolPruning(_ encoding: OpenAISchemaEncoding, phase: String) async throws {
+  func displayedFragmentsAfterToolPruning(_ encoding: OpenAIConstraintEncoding, phase: String) async throws {
     let round = #"""
       {"status":"completed","output_text":"12","output":[
         {"type":"message","id":"first","phase":"\#(phase)","content":[{"type":"output_text","text":"1"}]},
@@ -567,7 +573,7 @@ struct OpenAIResponsesTests {
     ])
     let model = OpenAIResponsesModel(
       id: "test", endpoint: .openAI(authentication: .none, transport: transport),
-      options: .init(schemaEncoding: encoding),
+      options: .init(structuredOutput: .jsonSchema(.init(constraintEncoding: encoding))),
     )
     let session = LanguageModelSession(model: model, tools: [StockLookupTool()])
     try await session.respond(to: "Stock", generating: Double.self)
@@ -594,9 +600,9 @@ struct OpenAIResponsesTests {
 
   @Test(
     "Late structured tool-round snapshots correct transcript and cross-model visible order",
-    arguments: [OpenAISchemaEncoding.normalized, .reduced, .jsonObject],
+    arguments: outputFormats,
   )
-  func lateStructuredToolRound(_ encoding: OpenAISchemaEncoding) async throws {
+  func lateStructuredToolRound(_ outputFormat: OpenAIStructuredOutput) async throws {
     let events = """
       data: {"type":"response.output_text.delta","output_index":0,"item_id":"a","phase":"final_answer","delta":"1"}
 
@@ -611,7 +617,7 @@ struct OpenAIResponsesTests {
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
     let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
-    let options = OpenAIResponsesModel.Options(schemaEncoding: encoding)
+    let options = OpenAIResponsesModel.Options(structuredOutput: outputFormat)
     let model = OpenAIResponsesModel(id: "test", endpoint: endpoint, options: options)
     let session = LanguageModelSession(model: model, tools: [StockLookupTool()])
     let answer = try await session.streamResponse(to: "Stock", generating: Double.self).collect()
@@ -628,7 +634,7 @@ struct OpenAIResponsesTests {
         }
       }.joined()
     }
-    #expect(displayed == (encoding == .jsonObject ? [] : ["123"]))
+    #expect(displayed == (outputFormat == .jsonObject ? [] : ["123"]))
     try await session.respond(to: "Next")
     let other = OpenAIResponsesModel(id: "other", endpoint: endpoint, options: options)
     try await LanguageModelSession(model: other, transcript: history).respond(to: "Next")
@@ -645,7 +651,7 @@ struct OpenAIResponsesTests {
     }
     let foreign = try TestJSON.parse(try #require(requests[3].body))
     let visible = try #require(foreign["input"]?.arrayValue?.filter { $0["role"] == .string("assistant") })
-    #expect(visible.first?["content"]?[0]?["text"]?.stringValue == (encoding == .jsonObject ? "42" : "123"))
+    #expect(visible.first?["content"]?[0]?["text"]?.stringValue == (outputFormat == .jsonObject ? "42" : "123"))
     #expect(visible.allSatisfy { $0["id"] == nil })
   }
 
@@ -662,7 +668,7 @@ struct OpenAIResponsesTests {
     let transport = StubHTTPTransport([.json(body: first), try .sseFixture(named: "openai-responses-basic-stream.sse")])
     let model = OpenAIResponsesModel(
       id: "test", endpoint: .openAI(authentication: .none, transport: transport),
-      options: .init(schemaEncoding: .jsonObject),
+      options: .init(structuredOutput: .jsonObject),
     )
     let session = LanguageModelSession(model: model)
     try await session.respond(to: "Number", generating: Double.self)
@@ -746,9 +752,9 @@ struct OpenAIResponsesTests {
 
   @Test(
     "Only confirmed final-answer deltas commit structured output before completion",
-    arguments: [OpenAISchemaEncoding.normalized, .reduced], [true, false],
+    arguments: [OpenAIConstraintEncoding.keywords, .descriptionHints], [true, false],
   )
-  func structuredPhaseBarrier(_ encoding: OpenAISchemaEncoding, confirmed: Bool) async throws {
+  func structuredPhaseBarrier(_ encoding: OpenAIConstraintEncoding, confirmed: Bool) async throws {
     let phase = confirmed ? #""phase":"final_answer","# : ""
     let text = confirmed ? "1" : "Before"
     let sse = """
@@ -765,7 +771,10 @@ struct OpenAIResponsesTests {
     ])
     let model = OpenAIResponsesModel(
       id: "test", endpoint: .openAI(authentication: .none, transport: transport),
-      options: .init(execution: .init(retryPolicy: .init(maxRetries: 1)), schemaEncoding: encoding),
+      options: .init(
+        execution: .init(retryPolicy: .init(maxRetries: 1)),
+        structuredOutput: .jsonSchema(.init(constraintEncoding: encoding)),
+      ),
     )
     let session = LanguageModelSession(model: model)
     do {
@@ -818,9 +827,9 @@ struct OpenAIResponsesTests {
   }
 
   @Test(
-    "Explicit schemaEncoding (.reduced, .jsonObject), client GuideViolations, and explicit strict: false on non-strict tools"
+    "Output constraints and JSON object format are independent of non-strict tools"
   )
-  func explicitSchemaEncodingsAndNonStrictTools() async throws {
+  func structuredOutputAndNonStrictTools() async throws {
     let validStructuredSSE = """
       event: response.output_text.delta
       data: {"type":"response.output_text.delta","output_index":0,"item_id":"msg_1","delta":"{\\"title\\":\\"Latte\\",\\"rating\\":4}"}
@@ -831,29 +840,30 @@ struct OpenAIResponsesTests {
       data: [DONE]
 
       """
-    let portableTransport = StubHTTPTransport([.stream(chunks: [Data(validStructuredSSE.utf8)])])
-    let portableModel = OpenAIResponsesModel(
+    let hintsTransport = StubHTTPTransport([.stream(chunks: [Data(validStructuredSSE.utf8)])])
+    let hintsModel = OpenAIResponsesModel(
       id: "gpt-5.2",
       endpoint: .openAI(
         authentication: .apiKey("sk-resp"),
-        transport: portableTransport,
+        transport: hintsTransport,
       ),
-      options: .init(schemaEncoding: .reduced, tools: .init(usesStrictToolSchemas: false)),
+      options: .init(
+        structuredOutput: .jsonSchema(.init(constraintEncoding: .descriptionHints)),
+        tools: .init(schema: .init(strict: false)),
+      ),
     )
-    let session = LanguageModelSession(model: portableModel, tools: [StockLookupTool()])
+    let session = LanguageModelSession(model: hintsModel, tools: [StockLookupTool()])
     let result = try await session.respond(to: "Rate latte", generating: ResponsesReview.self)
     #expect(result.content.title == "Latte")
     #expect(result.content.rating == 4)
-    #expect(portableTransport.recordedRequests.count == 1)
+    #expect(hintsTransport.recordedRequests.count == 1)
 
-    // Verify explicit `strict: false` on the tool independently of the reduced output schema.
-    let req1 = try TestJSON.parse(try #require(portableTransport.recordedRequests[0].body))
+    let req1 = try TestJSON.parse(try #require(hintsTransport.recordedRequests[0].body))
     let req1Tools = try #require(req1["tools"]?.arrayValue)
     #expect(req1Tools[0]["strict"] == .bool(false))
     #expect(req1["text"]?["format"]?["type"] == .string("json_schema"))
     #expect(req1["text"]?["format"]?["schema"]?["properties"]?["rating"]?["minimum"] == nil)
 
-    // Explicit `.jsonObject` schemaEncoding with fence stripping
     let fencedSSE = """
       event: response.output_text.delta
       data: {"type":"response.output_text.delta","output_index":0,"item_id":"msg_f","delta":"```json\\n{\\"title\\":\\"Matcha\\",\\"rating\\":5}\\n```"}
@@ -872,7 +882,7 @@ struct OpenAIResponsesTests {
         authentication: .apiKey("sk-resp"),
         transport: jsonObjTransport,
       ),
-      options: .init(schemaEncoding: .jsonObject),
+      options: .init(structuredOutput: .jsonObject),
     )
     let jsonObjSession = LanguageModelSession(model: jsonObjModel)
     let jsonObjRes = try await jsonObjSession.respond(to: "Rate matcha", generating: ResponsesReview.self)

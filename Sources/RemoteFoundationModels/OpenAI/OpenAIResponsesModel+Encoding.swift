@@ -10,7 +10,6 @@ extension OpenAIResponsesModel {
   ) -> JSONObject {
     let options = configuration.options
     let bridged = context.bridged
-    let schemaEncoding = options.schemaEncoding.preparedEncoding
 
     var body = JSONObject()
     body["model"] = .string(configuration.id)
@@ -22,13 +21,13 @@ extension OpenAIResponsesModel {
     // Structured output wire format (reusing pre-encoded `PreparedGenerationSchema`).
     var jsonObjectInstruction: String?
     if let preparedOutput = context.preparedSchemas.output {
-      switch preparedOutput.wireFormat(for: schemaEncoding) {
-      case .jsonSchema(let name, let schema):
+      switch preparedOutput.wireFormat {
+      case .jsonSchema(let name, let schema, let strict):
         body["text"] = .object([
           "format": .object([
             "type": .string("json_schema"),
             "name": .string(name),
-            "strict": .bool(true),
+            "strict": .bool(strict),
             "schema": .object(schema),
           ])
         ])
@@ -73,9 +72,9 @@ extension OpenAIResponsesModel {
         toolObj["type"] = .string("function")
         toolObj["name"] = .string(tool.name)
         toolObj["description"] = .string(tool.description)
-        toolObj["parameters"] = .object(tool.parameters.wireSchema(for: schemaEncoding))
+        toolObj["parameters"] = .object(tool.parameters.wireSchema)
         // Omission lets Responses normalize compatible tools into strict mode.
-        toolObj["strict"] = .bool(options.tools.usesStrictToolSchemas)
+        toolObj["strict"] = .bool(options.tools.schema.strict)
         wireTools.append(.object(toolObj))
       }
       body["tools"] = .array(wireTools)

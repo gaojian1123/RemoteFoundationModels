@@ -72,11 +72,19 @@ struct PublicAPISurfaceTests {
       OpenAIChatCompletionsModel(id: "sample", endpoint: first).executorConfiguration
         == OpenAIChatCompletionsModel(id: "sample", endpoint: second).executorConfiguration)
     #expect(a.executorConfiguration != OpenAIResponsesModel(id: "other", endpoint: first).executorConfiguration)
-    #expect(
-      a.executorConfiguration
-        != OpenAIResponsesModel(
-          id: "sample", endpoint: first, options: .init(schemaEncoding: .reduced),
-        ).executorConfiguration)
+    let variants: [OpenAIResponsesModel.Options] = [
+      .default,
+      .init(structuredOutput: .jsonSchema(.init(strict: false))),
+      .init(structuredOutput: .jsonSchema(.init(constraintEncoding: .descriptionHints))),
+      .init(structuredOutput: .jsonSchema(.init(strict: false, constraintEncoding: .descriptionHints))),
+      .init(structuredOutput: .jsonObject),
+      .init(tools: .init(schema: .init(strict: false))),
+      .init(tools: .init(schema: .init(constraintEncoding: .descriptionHints))),
+    ]
+    let configurations = variants.map {
+      OpenAIResponsesModel(id: "sample", endpoint: first, options: $0).executorConfiguration
+    }
+    #expect(Set(configurations).count == variants.count)
   }
 
   @Test("README model, discovery and session examples compile without importing test support")
@@ -94,13 +102,14 @@ struct PublicAPISurfaceTests {
     let geminiEndpoint = RemoteEndpoint.gemini(authentication: .apiKey { "test" })
     let gemini = GeminiInteractionsModel(
       id: "gemini-2.5-flash", endpoint: geminiEndpoint,
-      options: GeminiInteractionsModel.Options(attachments: attachments, schemaEncoding: .reduced),
+      options: GeminiInteractionsModel.Options(attachments: attachments),
     )
     let local = OpenAIChatCompletionsModel(
       id: "qwen3:8b",
       endpoint: try .openAI(baseURL: #require(URL(string: "http://localhost:11434/v1")), authentication: .none),
       options: OpenAIChatCompletionsModel.Options(
-        schemaEncoding: .reduced, tools: .init(usesStrictToolSchemas: false),
+        structuredOutput: .jsonSchema(.init(constraintEncoding: .descriptionHints)),
+        tools: .init(schema: .init(strict: false)),
         compatibility: .init(extractsTaggedReasoning: true),
       ),
     )

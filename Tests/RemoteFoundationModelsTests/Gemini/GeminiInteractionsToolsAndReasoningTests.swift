@@ -481,8 +481,8 @@ struct GeminiInteractionsToolsAndReasoningTests {
     #expect(calls[0].unit == "celsius")
   }
 
-  @Test("Explicit schemaEncoding .reduced encodes tool parameter schemas and still validates out-of-range arguments")
-  func explicitPortableToolSchemaAndClientValidation() async throws {
+  @Test("Gemini tool parameters retain numeric bounds")
+  func toolSchemaBounds() async throws {
     let toolCallSSE = """
       event: interaction.created
       data: {"event_type":"interaction.created","interaction":{"id":"int_tool_port","status":"in_progress"}}
@@ -512,7 +512,6 @@ struct GeminiInteractionsToolsAndReasoningTests {
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
       endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
-      options: .init(schemaEncoding: .reduced),
     )
     let session = LanguageModelSession(model: model, tools: [ForecastTool()])
     let response = try await session.respond(to: Prompt("3 day forecast"))
@@ -520,11 +519,10 @@ struct GeminiInteractionsToolsAndReasoningTests {
     #expect(transport.recordedRequests.count == 2)
 
     let req1 = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
-    #expect(req1["tools"]?[0]?["parameters"]?["properties"]?["days"]?["minimum"] == nil)
-    #expect(req1["tools"]?[0]?["parameters"]?["properties"]?["days"]?["maximum"] == nil)
-    let daysDesc = try #require(req1["tools"]?[0]?["parameters"]?["properties"]?["days"]?["description"]?.stringValue)
-    #expect(daysDesc.contains("1"))
-    #expect(daysDesc.contains("7"))
+    let days = try #require(req1["tools"]?[0]?["parameters"]?["properties"]?["days"]?.objectValue)
+    #expect(days["minimum"] == .integer(1))
+    #expect(days["maximum"] == .integer(7))
+    #expect(days["description"] == .string("Number of forecast days"))
   }
 
   @Test(
@@ -794,7 +792,6 @@ struct GeminiInteractionsToolsAndReasoningTests {
         authentication: .apiKey("gm-key"),
         transport: oobTransport,
       ),
-      options: .init(schemaEncoding: .reduced),
       tokenUsageObserver: { value in usage.withLock { $0.append(value) } },
     )
     let oobSession = LanguageModelSession(model: oobModel, tools: [ForecastTool(counter: oobCounter)])

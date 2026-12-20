@@ -1,44 +1,54 @@
-/// Wire encoding strategy used to serialize structured output and tool parameter schemas
-/// for OpenAI Chat Completions and Responses requests.
+/// How to express value constraints in an OpenAI-compatible schema.
 ///
-/// Regardless of the selected wire encoding, adapters always perform full client-side `@Guide`
-/// validation against the original `GenerationSchema` for both structured outputs and tool call
-/// arguments.
-public enum OpenAISchemaEncoding: String, Sendable, Hashable, Codable {
-  /// Full normalized JSON Schema (`json_schema` with `strict: true` for structured outputs,
-  /// and full normalized schemas for tool parameters).
+/// Select this independently for structured output and function parameters. Both are always
+/// validated locally against the original `GenerationSchema`.
+public enum OpenAIConstraintEncoding: String, Sendable, Hashable, Codable {
+  /// Keep value constraints such as `minimum`, `maxItems`, and `pattern` as schema keywords.
+  case keywords
+  /// Move bounds, counts, lengths, patterns, and formats into `description` for limited endpoints.
+  case descriptionHints
+}
+
+/// JSON Schema settings for an OpenAI structured answer or a function's parameters.
+public struct OpenAIJSONSchemaOptions: Sendable, Hashable {
+  /// Request strict adherence to the schema.
   ///
-  /// Function strictness is controlled independently by ``OpenAIToolOptions/usesStrictToolSchemas``.
-  case normalized
-  /// Reduced schemas with hints about omitted constraints in `description`.
+  /// Strict schemas close every object and require optional properties to appear, allowing `null`
+  /// for absent values. With `false`, optional properties may be omitted.
+  public var strict: Bool
+  /// How to express value constraints in this schema.
+  public var constraintEncoding: OpenAIConstraintEncoding
+
+  /// Strict adherence with value constraints expressed as keywords.
+  public static let `default` = Self()
+
+  /// Configures the schema sent to the server without changing local validation.
+  public init(strict: Bool = true, constraintEncoding: OpenAIConstraintEncoding = .keywords) {
+    self.strict = strict
+    self.constraintEncoding = constraintEncoding
+  }
+}
+
+/// How Chat Completions and Responses request a structured answer, independent of function tools.
+public enum OpenAIStructuredOutput: Sendable, Hashable {
+  /// Send a `json_schema` response format with the specified schema settings.
+  case jsonSchema(OpenAIJSONSchemaOptions = .default)
+
+  /// Request `json_object` with a keyword-based schema in the prompt, not in the format field.
   ///
-  /// Structured outputs still use `json_schema` with `strict: true`. Supported keywords vary by server.
-  case reduced
-  /// Prompt-guided `json_object` wire format with Markdown code fence stripping for structured
-  /// outputs, and the reduced JSON Schema subset for tool parameters.
+  /// Hold the answer until validation and strip one outer Markdown code fence if present.
   case jsonObject
 
-  /// Default schema encoding (`.normalized`).
-  public static let `default`: OpenAISchemaEncoding = .normalized
-
-  var preparedEncoding: PreparedGenerationSchema.Encoding {
-    switch self {
-    case .normalized:
-      .strict
-    case .reduced:
-      .portable
-    case .jsonObject:
-      .jsonObject
-    }
-  }
+  /// Strict JSON Schema with value constraints expressed as keywords.
+  public static let `default`: Self = .jsonSchema()
 }
 
 /// Server-side function settings shared by Chat Completions and Responses.
 public struct OpenAIToolOptions: Sendable, Hashable {
-  /// Request strict function parameters.
+  /// Settings for function parameters, independent of the structured answer.
   ///
-  /// When disabled, Chat omits `strict` and Responses sends `false`.
-  public var usesStrictToolSchemas: Bool
+  /// When `schema.strict` is `false`, Chat omits `strict` and Responses sends `false`.
+  public var schema: OpenAIJSONSchemaOptions
   /// Whether the model may request multiple tools at once, or `nil` to omit `parallel_tool_calls`.
   public var parallelToolCalls: Bool?
 
@@ -46,8 +56,8 @@ public struct OpenAIToolOptions: Sendable, Hashable {
   public static let `default` = OpenAIToolOptions()
 
   /// Configures tool generation, independently of the local validation of arguments.
-  public init(usesStrictToolSchemas: Bool = true, parallelToolCalls: Bool? = nil) {
-    self.usesStrictToolSchemas = usesStrictToolSchemas
+  public init(schema: OpenAIJSONSchemaOptions = .default, parallelToolCalls: Bool? = nil) {
+    self.schema = schema
     self.parallelToolCalls = parallelToolCalls
   }
 }
@@ -114,9 +124,9 @@ extension OpenAIChatCompletionsModel {
     public var execution: ExecutionPolicy
     /// Local image encoding and opt-in PDF input.
     public var attachments: AttachmentPolicy
-    /// Wire encoding for structured output and tool parameters.
-    public var schemaEncoding: OpenAISchemaEncoding
-    /// Function strictness and parallelism.
+    /// Format and schema constraints for structured answers.
+    public var structuredOutput: OpenAIStructuredOutput
+    /// Function parameters, strictness, and parallelism.
     public var tools: OpenAIToolOptions
     /// Replay policy for outgoing assistant messages.
     public var reasoningReplay: ReasoningReplay
@@ -130,14 +140,14 @@ extension OpenAIChatCompletionsModel {
     public init(
       execution: ExecutionPolicy = .default,
       attachments: AttachmentPolicy = .default,
-      schemaEncoding: OpenAISchemaEncoding = .default,
+      structuredOutput: OpenAIStructuredOutput = .default,
       tools: OpenAIToolOptions = .default,
       reasoningReplay: ReasoningReplay = .replay(),
       compatibility: Compatibility = .init(),
     ) {
       self.execution = execution
       self.attachments = attachments
-      self.schemaEncoding = schemaEncoding
+      self.structuredOutput = structuredOutput
       self.tools = tools
       self.reasoningReplay = reasoningReplay
       self.compatibility = compatibility
@@ -152,9 +162,9 @@ extension OpenAIResponsesModel {
     public var execution: ExecutionPolicy
     /// Local image encoding and opt-in PDF input.
     public var attachments: AttachmentPolicy
-    /// Wire encoding for structured output and tool parameters.
-    public var schemaEncoding: OpenAISchemaEncoding
-    /// Function strictness and parallelism.
+    /// Format and schema constraints for structured answers.
+    public var structuredOutput: OpenAIStructuredOutput
+    /// Function parameters, strictness, and parallelism.
     public var tools: OpenAIToolOptions
     /// Which same-origin encrypted reasoning items to replay.
     public var reasoningScope: ReasoningReplayScope
@@ -171,14 +181,14 @@ extension OpenAIResponsesModel {
     public init(
       execution: ExecutionPolicy = .default,
       attachments: AttachmentPolicy = .default,
-      schemaEncoding: OpenAISchemaEncoding = .default,
+      structuredOutput: OpenAIStructuredOutput = .default,
       tools: OpenAIToolOptions = .default,
       reasoningScope: ReasoningReplayScope = .currentTurn,
       requestsEncryptedReasoning: Bool = false,
     ) {
       self.execution = execution
       self.attachments = attachments
-      self.schemaEncoding = schemaEncoding
+      self.structuredOutput = structuredOutput
       self.tools = tools
       self.reasoningScope = reasoningScope
       self.requestsEncryptedReasoning = requestsEncryptedReasoning

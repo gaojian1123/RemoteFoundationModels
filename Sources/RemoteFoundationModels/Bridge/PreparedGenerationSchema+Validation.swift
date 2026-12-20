@@ -13,13 +13,32 @@ extension PreparedGenerationSchema {
 
   private static let maxRefDepth = 64
 
+  /// Follow only aliases of the root; references inside an object may legitimately be recursive.
+  func resolvedWireRoot() throws -> JSONObject {
+    var root = wireSchema
+    var visited: Set<String> = []
+    while let ref = root["$ref"]?.stringValue {
+      guard visited.insert(ref).inserted else {
+        throw Self.unsupportedGuide("The schema has a circular root reference.")
+      }
+      guard visited.count <= Self.maxRefDepth else {
+        throw Self.unsupportedGuide("Root references exceed the schema validation depth limit.")
+      }
+      guard let target = Self.resolveRef(ref, in: wireSchema) else {
+        throw Self.unsupportedGuide("The root reference must point to a local schema.")
+      }
+      root = target
+    }
+    return root
+  }
+
   static func validateOutput(
     _ rawText: String,
-    for encoding: Encoding,
+    strippingCodeFence: Bool = false,
     against root: ValidationContext,
   ) throws(GeneratedContent.ParsingError) -> String {
     let finalJSON: String
-    if encoding == .jsonObject {
+    if strippingCodeFence {
       finalJSON = stripMarkdownCodeFence(rawText)
     } else {
       finalJSON = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -183,7 +202,7 @@ extension PreparedGenerationSchema {
     }
 
     if let typeNode = schema["type"],
-      let reason = typeViolation(value, typeNode: typeNode, forGeneratedContent: root.forGeneratedContent)
+      let reason = typeViolation(value, typeNode: typeNode, forGeneratedContent: root.source == .generationSchema)
     {
       violations.append(GuideViolation(path: path, reason: reason))
       return
@@ -386,17 +405,24 @@ extension PreparedGenerationSchema {
         }
       }
     }
-    if let itemSchema = schema["items"]?.objectValue {
-      for (idx, item) in items.enumerated() {
-        validate(
-          value: item,
-          schema: itemSchema,
-          root: root,
-          path: "\(path)[\(idx)]",
-          refDepth: refDepth,
-          into: &violations,
-        )
+    let prefix = schema["prefixItems"]?.arrayValue ?? []
+    let rest = schema["items"]
+    guard !prefix.isEmpty || rest?.isNull == false else { return }
+    for (idx, item) in items.enumerated() {
+      let constraint = idx < prefix.count ? prefix[idx] : rest
+      if constraint == .bool(false) {
+        violations.append(GuideViolation(path: "\(path)[\(idx)]", reason: "Array item is not allowed."))
+        break
       }
+      guard let itemSchema = constraint?.objectValue else { continue }
+      validate(
+        value: item,
+        schema: itemSchema,
+        root: root,
+        path: "\(path)[\(idx)]",
+        refDepth: refDepth,
+        into: &violations,
+      )
     }
   }
 
@@ -417,8 +443,8 @@ extension PreparedGenerationSchema {
     let properties = schema["properties"]?.objectValue ?? JSONObject()
     for (propName, propSchemaVal) in properties {
       guard let propVal = object[propName] else { continue }
-      // Treat explicit null on a non-required property in raw schemas as absent.
-      if propVal.isNull && !requiredKeys.contains(propName) {
+      // Swift optionals accept null as absence. JSON Schema checks any value that is present.
+      if root.source != .wireSchema, propVal.isNull, !requiredKeys.contains(propName) {
         continue
       }
       if case .object(let propSchema) = propSchemaVal {
@@ -453,8 +479,9 @@ extension PreparedGenerationSchema {
   }
 
   private static func resolveRef(_ ref: String, in root: JSONObject) -> JSONObject? {
+    if ref == "#" { return root }
     guard ref.hasPrefix("#/") else { return nil }
-    let pointerParts = ref.dropFirst(2).split(separator: "/").map { part in
+    let pointerParts = ref.dropFirst(2).split(separator: "/", omittingEmptySubsequences: false).map { part in
       String(part)
         .replacingOccurrences(of: "~1", with: "/")
         .replacingOccurrences(of: "~0", with: "~")

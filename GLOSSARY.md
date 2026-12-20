@@ -56,8 +56,12 @@ _Avoid_: Tool matching, history filtering
 The span of reasoning history eligible for reuse within a **Canonical Origin**. Current-turn replay includes the active tool loop; all-turn replay also includes earlier user turns, as required by stateless Gemini Interactions.
 _Avoid_: Reasoning level, summary visibility
 
-**Schema Encoding**:
-The representation of structured output and tool parameter constraints sent to a **Remote Endpoint**: normalized schemas, reduced schemas with descriptive hints, or prompt-guided JSON objects for the OpenAI-compatible **Protocol Family**. The original constraints remain the local acceptance criteria.
+**Structured Output Format**:
+How a **Remote Endpoint** is asked to produce a structured answer: a strict or best-effort response schema, or a prompt-guided JSON object. The choice does not affect function parameters.
+_Avoid_: JSON mode, schema fallback
+
+**Constraint Encoding**:
+How an output or function parameter schema expresses a value constraint to a **Remote Endpoint**: as a schema keyword or as a description hint. The original constraints remain the local acceptance criteria.
 _Avoid_: Structured output tiers, fallback levels, schema fallback, JSON mode
 
 **Continuation Hop**:
