@@ -99,7 +99,7 @@ import FoundationModels
 import RemoteFoundationModels
 
 let model = OpenAIChatCompletionsModel(
-  id: "gpt-5.4-mini",
+  id: "gpt-6-luna",
   endpoint: .openAI(authentication: .apiKey(apiKey))
 )
 

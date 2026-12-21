@@ -76,7 +76,7 @@ RFM_LIVE_RESPONSES_MODEL="qwen3:8b" \
 swift test --filter ResponsesGatewayLiveSmokeTests
 ```
 
-- **OpenAI**: Override the model with `RFM_LIVE_OPENAI_MODEL` and the full API prefix with `RFM_LIVE_OPENAI_BASE_URL`. Include `/v1` if the server requires it.
+- **OpenAI**: The suite defaults to `gpt-6-luna` and allows 1,024 output tokens per request to accommodate reasoning. Set `RFM_LIVE_OPENAI_MODEL` to override the model; other models use a 16-token limit. Set `RFM_LIVE_OPENAI_BASE_URL` to the full API prefix, including `/v1` if required.
 - **Gemini**: Override the model with `RFM_LIVE_GEMINI_MODEL` and the service root or proxy prefix with `RFM_LIVE_GEMINI_BASE_URL`. Omit the API version; the endpoint appends it.
 - **Responses gateway**: Both `RFM_LIVE_RESPONSES_BASE_URL` (full API prefix) and `RFM_LIVE_RESPONSES_MODEL` are required. Set `RFM_LIVE_RESPONSES_API_KEY` only if the gateway needs authentication. A missing or blank key selects `.none`; the suite never falls back to `RFM_LIVE_OPENAI_API_KEY`.
 
