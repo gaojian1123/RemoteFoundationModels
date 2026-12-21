@@ -114,6 +114,10 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   private(set) var incompleteReason: String?
   private(set) var wireErrorPayload: JSONObject?
 
+  var hasHeldCommentary: Bool {
+    itemsByIndex.values.contains { $0.type == "message" && !$0.text.isEmpty && shouldSuppressText(for: $0) }
+  }
+
   init(suppressesCommentaryForStructuredOutput: Bool, usesEnvelope: Bool) {
     self.suppressesCommentaryForStructuredOutput = suppressesCommentaryForStructuredOutput
     self.usesEnvelope = usesEnvelope
@@ -423,14 +427,14 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   }
 
   private mutating func publishText(at index: Int) -> [Emission] {
-    guard let slot = itemsByIndex[index], slot.type == "message", !slot.text.isEmpty else { return [] }
+    guard let slot = itemsByIndex[index], slot.type == "message" else { return [] }
+    // An empty unphased message may become commentary or supply the envelope prefix.
     if suppressesCommentaryForStructuredOutput, slot.phase == nil {
       if usesEnvelope { pendingEnvelopeIndices.insert(index) }
       return []
     }
     guard !pendingEnvelopeIndices.isEmpty else { return emitText(at: index) }
 
-    // An earlier unphased message may be commentary or the prefix of the same envelope.
     pendingEnvelopeIndices.insert(index)
     var emissions: [Emission] = []
     for pending in pendingEnvelopeIndices.sorted() {

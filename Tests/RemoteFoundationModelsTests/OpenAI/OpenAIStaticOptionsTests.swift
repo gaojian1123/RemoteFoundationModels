@@ -483,6 +483,29 @@ struct OpenAIStaticOptionsTests {
     #expect(usage.withLock { $0 } == [20])
   }
 
+  @Test("Empty Responses messages cannot hide a malformed output_text before tool dispatch", arguments: [true, false])
+  func emptyMessageFallback(streaming: Bool) async throws {
+    let body = #"""
+      {"status":"completed","output_text":"{\"extra\":42}","output":[
+        {"type":"message","id":"a","content":[]},
+        {"type":"message","id":"b","content":[]},
+        {"type":"function_call","call_id":"c","name":"probe","arguments":"{}"}
+      ]}
+      """#.replacingOccurrences(of: "\n", with: "")
+    let event = "data: {\"type\":\"response.completed\",\"response\":\(body)}\n\n"
+    let transport = StubHTTPTransport([
+      streaming ? .stream(chunks: [Data(event.utf8)]) : .json(body: body),
+      .json(body: #"{"status":"completed","output_text":"{\"value\":42}"}"#),
+    ])
+    let tool = OptionalProbeTool()
+    let session = try probeSession(chat: false, transport: transport, tool: tool) { _ in }
+    await #expect(throws: GeneratedContent.ParsingError.self) {
+      try await session.respond(to: "Probe", generating: Double.self)
+    }
+    #expect(tool.calls.withLock { $0 } == 0)
+    #expect(transport.recordedRequests.count == 1)
+  }
+
   @Test("A nested error in a Responses completion rejects buffered calls before dispatch")
   func nestedCompletionError() async throws {
     let sse = """

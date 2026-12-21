@@ -223,8 +223,10 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
       var displaysResponse = toolCalls.isEmpty || didEmitResponseText
       let records = accumulator.extractMessages()
-      // An aggregate of held tool-round commentary is not a separate structured answer.
-      var messages = buildMessages(from: records, origin: origin, allowFallback: displaysResponse || records.isEmpty)
+      // Empty placeholders are not commentary and must not hide an aggregate answer.
+      var messages = buildMessages(
+        from: records, origin: origin, allowFallback: displaysResponse || !accumulator.hasHeldCommentary,
+      )
       let displayedKeys: Set<String>
       if let structuredEntryKey, var last = messages.last {
         if messages.count > 1 { last.text = messages.map(\.text).joined() }

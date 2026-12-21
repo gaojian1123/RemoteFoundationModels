@@ -152,6 +152,25 @@ struct OpenAIStructuredOutputEnvelopeTests {
     #expect(transport.recordedRequests.count == (sentDigit ? 1 : 2))
   }
 
+  @Test("An array suffix behind an empty unphased message cannot block a pre-commit retry")
+  func emptyPlaceholderRetry() async throws {
+    let events = #"""
+      data: {"type":"response.output_item.added","output_index":0,"item":{"id":"a","type":"message","content":[]}}
+
+      data: {"type":"response.output_text.delta","output_index":1,"phase":"final_answer","delta":"{\"value\":true}]}"}
+
+      data: {"type":"response.failed","response":{"status":"failed","error":{"code":503,"message":"Busy"}}}
+
+      """#
+    let transport = StubHTTPTransport([
+      .stream(headers: HTTPHeaders(["Retry-After": "0"]), chunks: [Data(events.utf8)]),
+      try reply(#"{"value":[{"value":false}]}"#, chat: false),
+    ])
+    let answer = try await session(chat: false, transport: transport).respond(to: "Flags", generating: [Flag].self)
+    #expect(answer.content.map(\.value) == [false])
+    #expect(transport.recordedRequests.count == 2)
+  }
+
   @Test(
     "A strict envelope has exactly one value and no trailing data",
     arguments: [true, false],
@@ -225,11 +244,12 @@ struct OpenAIStructuredOutputEnvelopeTests {
 
   @Test(
     "Confirmed scalar fragments reach the generation channel in order before completion",
-    arguments: ["chat", "responses", "late-phase", "held-prefix"],
+    arguments: ["chat", "responses", "late-phase", "held-prefix", "empty-prefix"],
   )
   func incrementalScalar(_ dialect: String) async throws {
     let chat = dialect == "chat"
-    let heldPrefix = dialect == "held-prefix"
+    let emptyPrefix = dialect == "empty-prefix"
+    let heldPrefix = dialect == "held-prefix" || emptyPrefix
     let phased = dialect != "late-phase" && !heldPrefix
     let controller = StubHTTPStreamController()
     let transport = StubHTTPTransport([.controlledStream(controller: controller)])
@@ -241,14 +261,22 @@ struct OpenAIStructuredOutputEnvelopeTests {
       metadata: [:],
     )
     let channel = LanguageModelExecutorGenerationChannel()
-    controller.yield(try delta(#"{"value":"#, chat: chat, phased: phased))
-    controller.yield(try delta("4", chat: chat, phased: phased))
+    if emptyPrefix {
+      controller.yield(
+        #"data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","content":[]}}"#
+          + "\n\n")
+    } else {
+      controller.yield(try delta(#"{"value":"#, chat: chat, phased: phased))
+      controller.yield(try delta("4", chat: chat, phased: phased))
+    }
     if heldPrefix {
       controller.yield(
         #"data: {"type":"response.output_text.delta","output_index":1,"phase":"final_answer","delta":"2}"}"#
           + "\n\n")
     }
-    if !phased {
+    if emptyPrefix {
+      controller.yield(try delta(#"{"value":4"#, chat: false))
+    } else if !phased {
       controller.yield(
         #"data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","phase":"final_answer"}}"#
           + "\n\n")
