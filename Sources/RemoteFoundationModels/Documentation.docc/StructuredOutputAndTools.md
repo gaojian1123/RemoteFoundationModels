@@ -128,6 +128,8 @@ On ``OpenAIChatCompletionsModel``, streaming parallel tool calls are assembled c
 
 Both output formats join Responses text fragments without inserting separators, even inside a JSON string. The session receives one validated result. In `.jsonObject` mode, text is held until validation. Same-origin replay preserves separate messages and their IDs in order, including empty messages identified only when added. A displayed response retains its fragments even if all tool calls are pruned. When a tool round has no displayed response, its messages are retained as long as one call remains paired.
 
+If a Responses gateway supplies aggregate `output_text` but no answer beyond whitespace, the adapter validates the aggregate against the requested envelope and original schema before dispatching tools. An aggregate that only repeats held commentary isn't a separate answer.
+
 ### Reasoning Continuity, Pruning, and Origin Isolation
 
 `ContextOptions.reasoningLevel` controls effort for this turn (`.light` → `"low"`, `.moderate` → `"medium"`, `.deep` → `"high"`, `.custom(raw)` → trimmed string). It doesn't select which history to replay.

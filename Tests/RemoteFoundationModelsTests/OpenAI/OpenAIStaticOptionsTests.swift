@@ -483,12 +483,23 @@ struct OpenAIStaticOptionsTests {
     #expect(usage.withLock { $0 } == [20])
   }
 
-  @Test("Empty Responses messages cannot hide a malformed output_text before tool dispatch", arguments: [true, false])
-  func emptyMessageFallback(streaming: Bool) async throws {
+  @Test(
+    "Responses validates distinct output_text before dispatch even without a visible answer",
+    arguments: [true, false], ["empty", "whitespace", "commentary"],
+  )
+  func emptyMessageFallback(streaming: Bool, variant: String) async throws {
+    let messages =
+      switch variant {
+      case "commentary":
+        #"{"type":"message","id":"a","phase":"commentary","content":[{"type":"output_text","text":"Checking"}]}"#
+      case "whitespace":
+        #"{"type":"message","id":"a","content":[{"type":"output_text","text":" "}]},{"type":"message","id":"b","content":[{"type":"output_text","text":"\n"}]}"#
+      default:
+        #"{"type":"message","id":"a","content":[]},{"type":"message","id":"b","content":[]}"#
+      }
     let body = #"""
       {"status":"completed","output_text":"{\"extra\":42}","output":[
-        {"type":"message","id":"a","content":[]},
-        {"type":"message","id":"b","content":[]},
+        \#(messages),
         {"type":"function_call","call_id":"c","name":"probe","arguments":"{}"}
       ]}
       """#.replacingOccurrences(of: "\n", with: "")
@@ -504,6 +515,33 @@ struct OpenAIStaticOptionsTests {
     }
     #expect(tool.calls.withLock { $0 } == 0)
     #expect(transport.recordedRequests.count == 1)
+  }
+
+  @Test("Tool replay keeps blank message IDs and includes only distinct aggregate answers", arguments: [true, false])
+  func aggregateToolReplay(hasAnswer: Bool) async throws {
+    let aggregate = hasAnswer ? #"{\"value\":12}"# : #"Checking \n"#
+    let body = #"""
+      {"status":"completed","output_text":"\#(aggregate)","output":[
+        {"type":"message","id":"note","phase":"commentary","content":[{"type":"output_text","text":"Checking"}]},
+        {"type":"message","id":"a","content":[{"type":"output_text","text":" "}]},
+        {"type":"message","id":"b","content":[{"type":"output_text","text":"\n"}]},
+        {"type":"function_call","id":"fc","call_id":"c","name":"probe","arguments":"{}"}
+      ]}
+      """#
+    let transport = StubHTTPTransport([
+      .json(body: body), .json(body: #"{"status":"completed","output_text":"{\"value\":42}"}"#),
+    ])
+    let tool = OptionalProbeTool()
+    let session = try probeSession(chat: false, transport: transport, tool: tool) { _ in }
+    let answer = try await session.respond(to: "Probe", generating: Double.self)
+    #expect(answer.content == 42)
+    #expect(tool.calls.withLock { $0 } == 1)
+    let replay = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let items = try #require(replay["input"]?.arrayValue)
+    #expect(items.compactMap { $0["id"]?.stringValue } == ["note", "a", "b", "fc"])
+    let texts = items.filter { $0["role"] == .string("assistant") }
+      .compactMap { $0["content"]?[0]?["text"]?.stringValue }.filter { !$0.isEmpty }
+    #expect(texts == (hasAnswer ? ["Checking", "12"] : ["Checking"]))
   }
 
   @Test("A nested error in a Responses completion rejects buffered calls before dispatch")

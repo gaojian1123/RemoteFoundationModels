@@ -114,10 +114,6 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   private(set) var incompleteReason: String?
   private(set) var wireErrorPayload: JSONObject?
 
-  var hasHeldCommentary: Bool {
-    itemsByIndex.values.contains { $0.type == "message" && !$0.text.isEmpty && shouldSuppressText(for: $0) }
-  }
-
   init(suppressesCommentaryForStructuredOutput: Bool, usesEnvelope: Bool) {
     self.suppressesCommentaryForStructuredOutput = suppressesCommentaryForStructuredOutput
     self.usesEnvelope = usesEnvelope
@@ -720,8 +716,17 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     }
     mergeReplayOrder(streamed: streamed, terminal: terminal)
     if !fallbackOutputText.isEmpty {
-      let visible = itemsByIndex.values.filter { $0.type == "message" && !shouldSuppressText(for: $0) }
-      if visible.count == 1, var slot = visible.first {
+      let slots = orderedIndices.compactMap { itemsByIndex[$0] }
+      let messages = slots.filter { $0.type == "message" }
+      let visible = messages.filter { !shouldSuppressText(for: $0) }
+      // A gateway may concatenate just the commentary or include blank message slots too.
+      if usesEnvelope, slots.contains(where: { $0.type == "function_call" }),
+        visible.allSatisfy({ $0.text.allSatisfy(\.isWhitespace) }),
+        messages.map(\.text).joined() == fallbackOutputText
+          || messages.filter({ shouldSuppressText(for: $0) }).map(\.text).joined() == fallbackOutputText
+      {
+        fallbackOutputText = ""
+      } else if visible.count == 1, var slot = visible.first {
         slot.mergeText(fallbackOutputText)
         itemsByIndex[slot.outputIndex] = slot
       }

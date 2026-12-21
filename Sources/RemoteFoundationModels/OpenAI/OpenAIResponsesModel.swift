@@ -223,10 +223,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
       var displaysResponse = toolCalls.isEmpty || didEmitResponseText
       let records = accumulator.extractMessages()
-      // Empty placeholders are not commentary and must not hide an aggregate answer.
-      var messages = buildMessages(
-        from: records, origin: origin, allowFallback: displaysResponse || !accumulator.hasHeldCommentary,
-      )
+      var messages = buildMessages(from: records, origin: origin)
       let displayedKeys: Set<String>
       if let structuredEntryKey, var last = messages.last {
         if messages.count > 1 { last.text = messages.map(\.text).joined() }
@@ -277,13 +274,12 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     private func buildMessages(
       from records: [OpenAIResponsesSSEAccumulator.DecodedMessageItem],
       origin: String,
-      allowFallback: Bool,
     ) -> [OpenAINormalizedMessage] {
       let base: [String: any ConvertibleToGeneratedContent & Sendable] = [
         OpenAIReplayMetadata.origin: origin,
         OpenAIReplayMetadata.wireKind: "responses_message",
       ]
-      var messages = records.compactMap { item -> OpenAINormalizedMessage? in
+      let messages = records.compactMap { item -> OpenAINormalizedMessage? in
         guard let text = item.visibleText else { return nil }
         var meta = base
         meta[OpenAIReplayMetadata.outputOrder] = item.order
@@ -293,8 +289,11 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         meta[OpenAIReplayMetadata.itemJSON] = item.snapshot.encodedString()
         return OpenAINormalizedMessage(entryKey: item.entryKey, text: text, metadata: meta)
       }
-      if allowFallback, messages.isEmpty, !accumulator.fallbackOutputText.isEmpty {
-        messages.append(.init(entryKey: "resp_fallback", text: accumulator.fallbackOutputText, metadata: base))
+      // Replace only the logical answer, keeping the original message records for replay.
+      if !accumulator.fallbackOutputText.isEmpty,
+        messages.isEmpty || (accumulator.usesEnvelope && messages.allSatisfy({ $0.text.allSatisfy(\.isWhitespace) }))
+      {
+        return [.init(entryKey: "resp_fallback", text: accumulator.fallbackOutputText, metadata: base)]
       }
       return messages
     }
