@@ -424,19 +424,20 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
   private mutating func publishText(at index: Int) -> [Emission] {
     guard let slot = itemsByIndex[index], slot.type == "message" else { return [] }
-    // An empty unphased message may become commentary or supply the envelope prefix.
-    if suppressesCommentaryForStructuredOutput, slot.phase == nil {
-      if usesEnvelope { pendingEnvelopeIndices.insert(index) }
-      return []
+    guard usesEnvelope else {
+      if suppressesCommentaryForStructuredOutput, slot.phase == nil { return [] }
+      return emitText(at: index)
     }
-    guard !pendingEnvelopeIndices.isEmpty else { return emitText(at: index) }
 
+    // A phase identifies the answer, not its end. Stream the first unfinished message
+    // but don't let a later one advance the same JSON parser until this item is done.
     pendingEnvelopeIndices.insert(index)
     var emissions: [Emission] = []
     for pending in pendingEnvelopeIndices.sorted() {
-      guard itemsByIndex[pending]?.phase != nil else { break }
-      pendingEnvelopeIndices.remove(pending)
+      guard let message = itemsByIndex[pending], message.phase != nil else { break }
       emissions.append(contentsOf: emitText(at: pending))
+      guard message.doneItem != nil || shouldSuppressText(for: message) else { break }
+      pendingEnvelopeIndices.remove(pending)
     }
     return emissions
   }

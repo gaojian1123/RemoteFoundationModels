@@ -252,15 +252,6 @@ struct OpenAIStructuredOutputEnvelopeTests {
     let heldPrefix = dialect == "held-prefix" || emptyPrefix
     let phased = dialect != "late-phase" && !heldPrefix
     let controller = StubHTTPStreamController()
-    let transport = StubHTTPTransport([.controlledStream(controller: controller)])
-    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
-    let execution = ExecutionPolicy(sseIdleTimeout: .seconds(2), retryPolicy: .disabled)
-    let request = LanguageModelExecutorGenerationRequest(
-      id: UUID(), transcript: Transcript(entries: [.prompt(.init(segments: [.text(.init(content: "Number"))]))]),
-      enabledTools: [], schema: Double.generationSchema, generationOptions: .init(), contextOptions: .init(),
-      metadata: [:],
-    )
-    let channel = LanguageModelExecutorGenerationChannel()
     if emptyPrefix {
       controller.yield(
         #"data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","content":[]}}"#
@@ -281,17 +272,55 @@ struct OpenAIStructuredOutputEnvelopeTests {
         #"data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","phase":"final_answer"}}"#
           + "\n\n")
     }
-    let second = try delta("2}", chat: chat, phased: phased)
+    let next =
+      heldPrefix
+      ? #"data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","status":"completed"}}"#
+        + "\n\n"
+      : try delta("2}", chat: chat, phased: phased)
+    try await assertFragments(
+      ["4", "2"], schema: Double.generationSchema, chat: chat, controller: controller, afterFirst: next,
+    )
+  }
+
+  @Test("A later Responses item cannot close an array while an earlier item is still writing a string")
+  func interleavedEnvelopeItems() async throws {
+    let controller = StubHTTPStreamController()
+    controller.yield(try delta(#"{"value":[""#, chat: false))
+    let remaining = #"""
+      data: {"type":"response.output_text.delta","output_index":1,"phase":"final_answer","delta":"]}"}
+
+      data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","phase":"final_answer","content":[{"type":"output_text","text":"{\"value\":[\"x\""}]}}
+
+      """#
+    try await assertFragments(
+      [#"[""#, #"x""#, "]"], schema: [String].generationSchema, chat: false, controller: controller,
+      afterFirst: remaining + "\n",
+    )
+  }
+
+  private func assertFragments(
+    _ expected: [String], schema: GenerationSchema, chat: Bool, controller: StubHTTPStreamController,
+    afterFirst: String,
+  ) async throws {
+    let transport = StubHTTPTransport([.controlledStream(controller: controller)])
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let execution = ExecutionPolicy(sseIdleTimeout: .seconds(2), retryPolicy: .disabled)
+    let request = LanguageModelExecutorGenerationRequest(
+      id: UUID(), transcript: Transcript(entries: [.prompt(.init(segments: [.text(.init(content: "Value"))]))]),
+      enabledTools: [], schema: schema, generationOptions: .init(), contextOptions: .init(),
+      metadata: [:],
+    )
+    let channel = LanguageModelExecutorGenerationChannel()
     let done = completion(chat: chat)
-    // Even when a later fragment was held, both digits must arrive before the terminal frame.
+    // Require the first fragment before closing its item and every fragment before response completion.
     let fragments = Mutex<[LanguageModelExecutorGenerationChannel.Event]>([])
     let reader = Task {
       var count = 0
-      for try await event in channel where count < 2 {
+      for try await event in channel where count < expected.count {
         fragments.withLock { $0.append(event) }
         count += 1
-        if count == 1 && !heldPrefix { controller.yield(second) }
-        if count == 2 { controller.yield(done) }
+        if count == 1 { controller.yield(afterFirst) }
+        if count == expected.count { controller.yield(done) }
       }
     }
     defer { reader.cancel() }
@@ -305,10 +334,10 @@ struct OpenAIStructuredOutputEnvelopeTests {
         .respond(to: request, model: model, streamingInto: channel)
     }
     let events = fragments.withLock { $0 }
-    try #require(events.count == 2)
-    for (event, digit) in zip(events, ["4", "2"]) {
+    try #require(events.count == expected.count)
+    for (event, text) in zip(events, expected) {
       let fragment = try await LanguageModelSession(model: FragmentModel(event: event)).respond(to: "Render")
-      #expect(fragment.content == digit)
+      #expect(fragment.content == text)
     }
   }
 
