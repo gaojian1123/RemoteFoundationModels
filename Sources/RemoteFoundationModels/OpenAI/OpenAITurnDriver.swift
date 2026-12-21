@@ -284,13 +284,14 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
 
     // A blocked or incomplete response must never authorize a tool invocation.
     let rawText = turn.messages.map(\.text).joined(separator: "\n")
-    let trimmedText = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+    let answer = emission.envelope == nil ? rawText : OpenAIOutputEnvelope.completeValue(in: rawText)
+    let hasAnswer = answer?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     if turn.isContentFiltered {
       throw LanguageModelError.guardrailViolation(
         .init(debugDescription: "Response blocked by content_filter.")
       )
     }
-    if let refusal = turn.refusalText, !refusal.isEmpty, trimmedText.isEmpty || !turn.toolCalls.isEmpty {
+    if let refusal = turn.refusalText, !refusal.isEmpty, !hasAnswer || !turn.toolCalls.isEmpty {
       throw LanguageModelError.refusal(
         .init(
           explanation: refusal,
@@ -305,7 +306,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
           debugDescription: "Structured output was incomplete (reason: \(incompleteReason)).",
         )
       }
-      if !turn.toolCalls.isEmpty || (trimmedText.isEmpty && !sink.didEmitResponseText) {
+      if !turn.toolCalls.isEmpty || (!hasAnswer && !sink.didEmitResponseText) {
         throw RemoteModelError.streamInterrupted(message: "Response output incomplete (reason: \(incompleteReason)).")
       }
     }
@@ -345,15 +346,16 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       }
     }
 
-    // 5. Validate the final answer, not intermediate messages preceding tool calls.
+    // 5. Tool-only rounds need no answer. A malformed envelope may have emitted no fragments at all.
     let streamed = sink.didEmitResponseText
     var finalText = rawText
-    if emission.envelope != nil, turn.toolCalls.isEmpty || streamed {
-      // A terminal snapshot can extend an earlier message, changing the order of streamed fragments.
-      finalText = try OpenAIOutputEnvelope.unwrap(rawText)
-    }
-    if turn.toolCalls.isEmpty {
-      finalText = try preparedSchemas.output?.validateOutput(finalText) ?? finalText
+    if turn.toolCalls.isEmpty || (emission.envelope != nil && !rawText.isEmpty) {
+      guard let answer else {
+        throw GeneratedContent.ParsingError(
+          rawContent: rawText, debugDescription: "Expected a JSON object with exactly one 'value' field.",
+        )
+      }
+      finalText = try preparedSchemas.output?.validateOutput(answer) ?? answer
     }
     let tokenCount = max(1, turn.usage.outputTokens)
     if !streamed, turn.toolCalls.isEmpty, let last = turn.messages.last {

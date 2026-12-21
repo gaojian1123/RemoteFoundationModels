@@ -1,5 +1,3 @@
-import FoundationModels
-
 /// Strips the outer `{"value": ...}` syntax without re-encoding the inner JSON.
 ///
 /// Keep the original tokens for incremental delivery and exact numeric validation.
@@ -12,15 +10,10 @@ struct OpenAIOutputEnvelope: Sendable {
   private var inString = false
   private var escaped = false
 
-  static func unwrap(_ text: String) throws(GeneratedContent.ParsingError) -> String {
+  static func completeValue(in text: String) -> String? {
     var envelope = Self()
     let inner = envelope.consume(text)
-    guard envelope.phase == .complete else {
-      throw GeneratedContent.ParsingError(
-        rawContent: text, debugDescription: "Expected a JSON object with exactly one 'value' field.",
-      )
-    }
-    return inner
+    return envelope.phase == .complete ? inner : nil
   }
 
   mutating func consume(_ fragment: String) -> String {

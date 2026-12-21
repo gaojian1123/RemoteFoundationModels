@@ -223,8 +223,9 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
       // Tool rounds only retain a response entry when text reached the generation channel.
       let displaysResponse = toolCalls.isEmpty || didEmitResponseText
-      let records = accumulator.extractMessages(usesEnvelope: usesEnvelope && displaysResponse)
-      var messages = buildMessages(from: records, origin: origin)
+      let records = accumulator.extractMessages(usesEnvelope: usesEnvelope)
+      // An aggregate of held tool-round commentary is not a separate structured answer.
+      var messages = buildMessages(from: records, origin: origin, allowFallback: displaysResponse || records.isEmpty)
       let displayedKeys: Set<String>
       if let structuredEntryKey, var last = messages.last {
         displayedKeys = displaysResponse ? [last.entryKey] : []
@@ -273,6 +274,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     private func buildMessages(
       from records: [OpenAIResponsesSSEAccumulator.DecodedMessageItem],
       origin: String,
+      allowFallback: Bool,
     ) -> [OpenAINormalizedMessage] {
       let base: [String: any ConvertibleToGeneratedContent & Sendable] = [
         OpenAIReplayMetadata.origin: origin,
@@ -288,7 +290,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         meta[OpenAIReplayMetadata.itemJSON] = item.snapshot.encodedString()
         return OpenAINormalizedMessage(entryKey: item.entryKey, text: text, metadata: meta)
       }
-      if messages.isEmpty, !accumulator.fallbackOutputText.isEmpty {
+      if allowFallback, messages.isEmpty, !accumulator.fallbackOutputText.isEmpty {
         messages.append(.init(entryKey: "resp_fallback", text: accumulator.fallbackOutputText, metadata: base))
       }
       return messages

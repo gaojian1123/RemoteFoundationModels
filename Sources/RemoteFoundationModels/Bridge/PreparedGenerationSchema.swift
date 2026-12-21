@@ -77,9 +77,10 @@ struct PreparedGenerationSchema: Sendable, Equatable {
   }
 
   fileprivate mutating func prepareOutput(wrapsNonObjectRoots: Bool) throws {
-    let root = try resolvedWireRoot()
+    // Normalization can infer a string type for an untyped constant. Only declared types qualify.
+    let root = try Self.resolvedRoot(in: validation.schema)
     guard encoding.requiresStrictObjects else { return }
-    guard root["anyOf"]?.arrayValue == nil else {
+    guard root["anyOf"] == nil, root["oneOf"] == nil else {
       throw Self.unsupportedGuide(
         "OpenAI structured outputs can't use a root anyOf. Nest the union in an object property."
       )
@@ -88,7 +89,7 @@ struct PreparedGenerationSchema: Sendable, Equatable {
       ["string", "number", "integer", "boolean", "array"].contains(type)
     else { return }
     usesEnvelope = true
-    var inner = Self.rebaseForEnvelope(wireSchema)
+    var inner = try Self.rebaseForEnvelope(wireSchema)
     let definitions = inner.removeValue(forKey: "$defs")
     wireSchema = [
       "type": "object",
@@ -134,7 +135,7 @@ struct PreparedTurnSchemas: Sendable, Equatable {
     var output = output
     try output?.prepareOutput(wrapsNonObjectRoots: wrapsNonObjectRoots)
     for tool in tools {
-      let root = try tool.parameters.resolvedWireRoot()
+      let root = try PreparedGenerationSchema.resolvedRoot(in: tool.parameters.wireSchema)
       guard root["type"] == "object", root["anyOf"]?.arrayValue == nil else {
         throw PreparedGenerationSchema.unsupportedGuide(
           "Function parameters require an object root. Nest unions in an object property."

@@ -442,6 +442,29 @@ struct OpenAIStaticOptionsTests {
     #expect(transport.recordedRequests.count == 1)
   }
 
+  @Test(
+    "An invalid envelope cannot authorize a simultaneous tool call",
+    arguments: [true, false], [#"{"value":1e}"#, #"{"extra":42}"#],
+  )
+  func invalidEnvelopedToolAnswer(chat: Bool, answer: String) async throws {
+    let quoted = String(decoding: try JSONEncoder().encode(answer), as: UTF8.self)
+    let body =
+      chat
+      ? #"{"choices":[{"message":{"content":\#(quoted),"tool_calls":[{"id":"a","function":{"name":"probe","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":20}}"#
+      : #"{"status":"completed","output":[{"type":"message","phase":"final_answer","content":[{"type":"output_text","text":\#(quoted)}]},{"type":"function_call","call_id":"a","name":"probe","arguments":"{}"}],"usage":{"input_tokens":20}}"#
+    let transport = StubHTTPTransport([.json(body: body)])
+    let tool = OptionalProbeTool()
+    let usage = Mutex<[Int]>([])
+    let session = try probeSession(chat: chat, transport: transport, tool: tool) { value in
+      usage.withLock { $0.append(value.inputTokens) }
+    }
+    await #expect(throws: GeneratedContent.ParsingError.self) {
+      try await session.respond(to: "Probe", generating: Double.self)
+    }
+    #expect(tool.calls.withLock { $0 } == 0)
+    #expect(usage.withLock { $0 } == [20])
+  }
+
   @Test("A nested error in a Responses completion rejects buffered calls before dispatch")
   func nestedCompletionError() async throws {
     let sse = """

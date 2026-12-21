@@ -56,6 +56,8 @@ Only inner JSON fragments stream to Foundation Models, which controls snapshot t
 
 For a gateway that supports bare roots, set `structuredOutput: .jsonSchema(wrapsNonObjectRoots: false)`. This keeps strict validation. The setting doesn't affect non-strict or prompt-guided output, function parameters, or native Gemini.
 
+Local references keep their targets when a schema moves inside `value`. Unsupported subschema positions such as `contains`, `not`, and `patternProperties` fail before dispatch rather than sending potentially dangling references.
+
 #### Value constraints
 
 ``OpenAIJSONSchemaOptions/constraintEncoding`` defaults to ``OpenAIConstraintEncoding/keywords``. Select `.descriptionHints` only for the destination that needs it. [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas) supports many constraints on standard models that fine-tuned models and [Azure OpenAI](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/structured-outputs#unsupported-type-specific-keywords) restrict.

@@ -344,6 +344,27 @@ struct OpenAIResponsesTests {
     #expect(result.content == 12)
   }
 
+  @Test("A conflicting completion cannot replace the validated value only in replay")
+  func envelopeSnapshotConflict() async throws {
+    let events = #"""
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m","phase":"final_answer","delta":"{\"value\":42}"}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"m","phase":"final_answer","content":[{"type":"output_text","text":"{\"value\":99}"}]}]}}
+
+      """#
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(events.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let model = OpenAIResponsesModel(id: "test", endpoint: .openAI(authentication: .none, transport: transport))
+    let session = LanguageModelSession(model: model)
+    let answer = try await session.respond(to: "Number", generating: Double.self)
+    #expect(answer.content == 42)
+    try await session.respond(to: "Next")
+    let body = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let replay = try #require(body["input"]?.arrayValue?.first { $0["id"] == .string("m") })
+    #expect(replay["content"]?[0]?["text"] == .string("42"))
+  }
+
   @Test("Late suffixes and overlapping anonymous prefixes keep replay snapshots paired", arguments: [true, false])
   func replayAfterLateSuffix(overlap: Bool) async throws {
     let named = """
@@ -663,6 +684,32 @@ struct OpenAIResponsesTests {
     let visible = try #require(foreign["input"]?.arrayValue?.filter { $0["role"] == .string("assistant") })
     #expect(visible.first?["content"]?[0]?["text"]?.stringValue == (outputFormat == .jsonObject ? "42" : "123"))
     #expect(visible.allSatisfy { $0["id"] == nil })
+  }
+
+  @Test("A late envelope prefix is stripped from held tool-round messages", arguments: [true, false])
+  func heldToolEnvelope(latePhase: Bool) async throws {
+    let phase = latePhase ? "" : #""phase":"final_answer","#
+    let prefix = latePhase ? #"{\"value\":1"# : #"{\"value\""#
+    let events = #"""
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"a",\#(phase)"delta":"\#(prefix)"}
+
+      data: {"type":"response.output_text.delta","output_index":1,"item_id":"b","phase":"final_answer","delta":"2}"}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"a","phase":"final_answer","content":[{"type":"output_text","text":"{\"value\":1"}]},{"type":"message","id":"b","phase":"final_answer","content":[{"type":"output_text","text":"2}"}]},{"type":"function_call","id":"fc","call_id":"c","name":"lookup_stock","arguments":"{\"sku\":\"TEA\"}"}]}}
+
+      """#
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(events.utf8)]), .json(body: #"{"status":"completed","output_text":"{\"value\":42}"}"#),
+    ])
+    let model = OpenAIResponsesModel(id: "test", endpoint: .openAI(authentication: .none, transport: transport))
+    let result = try await LanguageModelSession(model: model, tools: [StockLookupTool()])
+      .respond(to: "Stock", generating: Double.self)
+    #expect(result.content == 42)
+    let followUp = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let items = try #require(followUp["input"]?.arrayValue)
+    #expect(items.compactMap { $0["id"]?.stringValue } == ["a", "b", "fc"])
+    let assistant = items.filter { $0["role"] == .string("assistant") }
+    #expect(assistant.compactMap { $0["content"]?[0]?["text"]?.stringValue } == ["1", "2"])
   }
 
   @Test("Held and visible Responses citations do not persist private URL components")

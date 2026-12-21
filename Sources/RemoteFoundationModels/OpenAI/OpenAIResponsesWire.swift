@@ -60,7 +60,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       return JSONValue.object(["type": .string(type), "id": .string(itemID)]).encodedString()
     }
 
-    var messageSnapshot: JSONObject? {
+    func messageSnapshot(forEnvelope: Bool) -> JSONObject? {
       guard doneItem != nil || itemID != nil || !text.isEmpty else { return nil }
       var item = doneItem ?? JSONObject()
       item["type"] = "message"
@@ -73,7 +73,11 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
         return type == "output_text" || type == "text"
       }
       let stored = indices.compactMap { content[$0]["text"]?.stringValue }.joined()
-      if text.utf8.count > stored.utf8.count, text.utf8.starts(with: stored.utf8) {
+      let matches = text.utf8.starts(with: stored.utf8)
+      if forEnvelope && !matches {
+        // mergeText rejected this snapshot. Its text and annotations do not describe the validated answer.
+        content = [["type": "output_text", "text": .string(text)]]
+      } else if text.utf8.count > stored.utf8.count, matches {
         if let last = indices.last, var part = content[last].objectValue {
           let suffix = String(decoding: text.utf8.dropFirst(stored.utf8.count), as: UTF8.self)
           part["text"] = .string((part["text"]?.stringValue ?? "") + suffix)
@@ -374,9 +378,11 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     // A single answer can span several message IDs, including items held only for replay.
     var envelope = OpenAIOutputEnvelope()
     return orderedIndices.compactMap { idx in
-      guard let slot = itemsByIndex[idx], slot.type == "message", var item = slot.messageSnapshot else { return nil }
+      guard let slot = itemsByIndex[idx], slot.type == "message" else { return nil }
       let visible = !slot.text.isEmpty && !shouldSuppressText(for: slot)
-      if usesEnvelope, visible, var content = item["content"]?.arrayValue {
+      let unwrap = usesEnvelope && visible
+      guard var item = slot.messageSnapshot(forEnvelope: unwrap) else { return nil }
+      if unwrap, var content = item["content"]?.arrayValue {
         for index in content.indices {
           guard var part = content[index].objectValue, part["type"] == "output_text" || part["type"] == "text",
             let text = part["text"]?.stringValue

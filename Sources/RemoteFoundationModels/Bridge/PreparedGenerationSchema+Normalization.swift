@@ -3,27 +3,33 @@ import Foundation
 extension PreparedGenerationSchema {
   // Definitions stay at the document root. Only references into the moved schema change;
   // keys named "$ref" in property maps or literal enum values are not references.
-  static func rebaseForEnvelope(_ node: JSONObject) -> JSONObject {
+  static func rebaseForEnvelope(_ node: JSONObject) throws -> JSONObject {
+    func move(_ value: JSONValue) throws -> JSONValue {
+      guard let child = value.objectValue else { return value }
+      return .object(try rebaseForEnvelope(child))
+    }
+
     var result = node
-    if let ref = node["$ref"]?.stringValue,
-      ref == "#" || (ref.hasPrefix("#/") && !ref.hasPrefix("#/$defs/"))
-    {
-      result["$ref"] = .string("#/properties/value" + ref.dropFirst())
-    }
-    for key in ["properties", "$defs"] {
-      guard var children = node[key]?.objectValue else { continue }
-      for (name, value) in children {
-        if let child = value.objectValue {
-          children[name] = .object(rebaseForEnvelope(child))
+    for (key, value) in node {
+      switch key {
+      case "$ref":
+        if let ref = value.stringValue, ref == "#" || (ref.hasPrefix("#/") && !ref.hasPrefix("#/$defs/")) {
+          result[key] = .string("#/properties/value" + ref.dropFirst())
         }
+      case "properties", "$defs":
+        guard let children = value.objectValue else { continue }
+        result[key] = .object(try JSONObject(children.map { (name, child) in (name, try move(child)) }))
+      case "items":
+        result[key] = try move(value)
+      case "anyOf":
+        guard let branches = value.arrayValue else { continue }
+        result[key] = .array(try branches.map(move))
+      case "contains", "not", "if", "then", "else", "propertyNames", "patternProperties", "dependentSchemas",
+        "unevaluatedItems", "unevaluatedProperties", "contentSchema":
+        throw unsupportedGuide("Can't preserve subschemas under '\(key)' in a strict output envelope.")
+      default:
+        break
       }
-      result[key] = .object(children)
-    }
-    if let items = node["items"]?.objectValue {
-      result["items"] = .object(rebaseForEnvelope(items))
-    }
-    if let branches = node["anyOf"]?.arrayValue {
-      result["anyOf"] = .array(branches.map { $0.objectValue.map { .object(rebaseForEnvelope($0)) } ?? $0 })
     }
     return result
   }

@@ -17,6 +17,26 @@ private struct Flag {
   var value: Bool
 }
 
+// Channel events are opaque. Render each captured event in isolation so a later correction
+// cannot hide an incorrect append, without depending on the framework's snapshot timing.
+private struct FragmentModel: LanguageModel {
+  let event: LanguageModelExecutorGenerationChannel.Event
+  let capabilities = LanguageModelCapabilities([])
+  let executorConfiguration = Executor.Configuration()
+
+  struct Executor: LanguageModelExecutor {
+    struct Configuration: Hashable, Sendable {}
+    let configuration: Configuration
+
+    nonisolated(nonsending) func respond(
+      to request: LanguageModelExecutorGenerationRequest, model: FragmentModel,
+      streamingInto channel: LanguageModelExecutorGenerationChannel,
+    ) async throws {
+      await channel.send(model.event)
+    }
+  }
+}
+
 @Suite("OpenAI Structured Output Envelopes")
 struct OpenAIStructuredOutputEnvelopeTests {
   private func session(
@@ -147,6 +167,22 @@ struct OpenAIStructuredOutputEnvelopeTests {
     }
   }
 
+  @Test("An envelope prefix is not an answer and cannot mask a refusal", arguments: [true, false])
+  func refusedAfterPrefix(chat: Bool) async throws {
+    let refusal =
+      chat
+      ? #"{"choices":[{"delta":{"refusal":"Declined"},"finish_reason":"stop"}]}"#
+      : #"{"type":"response.refusal.delta","output_index":0,"delta":"Declined"}"#
+    let events = try delta(#"{"value":"#, chat: chat) + "data: \(refusal)\n\n" + completion(chat: chat)
+    let transport = StubHTTPTransport([.stream(chunks: [Data(events.utf8)])])
+    do {
+      try await session(chat: chat, transport: transport).respond(to: "Number", generating: Double.self)
+      Issue.record("Expected a refusal")
+    } catch LanguageModelError.refusal(let details) {
+      #expect(details.debugDescription.contains("Declined"))
+    }
+  }
+
   @Test("A late extra field stops answer delivery but preserves terminal usage", arguments: [true, false])
   func lateFailure(chat: Bool) async throws {
     let fragments = try [#"{"value":4"#, #"2,"extra":"#, "99}"].map { try delta($0, chat: chat) }.joined()
@@ -214,9 +250,11 @@ struct OpenAIStructuredOutputEnvelopeTests {
     let second = try delta("2}", chat: chat, phased: phased)
     let done = completion(chat: chat)
     // Neither the second digit nor the terminal frame is available until the preceding digit is sent.
+    let fragments = Mutex<[LanguageModelExecutorGenerationChannel.Event]>([])
     let reader = Task {
       var count = 0
-      for try await _ in channel {
+      for try await event in channel where count < 2 {
+        fragments.withLock { $0.append(event) }
         count += 1
         if count == 1 { controller.yield(second) }
         if count == 2 { controller.yield(done) }
@@ -231,6 +269,12 @@ struct OpenAIStructuredOutputEnvelopeTests {
       let model = OpenAIResponsesModel(id: "test", endpoint: endpoint, options: .init(execution: execution))
       try await OpenAIResponsesModel.Executor(configuration: model.executorConfiguration)
         .respond(to: request, model: model, streamingInto: channel)
+    }
+    let events = fragments.withLock { $0 }
+    try #require(events.count == 2)
+    for (event, digit) in zip(events, ["4", "2"]) {
+      let fragment = try await LanguageModelSession(model: FragmentModel(event: event)).respond(to: "Render")
+      #expect(fragment.content == digit)
     }
   }
 
