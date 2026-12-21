@@ -52,6 +52,8 @@ let colors = try await session.respond(to: "List two colors", generating: [Strin
 
 When the resolved root is a `string`, `number`, `integer`, `boolean`, or `array`, the default `.jsonSchema()` sends a closed object schema with one required `value` field. For example, `{"value":42}` delivers `42` to Swift and subsequent conversation turns. An object you declare yourself, even one with just a `value` property, stays an object.
 
+Responses omits annotations from replayed content parts whose text changes during unwrapping, because citation offsets refer to the original text. Unchanged parts retain their annotations.
+
 Only inner JSON fragments stream to Foundation Models, which controls snapshot timing. Responses holds text without a phase until it can distinguish an answer from commentary or the response completes. Snapshots are provisional: a missing, duplicate or extra field, trailing data, or an invalid inner value can still cause `GeneratedContent.ParsingError` at completion. After detecting a malformed envelope, the adapter stops forwarding answer text but still processes usage and terminal events.
 
 For a gateway that supports bare roots, set `structuredOutput: .jsonSchema(wrapsNonObjectRoots: false)`. This keeps strict validation. The setting doesn't affect non-strict or prompt-guided output, function parameters, or native Gemini.

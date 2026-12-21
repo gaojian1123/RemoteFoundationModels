@@ -712,6 +712,32 @@ struct OpenAIResponsesTests {
     #expect(assistant.compactMap { $0["content"]?[0]?["text"]?.stringValue } == ["1", "2"])
   }
 
+  @Test("Responses drops citations only from replay parts changed by envelope removal")
+  func envelopeReplayCitations() async throws {
+    let first = #"""
+      {"status":"completed","output":[
+        {"type":"message","id":"a","content":[
+          {"type":"output_text","text":"{\"value\":[\"red\",","annotations":[{"type":"url_citation","start_index":11,"end_index":14,"url":"https://example.test/red"}]}]},
+        {"type":"message","id":"b","content":[
+          {"type":"output_text","text":"\"blue\"","annotations":[{"type":"url_citation","start_index":1,"end_index":5,"url":"https://example.test/blue"}]},
+          {"type":"text","text":",\"green\"]}","annotations":[{"type":"url_citation","start_index":2,"end_index":7,"url":"https://example.test/green"}]}]}
+      ]}
+      """#
+    let transport = StubHTTPTransport([.json(body: first), try .sseFixture(named: "openai-responses-basic-stream.sse")])
+    let model = OpenAIResponsesModel(id: "test", endpoint: .openAI(authentication: .none, transport: transport))
+    let session = LanguageModelSession(model: model)
+    let answer = try await session.respond(to: "Colors", generating: [String].self)
+    #expect(answer.content == ["red", "blue", "green"])
+    try await session.respond(to: "Next")
+    let replay = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let messages = try #require(replay["input"]?.arrayValue?.filter { $0["role"] == .string("assistant") })
+    let parts = messages.flatMap { $0["content"]?.arrayValue ?? [] }
+    #expect(parts.compactMap { $0["text"]?.stringValue } == [#"["red","#, #""blue""#, #","green"]"#])
+    let original = try TestJSON.parse(Data(first.utf8))
+    let unchanged = try #require(original["output"]?[1]?["content"]?[0]?["annotations"])
+    #expect(parts.map { $0["annotations"] } == [nil, unchanged, nil])
+  }
+
   @Test("Held and visible Responses citations do not persist private URL components")
   func replayCitationURLs() async throws {
     let citation =

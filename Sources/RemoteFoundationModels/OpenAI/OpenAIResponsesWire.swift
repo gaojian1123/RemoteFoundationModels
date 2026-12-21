@@ -387,7 +387,11 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
           guard var part = content[index].objectValue, part["type"] == "output_text" || part["type"] == "text",
             let text = part["text"]?.stringValue
           else { continue }
-          part["text"] = .string(envelope.consume(text))
+          let inner = envelope.consume(text)
+          guard inner != text else { continue }
+          part["text"] = .string(inner)
+          // Citation offsets refer to the original text, not the unwrapped fragment.
+          part["annotations"] = nil
           content[index] = .object(part)
         }
         item["content"] = .array(content)
