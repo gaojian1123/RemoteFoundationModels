@@ -821,7 +821,7 @@ struct OpenAIStaticOptionsTests {
     let output = terminal.map(item).joined(separator: ",")
     sse += #"data: {"type":"response.completed","response":{"status":"completed","output":[\#(output)]}}"# + "\n\n"
     let transport = StubHTTPTransport([
-      .stream(chunks: [Data(sse.utf8)]), .json(body: #"{"status":"completed","output_text":"12"}"#),
+      .stream(chunks: [Data(sse.utf8)]), .json(body: #"{"status":"completed","output_text":"{\"value\":12}"}"#),
     ])
     let tool = OptionalProbeTool()
     let session = try probeSession(chat: false, transport: transport, tool: tool) { _ in }

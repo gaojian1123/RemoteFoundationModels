@@ -18,11 +18,11 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   }
 
   struct DecodedMessageItem: Sendable, Equatable {
-    var outputIndex: Int
+    var order: Int
     var entryKey: String
     var phase: String?
-    var text: String
-    var replayJSON: String?
+    var visibleText: String?
+    var snapshot: JSONObject
   }
 
   enum Emission: Sendable, Equatable {
@@ -103,7 +103,6 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
   private(set) var usage: RemoteTokenUsage = .zero
   private(set) var fallbackOutputText: String = ""
-  var hasEmittedText: Bool { itemsByIndex.values.contains { $0.emittedTextBytes > 0 } }
   private(set) var seenCompleted: Bool = false
   private(set) var seenDoneSentinel: Bool = false
   private(set) var incompleteReason: String?
@@ -371,34 +370,28 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     }
   }
 
-  func extractHeldMessages(excluding displayedKeys: Set<String>) -> [JSONValue] {
-    orderedIndices.compactMap { idx in
-      guard let slot = itemsByIndex[idx],
-        slot.type == "message",
-        !displayedKeys.contains(slot.textEntryID),
-        let item = slot.messageSnapshot
-      else {
-        return nil
-      }
-      return .object(["at": .integer(Int64(replayOrder(for: idx))), "item": .object(item)])
-    }
-  }
-
-  func extractVisibleMessages() -> [DecodedMessageItem] {
-    orderedIndices.compactMap { idx in
-      guard let slot = itemsByIndex[idx],
-        slot.type == "message",
-        !slot.text.isEmpty,
-        !shouldSuppressText(for: slot)
-      else {
-        return nil
+  func extractMessages(usesEnvelope: Bool) -> [DecodedMessageItem] {
+    // A single answer can span several message IDs, including items held only for replay.
+    var envelope = OpenAIOutputEnvelope()
+    return orderedIndices.compactMap { idx in
+      guard let slot = itemsByIndex[idx], slot.type == "message", var item = slot.messageSnapshot else { return nil }
+      let visible = !slot.text.isEmpty && !shouldSuppressText(for: slot)
+      if usesEnvelope, visible, var content = item["content"]?.arrayValue {
+        for index in content.indices {
+          guard var part = content[index].objectValue, part["type"] == "output_text" || part["type"] == "text",
+            let text = part["text"]?.stringValue
+          else { continue }
+          part["text"] = .string(envelope.consume(text))
+          content[index] = .object(part)
+        }
+        item["content"] = .array(content)
       }
       return DecodedMessageItem(
-        outputIndex: slot.outputIndex,
+        order: replayOrder(for: idx),
         entryKey: slot.textEntryID,
         phase: slot.phase,
-        text: slot.text,
-        replayJSON: slot.messageSnapshot?.encodedString(),
+        visibleText: visible ? slot.text : nil,
+        snapshot: item,
       )
     }
   }

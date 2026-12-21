@@ -1,6 +1,33 @@
 import Foundation
 
 extension PreparedGenerationSchema {
+  // Definitions stay at the document root. Only references into the moved schema change;
+  // keys named "$ref" in property maps or literal enum values are not references.
+  static func rebaseForEnvelope(_ node: JSONObject) -> JSONObject {
+    var result = node
+    if let ref = node["$ref"]?.stringValue,
+      ref == "#" || (ref.hasPrefix("#/") && !ref.hasPrefix("#/$defs/"))
+    {
+      result["$ref"] = .string("#/properties/value" + ref.dropFirst())
+    }
+    for key in ["properties", "$defs"] {
+      guard var children = node[key]?.objectValue else { continue }
+      for (name, value) in children {
+        if let child = value.objectValue {
+          children[name] = .object(rebaseForEnvelope(child))
+        }
+      }
+      result[key] = .object(children)
+    }
+    if let items = node["items"]?.objectValue {
+      result["items"] = .object(rebaseForEnvelope(items))
+    }
+    if let branches = node["anyOf"]?.arrayValue {
+      result["anyOf"] = .array(branches.map { $0.objectValue.map { .object(rebaseForEnvelope($0)) } ?? $0 })
+    }
+    return result
+  }
+
   /// Sanitizes a schema name to ASCII `[A-Za-z0-9_-]`, trims leading/trailing `_`,
   /// falls back to `"structured_output"` if empty, and truncates to 64 characters.
   static func sanitizeSchemaName(_ raw: String) -> String {

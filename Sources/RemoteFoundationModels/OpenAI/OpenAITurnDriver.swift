@@ -37,7 +37,7 @@ struct OpenAINormalizedMessage: Sendable {
   var metadata: [String: any ConvertibleToGeneratedContent & Sendable] = [:]
 }
 
-/// Protocol-normalized turn snapshot produced by `OpenAITurnDecoder.finalize(isStreaming:origin:)`.
+/// Protocol-normalized turn snapshot produced by `OpenAITurnDecoder`.
 struct OpenAINormalizedTurn: Sendable {
   var prematureEOFMessage: String?
   var usage: RemoteTokenUsage
@@ -56,7 +56,7 @@ protocol OpenAITurnDecoder: Sendable {
   mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta]
   mutating func finishSSE() -> [OpenAITurnDelta]
   mutating func ingestUnaryJSON(_ root: JSONObject, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta]
-  func finalize(isStreaming: Bool, origin: String) -> OpenAINormalizedTurn
+  func finalize(isStreaming: Bool, origin: String, didEmitResponseText: Bool) -> OpenAINormalizedTurn
 }
 
 /// Minimal 2-operation protocol seam separating OpenAI Chat Completions and Responses dialects
@@ -68,7 +68,7 @@ protocol OpenAIProtocolDialect: Sendable {
   var roundPrefixTag: String { get }
 
   func buildRequestBody(context: OpenAIRequestBuildContext) -> JSONObject
-  func makeTurnDecoder(outputFormat: OpenAIStructuredOutput?) -> Decoder
+  func makeTurnDecoder(output: PreparedGenerationSchema?) -> Decoder
 }
 
 /// Configuration bundle driving a single `OpenAITurnDriver` execution.
@@ -172,6 +172,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
   private struct DeliveryEmissionState {
     let roundPrefix: String
     let outputFormat: OpenAIStructuredOutput?
+    var envelope: OpenAIOutputEnvelope?
     var streamedJSON = ""
     var streamedReasoningKeys: Set<String> = []
     let sink: GenerationChannelSink
@@ -188,9 +189,12 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     sink: GenerationChannelSink,
   ) async throws {
     let outputFormat = preparedSchemas.output == nil ? nil : configuration.structuredOutput
-    var decoder = dialect.makeTurnDecoder(outputFormat: outputFormat)
+    var decoder = dialect.makeTurnDecoder(output: preparedSchemas.output)
     let isStreaming = delivery.isSSE
-    var emission = DeliveryEmissionState(roundPrefix: roundPrefix, outputFormat: outputFormat, sink: sink)
+    var emission = DeliveryEmissionState(
+      roundPrefix: roundPrefix, outputFormat: outputFormat,
+      envelope: preparedSchemas.output?.usesEnvelope == true ? OpenAIOutputEnvelope() : nil, sink: sink,
+    )
 
     switch delivery {
     case .sse(let eventStream):
@@ -220,7 +224,9 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       try await dispatchDeltas(deltas, state: &emission)
     }
 
-    var turn = decoder.finalize(isStreaming: isStreaming, origin: origin)
+    var turn = decoder.finalize(
+      isStreaming: isStreaming, origin: origin, didEmitResponseText: sink.didEmitResponseText,
+    )
     turn.refusalText = turn.refusalText.map(attempt.redact)
     turn.incompleteReason = turn.incompleteReason.map(attempt.redact)
     try await finalizeTurn(
@@ -245,9 +251,11 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
 
       case .text(let entryKey, let text):
         guard state.outputFormat != .jsonObject, !text.isEmpty else { continue }
-        if state.outputFormat != nil { state.streamedJSON.append(text) }
+        let visible = state.envelope?.consume(text) ?? text
+        guard !visible.isEmpty else { continue }
+        if state.outputFormat != nil { state.streamedJSON.append(visible) }
         try await state.sink.appendResponseText(
-          text, entryID: "\(state.roundPrefix)_\(entryKey)", segmentID: state.structuredSegmentID,
+          visible, entryID: "\(state.roundPrefix)_\(entryKey)", segmentID: state.structuredSegmentID,
         )
       }
     }
@@ -340,8 +348,12 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     // 5. Validate the final answer, not intermediate messages preceding tool calls.
     let streamed = sink.didEmitResponseText
     var finalText = rawText
+    if emission.envelope != nil, turn.toolCalls.isEmpty || streamed {
+      // A terminal snapshot can extend an earlier message, changing the order of streamed fragments.
+      finalText = try OpenAIOutputEnvelope.unwrap(rawText)
+    }
     if turn.toolCalls.isEmpty {
-      finalText = try preparedSchemas.output?.validateOutput(rawText) ?? rawText
+      finalText = try preparedSchemas.output?.validateOutput(finalText) ?? finalText
     }
     let tokenCount = max(1, turn.usage.outputTokens)
     if !streamed, turn.toolCalls.isEmpty, let last = turn.messages.last {

@@ -4,7 +4,7 @@ import FoundationModels
 import RemoteFoundationModels
 import Testing
 
-private enum OpenAILiveSmokeEnvironment {
+enum OpenAILiveSmokeEnvironment {
   static var isEnabled: Bool {
     let env = ProcessInfo.processInfo.environment
     guard env["RFM_LIVE_TESTS"] == "1" else { return false }
@@ -12,12 +12,12 @@ private enum OpenAILiveSmokeEnvironment {
     return !key.isEmpty
   }
 
-  static var apiKey: String {
+  private static var apiKey: String {
     (ProcessInfo.processInfo.environment["RFM_LIVE_OPENAI_API_KEY"] ?? "")
       .trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
-  static var baseURL: URL {
+  private static var baseURL: URL {
     let raw = (ProcessInfo.processInfo.environment["RFM_LIVE_OPENAI_BASE_URL"] ?? "")
       .trimmingCharacters(in: .whitespacesAndNewlines)
     if !raw.isEmpty, let url = URL(string: raw) {

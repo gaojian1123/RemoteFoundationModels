@@ -629,6 +629,40 @@ struct PreparedGenerationSchemaTests {
     }
   }
 
+  @Test(
+    "An enveloped array keeps local aliases, recursive items and original constraints",
+    arguments: [OpenAIConstraintEncoding.keywords, .descriptionHints],
+  )
+  func envelopedReferences(_ encoding: OpenAIConstraintEncoding) throws {
+    let raw: JSONObject = [
+      "$ref": "#/definitions/Rows",
+      "definitions": [
+        "Rows": ["type": "array", "items": ["$ref": "#/definitions/Item~1v1"]],
+        "Item/v1": [
+          "type": "object",
+          "properties": ["count": ["type": "integer", "minimum": 1], "children": ["$ref": "#"]],
+          "required": ["count", "children"],
+        ],
+      ],
+    ]
+    let valid = #"[{"count":1,"children":[{"count":2,"children":[]}]}]"#
+    let invalid = #"[{"count":1,"children":[{"count":0,"children":[]}]}]"#
+    try assertSchemaInvariants(raw, validExamples: [valid], invalidExamples: [invalid])
+    let prepared = try PreparedGenerationSchema(
+      rawJSONObject: raw, encoding: .openAI(.init(constraintEncoding: encoding)),
+    )
+    let output = try #require(try PreparedTurnSchemas(output: prepared).output)
+    let wire = output.wireSchema
+    #expect(wire["type"] == "object")
+    let count = try #require(wire["$defs"]?["Item/v1"]?["properties"]?["count"])
+    #expect(count["minimum"] == (encoding == .keywords ? 1 : nil))
+    #expect(count["description"] == (encoding == .descriptionHints ? "Minimum value: 1." : nil))
+    verifyLocalRefsResolve(wire, tierLabel: "\(encoding)", sourceLocation: #_sourceLocation)
+    try validateWire(#"{"value":\#(valid)}"#, against: wire)
+    try output.validateOutput(valid)
+    #expect(throws: GeneratedContent.ParsingError.self) { try output.validateOutput(invalid) }
+  }
+
   @Test("Referenced root unions obey the same restrictions as inline unions")
   func referencedRootUnion() throws {
     let raw: JSONObject = [

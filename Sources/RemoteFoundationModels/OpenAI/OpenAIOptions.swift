@@ -32,7 +32,11 @@ public struct OpenAIJSONSchemaOptions: Sendable, Hashable {
 /// How Chat Completions and Responses request a structured answer, independent of function tools.
 public enum OpenAIStructuredOutput: Sendable, Hashable {
   /// Send a `json_schema` response format with the specified schema settings.
-  case jsonSchema(OpenAIJSONSchemaOptions = .default)
+  ///
+  /// Strict scalar and array answers use a single required `value` property on the wire.
+  /// Set `wrapsNonObjectRoots` to `false` for gateways that accept bare roots. This option
+  /// has no effect on non-strict output, object roots, or function parameters.
+  case jsonSchema(OpenAIJSONSchemaOptions = .default, wrapsNonObjectRoots: Bool = true)
 
   /// Request `json_object` with a keyword-based schema in the prompt, not in the format field.
   ///

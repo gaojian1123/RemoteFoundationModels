@@ -134,24 +134,24 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       OpenAIResponsesModel.buildRequestBody(context: context, configuration: configuration)
     }
 
-    func makeTurnDecoder(outputFormat: OpenAIStructuredOutput?) -> TurnDecoder {
-      TurnDecoder(outputFormat: outputFormat)
+    func makeTurnDecoder(output: PreparedGenerationSchema?) -> TurnDecoder {
+      TurnDecoder(output: output)
     }
   }
 
   struct TurnDecoder: OpenAITurnDecoder {
     private var accumulator: OpenAIResponsesSSEAccumulator
-    private let outputFormat: OpenAIStructuredOutput?
-
-    private var structuredEntryKey: String? { outputFormat == nil ? nil : "resp_structured" }
+    private let structuredEntryKey: String?
+    private let usesEnvelope: Bool
 
     var isTerminal: Bool {
       accumulator.seenCompleted || accumulator.incompleteReason != nil || accumulator.seenDoneSentinel
     }
 
-    init(outputFormat: OpenAIStructuredOutput?) {
-      self.accumulator = OpenAIResponsesSSEAccumulator(suppressesCommentaryForStructuredOutput: outputFormat != nil)
-      self.outputFormat = outputFormat
+    init(output: PreparedGenerationSchema?) {
+      accumulator = OpenAIResponsesSSEAccumulator(suppressesCommentaryForStructuredOutput: output != nil)
+      structuredEntryKey = output == nil ? nil : "resp_structured"
+      usesEnvelope = output?.usesEnvelope == true
     }
 
     mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
@@ -174,7 +174,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       return mapEmissions(emissions)
     }
 
-    func finalize(isStreaming: Bool, origin: String) -> OpenAINormalizedTurn {
+    func finalize(isStreaming: Bool, origin: String, didEmitResponseText: Bool) -> OpenAINormalizedTurn {
       let prematureEOFMessage: String?
       if isStreaming && !accumulator.seenCompleted && accumulator.incompleteReason == nil {
         prematureEOFMessage =
@@ -221,9 +221,10 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         )
       }
 
-      var messages = Self.buildMessages(from: accumulator, origin: origin)
       // Tool rounds only retain a response entry when text reached the generation channel.
-      let displaysResponse = toolCalls.isEmpty || (outputFormat != .jsonObject && accumulator.hasEmittedText)
+      let displaysResponse = toolCalls.isEmpty || didEmitResponseText
+      let records = accumulator.extractMessages(usesEnvelope: usesEnvelope && displaysResponse)
+      var messages = buildMessages(from: records, origin: origin)
       let displayedKeys: Set<String>
       if let structuredEntryKey, var last = messages.last {
         displayedKeys = displaysResponse ? [last.entryKey] : []
@@ -233,7 +234,10 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       } else {
         displayedKeys = Set(messages.map(\.entryKey))
       }
-      let heldMessages = accumulator.extractHeldMessages(excluding: displayedKeys)
+      let heldMessages = records.compactMap { record -> JSONValue? in
+        guard !displayedKeys.contains(record.entryKey) else { return nil }
+        return ["at": .integer(Int64(record.order)), "item": .object(record.snapshot)]
+      }
       if !heldMessages.isEmpty {
         let encoded = JSONValue.array(heldMessages).encodedString()
         if displaysResponse, let last = messages.indices.last {
@@ -266,25 +270,26 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       }
     }
 
-    private static func buildMessages(
-      from acc: OpenAIResponsesSSEAccumulator,
+    private func buildMessages(
+      from records: [OpenAIResponsesSSEAccumulator.DecodedMessageItem],
       origin: String,
     ) -> [OpenAINormalizedMessage] {
       let base: [String: any ConvertibleToGeneratedContent & Sendable] = [
         OpenAIReplayMetadata.origin: origin,
         OpenAIReplayMetadata.wireKind: "responses_message",
       ]
-      var messages = acc.extractVisibleMessages().map { item in
+      var messages = records.compactMap { item -> OpenAINormalizedMessage? in
+        guard let text = item.visibleText else { return nil }
         var meta = base
-        meta[OpenAIReplayMetadata.outputOrder] = acc.replayOrder(for: item.outputIndex)
+        meta[OpenAIReplayMetadata.outputOrder] = item.order
         if let phase = item.phase, !phase.isEmpty {
           meta[OpenAIReplayMetadata.phase] = phase
         }
-        meta[OpenAIReplayMetadata.itemJSON] = item.replayJSON
-        return OpenAINormalizedMessage(entryKey: item.entryKey, text: item.text, metadata: meta)
+        meta[OpenAIReplayMetadata.itemJSON] = item.snapshot.encodedString()
+        return OpenAINormalizedMessage(entryKey: item.entryKey, text: text, metadata: meta)
       }
-      if messages.isEmpty, !acc.fallbackOutputText.isEmpty {
-        messages.append(.init(entryKey: "resp_fallback", text: acc.fallbackOutputText, metadata: base))
+      if messages.isEmpty, !accumulator.fallbackOutputText.isEmpty {
+        messages.append(.init(entryKey: "resp_fallback", text: accumulator.fallbackOutputText, metadata: base))
       }
       return messages
     }

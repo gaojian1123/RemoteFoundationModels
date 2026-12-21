@@ -130,7 +130,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       OpenAIChatCompletionsModel.buildRequestBody(context: context, configuration: configuration)
     }
 
-    func makeTurnDecoder(outputFormat: OpenAIStructuredOutput?) -> TurnDecoder {
+    func makeTurnDecoder(output: PreparedGenerationSchema?) -> TurnDecoder {
       TurnDecoder(extractsTaggedReasoning: configuration.options.compatibility.extractsTaggedReasoning)
     }
   }
@@ -167,7 +167,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       return Self.mapEmissions(emissions)
     }
 
-    func finalize(isStreaming: Bool, origin: String) -> OpenAINormalizedTurn {
+    func finalize(isStreaming: Bool, origin: String, didEmitResponseText: Bool) -> OpenAINormalizedTurn {
       let prematureEOFMessage: String? =
         (isStreaming && !accumulator.seenDoneSentinel && accumulator.finishReason == nil)
         ? "Chat Completions stream ended unexpectedly without [DONE] or finish_reason."

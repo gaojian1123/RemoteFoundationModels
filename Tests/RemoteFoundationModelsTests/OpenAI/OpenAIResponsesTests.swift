@@ -331,9 +331,9 @@ struct OpenAIResponsesTests {
     let deltaID = streamedID ? #""item_id":"m","# : ""
     let finalID = streamedID ? "" : #""id":"m","#
     let sse = """
-      data: {"type":"response.output_text.delta","output_index":0,\(deltaID)"delta":"1"}
+      data: {"type":"response.output_text.delta","output_index":0,\(deltaID)"delta":"{\\"value\\":1"}
 
-      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","id":"r","summary":[]},{"type":"message",\(finalID)"role":"assistant","content":[{"type":"output_text","text":"12"}]}]}}
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","id":"r","summary":[]},{"type":"message",\(finalID)"role":"assistant","content":[{"type":"output_text","text":"{\\"value\\":12}"}]}]}}
 
       """
     let transport = StubHTTPTransport([.stream(chunks: [Data(sse.utf8)])])
@@ -560,15 +560,17 @@ struct OpenAIResponsesTests {
     arguments: [OpenAIConstraintEncoding.keywords, .descriptionHints], ["final_answer", "commentary"],
   )
   func displayedFragmentsAfterToolPruning(_ encoding: OpenAIConstraintEncoding, phase: String) async throws {
+    let first = phase == "final_answer" ? #"{\"value\":1"# : "1"
+    let second = phase == "final_answer" ? "2}" : "2"
     let round = #"""
-      {"status":"completed","output_text":"12","output":[
-        {"type":"message","id":"first","phase":"\#(phase)","content":[{"type":"output_text","text":"1"}]},
-        {"type":"message","id":"second","phase":"\#(phase)","content":[{"type":"output_text","text":"2"}]},
+      {"status":"completed","output_text":"\#(first)\#(second)","output":[
+        {"type":"message","id":"first","phase":"\#(phase)","content":[{"type":"output_text","text":"\#(first)"}]},
+        {"type":"message","id":"second","phase":"\#(phase)","content":[{"type":"output_text","text":"\#(second)"}]},
         {"type":"function_call","id":"fc","call_id":"c","name":"lookup_stock","arguments":"{\"sku\":\"TEA\"}"}
       ]}
       """#
     let transport = StubHTTPTransport([
-      .json(body: round), .json(body: #"{"status":"completed","output_text":"42"}"#),
+      .json(body: round), .json(body: #"{"status":"completed","output_text":"{\"value\":42}"}"#),
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
     let model = OpenAIResponsesModel(
@@ -603,16 +605,24 @@ struct OpenAIResponsesTests {
     arguments: outputFormats,
   )
   func lateStructuredToolRound(_ outputFormat: OpenAIStructuredOutput) async throws {
+    let wrapped =
+      switch outputFormat {
+      case .jsonSchema(let schema, true): schema.strict
+      default: false
+      }
+    let prefix = wrapped ? #"{\"value\":"# : ""
+    let suffix = wrapped ? "}" : ""
     let events = """
-      data: {"type":"response.output_text.delta","output_index":0,"item_id":"a","phase":"final_answer","delta":"1"}
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"a","phase":"final_answer","delta":"\(prefix)1"}
 
-      data: {"type":"response.output_text.delta","output_index":1,"item_id":"b","phase":"final_answer","delta":"3"}
+      data: {"type":"response.output_text.delta","output_index":1,"item_id":"b","phase":"final_answer","delta":"3\(suffix)"}
 
-      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"a","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"12"}]},{"type":"message","id":"b","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"3"}]},{"type":"function_call","id":"fc","call_id":"c","name":"lookup_stock","arguments":"{\\"sku\\":\\"TEA\\"}"}]}}
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"a","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"\(prefix)12"}]},{"type":"message","id":"b","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"3\(suffix)"}]},{"type":"function_call","id":"fc","call_id":"c","name":"lookup_stock","arguments":"{\\"sku\\":\\"TEA\\"}"}]}}
 
       """
     let transport = StubHTTPTransport([
-      .stream(chunks: [Data(events.utf8)]), .json(body: #"{"status":"completed","output_text":"42"}"#),
+      .stream(chunks: [Data(events.utf8)]),
+      .json(body: #"{"status":"completed","output_text":"\#(prefix)42\#(suffix)"}"#),
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
@@ -730,7 +740,7 @@ struct OpenAIResponsesTests {
 
       data: {"type":"response.output_item.done","output_index":2,"item":{"id":"r2","type":"reasoning","encrypted_content":"second","summary":[]}}
 
-      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","phase":"commentary","id":"a","content":[{"type":"output_text","text":"Before"}]},{"type":"reasoning","id":"r1","encrypted_content":"first","summary":[]},{"type":"reasoning","id":"r2","summary":[]},{"type":"message","phase":"commentary","id":"b","content":[{"type":"output_text","text":"After"}]},{"type":"message","phase":"final_answer","id":"final","content":[{"type":"output_text","text":"12"}]}]}}
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","phase":"commentary","id":"a","content":[{"type":"output_text","text":"Before"}]},{"type":"reasoning","id":"r1","encrypted_content":"first","summary":[]},{"type":"reasoning","id":"r2","summary":[]},{"type":"message","phase":"commentary","id":"b","content":[{"type":"output_text","text":"After"}]},{"type":"message","phase":"final_answer","id":"final","content":[{"type":"output_text","text":"{\"value\":12}"}]}]}}
 
       """#
     let transport = StubHTTPTransport([
@@ -748,6 +758,8 @@ struct OpenAIResponsesTests {
     let next = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let items = try #require(next["input"]?.arrayValue)
     #expect(items.compactMap { $0["id"]?.stringValue } == ["a", "r1", "r2", "b", "final"])
+    let final = try #require(items.first { $0["id"] == .string("final") })
+    #expect(final["content"]?[0]?["text"] == .string("12"))
   }
 
   @Test(
@@ -756,7 +768,7 @@ struct OpenAIResponsesTests {
   )
   func structuredPhaseBarrier(_ encoding: OpenAIConstraintEncoding, confirmed: Bool) async throws {
     let phase = confirmed ? #""phase":"final_answer","# : ""
-    let text = confirmed ? "1" : "Before"
+    let text = #"{\"value\":1"#
     let sse = """
       data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"a",\(phase)"content":[]}}
 
@@ -767,7 +779,7 @@ struct OpenAIResponsesTests {
       """
     let transport = StubHTTPTransport([
       .stream(headers: HTTPHeaders(["Retry-After": "0"]), chunks: [Data(sse.utf8)]),
-      .json(body: #"{"status":"completed","output_text":"12"}"#),
+      .json(body: #"{"status":"completed","output_text":"{\"value\":12}"}"#),
     ])
     let model = OpenAIResponsesModel(
       id: "test", endpoint: .openAI(authentication: .none, transport: transport),

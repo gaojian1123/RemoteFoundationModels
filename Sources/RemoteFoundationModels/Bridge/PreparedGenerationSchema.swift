@@ -44,7 +44,8 @@ struct PreparedGenerationSchema: Sendable, Equatable {
   private let validation: ValidationContext
   fileprivate let encoding: Encoding
   let sanitizedName: String
-  let wireSchema: JSONObject
+  private(set) var wireSchema: JSONObject
+  private(set) var usesEnvelope = false
 
   /// Encodes a `FoundationModels.GenerationSchema` once and prepares it for wire transmission and validation.
   init(_ schema: GenerationSchema, encoding: Encoding = .openAI()) throws {
@@ -73,6 +74,29 @@ struct PreparedGenerationSchema: Sendable, Equatable {
       )
     }
     return .jsonSchema(name: sanitizedName, schema: wireSchema, strict: encoding.requiresStrictObjects)
+  }
+
+  fileprivate mutating func prepareOutput(wrapsNonObjectRoots: Bool) throws {
+    let root = try resolvedWireRoot()
+    guard encoding.requiresStrictObjects else { return }
+    guard root["anyOf"]?.arrayValue == nil else {
+      throw Self.unsupportedGuide(
+        "OpenAI structured outputs can't use a root anyOf. Nest the union in an object property."
+      )
+    }
+    guard wrapsNonObjectRoots, let type = root["type"]?.stringValue,
+      ["string", "number", "integer", "boolean", "array"].contains(type)
+    else { return }
+    usesEnvelope = true
+    var inner = Self.rebaseForEnvelope(wireSchema)
+    let definitions = inner.removeValue(forKey: "$defs")
+    wireSchema = [
+      "type": "object",
+      "properties": ["value": .object(inner)],
+      "required": ["value"],
+      "additionalProperties": false,
+    ]
+    wireSchema["$defs"] = definitions
   }
 
   /// Cleans, parses, and validates the response against the original schema.
@@ -106,15 +130,9 @@ struct PreparedTurnSchemas: Sendable, Equatable {
 
   var hasTools: Bool { !tools.isEmpty }
 
-  init(output: PreparedGenerationSchema? = nil, tools: [Tool] = []) throws {
-    if let output {
-      let root = try output.resolvedWireRoot()
-      if output.encoding.requiresStrictObjects, root["anyOf"]?.arrayValue != nil {
-        throw PreparedGenerationSchema.unsupportedGuide(
-          "OpenAI structured outputs can't use a root anyOf. Nest the union in an object property."
-        )
-      }
-    }
+  init(output: PreparedGenerationSchema? = nil, tools: [Tool] = [], wrapsNonObjectRoots: Bool = true) throws {
+    var output = output
+    try output?.prepareOutput(wrapsNonObjectRoots: wrapsNonObjectRoots)
     for tool in tools {
       let root = try tool.parameters.resolvedWireRoot()
       guard root["type"] == "object", root["anyOf"]?.arrayValue == nil else {
@@ -138,11 +156,13 @@ struct PreparedTurnSchemas: Sendable, Equatable {
   ) throws {
     let outputEncoding: PreparedGenerationSchema.Encoding
     let toolEncoding: PreparedGenerationSchema.Encoding
+    var wrapsNonObjectRoots = false
     switch target {
     case .openAI(let output, let toolSchema):
       switch output {
-      case .jsonSchema(let schema):
+      case .jsonSchema(let schema, let wraps):
         outputEncoding = .openAI(schema)
+        wrapsNonObjectRoots = wraps
       case .jsonObject:
         outputEncoding = .jsonObject
       }
@@ -159,7 +179,7 @@ struct PreparedTurnSchemas: Sendable, Equatable {
         parameters: try PreparedGenerationSchema(tool.parameters, encoding: toolEncoding),
       )
     }
-    try self.init(output: preparedOutput, tools: preparedTools)
+    try self.init(output: preparedOutput, tools: preparedTools, wrapsNonObjectRoots: wrapsNonObjectRoots)
   }
 
   /// Accepts only tools enabled for this turn, with arguments valid under their original schema.

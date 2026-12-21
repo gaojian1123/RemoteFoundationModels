@@ -60,6 +60,10 @@ _Avoid_: Reasoning level, summary visibility
 How a **Remote Endpoint** is asked to produce a structured answer: a strict or best-effort response schema, or a prompt-guided JSON object. The choice does not affect function parameters.
 _Avoid_: JSON mode, schema fallback
 
+**Structured Output Envelope**:
+A single-field object that carries a non-object structured answer as a **Wire Variation**. An object requested by the caller is the answer itself, not an envelope, even when its shape is identical.
+_Avoid_: Wrapper type, response envelope, schema fallback
+
 **Constraint Encoding**:
 How an output or function parameter schema expresses a value constraint to a **Remote Endpoint**: as a schema keyword or as a description hint. The original constraints remain the local acceptance criteria.
 _Avoid_: Structured output tiers, fallback levels, schema fallback, JSON mode

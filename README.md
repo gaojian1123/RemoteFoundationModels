@@ -168,6 +168,8 @@ print(response.content.merchant, response.content.confidence)
 
 **OpenAI-compatible endpoints** use `OpenAIJSONSchemaOptions` for both `.jsonSchema()` answers and function parameters. Each defaults to `strict: true` and `constraintEncoding: .keywords`. Only strict schemas require optional fields to appear with a value or `null`. Use `.jsonSchema(.init(strict: false))` for a best-effort answer schema, or `.jsonObject` to put the schema with its constraint keywords in the prompt instead. Neither changes tools.
 
+Request scalars and arrays directly with `generating: Double.self` or `generating: [String].self`. By default, both OpenAI adapters [wrap strict scalar and array answers](Sources/RemoteFoundationModels/Documentation.docc/StructuredOutputAndTools.md#scalar-and-array-answers) in a single `value` field on the wire. Swift and conversation history see only the inner value. For gateways that accept bare roots, use `structuredOutput: .jsonSchema(wrapsNonObjectRoots: false)`.
+
 For a server that needs bounds expressed as `description` hints, reuse one preset. Each destination gets its own copy, so changing `options.tools.schema.strict` only affects function parameters:
 
 ```swift
