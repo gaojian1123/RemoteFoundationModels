@@ -442,17 +442,35 @@ struct OpenAIStaticOptionsTests {
     #expect(transport.recordedRequests.count == 1)
   }
 
-  @Test(
-    "An invalid envelope cannot authorize a simultaneous tool call",
-    arguments: [true, false], [#"{"value":1e}"#, #"{"extra":42}"#],
-  )
-  func invalidEnvelopedToolAnswer(chat: Bool, answer: String) async throws {
+  private func toolRound(chat: Bool, answer: String) throws -> StubHTTPResponse {
     let quoted = String(decoding: try JSONEncoder().encode(answer), as: UTF8.self)
     let body =
       chat
       ? #"{"choices":[{"message":{"content":\#(quoted),"tool_calls":[{"id":"a","function":{"name":"probe","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":20}}"#
       : #"{"status":"completed","output":[{"type":"message","phase":"final_answer","content":[{"type":"output_text","text":\#(quoted)}]},{"type":"function_call","call_id":"a","name":"probe","arguments":"{}"}],"usage":{"input_tokens":20}}"#
-    let transport = StubHTTPTransport([.json(body: body)])
+    return .json(body: body)
+  }
+
+  @Test("Whitespace alone does not require an envelope on a tool-only round", arguments: [true, false])
+  func whitespaceOnlyToolRound(chat: Bool) async throws {
+    let answer =
+      chat
+      ? #"{"choices":[{"message":{"content":"{\"value\":42}"},"finish_reason":"stop"}]}"#
+      : #"{"status":"completed","output_text":"{\"value\":42}"}"#
+    let transport = StubHTTPTransport([try toolRound(chat: chat, answer: " \n\t "), .json(body: answer)])
+    let tool = OptionalProbeTool()
+    let session = try probeSession(chat: chat, transport: transport, tool: tool) { _ in }
+    let result = try await session.respond(to: "Probe", generating: Double.self)
+    #expect(result.content == 42)
+    #expect(tool.calls.withLock { $0 } == 1)
+  }
+
+  @Test(
+    "An invalid envelope cannot authorize a simultaneous tool call",
+    arguments: [true, false], [#"{"value":1e}"#, #"{"extra":42}"#],
+  )
+  func invalidEnvelopedToolAnswer(chat: Bool, answer: String) async throws {
+    let transport = StubHTTPTransport([try toolRound(chat: chat, answer: answer)])
     let tool = OptionalProbeTool()
     let usage = Mutex<[Int]>([])
     let session = try probeSession(chat: chat, transport: transport, tool: tool) { value in

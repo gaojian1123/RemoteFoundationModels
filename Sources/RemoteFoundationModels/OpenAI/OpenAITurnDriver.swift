@@ -349,7 +349,8 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     // 5. Tool-only rounds need no answer. A malformed envelope may have emitted no fragments at all.
     let streamed = sink.didEmitResponseText
     var finalText = rawText
-    if turn.toolCalls.isEmpty || (emission.envelope != nil && !rawText.isEmpty) {
+    let expectsAnswer = turn.toolCalls.isEmpty || (emission.envelope != nil && !rawText.allSatisfy(\.isWhitespace))
+    if expectsAnswer {
       guard let answer else {
         throw GeneratedContent.ParsingError(
           rawContent: rawText, debugDescription: "Expected a JSON object with exactly one 'value' field.",
@@ -358,7 +359,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       finalText = try preparedSchemas.output?.validateOutput(answer) ?? answer
     }
     let tokenCount = max(1, turn.usage.outputTokens)
-    if !streamed, turn.toolCalls.isEmpty, let last = turn.messages.last {
+    if !streamed, expectsAnswer, let last = turn.messages.last {
       try await sink.appendResponseText(
         finalText, entryID: "\(roundPrefix)_\(last.entryKey)", tokenCount: tokenCount,
       )

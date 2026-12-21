@@ -142,16 +142,16 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
   struct TurnDecoder: OpenAITurnDecoder {
     private var accumulator: OpenAIResponsesSSEAccumulator
     private let structuredEntryKey: String?
-    private let usesEnvelope: Bool
 
     var isTerminal: Bool {
       accumulator.seenCompleted || accumulator.incompleteReason != nil || accumulator.seenDoneSentinel
     }
 
     init(output: PreparedGenerationSchema?) {
-      accumulator = OpenAIResponsesSSEAccumulator(suppressesCommentaryForStructuredOutput: output != nil)
+      accumulator = OpenAIResponsesSSEAccumulator(
+        suppressesCommentaryForStructuredOutput: output != nil, usesEnvelope: output?.usesEnvelope == true,
+      )
       structuredEntryKey = output == nil ? nil : "resp_structured"
-      usesEnvelope = output?.usesEnvelope == true
     }
 
     mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
@@ -221,16 +221,17 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         )
       }
 
-      // Tool rounds only retain a response entry when text reached the generation channel.
-      let displaysResponse = toolCalls.isEmpty || didEmitResponseText
-      let records = accumulator.extractMessages(usesEnvelope: usesEnvelope)
+      var displaysResponse = toolCalls.isEmpty || didEmitResponseText
+      let records = accumulator.extractMessages()
       // An aggregate of held tool-round commentary is not a separate structured answer.
       var messages = buildMessages(from: records, origin: origin, allowFallback: displaysResponse || records.isEmpty)
       let displayedKeys: Set<String>
       if let structuredEntryKey, var last = messages.last {
+        if messages.count > 1 { last.text = messages.map(\.text).joined() }
+        // The driver also backfills envelopes completed only by the ordered terminal snapshot.
+        if accumulator.usesEnvelope && !last.text.allSatisfy(\.isWhitespace) { displaysResponse = true }
         displayedKeys = displaysResponse ? [last.entryKey] : []
         last.entryKey = structuredEntryKey
-        if messages.count > 1 { last.text = messages.map(\.text).joined() }
         messages = [last]
       } else {
         displayedKeys = Set(messages.map(\.entryKey))

@@ -224,12 +224,13 @@ struct OpenAIStructuredOutputEnvelopeTests {
   }
 
   @Test(
-    "A confirmed scalar advances the generation channel before the rest of its envelope arrives",
-    arguments: ["chat", "responses", "late-phase"],
+    "Confirmed scalar fragments reach the generation channel in order before completion",
+    arguments: ["chat", "responses", "late-phase", "held-prefix"],
   )
   func incrementalScalar(_ dialect: String) async throws {
     let chat = dialect == "chat"
-    let phased = dialect != "late-phase"
+    let heldPrefix = dialect == "held-prefix"
+    let phased = dialect != "late-phase" && !heldPrefix
     let controller = StubHTTPStreamController()
     let transport = StubHTTPTransport([.controlledStream(controller: controller)])
     let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
@@ -242,6 +243,11 @@ struct OpenAIStructuredOutputEnvelopeTests {
     let channel = LanguageModelExecutorGenerationChannel()
     controller.yield(try delta(#"{"value":"#, chat: chat, phased: phased))
     controller.yield(try delta("4", chat: chat, phased: phased))
+    if heldPrefix {
+      controller.yield(
+        #"data: {"type":"response.output_text.delta","output_index":1,"phase":"final_answer","delta":"2}"}"#
+          + "\n\n")
+    }
     if !phased {
       controller.yield(
         #"data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","phase":"final_answer"}}"#
@@ -249,14 +255,14 @@ struct OpenAIStructuredOutputEnvelopeTests {
     }
     let second = try delta("2}", chat: chat, phased: phased)
     let done = completion(chat: chat)
-    // Neither the second digit nor the terminal frame is available until the preceding digit is sent.
+    // Even when a later fragment was held, both digits must arrive before the terminal frame.
     let fragments = Mutex<[LanguageModelExecutorGenerationChannel.Event]>([])
     let reader = Task {
       var count = 0
       for try await event in channel where count < 2 {
         fragments.withLock { $0.append(event) }
         count += 1
-        if count == 1 { controller.yield(second) }
+        if count == 1 && !heldPrefix { controller.yield(second) }
         if count == 2 { controller.yield(done) }
       }
     }

@@ -686,7 +686,7 @@ struct OpenAIResponsesTests {
     #expect(visible.allSatisfy { $0["id"] == nil })
   }
 
-  @Test("A late envelope prefix is stripped from held tool-round messages", arguments: [true, false])
+  @Test("A late envelope prefix preserves the tool-round answer in both replay paths", arguments: [true, false])
   func heldToolEnvelope(latePhase: Bool) async throws {
     let phase = latePhase ? "" : #""phase":"final_answer","#
     let prefix = latePhase ? #"{\"value\":1"# : #"{\"value\""#
@@ -700,16 +700,24 @@ struct OpenAIResponsesTests {
       """#
     let transport = StubHTTPTransport([
       .stream(chunks: [Data(events.utf8)]), .json(body: #"{"status":"completed","output_text":"{\"value\":42}"}"#),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
-    let model = OpenAIResponsesModel(id: "test", endpoint: .openAI(authentication: .none, transport: transport))
-    let result = try await LanguageModelSession(model: model, tools: [StockLookupTool()])
-      .respond(to: "Stock", generating: Double.self)
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let model = OpenAIResponsesModel(id: "test", endpoint: endpoint)
+    let session = LanguageModelSession(model: model, tools: [StockLookupTool()])
+    let result = try await session.respond(to: "Stock", generating: Double.self)
     #expect(result.content == 42)
     let followUp = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
     let items = try #require(followUp["input"]?.arrayValue)
     #expect(items.compactMap { $0["id"]?.stringValue } == ["a", "b", "fc"])
     let assistant = items.filter { $0["role"] == .string("assistant") }
     #expect(assistant.compactMap { $0["content"]?[0]?["text"]?.stringValue } == ["1", "2"])
+
+    let other = OpenAIResponsesModel(id: "other", endpoint: endpoint)
+    try await LanguageModelSession(model: other, transcript: session.transcript).respond(to: "Next")
+    let replay = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let visible = try #require(replay["input"]?.arrayValue?.filter { $0["role"] == .string("assistant") })
+    #expect(visible.compactMap { $0["content"]?[0]?["text"]?.stringValue } == ["12", "42"])
   }
 
   @Test("Responses drops citations only from replay parts changed by envelope removal")

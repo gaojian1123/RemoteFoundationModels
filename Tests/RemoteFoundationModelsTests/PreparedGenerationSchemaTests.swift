@@ -703,6 +703,17 @@ struct PreparedGenerationSchemaTests {
     }
   }
 
+  @Test("An output root must still resolve after nested definitions are normalized")
+  func normalizedRootReference() throws {
+    let raw: JSONObject = [
+      "$ref": "#/$defs/Container/definitions/Answer",
+      "$defs": ["Container": ["definitions": ["Answer": ["type": "array", "items": ["type": "string"]]]]],
+    ]
+    let schema = try PreparedGenerationSchema(rawJSONObject: raw)
+    try schema.validateOutput(#"["red"]"#)
+    #expect(throws: LanguageModelError.self) { try PreparedTurnSchemas(output: schema) }
+  }
+
   @Test("A root alias chain must lead to an existing schema", arguments: ["#/$defs/Missing", "#/$defs/A", "#"])
   func invalidRootReferences(_ target: String) throws {
     let raw: JSONObject = [

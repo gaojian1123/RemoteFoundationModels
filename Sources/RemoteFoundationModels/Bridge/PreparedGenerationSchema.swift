@@ -77,7 +77,8 @@ struct PreparedGenerationSchema: Sendable, Equatable {
   }
 
   fileprivate mutating func prepareOutput(wrapsNonObjectRoots: Bool) throws {
-    // Normalization can infer a string type for an untyped constant. Only declared types qualify.
+    // Check the normalized pointer before wrapping, but use the declared type, not one inferred from const.
+    _ = try Self.resolvedRoot(in: wireSchema)
     let root = try Self.resolvedRoot(in: validation.schema)
     guard encoding.requiresStrictObjects else { return }
     guard root["anyOf"] == nil, root["oneOf"] == nil else {

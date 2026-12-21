@@ -91,7 +91,9 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     }
   }
 
-  var suppressesCommentaryForStructuredOutput: Bool
+  private let suppressesCommentaryForStructuredOutput: Bool
+  let usesEnvelope: Bool
+  private var pendingEnvelopeIndices: Set<Int> = []
   private var itemsByIndex: [Int: ItemSlot] = [:]
   private var indexByItemID: [String: Int] = [:]
   private var indexByCallID: [String: Int] = [:]
@@ -112,8 +114,9 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   private(set) var incompleteReason: String?
   private(set) var wireErrorPayload: JSONObject?
 
-  init(suppressesCommentaryForStructuredOutput: Bool = false) {
+  init(suppressesCommentaryForStructuredOutput: Bool, usesEnvelope: Bool) {
     self.suppressesCommentaryForStructuredOutput = suppressesCommentaryForStructuredOutput
+    self.usesEnvelope = usesEnvelope
   }
 
   private static let cancelledErrorPayload = JSONObject([
@@ -174,12 +177,11 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
         if slot.arguments.text.isEmpty {
           slot.arguments.append(item["arguments"])
         }
-        let emissions = publishText(in: &slot)
         itemsByIndex[outputIndex] = slot
         if let itemID = slot.itemID, !itemID.isEmpty {
           indexByItemID[itemID] = outputIndex
         }
-        return emissions
+        return publishText(at: outputIndex)
       }
       return []
 
@@ -199,9 +201,8 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       } else {
         slot.mergeText(text)
       }
-      let emissions = publishText(in: &slot)
       itemsByIndex[outputIndex] = slot
-      return emissions
+      return publishText(at: outputIndex)
 
     case "response.refusal.delta":
       if let delta = obj["delta"]?.stringValue, !delta.isEmpty {
@@ -275,7 +276,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       if let itemID = slot.itemID, !itemID.isEmpty {
         indexByItemID[itemID] = outputIndex
       }
-      return emissions
+      return emissions + publishText(at: outputIndex)
 
     case "response.completed", "response.incomplete":
       return finishResponse(obj, incompleteEvent: eventType == "response.incomplete")
@@ -374,7 +375,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     }
   }
 
-  func extractMessages(usesEnvelope: Bool) -> [DecodedMessageItem] {
+  func extractMessages() -> [DecodedMessageItem] {
     // A single answer can span several message IDs, including items held only for replay.
     var envelope = OpenAIOutputEnvelope()
     return orderedIndices.compactMap { idx in
@@ -421,14 +422,33 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     return phase != "final_answer"
   }
 
-  private func publishText(in slot: inout ItemSlot, atCompletion: Bool = false) -> [Emission] {
-    guard slot.type == "message", slot.text.utf8.count > slot.emittedTextBytes else { return [] }
-    // A structured message may first be identified as commentary in the terminal snapshot.
-    if suppressesCommentaryForStructuredOutput, !atCompletion, slot.phase == nil { return [] }
-    guard !shouldSuppressText(for: slot) else { return [] }
+  private mutating func publishText(at index: Int) -> [Emission] {
+    guard let slot = itemsByIndex[index], slot.type == "message", !slot.text.isEmpty else { return [] }
+    if suppressesCommentaryForStructuredOutput, slot.phase == nil {
+      if usesEnvelope { pendingEnvelopeIndices.insert(index) }
+      return []
+    }
+    guard !pendingEnvelopeIndices.isEmpty else { return emitText(at: index) }
+
+    // An earlier unphased message may be commentary or the prefix of the same envelope.
+    pendingEnvelopeIndices.insert(index)
+    var emissions: [Emission] = []
+    for pending in pendingEnvelopeIndices.sorted() {
+      guard itemsByIndex[pending]?.phase != nil else { break }
+      pendingEnvelopeIndices.remove(pending)
+      emissions.append(contentsOf: emitText(at: pending))
+    }
+    return emissions
+  }
+
+  private mutating func emitText(at index: Int) -> [Emission] {
+    guard var slot = itemsByIndex[index], slot.type == "message",
+      slot.text.utf8.count > slot.emittedTextBytes, !shouldSuppressText(for: slot)
+    else { return [] }
     // A delta can end between scalars of a single grapheme.
     let suffix = String(decoding: slot.text.utf8.dropFirst(slot.emittedTextBytes), as: UTF8.self)
     slot.emittedTextBytes = slot.text.utf8.count
+    itemsByIndex[index] = slot
     return [.textDelta(entryID: slot.textEntryID, text: suffix)]
   }
 
@@ -505,8 +525,6 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
         }
         slot.mergeText(Self.messageText(content))
       }
-      emissions.append(contentsOf: publishText(in: &slot))
-
     default:
       break
     }
@@ -690,6 +708,8 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       var slot = itemsByIndex[idx] ?? ItemSlot(outputIndex: idx)
       emissions.append(contentsOf: applyDoneItem(item, to: &slot))
       itemsByIndex[idx] = slot
+      // For envelopes, wait for the reconciled order below before emitting terminal text.
+      if !usesEnvelope { emissions.append(contentsOf: publishText(at: idx)) }
       if let itemID = slot.itemID, !itemID.isEmpty {
         indexByItemID[itemID] = idx
       }
@@ -704,9 +724,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     }
     if suppressesCommentaryForStructuredOutput || !fallbackOutputText.isEmpty {
       for index in orderedIndices {
-        guard var slot = itemsByIndex[index], slot.emittedTextBytes < slot.text.utf8.count else { continue }
-        emissions.append(contentsOf: publishText(in: &slot, atCompletion: true))
-        itemsByIndex[index] = slot
+        emissions.append(contentsOf: emitText(at: index))
       }
     }
     return emissions
