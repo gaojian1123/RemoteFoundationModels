@@ -99,7 +99,7 @@ import FoundationModels
 import RemoteFoundationModels
 
 let model = OpenAIChatCompletionsModel(
-  id: "gpt-5.4-mini",
+  id: "gpt-6-luna",
   endpoint: .openAI(authentication: .apiKey(apiKey))
 )
 
@@ -167,6 +167,8 @@ print(response.content.merchant, response.content.confidence)
 ```
 
 **OpenAI 兼容协议**的 `.jsonSchema()` 输出和工具参数都使用 `OpenAIJSONSchemaOptions`，各自默认为 `strict: true` 和 `constraintEncoding: .keywords`。只有严格模式才要求可选字段也必须出现，无值时用 `null`。`.jsonSchema(.init(strict: false))` 仍发送 Schema，但不要求服务端严格执行。`.jsonObject` 则把保留约束关键字的 Schema 放进提示词。两者都不改变工具配置。
+
+可以直接用 `generating: Double.self` 或 `generating: [String].self` 请求标量或数组。严格模式下，两个 OpenAI 适配器默认只在传输时[用单个 `value` 字段包装标量和数组](Sources/RemoteFoundationModels/Documentation.docc/StructuredOutputAndTools.md#scalar-and-array-answers)，Swift 和对话历史中保留原值。对于支持直接传递这些根类型的网关，可设置 `structuredOutput: .jsonSchema(wrapsNonObjectRoots: false)`。
 
 如果服务端需要把范围约束改写为 `description` 提示，可以复用同一个配置值。输出和工具各持有一份副本，因此修改 `options.tools.schema.strict` 只会影响工具参数：
 

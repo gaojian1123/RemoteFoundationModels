@@ -331,9 +331,9 @@ struct OpenAIResponsesTests {
     let deltaID = streamedID ? #""item_id":"m","# : ""
     let finalID = streamedID ? "" : #""id":"m","#
     let sse = """
-      data: {"type":"response.output_text.delta","output_index":0,\(deltaID)"delta":"1"}
+      data: {"type":"response.output_text.delta","output_index":0,\(deltaID)"delta":"{\\"value\\":1"}
 
-      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","id":"r","summary":[]},{"type":"message",\(finalID)"role":"assistant","content":[{"type":"output_text","text":"12"}]}]}}
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","id":"r","summary":[]},{"type":"message",\(finalID)"role":"assistant","content":[{"type":"output_text","text":"{\\"value\\":12}"}]}]}}
 
       """
     let transport = StubHTTPTransport([.stream(chunks: [Data(sse.utf8)])])
@@ -342,6 +342,27 @@ struct OpenAIResponsesTests {
     )
     let result = try await LanguageModelSession(model: model).respond(to: "Number", generating: Double.self)
     #expect(result.content == 12)
+  }
+
+  @Test("A conflicting completion cannot replace the validated value only in replay")
+  func envelopeSnapshotConflict() async throws {
+    let events = #"""
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m","phase":"final_answer","delta":"{\"value\":42}"}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"m","phase":"final_answer","content":[{"type":"output_text","text":"{\"value\":99}"}]}]}}
+
+      """#
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(events.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let model = OpenAIResponsesModel(id: "test", endpoint: .openAI(authentication: .none, transport: transport))
+    let session = LanguageModelSession(model: model)
+    let answer = try await session.respond(to: "Number", generating: Double.self)
+    #expect(answer.content == 42)
+    try await session.respond(to: "Next")
+    let body = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let replay = try #require(body["input"]?.arrayValue?.first { $0["id"] == .string("m") })
+    #expect(replay["content"]?[0]?["text"] == .string("42"))
   }
 
   @Test("Late suffixes and overlapping anonymous prefixes keep replay snapshots paired", arguments: [true, false])
@@ -560,15 +581,17 @@ struct OpenAIResponsesTests {
     arguments: [OpenAIConstraintEncoding.keywords, .descriptionHints], ["final_answer", "commentary"],
   )
   func displayedFragmentsAfterToolPruning(_ encoding: OpenAIConstraintEncoding, phase: String) async throws {
+    let first = phase == "final_answer" ? #"{\"value\":1"# : "1"
+    let second = phase == "final_answer" ? "2}" : "2"
     let round = #"""
-      {"status":"completed","output_text":"12","output":[
-        {"type":"message","id":"first","phase":"\#(phase)","content":[{"type":"output_text","text":"1"}]},
-        {"type":"message","id":"second","phase":"\#(phase)","content":[{"type":"output_text","text":"2"}]},
+      {"status":"completed","output_text":"\#(first)\#(second)","output":[
+        {"type":"message","id":"first","phase":"\#(phase)","content":[{"type":"output_text","text":"\#(first)"}]},
+        {"type":"message","id":"second","phase":"\#(phase)","content":[{"type":"output_text","text":"\#(second)"}]},
         {"type":"function_call","id":"fc","call_id":"c","name":"lookup_stock","arguments":"{\"sku\":\"TEA\"}"}
       ]}
       """#
     let transport = StubHTTPTransport([
-      .json(body: round), .json(body: #"{"status":"completed","output_text":"42"}"#),
+      .json(body: round), .json(body: #"{"status":"completed","output_text":"{\"value\":42}"}"#),
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
     let model = OpenAIResponsesModel(
@@ -603,16 +626,24 @@ struct OpenAIResponsesTests {
     arguments: outputFormats,
   )
   func lateStructuredToolRound(_ outputFormat: OpenAIStructuredOutput) async throws {
+    let wrapped =
+      switch outputFormat {
+      case .jsonSchema(let schema, true): schema.strict
+      default: false
+      }
+    let prefix = wrapped ? #"{\"value\":"# : ""
+    let suffix = wrapped ? "}" : ""
     let events = """
-      data: {"type":"response.output_text.delta","output_index":0,"item_id":"a","phase":"final_answer","delta":"1"}
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"a","phase":"final_answer","delta":"\(prefix)1"}
 
-      data: {"type":"response.output_text.delta","output_index":1,"item_id":"b","phase":"final_answer","delta":"3"}
+      data: {"type":"response.output_text.delta","output_index":1,"item_id":"b","phase":"final_answer","delta":"3\(suffix)"}
 
-      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"a","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"12"}]},{"type":"message","id":"b","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"3"}]},{"type":"function_call","id":"fc","call_id":"c","name":"lookup_stock","arguments":"{\\"sku\\":\\"TEA\\"}"}]}}
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"a","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"\(prefix)12"}]},{"type":"message","id":"b","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"3\(suffix)"}]},{"type":"function_call","id":"fc","call_id":"c","name":"lookup_stock","arguments":"{\\"sku\\":\\"TEA\\"}"}]}}
 
       """
     let transport = StubHTTPTransport([
-      .stream(chunks: [Data(events.utf8)]), .json(body: #"{"status":"completed","output_text":"42"}"#),
+      .stream(chunks: [Data(events.utf8)]),
+      .json(body: #"{"status":"completed","output_text":"\#(prefix)42\#(suffix)"}"#),
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
@@ -653,6 +684,66 @@ struct OpenAIResponsesTests {
     let visible = try #require(foreign["input"]?.arrayValue?.filter { $0["role"] == .string("assistant") })
     #expect(visible.first?["content"]?[0]?["text"]?.stringValue == (outputFormat == .jsonObject ? "42" : "123"))
     #expect(visible.allSatisfy { $0["id"] == nil })
+  }
+
+  @Test("A late envelope prefix preserves the tool-round answer in both replay paths", arguments: [true, false])
+  func heldToolEnvelope(latePhase: Bool) async throws {
+    let phase = latePhase ? "" : #""phase":"final_answer","#
+    let prefix = latePhase ? #"{\"value\":1"# : #"{\"value\""#
+    let events = #"""
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"a",\#(phase)"delta":"\#(prefix)"}
+
+      data: {"type":"response.output_text.delta","output_index":1,"item_id":"b","phase":"final_answer","delta":"2}"}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"a","phase":"final_answer","content":[{"type":"output_text","text":"{\"value\":1"}]},{"type":"message","id":"b","phase":"final_answer","content":[{"type":"output_text","text":"2}"}]},{"type":"function_call","id":"fc","call_id":"c","name":"lookup_stock","arguments":"{\"sku\":\"TEA\"}"}]}}
+
+      """#
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(events.utf8)]), .json(body: #"{"status":"completed","output_text":"{\"value\":42}"}"#),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let model = OpenAIResponsesModel(id: "test", endpoint: endpoint)
+    let session = LanguageModelSession(model: model, tools: [StockLookupTool()])
+    let result = try await session.respond(to: "Stock", generating: Double.self)
+    #expect(result.content == 42)
+    let followUp = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let items = try #require(followUp["input"]?.arrayValue)
+    #expect(items.compactMap { $0["id"]?.stringValue } == ["a", "b", "fc"])
+    let assistant = items.filter { $0["role"] == .string("assistant") }
+    #expect(assistant.compactMap { $0["content"]?[0]?["text"]?.stringValue } == ["1", "2"])
+
+    let other = OpenAIResponsesModel(id: "other", endpoint: endpoint)
+    try await LanguageModelSession(model: other, transcript: session.transcript).respond(to: "Next")
+    let replay = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let visible = try #require(replay["input"]?.arrayValue?.filter { $0["role"] == .string("assistant") })
+    #expect(visible.compactMap { $0["content"]?[0]?["text"]?.stringValue } == ["12", "42"])
+  }
+
+  @Test("Responses drops citations only from replay parts changed by envelope removal")
+  func envelopeReplayCitations() async throws {
+    let first = #"""
+      {"status":"completed","output":[
+        {"type":"message","id":"a","content":[
+          {"type":"output_text","text":"{\"value\":[\"red\",","annotations":[{"type":"url_citation","start_index":11,"end_index":14,"url":"https://example.test/red"}]}]},
+        {"type":"message","id":"b","content":[
+          {"type":"output_text","text":"\"blue\"","annotations":[{"type":"url_citation","start_index":1,"end_index":5,"url":"https://example.test/blue"}]},
+          {"type":"text","text":",\"green\"]}","annotations":[{"type":"url_citation","start_index":2,"end_index":7,"url":"https://example.test/green"}]}]}
+      ]}
+      """#
+    let transport = StubHTTPTransport([.json(body: first), try .sseFixture(named: "openai-responses-basic-stream.sse")])
+    let model = OpenAIResponsesModel(id: "test", endpoint: .openAI(authentication: .none, transport: transport))
+    let session = LanguageModelSession(model: model)
+    let answer = try await session.respond(to: "Colors", generating: [String].self)
+    #expect(answer.content == ["red", "blue", "green"])
+    try await session.respond(to: "Next")
+    let replay = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let messages = try #require(replay["input"]?.arrayValue?.filter { $0["role"] == .string("assistant") })
+    let parts = messages.flatMap { $0["content"]?.arrayValue ?? [] }
+    #expect(parts.compactMap { $0["text"]?.stringValue } == [#"["red","#, #""blue""#, #","green"]"#])
+    let original = try TestJSON.parse(Data(first.utf8))
+    let unchanged = try #require(original["output"]?[1]?["content"]?[0]?["annotations"])
+    #expect(parts.map { $0["annotations"] } == [nil, unchanged, nil])
   }
 
   @Test("Held and visible Responses citations do not persist private URL components")
@@ -730,7 +821,7 @@ struct OpenAIResponsesTests {
 
       data: {"type":"response.output_item.done","output_index":2,"item":{"id":"r2","type":"reasoning","encrypted_content":"second","summary":[]}}
 
-      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","phase":"commentary","id":"a","content":[{"type":"output_text","text":"Before"}]},{"type":"reasoning","id":"r1","encrypted_content":"first","summary":[]},{"type":"reasoning","id":"r2","summary":[]},{"type":"message","phase":"commentary","id":"b","content":[{"type":"output_text","text":"After"}]},{"type":"message","phase":"final_answer","id":"final","content":[{"type":"output_text","text":"12"}]}]}}
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","phase":"commentary","id":"a","content":[{"type":"output_text","text":"Before"}]},{"type":"reasoning","id":"r1","encrypted_content":"first","summary":[]},{"type":"reasoning","id":"r2","summary":[]},{"type":"message","phase":"commentary","id":"b","content":[{"type":"output_text","text":"After"}]},{"type":"message","phase":"final_answer","id":"final","content":[{"type":"output_text","text":"{\"value\":12}"}]}]}}
 
       """#
     let transport = StubHTTPTransport([
@@ -748,6 +839,8 @@ struct OpenAIResponsesTests {
     let next = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let items = try #require(next["input"]?.arrayValue)
     #expect(items.compactMap { $0["id"]?.stringValue } == ["a", "r1", "r2", "b", "final"])
+    let final = try #require(items.first { $0["id"] == .string("final") })
+    #expect(final["content"]?[0]?["text"] == .string("12"))
   }
 
   @Test(
@@ -756,7 +849,7 @@ struct OpenAIResponsesTests {
   )
   func structuredPhaseBarrier(_ encoding: OpenAIConstraintEncoding, confirmed: Bool) async throws {
     let phase = confirmed ? #""phase":"final_answer","# : ""
-    let text = confirmed ? "1" : "Before"
+    let text = #"{\"value\":1"#
     let sse = """
       data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"a",\(phase)"content":[]}}
 
@@ -767,7 +860,7 @@ struct OpenAIResponsesTests {
       """
     let transport = StubHTTPTransport([
       .stream(headers: HTTPHeaders(["Retry-After": "0"]), chunks: [Data(sse.utf8)]),
-      .json(body: #"{"status":"completed","output_text":"12"}"#),
+      .json(body: #"{"status":"completed","output_text":"{\"value\":12}"}"#),
     ])
     let model = OpenAIResponsesModel(
       id: "test", endpoint: .openAI(authentication: .none, transport: transport),

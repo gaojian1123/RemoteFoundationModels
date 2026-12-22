@@ -8,7 +8,7 @@ Configure deterministic wire schema encoding, rely on full client-side `@Guide` 
 
 ### Schema Encoding Strategies
 
-Use ``OpenAIJSONSchemaOptions`` for both ``OpenAIStructuredOutput/jsonSchema(_:)`` and ``OpenAIToolOptions/schema``. The same value can configure both destinations without coupling them. For example, start with description hints for both, then let only the tools omit optional fields:
+Use ``OpenAIJSONSchemaOptions`` for both ``OpenAIStructuredOutput/jsonSchema(_:wrapsNonObjectRoots:)`` and ``OpenAIToolOptions/schema``. The same value can configure both destinations without coupling them. For example, start with description hints for both, then let only the tools omit optional fields:
 
 ```swift
 let schema = OpenAIJSONSchemaOptions(constraintEncoding: .descriptionHints)
@@ -41,6 +41,25 @@ let options = OpenAIChatCompletionsModel.Options(
 )
 ```
 
+#### Scalar and array answers
+
+Ask for the Swift type directly. Chat Completions and Responses use a **Structured Output Envelope** to meet OpenAI's strict object-root requirement:
+
+```swift
+let answer = try await session.respond(to: "What is 6 times 7?", generating: Double.self)
+let colors = try await session.respond(to: "List two colors", generating: [String].self)
+```
+
+When the resolved root is a `string`, `number`, `integer`, `boolean`, or `array`, the default `.jsonSchema()` sends a closed object schema with one required `value` field. For example, `{"value":42}` delivers `42` to Swift and subsequent conversation turns. An object you declare yourself, even one with just a `value` property, stays an object.
+
+Responses omits annotations from replayed content parts whose text changes during unwrapping, because citation offsets refer to the original text. Unchanged parts retain their annotations.
+
+Only inner JSON fragments stream to Foundation Models, which controls snapshot timing. Responses holds text without a phase until it can distinguish an answer from commentary or the response completes. Snapshots are provisional: a missing, duplicate or extra field, trailing data, or an invalid inner value can still cause `GeneratedContent.ParsingError` at completion. After detecting a malformed envelope, the adapter stops forwarding answer text but still processes usage and terminal events.
+
+For a gateway that supports bare roots, set `structuredOutput: .jsonSchema(wrapsNonObjectRoots: false)`. This keeps strict validation. The setting doesn't affect non-strict or prompt-guided output, function parameters, or native Gemini.
+
+Local references keep their targets when a schema moves inside `value`. Unsupported subschema positions such as `contains`, `not`, and `patternProperties` fail before dispatch rather than sending potentially dangling references.
+
 #### Value constraints
 
 ``OpenAIJSONSchemaOptions/constraintEncoding`` defaults to ``OpenAIConstraintEncoding/keywords``. Select `.descriptionHints` only for the destination that needs it. [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas) supports many constraints on standard models that fine-tuned models and [Azure OpenAI](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/structured-outputs#unsupported-type-specific-keywords) restrict.
@@ -61,7 +80,7 @@ Hints append to any existing `description` without repeating the corresponding k
 The adapters preserve `type`, `title`, `description`, `properties`, `items`, `enum`, references, and definitions. They use `x-order` to order properties, followed by unlisted properties in sorted key order, and omit `x-order` and `$schema`. They rewrite `definitions` and its references to `$defs` and express `const` as an [equivalent single-value enum](https://json-schema.org/draft/2020-12/json-schema-validation#section-6.1.3). Schema rules apply recursively, not to property names or literal values.
 
 - Put constraints on the referenced schema, not beside `$ref`. A reference retains root definitions, omits sibling annotations, and rejects sibling constraints. Gemini and `.descriptionHints` omit annotations such as `default`, `examples`, and `x-` extensions.
-- Use an object root for OpenAI strict output. The adapters reject a root union but don't wrap scalars for compatible servers that accept them. Function parameters require an object root on both protocols. These checks follow local `$ref` chains without inlining definitions. Missing or circular root targets fail before dispatch; recursive properties are allowed.
+- Strict OpenAI output rejects a root union. Function parameters require an object root on both protocols. These checks and the envelope decision follow local `$ref` chains without inlining definitions. Missing or circular root targets fail before dispatch; recursive properties are allowed.
 - Strict OpenAI schemas and Gemini reject `allOf` instead of losing whole branches. Gemini also [ignores unions alongside `type`](https://aistudio.google.com/docs/structured-output#combining-schemas), so use a standalone `anyOf`. Strict, Gemini, and hint-based schemas express `oneOf` as `anyOf`; local validation still requires exactly one match.
 - Strict OpenAI schemas reject `prefixItems` and schema-valued `additionalProperties`. Gemini supports both and applies `items` [after the tuple positions](https://json-schema.org/understanding-json-schema/reference/array#additionalitems). All destinations require a single schema for `items`.
 
@@ -105,9 +124,13 @@ Before encoding any outbound transcript, the shared bridge performs a pre-scan t
 - Each tool output (`Transcript.Entry.toolOutput`) consumes one earlier invocation (`Transcript.Entry.toolCalls`) with the same tool name and ID. A result cannot match a future call, and the next prompt starts a new set of pending calls.
 - Orphaned outputs, duplicate results, and invocations without matching outputs are pruned before inspecting attachments.
 
-On ``OpenAIChatCompletionsModel``, streaming parallel tool calls are assembled collision-safely even when OpenAI-compatible gateways reuse `index: 0` across distinct tool invocations. On ``OpenAIResponsesModel``, guided generation suppresses intermediate `commentary` messages. With strict or non-strict `.jsonSchema`, `final_answer` text streams immediately. If a gateway omits the phase, the adapter holds that text until completion so a late commentary marker cannot send prose to the JSON parser.
+On ``OpenAIChatCompletionsModel``, streaming parallel tool calls are assembled collision-safely even when OpenAI-compatible gateways reuse `index: 0` across distinct tool invocations. On ``OpenAIResponsesModel``, guided generation suppresses intermediate `commentary` messages. With strict or non-strict `.jsonSchema`, the adapter streams `final_answer` text and holds unphased text until its phase is known or the response completes.
+
+For an enveloped answer, `final_answer` identifies a message's role, not its end. The first unfinished answer message streams incrementally. Later messages wait for `response.output_item.done` or response completion so they can't interrupt an earlier JSON fragment. An unphased placeholder can still supply the envelope prefix, even if initially empty.
 
 Both output formats join Responses text fragments without inserting separators, even inside a JSON string. The session receives one validated result. In `.jsonObject` mode, text is held until validation. Same-origin replay preserves separate messages and their IDs in order, including empty messages identified only when added. A displayed response retains its fragments even if all tool calls are pruned. When a tool round has no displayed response, its messages are retained as long as one call remains paired.
+
+If a Responses gateway supplies aggregate `output_text` but no answer beyond whitespace, the adapter validates the aggregate against the requested envelope and original schema before dispatching tools. An aggregate that only repeats held commentary isn't a separate answer.
 
 ### Reasoning Continuity, Pruning, and Origin Isolation
 

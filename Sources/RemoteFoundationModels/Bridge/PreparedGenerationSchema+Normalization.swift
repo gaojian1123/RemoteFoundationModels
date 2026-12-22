@@ -1,6 +1,39 @@
 import Foundation
 
 extension PreparedGenerationSchema {
+  // Definitions stay at the document root. Only references into the moved schema change;
+  // keys named "$ref" in property maps or literal enum values are not references.
+  static func rebaseForEnvelope(_ node: JSONObject) throws -> JSONObject {
+    func move(_ value: JSONValue) throws -> JSONValue {
+      guard let child = value.objectValue else { return value }
+      return .object(try rebaseForEnvelope(child))
+    }
+
+    var result = node
+    for (key, value) in node {
+      switch key {
+      case "$ref":
+        if let ref = value.stringValue, ref == "#" || (ref.hasPrefix("#/") && !ref.hasPrefix("#/$defs/")) {
+          result[key] = .string("#/properties/value" + ref.dropFirst())
+        }
+      case "properties", "$defs":
+        guard let children = value.objectValue else { continue }
+        result[key] = .object(try JSONObject(children.map { (name, child) in (name, try move(child)) }))
+      case "items":
+        result[key] = try move(value)
+      case "anyOf":
+        guard let branches = value.arrayValue else { continue }
+        result[key] = .array(try branches.map(move))
+      case "contains", "not", "if", "then", "else", "propertyNames", "patternProperties", "dependentSchemas",
+        "unevaluatedItems", "unevaluatedProperties", "contentSchema":
+        throw unsupportedGuide("Can't preserve subschemas under '\(key)' in a strict output envelope.")
+      default:
+        break
+      }
+    }
+    return result
+  }
+
   /// Sanitizes a schema name to ASCII `[A-Za-z0-9_-]`, trims leading/trailing `_`,
   /// falls back to `"structured_output"` if empty, and truncates to 64 characters.
   static func sanitizeSchemaName(_ raw: String) -> String {

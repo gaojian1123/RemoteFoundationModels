@@ -629,6 +629,59 @@ struct PreparedGenerationSchemaTests {
     }
   }
 
+  @Test(
+    "An enveloped array keeps local aliases, recursive items and original constraints",
+    arguments: [OpenAIConstraintEncoding.keywords, .descriptionHints],
+  )
+  func envelopedReferences(_ encoding: OpenAIConstraintEncoding) throws {
+    let raw: JSONObject = [
+      "$ref": "#/definitions/Rows",
+      "definitions": [
+        "Rows": ["type": "array", "items": ["$ref": "#/definitions/Item~1v1"]],
+        "Item/v1": [
+          "type": "object",
+          "properties": ["count": ["type": "integer", "minimum": 1], "children": ["$ref": "#"]],
+          "required": ["count", "children"],
+        ],
+      ],
+    ]
+    let valid = #"[{"count":1,"children":[{"count":2,"children":[]}]}]"#
+    let invalid = #"[{"count":1,"children":[{"count":0,"children":[]}]}]"#
+    try assertSchemaInvariants(raw, validExamples: [valid], invalidExamples: [invalid], checkEnvelope: true)
+    let prepared = try PreparedGenerationSchema(
+      rawJSONObject: raw, encoding: .openAI(.init(constraintEncoding: encoding)),
+    )
+    let output = try #require(try PreparedTurnSchemas(output: prepared).output)
+    let wire = output.wireSchema
+    #expect(wire["type"] == "object")
+    let count = try #require(wire["$defs"]?["Item/v1"]?["properties"]?["count"])
+    #expect(count["minimum"] == (encoding == .keywords ? 1 : nil))
+    #expect(count["description"] == (encoding == .descriptionHints ? "Minimum value: 1." : nil))
+  }
+
+  @Test("Unsupported subschemas cannot leave a dangling reference in an envelope")
+  func unsupportedEnvelopeReference() throws {
+    let raw: JSONObject = [
+      "type": "array", "items": ["type": "string"], "contains": ["$ref": "#/items"],
+    ]
+    let prepared = try PreparedGenerationSchema(rawJSONObject: raw)
+    #expect(throws: LanguageModelError.self) { try PreparedTurnSchemas(output: prepared) }
+    let bare = try PreparedTurnSchemas(output: prepared, wrapsNonObjectRoots: false)
+    #expect(bare.output?.wireSchema == raw)
+  }
+
+  @Test("A type inferred from a string constant does not opt an unclassified root into wrapping")
+  func untypedRootConstant() throws {
+    let constant: JSONObject = ["const": "yes"]
+    let reference: JSONObject = ["$ref": "#/$defs/Answer", "$defs": ["Answer": .object(constant)]]
+    for raw in [constant, reference] {
+      try assertSchemaInvariants(raw, validExamples: [#""yes""#], invalidExamples: [#""no""#])
+      let prepared = try PreparedGenerationSchema(rawJSONObject: raw)
+      let output = try #require(try PreparedTurnSchemas(output: prepared).output)
+      #expect(output.wireSchema == prepared.wireSchema)
+    }
+  }
+
   @Test("Referenced root unions obey the same restrictions as inline unions")
   func referencedRootUnion() throws {
     let raw: JSONObject = [
@@ -648,6 +701,17 @@ struct PreparedGenerationSchemaTests {
         try PreparedTurnSchemas(tools: [.init(name: "choose", description: "Choose", parameters: schema)])
       }
     }
+  }
+
+  @Test("An output root must still resolve after nested definitions are normalized")
+  func normalizedRootReference() throws {
+    let raw: JSONObject = [
+      "$ref": "#/$defs/Container/definitions/Answer",
+      "$defs": ["Container": ["definitions": ["Answer": ["type": "array", "items": ["type": "string"]]]]],
+    ]
+    let schema = try PreparedGenerationSchema(rawJSONObject: raw)
+    try schema.validateOutput(#"["red"]"#)
+    #expect(throws: LanguageModelError.self) { try PreparedTurnSchemas(output: schema) }
   }
 
   @Test("A root alias chain must lead to an existing schema", arguments: ["#/$defs/Missing", "#/$defs/A", "#"])
@@ -1397,6 +1461,7 @@ struct PreparedGenerationSchemaTests {
     validExamples: [String] = [],
     optionalExamples: [(explicitNull: String, omitted: String)] = [],
     invalidExamples: [String] = [],
+    checkEnvelope: Bool = false,
     sourceLocation: SourceLocation = #_sourceLocation,
   ) throws {
     let variants: [(PreparedGenerationSchema.Encoding, Shape)] = [
@@ -1415,6 +1480,19 @@ struct PreparedGenerationSchemaTests {
         continue
       }
       let prepared = try PreparedGenerationSchema(rawJSONObject: original, encoding: encoding)
+      if checkEnvelope && shape == .strict {
+        let output = try #require(try PreparedTurnSchemas(output: prepared).output)
+        verifyLocalRefsResolve(output.wireSchema, tierLabel: "envelope \(encoding)", sourceLocation: sourceLocation)
+        for example in validExamples {
+          try output.validateOutput(example)
+          try validateWire(#"{"value":\#(example)}"#, against: output.wireSchema)
+        }
+        for example in invalidExamples {
+          #expect(throws: GeneratedContent.ParsingError.self, sourceLocation: sourceLocation) {
+            try output.validateOutput(example)
+          }
+        }
+      }
       let wire = prepared.wireSchema
       verifyLocalRefsResolve(wire, tierLabel: "\(encoding)", sourceLocation: sourceLocation)
       if !encoding.keepsAllConstraintKeywords {

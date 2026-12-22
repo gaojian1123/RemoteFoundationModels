@@ -4,7 +4,7 @@ import FoundationModels
 import RemoteFoundationModels
 import Testing
 
-private enum OpenAILiveSmokeEnvironment {
+enum OpenAILiveSmokeEnvironment {
   static var isEnabled: Bool {
     let env = ProcessInfo.processInfo.environment
     guard env["RFM_LIVE_TESTS"] == "1" else { return false }
@@ -12,12 +12,12 @@ private enum OpenAILiveSmokeEnvironment {
     return !key.isEmpty
   }
 
-  static var apiKey: String {
+  private static var apiKey: String {
     (ProcessInfo.processInfo.environment["RFM_LIVE_OPENAI_API_KEY"] ?? "")
       .trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
-  static var baseURL: URL {
+  private static var baseURL: URL {
     let raw = (ProcessInfo.processInfo.environment["RFM_LIVE_OPENAI_BASE_URL"] ?? "")
       .trimmingCharacters(in: .whitespacesAndNewlines)
     if !raw.isEmpty, let url = URL(string: raw) {
@@ -30,11 +30,16 @@ private enum OpenAILiveSmokeEnvironment {
     get throws { try RemoteEndpoint.openAI(baseURL: baseURL, authentication: .apiKey(apiKey)) }
   }
 
-  static var modelID: String {
+  private static let defaultModelID = "gpt-6-luna"
+
+  static let modelID: String = {
     let raw = (ProcessInfo.processInfo.environment["RFM_LIVE_OPENAI_MODEL"] ?? "")
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    return raw.isEmpty ? "gpt-5.4-mini" : raw
-  }
+    return raw.isEmpty ? defaultModelID : raw
+  }()
+
+  // Allow for Luna's reasoning tokens without raising the output limit for other models.
+  static let generationOptions = GenerationOptions(maximumResponseTokens: modelID == defaultModelID ? 1024 : 16)
 
   static func makeSolidRedImage() throws -> CGImage {
     let cs = try #require(CGColorSpace(name: CGColorSpace.sRGB))
@@ -69,7 +74,7 @@ struct OpenAILiveSmokeTests {
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(
       to: "Reply with the single word OK.",
-      options: GenerationOptions(maximumResponseTokens: 16),
+      options: OpenAILiveSmokeEnvironment.generationOptions,
     )
     #expect(!response.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }
@@ -83,7 +88,7 @@ struct OpenAILiveSmokeTests {
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(
       to: "Reply with the single word OK.",
-      options: GenerationOptions(maximumResponseTokens: 16),
+      options: OpenAILiveSmokeEnvironment.generationOptions,
     )
     #expect(!response.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }
@@ -108,7 +113,7 @@ struct OpenAILiveSmokeTests {
     }
     let response = try await session.respond(
       to: prompt,
-      options: GenerationOptions(maximumResponseTokens: 16),
+      options: OpenAILiveSmokeEnvironment.generationOptions,
     )
     #expect(!response.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }

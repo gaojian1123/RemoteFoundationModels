@@ -14,8 +14,8 @@ extension PreparedGenerationSchema {
   private static let maxRefDepth = 64
 
   /// Follow only aliases of the root; references inside an object may legitimately be recursive.
-  func resolvedWireRoot() throws -> JSONObject {
-    var root = wireSchema
+  static func resolvedRoot(in schema: JSONObject) throws -> JSONObject {
+    var root = schema
     var visited: Set<String> = []
     while let ref = root["$ref"]?.stringValue {
       guard visited.insert(ref).inserted else {
@@ -24,7 +24,7 @@ extension PreparedGenerationSchema {
       guard visited.count <= Self.maxRefDepth else {
         throw Self.unsupportedGuide("Root references exceed the schema validation depth limit.")
       }
-      guard let target = Self.resolveRef(ref, in: wireSchema) else {
+      guard let target = resolveRef(ref, in: schema) else {
         throw Self.unsupportedGuide("The root reference must point to a local schema.")
       }
       root = target
