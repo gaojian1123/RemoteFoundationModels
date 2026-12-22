@@ -34,7 +34,7 @@ let textModel = OpenAIResponsesModel(
 )
 ```
 
-The model's read-only `capabilities` reflects ``AttachmentPolicy`` as well. Disabling images removes `.vision`, but enabling images cannot add a capability the model lacks. Text files, PDFs, and other documents are independent of `.vision`. To restrict individual input types, use ``ModelSupport/dataAttachmentTypes``; see <doc:ImageAndPDFAttachments>.
+The model's read-only `capabilities` reflects ``AttachmentPolicy`` as well. Disabling images removes `.vision`, but enabling images cannot add a capability the model lacks. Text files, PDFs, and other documents are independent of `.vision`. To restrict individual input types, use ``ModelSupport/dataAttachmentTypes``; see <doc:ImageAndFileAttachments>.
 
 Models using the same adapter can share `options` for retries, attachment permissions, and protocol settings without sharing `support`. The executor captures both values when configured. Supplying another model at execution time cannot override them. Both sets in ``ModelSupport`` participate in executor identity, independent of element order.
 

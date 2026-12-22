@@ -270,7 +270,7 @@ let response = try await LanguageModelSession(model: model).respond {
 
 `reportURL` 指向 `report.docx` 等本地文件。初始化器会推断文件类型并同步读取内容，支持安全作用域 URL，不会发送本地路径或原始文件名。大文件请在主线程之外读取；模型的大小限制在发送前生效，不限制本地读取量。
 
-各类文件仅限用户提示，按类别分别累计 `maxTotalBytes`（默认各 10 MiB），包括保留的历史附件。文本必须是非空且不含 NUL 的 UTF-8。文档连同元数据原样发送，适配器只校验类型和容器文件头，不解析文件内容，也不探测远端模型是否支持。详见[文件校验和传输格式](Sources/RemoteFoundationModels/Documentation.docc/ImageAndPDFAttachments.md)。
+各类文件仅限用户提示，按类别分别累计 `maxTotalBytes`（默认各 10 MiB），包括保留的历史附件。文本必须是非空且不含 NUL 的 UTF-8。文档连同元数据原样发送，适配器只校验类型和容器文件头，不解析文件内容，也不探测远端模型是否支持。详见[文件校验和传输格式](Sources/RemoteFoundationModels/Documentation.docc/ImageAndFileAttachments.md)。
 
 #### 可选内联 PDF 附件（OS 27.2+）
 

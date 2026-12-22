@@ -47,7 +47,7 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 
 - <doc:ChoosingAProtocol>
 - <doc:StructuredOutputAndTools>
-- <doc:ImageAndPDFAttachments>
+- <doc:ImageAndFileAttachments>
 - <doc:AuthenticationAndTransport>
 - <doc:ErrorHandlingAndRetries>
 
