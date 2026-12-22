@@ -24,7 +24,9 @@ Use ``RemoteAuthentication/apiKey(_:)`` for the protocol's standard header: `Aut
 
 When distributing an app, keep long-lived provider keys on your backend. Point `baseURL` at your proxy and have it issue short-lived tokens for each user. Use `.apiKey { ... }` if the proxy accepts the standard header, or `.headers { ... }` for custom headers.
 
-``RemoteAuthentication/apiKey(provider:)`` and ``RemoteAuthentication/headers(provider:)`` call the provider once when preparing a catalog lookup or inference turn. If the provider throws, its error propagates unchanged before any request is sent. All pages, retries, and Gemini continuation hops in that operation reuse the same credentials. The next lookup or turn calls the provider again.
+``RemoteAuthentication/apiKey(provider:)`` and ``RemoteAuthentication/headers(provider:)`` call the provider once when preparing a catalog lookup or inference turn. All pages, retries, and Gemini continuation hops in that operation reuse the same credentials. The next lookup or turn calls the provider again.
+
+If the provider throws, no request is sent. Model discovery propagates the original error. Inference reports ``RemoteModelError/missingCredentials(message:)`` without including the provider's description, or `CancellationError` for cancellation.
 
 ```swift
 let standard = RemoteAuthentication.apiKey(key)

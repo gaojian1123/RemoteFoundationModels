@@ -29,6 +29,7 @@ final class GeminiStreamTranslator {
       globalIndex: Int,
       rawStep: JSONObject,
       text: String,
+      annotations: [JSONValue] = [],
       suppressIncrementalStreaming: Bool,
     )
     case functionCall(
@@ -343,7 +344,7 @@ final class GeminiStreamTranslator {
       switch deltaType {
       case "thought_summary", "thought_signature":
         try await handleStepStart(index: index, step: JSONObject([("type", .string("thought"))]))
-      case "text":
+      case "text", "text_annotation_delta":
         try await handleStepStart(index: index, step: JSONObject([("type", .string("model_output"))]))
       case "arguments_delta":
         try await handleStepStart(index: index, step: JSONObject([("type", .string("function_call"))]))
@@ -373,8 +374,12 @@ final class GeminiStreamTranslator {
       try await sink.updateReasoningSignature(Data(signature.utf8), entryID: thought.entryID)
       thought.rawStep["signature"] = .string(signature)
 
-    case (.modelOutput(let entryID, let globalIndex, let rawStep, var text, let suppressIncremental), "text"):
-      let chunk = delta["text"]?.stringValue ?? ""
+    case (
+      .modelOutput(let entryID, let globalIndex, let rawStep, var text, var annotations, let suppressIncremental), _,
+    )
+    where deltaType == "text" || deltaType == "text_annotation_delta":
+      if let added = delta["annotations"]?.arrayValue { annotations.append(contentsOf: added) }
+      let chunk = deltaType == "text" ? delta["text"]?.stringValue ?? "" : ""
       if !chunk.isEmpty {
         text.append(chunk)
         if isStructuredOutput {
@@ -394,6 +399,7 @@ final class GeminiStreamTranslator {
         globalIndex: globalIndex,
         rawStep: rawStep,
         text: text,
+        annotations: annotations,
         suppressIncrementalStreaming: suppressIncremental,
       )
 
@@ -455,7 +461,7 @@ final class GeminiStreamTranslator {
         try await sink.updateReasoningMetadata([GeminiStepMetadata.key: metadata], entryID: thought.entryID)
       }
 
-    case .modelOutput(let entryID, let globalIndex, let rawStep, let text, let suppressIncremental):
+    case .modelOutput(let entryID, let globalIndex, let rawStep, let text, let annotations, let suppressIncremental):
       if isStructuredOutput, !suppressIncremental || !Self.isEmptyStructuredStep(text) {
         let combined = pendingStructuredPrefix + text
         finalStructuredText = combined
@@ -469,13 +475,7 @@ final class GeminiStreamTranslator {
 
       var verbatim = rawStep
       verbatim["type"] = .string("model_output")
-      verbatim["content"] = .array([
-        .object(
-          JSONObject([
-            ("type", .string("text")),
-            ("text", .string(text)),
-          ]))
-      ])
+      verbatim["content"] = Self.replayText(rawStep["content"], text: text, annotations: annotations)
       recordedResponseSteps.append((at: globalIndex, step: verbatim))
 
       if sink.didEmitResponseText || !text.isEmpty {
@@ -593,6 +593,25 @@ final class GeminiStreamTranslator {
   }
 
   // MARK: - Helpers
+
+  private static func replayText(_ content: JSONValue?, text: String, annotations: [JSONValue]) -> JSONValue {
+    // Citation offsets are relative to each text block. Deltas extend the last block.
+    let seed = content?.arrayValue ?? content.map { [$0] } ?? []
+    var blocks: [JSONValue] = seed.compactMap { block in
+      guard let value = block["text"]?.stringValue ?? block.stringValue else { return nil }
+      var part: JSONObject = ["type": "text", "text": .string(value)]
+      if let citations = block["annotations"]?.arrayValue { part["annotations"] = .array(citations) }
+      return .object(part)
+    }
+    var last = blocks.popLast()?.objectValue ?? ["type": "text"]
+    let prefixBytes = blocks.reduce(0) { $0 + ($1["text"]?.stringValue?.utf8.count ?? 0) }
+    last["text"] = .string(String(decoding: text.utf8.dropFirst(prefixBytes), as: UTF8.self))
+    if !annotations.isEmpty {
+      last["annotations"] = .array((last["annotations"]?.arrayValue ?? []) + annotations)
+    }
+    blocks.append(.object(last))
+    return .array(blocks)
+  }
 
   private static func isEmptyStructuredStep(_ text: String) -> Bool {
     text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (try? JSONObject.parse(text))?.isEmpty == true

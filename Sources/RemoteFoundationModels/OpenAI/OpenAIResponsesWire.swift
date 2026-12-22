@@ -30,6 +30,25 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     case textDelta(entryID: String, text: String)
   }
 
+  private struct TextPart: Sendable {
+    var text = ""
+    var annotations: [Int: JSONValue] = [:]
+
+    mutating func merge(_ snapshot: String, annotations values: [JSONValue]? = nil) {
+      if !snapshot.utf8.starts(with: text.utf8) { annotations.removeAll() }
+      text = snapshot
+      if let values {
+        annotations.removeAll(keepingCapacity: true)
+        for (index, value) in values.enumerated() { annotations[index] = value }
+      }
+    }
+
+    var replayAnnotations: JSONValue? {
+      guard !annotations.isEmpty else { return nil }
+      return .array(annotations.sorted { $0.key < $1.key }.map(\.value))
+    }
+  }
+
   private struct ItemSlot: Sendable {
     var outputIndex: Int
     var type: String = ""
@@ -40,6 +59,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     var arguments = OpenAIToolArguments()
     var phase: String?
     var text: String = ""
+    var textParts: [Int: TextPart] = [:]
     var reasoningText: String = ""
     var refusal: String = ""
     var encryptedContent: String?
@@ -51,6 +71,16 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
     mutating func mergeText(_ snapshot: String) {
       if snapshot.utf8.starts(with: text.utf8) { text = snapshot }
+    }
+
+    mutating func appendText(_ delta: String, at index: Int) {
+      text += delta
+      textParts[index, default: TextPart()].text += delta
+    }
+
+    mutating func finishText(_ value: String, at index: Int) {
+      textParts[index, default: TextPart()].merge(value)
+      mergeText(textParts.count == 1 ? value : textParts.sorted { $0.key < $1.key }.map(\.value.text).joined())
     }
 
     // Some streams never repeat an added item's ID in a final snapshot.
@@ -68,12 +98,32 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       if let itemID { item["id"] = .string(itemID) }
       if let phase { item["phase"] = .string(phase) }
       var content = item["content"]?.arrayValue ?? []
+      // A stream may end without an item snapshot. Citation offsets are local to each part.
+      if content.isEmpty, !textParts.isEmpty {
+        let parts = textParts.sorted { $0.key < $1.key }.map(\.value)
+        if text.utf8.starts(with: parts.map(\.text).joined().utf8) {
+          content = parts.map { part in
+            var block: JSONObject = ["type": "output_text", "text": .string(part.text)]
+            block.setIfPresent("annotations", part.replayAnnotations)
+            return .object(block)
+          }
+        }
+      }
       let indices = content.indices.filter { index in
         let type = content[index]["type"]?.stringValue
         return type == "output_text" || type == "text"
       }
       let stored = indices.compactMap { content[$0]["text"]?.stringValue }.joined()
       let matches = text.utf8.starts(with: stored.utf8)
+      if matches, item["content"]?.arrayValue?.isEmpty == false {
+        for index in indices {
+          guard let annotations = textParts[index]?.replayAnnotations, var part = content[index].objectValue else {
+            continue
+          }
+          part["annotations"] = annotations
+          content[index] = .object(part)
+        }
+      }
       if forEnvelope && !matches {
         // mergeText rejected this snapshot. Its text and annotations do not describe the validated answer.
         content = [["type": "output_text", "text": .string(text)]]
@@ -187,22 +237,34 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
     case "response.output_text.delta", "response.output_text.done":
       let isDelta = eventType == "response.output_text.delta"
-      guard let text = obj[isDelta ? "delta" : "text"]?.stringValue, !text.isEmpty else { return [] }
-      let outputIndex = resolveOutputIndex(from: obj)
-      var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "message")
-      if slot.type.isEmpty { slot.type = "message" }
-      if let itemID = obj["item_id"]?.stringValue, !itemID.isEmpty {
-        slot.itemID = itemID
-        indexByItemID[itemID] = outputIndex
-      }
-      if let phase = obj["phase"]?.stringValue, !phase.isEmpty { slot.phase = phase }
+      let contentIndex = obj["content_index"]?.intValue ?? 0
+      guard contentIndex >= 0, let text = obj[isDelta ? "delta" : "text"]?.stringValue, !text.isEmpty else { return [] }
+      let outputIndex = prepareMessage(from: obj)
       if isDelta {
-        slot.text += text
+        itemsByIndex[outputIndex]?.appendText(text, at: contentIndex)
       } else {
-        slot.mergeText(text)
+        itemsByIndex[outputIndex]?.finishText(text, at: contentIndex)
       }
-      itemsByIndex[outputIndex] = slot
       return publishText(at: outputIndex)
+
+    case "response.output_text.annotation.added":
+      guard let annotation = obj["annotation"]?.objectValue,
+        let index = obj["annotation_index"]?.intValue, index >= 0,
+        let part = obj["content_index"]?.intValue, part >= 0
+      else { return [] }
+      let outputIndex = prepareMessage(from: obj)
+      itemsByIndex[outputIndex]?.textParts[part, default: TextPart()].annotations[index] = .object(annotation)
+      return []
+
+    case "response.content_part.added", "response.content_part.done":
+      guard let part = obj["part"], part["type"] == "output_text" || part["type"] == "text",
+        let text = part["text"]?.stringValue, let index = obj["content_index"]?.intValue, index >= 0
+      else { return [] }
+      let outputIndex = prepareMessage(from: obj)
+      itemsByIndex[outputIndex]?.textParts[index, default: TextPart()].merge(
+        text, annotations: part["annotations"]?.arrayValue,
+      )
+      return []
 
     case "response.refusal.delta":
       if let delta = obj["delta"]?.stringValue, !delta.isEmpty {
@@ -463,6 +525,19 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     return itemsByIndex.keys.max() ?? 0
   }
 
+  private mutating func prepareMessage(from obj: JSONObject) -> Int {
+    let index = resolveOutputIndex(from: obj)
+    if itemsByIndex[index]?.type.isEmpty ?? true {
+      itemsByIndex[index, default: ItemSlot(outputIndex: index)].type = "message"
+    }
+    if let id = obj["item_id"]?.stringValue, !id.isEmpty {
+      itemsByIndex[index]?.itemID = id
+      indexByItemID[id] = index
+    }
+    if let phase = obj["phase"]?.stringValue, !phase.isEmpty { itemsByIndex[index]?.phase = phase }
+    return index
+  }
+
   private mutating func applyAddedItem(_ item: JSONObject, to slot: inout ItemSlot) {
     if let type = item["type"]?.stringValue, !type.isEmpty {
       slot.type = type
@@ -491,6 +566,12 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     }
     if let enc = item["encrypted_content"]?.stringValue, !enc.isEmpty {
       slot.encryptedContent = enc
+    }
+    if slot.type == "message", let content = item["content"]?.arrayValue {
+      for (index, part) in content.enumerated() where part["type"] == "output_text" || part["type"] == "text" {
+        guard let text = part["text"]?.stringValue else { continue }
+        slot.textParts[index, default: TextPart()].merge(text, annotations: part["annotations"]?.arrayValue)
+      }
     }
   }
 

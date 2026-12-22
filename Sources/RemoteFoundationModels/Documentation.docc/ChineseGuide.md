@@ -26,7 +26,7 @@ let session = LanguageModelSession(model: model)
 
 不知道模型 ID 时，可用 `try await endpoint.listModels()` 查询，选用结果的 `id` 而非显示名称。查询结果不会自动配置模型。用 ``ModelSupport`` 声明模型支持的能力，下面的示例分别需要 `.guidedGeneration` 和 `.toolCalling`。详见[协议选择与模型发现](doc:ChoosingAProtocol)。
 
-发布应用时，长期密钥应留在后端。上例的闭包只返回令牌，适配器会添加 `Bearer` 前缀。每轮推理或每次模型查询都会获取一次令牌，同一次操作的重试会复用它。
+发布应用时，长期密钥应留在后端。上例的闭包只返回令牌，适配器会添加 `Bearer` 前缀。每轮推理或每次模型查询都会获取一次令牌，同一次操作的重试会复用它。获取令牌失败时，模型查询会抛出原始错误；推理则会抛出 `RemoteModelError.missingCredentials`，不会引用闭包的错误描述。取消操作仍会抛出 `CancellationError`。
 
 应用负责取得用户授权，并决定发送、保存、导出和记录哪些数据。请按账号和租户隔离对话，切换令牌不会清除历史。模型返回的引用链接和签名推理步骤会保留完整 URL，可能含临时访问令牌。详见[认证、隐私与传输](doc:AuthenticationAndTransport)。
 

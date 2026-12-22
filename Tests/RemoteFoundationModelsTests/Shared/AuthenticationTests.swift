@@ -57,6 +57,39 @@ struct AuthenticationTests {
     #expect(transport.recordedRequests.isEmpty)
   }
 
+  @Test("Only discovery exposes credential provider errors; inference preserves cancellation")
+  func credentialProviderFailures() async throws {
+    struct LookupError: LocalizedError, Equatable {
+      let errorDescription: String?
+    }
+    let failure = LookupError(errorDescription: "Failed to load private-account")
+    let transport = StubHTTPTransport()
+    let openAI = RemoteEndpoint.openAI(authentication: .apiKey { throw failure }, transport: transport)
+    let gemini = RemoteEndpoint.gemini(authentication: .headers { throw failure }, transport: transport)
+    await #expect(throws: failure) { try await openAI.listModels() }
+    await #expect(throws: failure) { try await gemini.listModels() }
+
+    let sessions = [
+      LanguageModelSession(model: OpenAIChatCompletionsModel(id: "test", endpoint: openAI)),
+      LanguageModelSession(model: OpenAIResponsesModel(id: "test", endpoint: openAI)),
+      LanguageModelSession(model: GeminiInteractionsModel(id: "test", endpoint: gemini)),
+    ]
+    for session in sessions {
+      do {
+        try await session.respond(to: "Hi")
+        Issue.record("Expected missing credentials")
+      } catch let error as RemoteModelError {
+        guard case .missingCredentials(let message) = error else { throw error }
+        #expect(!message.contains("private-account"))
+        #expect(!error.localizedDescription.contains("private-account"))
+      }
+    }
+    let cancelled = RemoteEndpoint.openAI(authentication: .apiKey { throw CancellationError() }, transport: transport)
+    let model = OpenAIResponsesModel(id: "test", endpoint: cancelled)
+    await #expect(throws: CancellationError.self) { try await LanguageModelSession(model: model).respond(to: "Hi") }
+    #expect(transport.recordedRequests.isEmpty)
+  }
+
   @Test("Discovery and inference share authentication, nonsecret headers, and transport but not timeouts")
   func sharedEndpoint() async throws {
     let transport = StubHTTPTransport([

@@ -196,6 +196,27 @@ struct OpenAIResponsesTests {
     }
   }
 
+  @Test("Incomplete free-text responses retain the filtered reason outside the default description")
+  func incompleteReasonDetail() async throws {
+    let reason = "max_output_tokens sample-key https://example.test/info?account=private"
+    let transport = StubHTTPTransport([
+      .json(body: #"{"status":"incomplete","incomplete_details":{"reason":"\#(reason)"},"output":[]}"#)
+    ])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .openAI(authentication: .apiKey("sample-key"), transport: transport),
+    )
+    do {
+      try await LanguageModelSession(model: model).respond(to: "Continue")
+      Issue.record("Expected an incomplete response")
+    } catch let error as RemoteModelError {
+      guard case .streamInterrupted(let detail) = error else { throw error }
+      #expect(detail.contains("max_output_tokens"))
+      #expect(!detail.contains("sample-key"))
+      #expect(!detail.contains("private"))
+      #expect(!error.localizedDescription.contains("max_output_tokens"))
+    }
+  }
+
   @Test(
     "Requesting encrypted reasoning is independent of tool replay, pruning and origin isolation",
     arguments: [false, true],
@@ -818,6 +839,70 @@ struct OpenAIResponsesTests {
     let replay = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
     let urls = replay["input"]?.arrayValue?.compactMap { $0["content"]?[0]?["annotations"]?[0]?["url"]?.stringValue }
     #expect(urls == [url, url])
+  }
+
+  @Test("Responses replays streamed citations by message and part when the final snapshot omits annotations")
+  func streamedCitations() async throws {
+    let note = "https://example.test/notes?page=2#fees"
+    let answer = "https://example.test/data?part=A%2BB"
+    let events = """
+      data: {"type":"response.output_text.delta","item_id":"n","output_index":0,"phase":"commentary","delta":"Note"}
+
+      data: {"type":"response.output_text.annotation.added","output_index":0,"item_id":"n","content_index":0,"annotation_index":0,"annotation":{"type":"url_citation","url":"\(note)"}}
+
+      data: {"type":"response.content_part.done","output_index":1,"item_id":"a","content_index":0,"part":{"type":"output_text","text":"0","annotations":[{"type":"url_citation","url":"https://example.test/obsolete"}]}}
+
+      data: {"type":"response.output_item.done","output_index":1,"item":{"type":"message","id":"a","phase":"final_answer","content":[{"type":"output_text","text":"1"},{"type":"output_text","text":"2","annotations":[{"type":"url_citation","url":"\(answer)"}]}]}}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"n","phase":"commentary","content":[{"type":"output_text","text":"Note","annotations":null}]},{"type":"message","id":"a","phase":"final_answer","content":[{"type":"output_text","text":"1"},{"type":"output_text","text":"2"}]}]}}
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(events.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
+      options: .init(structuredOutput: .jsonObject),
+    )
+    let session = LanguageModelSession(model: model)
+    let response = try await session.respond(to: "Number", generating: Double.self)
+    #expect(response.content == 12)
+    try await session.respond(to: "Next")
+    let replay = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let messages = try #require(replay["input"]?.arrayValue?.filter { $0["role"] == .string("assistant") })
+    let parts = messages.flatMap { $0["content"]?.arrayValue ?? [] }
+    #expect(parts.map { $0["annotations"]?[0]?["url"]?.stringValue } == [note, nil, answer])
+  }
+
+  @Test("Streamed citation indices preserve multipart replay without a terminal message snapshot")
+  func citationOnlyDeltas() async throws {
+    let events = """
+      data: {"type":"response.output_text.delta","item_id":"m","output_index":0,"content_index":0,"delta":"See "}
+
+      data: {"type":"response.output_text.delta","item_id":"m","output_index":0,"content_index":1,"delta":"here"}
+
+      data: {"type":"response.output_text.annotation.added","item_id":"m","content_index":1,"annotation_index":1,"annotation":{"type":"url_citation","url":"https://example.test/b#2"}}
+
+      data: {"type":"response.output_text.annotation.added","item_id":"m","content_index":1,"annotation_index":0,"annotation":{"type":"url_citation","url":"https://example.test/a?x=1"}}
+
+      data: {"type":"response.completed","response":{"status":"completed"}}
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(events.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let model = OpenAIResponsesModel(id: "test", endpoint: .openAI(authentication: .none, transport: transport))
+    let session = LanguageModelSession(model: model)
+    let answer = try await session.respond(to: "Cite")
+    #expect(answer.content == "See here")
+    try await session.respond(to: "Continue")
+    let replay = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let message = try #require(replay["input"]?.arrayValue?.first { $0["id"] == .string("m") })
+    let parts = try #require(message["content"]?.arrayValue)
+    #expect(parts.compactMap { $0["text"]?.stringValue } == ["See ", "here"])
+    let annotations = try #require(parts.last?["annotations"]?.arrayValue)
+    #expect(
+      annotations.compactMap { $0["url"]?.stringValue } == ["https://example.test/a?x=1", "https://example.test/b#2"])
   }
 
   @Test("Null argument deltas never allocate a phantom function")

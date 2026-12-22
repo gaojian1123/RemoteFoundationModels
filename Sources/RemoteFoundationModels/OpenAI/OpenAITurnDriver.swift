@@ -296,7 +296,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
         .init(explanation: refusal, debugDescription: "The model refused to respond.")
       )
     }
-    if turn.incompleteReason != nil {
+    if let reason = turn.incompleteReason {
       if preparedSchemas.output != nil {
         throw GeneratedContent.ParsingError(
           rawContent: rawText,
@@ -304,7 +304,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
         )
       }
       if !turn.toolCalls.isEmpty || (!hasAnswer && !sink.didEmitResponseText) {
-        throw RemoteModelError.streamInterrupted(message: "Response output was incomplete.")
+        throw RemoteModelError.streamInterrupted(message: "Response output was incomplete (reason: \(reason)).")
       }
     }
 
