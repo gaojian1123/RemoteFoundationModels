@@ -133,24 +133,27 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       let snapshot = item["content"]?.arrayValue ?? []
       var content = snapshot
       for (index, part) in orderedParts {
-        var block: JSONObject = ["type": "output_text"]
         if snapshot.indices.contains(index) {
-          guard let prior = snapshot[index].objectValue, prior["type"] == "output_text" || prior["type"] == "text"
+          guard TextPart.text(in: snapshot[index]) != nil, var block = snapshot[index].objectValue
           else { continue }
-          block = prior
-        }
-        block["text"] = .string(part.text)
-        block.setIfPresent("annotations", part.replayAnnotations)
-        if snapshot.indices.contains(index) {
+          block["text"] = .string(part.text)
           content[index] = .object(block)
         } else {
+          var block: JSONObject = ["type": "output_text", "text": .string(part.text)]
+          block.setIfPresent("annotations", part.replayAnnotations)
           content.append(.object(block))
         }
       }
       if !text.utf8.starts(with: OpenAIResponsesSSEAccumulator.messageText(content).utf8) { content = snapshot }
-      let indices = content.indices.filter { index in
-        let type = content[index]["type"]?.stringValue
-        return type == "output_text" || type == "text"
+      // An unindexed delta can span parts. Restore citations only after choosing the text layout.
+      let indices = content.indices.filter { TextPart.text(in: content[$0]) != nil }
+      for index in indices where index < snapshot.count {
+        guard let part = textParts[index], let annotations = part.replayAnnotations,
+          var block = content[index].objectValue, let value = block["text"]?.stringValue,
+          value.utf8.elementsEqual(part.text.utf8)
+        else { continue }
+        block["annotations"] = annotations
+        content[index] = .object(block)
       }
       let stored = indices.compactMap { content[$0]["text"]?.stringValue }.joined()
       let matches = text.utf8.starts(with: stored.utf8)
@@ -268,9 +271,9 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     case "response.output_text.delta", "response.output_text.done":
       let isDelta = eventType == "response.output_text.delta"
       let contentIndex = obj["content_index"]?.intValue
-      guard (contentIndex ?? 0) >= 0, let text = obj[isDelta ? "delta" : "text"]?.stringValue, !text.isEmpty else {
-        return []
-      }
+      guard (contentIndex ?? 0) >= 0, let text = obj[isDelta ? "delta" : "text"]?.stringValue,
+        !text.isEmpty || (!isDelta && contentIndex != nil)
+      else { return [] }
       let outputIndex = prepareMessage(from: obj)
       if isDelta {
         itemsByIndex[outputIndex]?.appendText(text, at: contentIndex)
@@ -672,10 +675,18 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     let phase: String?
     let text: String
 
-    func completes(_ slot: ItemSlot) -> Bool {
+    private func canMatch(_ slot: ItemSlot) -> Bool {
       if id != nil && slot.itemID != nil { return false }
       if let phase, let previous = slot.phase, phase != previous { return false }
-      return text.utf8.starts(with: (slot.completedPartText ?? slot.text).utf8)
+      return true
+    }
+
+    func completes(_ slot: ItemSlot) -> Bool {
+      canMatch(slot) && text.utf8.starts(with: (slot.completedPartText ?? slot.text).utf8)
+    }
+
+    func shortens(_ slot: ItemSlot) -> Bool {
+      !text.isEmpty && canMatch(slot) && (slot.completedPartText ?? slot.text).utf8.starts(with: text.utf8)
     }
   }
 
@@ -735,6 +746,15 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       if let index = candidates.firstIndex(where: message.completes) {
         matches[message.position] = candidates.remove(at: index).outputIndex
       }
+    }
+    // A gateway can return a shorter prefix under a late ID. Never displace a fuller match.
+    let unmatched = messages.filter { matches[$0.position] == nil }
+    for message in unmatched {
+      let compatible = candidates.filter(message.shortens)
+      guard compatible.count == 1, let slot = compatible.first,
+        unmatched.count(where: { $0.shortens(slot) }) == 1
+      else { continue }
+      matches[message.position] = slot.outputIndex
     }
     return matches
   }
@@ -842,11 +862,14 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       let slots = orderedIndices.compactMap { itemsByIndex[$0] }
       let messages = slots.filter { $0.type == "message" }
       let visible = messages.filter { !shouldSuppressText(for: $0) }
+      let commentary = messages.filter { shouldSuppressText(for: $0) }
       // A gateway may concatenate just the commentary or include blank message slots too.
       if usesEnvelope, slots.contains(where: { $0.type == "function_call" }),
         visible.allSatisfy({ $0.text.allSatisfy(\.isWhitespace) }),
         messages.map(\.text).joined() == fallbackOutputText
-          || messages.filter({ shouldSuppressText(for: $0) }).map(\.text).joined() == fallbackOutputText
+          || commentary.map(\.text).joined() == fallbackOutputText
+          || commentary.compactMap({ $0.doneItem?["content"]?.arrayValue.map(Self.messageText) }).joined()
+            == fallbackOutputText
       {
         fallbackOutputText = ""
       } else if visible.count == 1, var slot = visible.first {
