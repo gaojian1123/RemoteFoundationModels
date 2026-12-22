@@ -652,8 +652,10 @@ final class GeminiStreamTranslator {
         let original = recordedResponseSteps[position].step["content"]
         let text = Self.extractBlocksText(from: original)
         guard text.utf8.elementsEqual(Self.extractBlocksText(from: .array(parts)).utf8) else { continue }
-        for i in parts.indices where parts[i]["annotations"]?.arrayValue == nil {
-          if let block = original?[i], block["text"] == parts[i]["text"] { parts[i] = block }
+        for i in parts.indices {
+          guard var block = original?[i]?.objectValue, block["text"] == parts[i]["text"] else { continue }
+          Self.addAnnotations(parts[i]["annotations"]?.arrayValue ?? [], to: &block)
+          parts[i] = .object(block)
         }
         recordedResponseSteps[position].step["content"] = .array(parts)
         changedResponse = true
@@ -662,6 +664,13 @@ final class GeminiStreamTranslator {
     if changedResponse, let entryID = sink.lastResponseEntryID {
       try await publishResponseMetadata(entryID: entryID)
     }
+  }
+
+  private static func addAnnotations(_ values: [JSONValue], to block: inout JSONObject) {
+    guard !values.isEmpty else { return }
+    let existing = block["annotations"]?.arrayValue ?? []
+    var seen = Set(existing)
+    block["annotations"] = .array(existing + values.filter { seen.insert($0).inserted })
   }
 
   private static func replayText(_ content: JSONValue?, text: String, annotations: [JSONValue]) -> JSONValue {
@@ -677,9 +686,7 @@ final class GeminiStreamTranslator {
     var last = blocks.popLast()?.objectValue ?? ["type": "text"]
     let prefixBytes = blocks.reduce(0) { $0 + ($1["text"]?.stringValue?.utf8.count ?? 0) }
     last["text"] = .string(String(decoding: text.utf8.dropFirst(prefixBytes), as: UTF8.self))
-    if !annotations.isEmpty {
-      last["annotations"] = .array((last["annotations"]?.arrayValue ?? []) + annotations)
-    }
+    addAnnotations(annotations, to: &last)
     blocks.append(.object(last))
     return .array(blocks)
   }

@@ -874,18 +874,28 @@ struct OpenAIResponsesTests {
     #expect(parts.map { $0["annotations"]?[0]?["url"]?.stringValue } == [note, nil, answer])
   }
 
-  @Test("A gateway can omit the part index on a delta or a whole-message completion", arguments: [true, false])
-  func mixedTextIndices(indexedDelta: Bool) async throws {
-    let second = indexedDelta ? #""content_index":1,"# : ""
-    let done = indexedDelta ? #""text":"12""# : #""content_index":1,"text":"2""#
+  @Test("Mixed text indices do not duplicate a completed part", arguments: ["aggregate", "start", "stop"])
+  func mixedTextIndices(_ variant: String) async throws {
+    let boundary =
+      variant == "stop"
+      ? #"{"type":"response.content_part.done","item_id":"m","content_index":0,"part":{"type":"output_text","text":"1"}}"#
+      : #"{"type":"response.content_part.added","item_id":"m","content_index":1,"part":{"type":"output_text","text":""}}"#
+    let second = variant == "aggregate" ? #""content_index":1,"# : ""
+    let done =
+      switch variant {
+      case "aggregate": #"{"type":"response.output_text.done","item_id":"m","text":"12"}"#
+      case "start": #"{"type":"response.output_text.done","item_id":"m","content_index":1,"text":"2"}"#
+      default:
+        #"{"type":"response.content_part.done","item_id":"m","content_index":1,"part":{"type":"output_text","text":"2"}}"#
+      }
     let events = """
       data: {"type":"response.output_text.delta","item_id":"m","content_index":0,"delta":"1"}
 
-      data: {"type":"response.content_part.added","item_id":"m","content_index":1,"part":{"type":"output_text","text":""}}
+      data: \(boundary)
 
       data: {"type":"response.output_text.delta","item_id":"m",\(second)"delta":"2"}
 
-      data: {"type":"response.output_text.done","item_id":"m",\(done)}
+      data: \(done)
 
       data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"m","content":[{"type":"output_text","text":"1"},{"type":"output_text","text":"2"}]}]}}
 
@@ -906,20 +916,72 @@ struct OpenAIResponsesTests {
     #expect(message["content"]?.arrayValue?.compactMap { $0["text"]?.stringValue } == ["1", "2"])
   }
 
+  @Test("Completed parts disambiguate anonymous prefixes before terminal message matching")
+  func completedPartIdentity() async throws {
+    let events = """
+      data: {"type":"response.output_text.delta","output_index":0,"delta":"1"}
+
+      data: {"type":"response.content_part.done","output_index":0,"content_index":0,"part":{"type":"output_text","text":"12"}}
+
+      data: {"type":"response.output_text.delta","output_index":1,"delta":"13"}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"second","content":[{"type":"output_text","text":"13"}]}]}}
+
+      """
+    let transport = StubHTTPTransport([.stream(chunks: [Data(events.utf8)])])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
+      options: .init(structuredOutput: .jsonObject),
+    )
+    let answer = try await LanguageModelSession(model: model).respond(to: "Number", generating: Double.self)
+    #expect(answer.content == 1213)
+  }
+
+  @Test("A completed commentary part is not a second answer in a structured tool turn")
+  func completedCommentaryBeforeTool() async throws {
+    let events = #"""
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"n","phase":"commentary","delta":"Check"}
+
+      data: {"type":"response.content_part.done","output_index":0,"item_id":"n","content_index":0,"part":{"type":"output_text","text":"Checking"}}
+
+      data: {"type":"response.completed","response":{"status":"completed","output_text":"Checking","output":[{"type":"message","id":"n","phase":"commentary","content":[{"type":"output_text","text":"Check"}]},{"type":"function_call","id":"f","call_id":"c","name":"lookup_stock","arguments":"{\"sku\":\"TEA\"}"}]}}
+
+      """#
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(events.utf8)]),
+      .json(body: #"{"status":"completed","output_text":"{\"value\":42}"}"#),
+    ])
+    let model = OpenAIResponsesModel(id: "test", endpoint: .openAI(authentication: .none, transport: transport))
+    let session = LanguageModelSession(model: model, tools: [StockLookupTool()])
+    let answer = try await session.respond(to: "Stock", generating: Double.self)
+    #expect(answer.content == 42)
+    let replay = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let note = try #require(replay["input"]?.arrayValue?.first { $0["id"] == .string("n") })
+    #expect(note["content"]?[0]?["text"] == .string("Checking"))
+  }
+
   @Test(
     "Streamed citations survive missing and partial message snapshots",
-    arguments: ["none", "part", "prefix", "shorter"],
+    arguments: ["none", "part", "prefix", "shorter", "partialCitation"],
   )
   func citationOnlyDeltas(_ snapshot: String) async throws {
     let second = snapshot == "part" ? "he" : "here"
     let completion =
-      snapshot == "part"
-      ? #"data: {"type":"response.content_part.done","item_id":"m","content_index":1,"part":{"type":"output_text","text":"here"}}"#
-      : ""
+      switch snapshot {
+      case "part":
+        #"data: {"type":"response.content_part.done","item_id":"m","content_index":1,"part":{"type":"output_text","text":"here"}}"#
+      case "partialCitation":
+        #"data: {"type":"response.content_part.done","item_id":"m","content_index":1,"part":{"type":"output_text","text":"he","annotations":[{"type":"url_citation","url":"https://example.test/a?x=1"}]}}"#
+      default: ""
+      }
+    let firstCitation =
+      snapshot == "partialCitation"
+      ? ""
+      : #"data: {"type":"response.output_text.annotation.added","item_id":"m","content_index":1,"annotation_index":0,"annotation":{"type":"url_citation","url":"https://example.test/a?x=1"}}"#
     let output =
       switch snapshot {
       case "prefix":
-        #","output":[{"type":"message","id":"m","content":[{"type":"output_text","text":"See "}]}]"#
+        #","output":[{"type":"message","id":"m","content":[{"type":"output_text","text":"Se"}]}]"#
       case "shorter":
         #","output":[{"type":"message","id":"m","content":[{"type":"output_text","text":"See "},{"type":"output_text","text":"he"}]}]"#
       default: ""
@@ -931,7 +993,7 @@ struct OpenAIResponsesTests {
 
       data: {"type":"response.output_text.annotation.added","item_id":"m","content_index":1,"annotation_index":1,"annotation":{"type":"url_citation","url":"https://example.test/b#2"}}
 
-      data: {"type":"response.output_text.annotation.added","item_id":"m","content_index":1,"annotation_index":0,"annotation":{"type":"url_citation","url":"https://example.test/a?x=1"}}
+      \(firstCitation)
 
       \(completion)
 
