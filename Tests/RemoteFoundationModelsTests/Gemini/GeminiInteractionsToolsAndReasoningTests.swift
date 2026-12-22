@@ -252,8 +252,31 @@ struct GeminiInteractionsToolsAndReasoningTests {
     try await session.respond(to: "Turn 2")
     let stable = GeminiInteractionsModel(
       id: model.id, endpoint: .gemini(apiVersion: .v1, authentication: .none, transport: transport),
+      options: .init(attachments: .disabled),
     )
     try await LanguageModelSession(model: stable, transcript: history).respond(to: "Turn 2")
+
+    let restricted = RemoteEndpoint.gemini(
+      authentication: .apiKey {
+        Issue.record("A disallowed image in replay must fail before authentication")
+        throw CancellationError()
+      },
+      transport: transport,
+    )
+    for blocked in [
+      GeminiInteractionsModel(id: model.id, endpoint: restricted, options: .init(attachments: .disabled)),
+      GeminiInteractionsModel(id: model.id, endpoint: restricted, support: .init(capabilities: [.reasoning])),
+    ] {
+      do {
+        try await LanguageModelSession(model: blocked, transcript: history).respond(to: "Turn 2")
+        Issue.record("Expected the thought image to prevent replay")
+      } catch LanguageModelError.unsupportedTranscriptContent(let details) {
+        guard case .reasoning = details.unsupportedContent.first else {
+          Issue.record("Expected the thought containing the disallowed image")
+          return
+        }
+      }
+    }
 
     let requests = transport.recordedRequests
     try #require(requests.count == 3)

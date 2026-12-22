@@ -1,12 +1,12 @@
 # ``RemoteFoundationModels``
 
-Apple `FoundationModels` adapters for remote OpenAI and Google Gemini inference protocols, model discovery, and cross-platform image and opt-in PDF attachment encoding.
+Apple `FoundationModels` adapters for remote OpenAI and Google Gemini inference protocols, model discovery, images, and opt-in prompt files.
 
 ## Overview
 
 `RemoteFoundationModels` bridges Apple's OS 27 `FoundationModels` (`LanguageModel` and `LanguageModelExecutor`) to remote inference servers across iOS, macOS, visionOS, and watchOS without importing `UIKit` or `AppKit`.
 
-Three protocol adapters conform directly to `LanguageModel` and plug into `LanguageModelSession` for text streaming, tool calling, `@Generable` structured output, reasoning, native image attachments, and opt-in OS 27.2+ inline PDF prompt attachments:
+Three protocol adapters conform directly to `LanguageModel` and plug into `LanguageModelSession` for text streaming, tool calling, `@Generable` structured output, reasoning, and native image attachments. On OS 27.2+, all three accept opt-in UTF-8 and PDF files. Responses and Gemini Interactions also accept selected Office and OpenDocument formats.
 
 - ``OpenAIChatCompletionsModel`` for OpenAI Chat Completions and OpenAI-compatible gateways.
 - ``OpenAIResponsesModel`` for the OpenAI Responses API with stateless encrypted reasoning continuity.
@@ -47,7 +47,7 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 
 - <doc:ChoosingAProtocol>
 - <doc:StructuredOutputAndTools>
-- <doc:ImageAndPDFAttachments>
+- <doc:ImageAndFileAttachments>
 - <doc:AuthenticationAndTransport>
 - <doc:ErrorHandlingAndRetries>
 
@@ -70,6 +70,7 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 - ``OpenAIResponsesModel/Executor``
 - ``GeminiInteractionsModel``
 - ``GeminiInteractionsModel/Executor``
+- ``ModelSupport``
 
 ### Shared Inference Policies
 
@@ -97,12 +98,13 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 - ``GeminiInteractionsModel/CacheWrites``
 - ``GeminiInteractionsModel/FunctionCallArguments``
 
-### Image and PDF Attachments
+### Image and File Attachments
 
 - ``ImageEncoding``
 - ``ImageEncoding/Format``
 - ``ImageEncodingError``
-- ``PDFAttachmentOptions``
+- ``PromptFile``
+- ``FileAttachmentOptions``
 
 ### HTTP Transport
 

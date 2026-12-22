@@ -40,7 +40,7 @@ struct GeminiInteractionsImageAttachmentTests {
       id: "gemini-4-hydrogen",
       endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
       options: .init(
-        attachments: .init(imageEncoding: ImageEncoding(format: .jpeg(quality: 0.78), maxLongEdge: 120)),
+        attachments: .init(image: .init(format: .jpeg(quality: 0.78), maxLongEdge: 120)),
         imageResolution: .providerDefault,
       ),
     )
@@ -56,7 +56,7 @@ struct GeminiInteractionsImageAttachmentTests {
       id: "gemini-4-hydrogen",
       endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
       options: .init(
-        attachments: .init(imageEncoding: ImageEncoding(format: .jpeg(quality: 0.78), maxLongEdge: 120)),
+        attachments: .init(image: .init(format: .jpeg(quality: 0.78), maxLongEdge: 120)),
         cacheWrites: .off, thinkingSummaries: .none, imageResolution: .high,
       ),
     )
@@ -107,7 +107,7 @@ struct GeminiInteractionsImageAttachmentTests {
     let model = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
       endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
-      options: .init(attachments: .init(imageEncoding: .losslessPNG)),
+      options: .init(attachments: .init(image: .losslessPNG)),
     )
     let session = LanguageModelSession(model: model)
     try await session.respond(
@@ -202,16 +202,17 @@ struct GeminiInteractionsImageAttachmentTests {
     let visionModel = GeminiInteractionsModel(
       id: "gemini-4-hydrogen",
       endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
+      support: .init(dataAttachmentTypes: [.png]),
       options: .init(imageResolution: .ultraHigh),
     )
     #expect(try await visionModel.supportsDataAttachmentType(.png) == true)
-    #expect(try await visionModel.supportsDataAttachmentType(.jpeg) == true)
+    #expect(try await visionModel.supportsDataAttachmentType(.jpeg) == false)
     #expect(try await visionModel.supportsDataAttachmentType(.pdf) == false)
 
     let textOnlyModel = GeminiInteractionsModel(
       id: "gemini-text-only",
       endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
-      capabilities: LanguageModelCapabilities([.guidedGeneration, .reasoning]),
+      support: .init(capabilities: [.guidedGeneration, .reasoning]),
     )
     #expect(try await textOnlyModel.supportsDataAttachmentType(.png) == false)
 
@@ -224,7 +225,7 @@ struct GeminiInteractionsImageAttachmentTests {
     let session = LanguageModelSession(model: visionModel)
     let prompt = Prompt {
       "Extract amount"
-      Attachment(TestDataAttachment(contentType: .png, data: pngData as Data)).label("PNG invoice")
+      Attachment(data: pngData as Data, contentType: .png).label("PNG invoice")
     }
     try await session.respond(to: prompt)
 
@@ -257,32 +258,33 @@ struct GeminiInteractionsImageAttachmentTests {
       id: "gemini-2.5-flash",
       endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
       options: .init(
-        attachments: .init(pdfAttachments: PDFAttachmentOptions(maxTotalBytes: pdfA.count + pdfB.count)),
+        attachments: .init(image: .losslessPNG, pdf: .init(maxTotalBytes: pdfA.count + pdfB.count)),
         imageResolution: .high,
       ),
     )
     #expect(try await model.supportsDataAttachmentType(.pdf) == true)
 
     let noVisionModel = GeminiInteractionsModel(
-      id: "gemini-text-only",
-      endpoint: .gemini(authentication: .apiKey("gm-key")),
-      options: .init(attachments: .init(pdfAttachments: .default)),
-      capabilities: LanguageModelCapabilities([.guidedGeneration]),
+      id: "gemini-pdf-only",
+      endpoint: model.endpoint,
+      support: .init(capabilities: [.guidedGeneration]),
+      options: .init(attachments: .init(pdf: .default)),
     )
-    #expect(try await noVisionModel.supportsDataAttachmentType(.pdf) == false)
+    #expect(try await noVisionModel.supportsDataAttachmentType(.pdf) == true)
+    #expect(try await noVisionModel.supportsDataAttachmentType(.png) == false)
 
     let clampedLimitModel = GeminiInteractionsModel(
       id: "gemini-2.5-flash",
       endpoint: .gemini(authentication: .apiKey("gm-key")),
-      options: .init(attachments: .init(pdfAttachments: PDFAttachmentOptions(maxTotalBytes: 0))),
+      options: .init(attachments: .init(pdf: .init(maxTotalBytes: 0))),
     )
-    #expect(clampedLimitModel.options.attachments.pdfAttachments?.maxTotalBytes == 1)
+    #expect(clampedLimitModel.options.attachments.pdf?.maxTotalBytes == 1)
     #expect(try await clampedLimitModel.supportsDataAttachmentType(.pdf) == false)
 
     // 1. PDF-only prompt emits document block with raw base64 and no resolution field.
-    try await LanguageModelSession(model: model).respond(
+    try await LanguageModelSession(model: noVisionModel).respond(
       to: Prompt {
-        Attachment(TestDataAttachment(contentType: .pdf, data: pdfA))
+        Attachment(data: pdfA, contentType: .pdf)
       })
 
     // 2. Mixed prompt preserves text, label, PDF (without resolution), and image (with resolution).
@@ -290,9 +292,9 @@ struct GeminiInteractionsImageAttachmentTests {
     try await LanguageModelSession(model: model).respond(
       to: Prompt {
         "Summarize documents."
-        Attachment(TestDataAttachment(contentType: .pdf, data: pdfA)).label("Report A")
+        Attachment(data: pdfA, contentType: .pdf).label("Report A")
         Attachment(cg).label("Figure 1")
-        Attachment(TestDataAttachment(contentType: .pdf, data: pdfB))
+        Attachment(data: pdfB, contentType: .pdf)
       })
 
     #expect(transport.recordedRequests.count == 2)
@@ -316,19 +318,18 @@ struct GeminiInteractionsImageAttachmentTests {
     #expect(content2[2]["resolution"] == nil)
     #expect(content2[3] == .object(["type": .string("text"), "text": .string("Figure 1")]))
     #expect(content2[4]["type"] == .string("image"))
+    #expect(content2[4]["mime_type"] == .string("image/png"))
     #expect(content2[4]["resolution"] == .string("high"))
     #expect(content2[5]["type"] == .string("document"))
 
-    // 3. Rejections dispatch zero HTTP requests (disabled, missing .vision, invalid header, over-limit, paired toolOutput).
-    try await assertPDFRejectionsDispatchZeroRequests(pdfA: pdfA, pdfB: pdfB) { pdfOptions, caps, transport in
+    try await assertPDFRejectionsDispatchZeroRequests(pdfA: pdfA, pdfB: pdfB) { pdfOptions, transport in
       GeminiInteractionsModel(
         id: "gemini-2.5-flash",
         endpoint: .gemini(
           authentication: .apiKey("gm-key"),
           transport: transport,
         ),
-        options: .init(attachments: .init(pdfAttachments: pdfOptions)),
-        capabilities: caps,
+        options: .init(attachments: .init(pdf: pdfOptions)),
       )
     }
   }

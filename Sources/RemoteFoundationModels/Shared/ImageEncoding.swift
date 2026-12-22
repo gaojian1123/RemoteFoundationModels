@@ -151,6 +151,16 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
   /// Lossless alpha-preserving sRGB PNG policy (`maxLongEdge: 2048`, all metadata stripped).
   public static let losslessPNG = ImageEncoding(format: .png)
 
+  private static let sourceTypeIdentifiers = Set(
+    (CGImageSourceCopyTypeIdentifiers() as NSArray).compactMap { $0 as? String }
+  )
+
+  static func supportsInputType(_ type: UTType) -> Bool {
+    // ImageIO can inspect generic image data, but a declared format needs a decoder.
+    type == .image || sourceTypeIdentifiers.contains(type.identifier)
+      || type.supertypes.contains { sourceTypeIdentifiers.contains($0.identifier) }
+  }
+
   /// Creates an image encoding policy with clamped format quality and pixel bounds.
   public init(
     format: Format = .jpeg(),

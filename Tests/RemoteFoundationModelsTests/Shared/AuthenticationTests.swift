@@ -134,12 +134,12 @@ struct AuthenticationTests {
     #expect(request.timeout == .zero)
     request.timeout = .milliseconds(-1)
     #expect(request.timeout == .zero)
-    var pdf = PDFAttachmentOptions(maxTotalBytes: 0)
-    #expect(pdf.maxTotalBytes == 1)
-    pdf.maxTotalBytes = -42
-    #expect(pdf.maxTotalBytes == 1)
-    let decodedPDF = try JSONDecoder().decode(PDFAttachmentOptions.self, from: Data(#"{"maxTotalBytes":-9}"#.utf8))
-    #expect(decodedPDF.maxTotalBytes == 1)
+    var file = FileAttachmentOptions(maxTotalBytes: 0)
+    #expect(file.maxTotalBytes == 1)
+    file.maxTotalBytes = -42
+    #expect(file.maxTotalBytes == 1)
+    let decodedFile = try JSONDecoder().decode(FileAttachmentOptions.self, from: Data(#"{"maxTotalBytes":-9}"#.utf8))
+    #expect(decodedFile.maxTotalBytes == 1)
     var usage = RemoteTokenUsage(inputTokens: -1, outputTokens: -2, cachedInputTokens: -3, reasoningTokens: -4)
     #expect(usage.isZero)
     usage.inputTokens = -10

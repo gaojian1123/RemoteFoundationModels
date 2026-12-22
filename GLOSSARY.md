@@ -36,8 +36,16 @@ _Avoid_: Capability probing, model selection
 An indication from **Model Discovery** that a model supports or lacks a feature. Missing information means support is unknown, not that the feature is unsupported.
 _Avoid_: Verified capability, detected capability
 
+**Model Support**:
+The caller's description of the features and input data types a model can accept. It does not grant permission to send attachments or verify support at the **Remote Endpoint**.
+_Avoid_: Detected support, attachment permissions
+
+**Attachment Policy**:
+The application's rules for which attachments may be sent during an **Inference Turn**, how to encode them, and how much data to include. These rules can narrow **Model Support**, never expand it.
+_Avoid_: Model capabilities, file support
+
 **Declared Capability**:
-A feature a configured model presents to a session as available for an **Inference Turn**, independently of any **Advertised Capability**.
+A feature a configured model presents to a session after applying the **Attachment Policy** to **Model Support**, independently of any **Advertised Capability**.
 _Avoid_: Discovered capability, probed capability
 
 **Canonical Origin**:

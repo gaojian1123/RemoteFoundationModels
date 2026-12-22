@@ -4,7 +4,7 @@ import FoundationModels
 import RemoteFoundationModels
 import Testing
 
-private enum GeminiLiveSmokeEnv {
+enum GeminiLiveSmokeEnv {
   static var isEnabled: Bool {
     let env = ProcessInfo.processInfo.environment
     guard env["RFM_LIVE_TESTS"] == "1" else { return false }

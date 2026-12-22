@@ -11,7 +11,7 @@ English | [简体中文](README.zh-CN.md)
 
 Drop-in Apple OS 27 `FoundationModels` (`LanguageModel` & `LanguageModelExecutor`) adapters for remote OpenAI, Google Gemini, and OpenAI-compatible inference servers.
 
-Plug any supported remote model straight into `LanguageModelSession` using the same `Prompt`, `@Generable`, `Tool`, streaming, reasoning, and native image (plus opt-in OS 27.2+ inline PDF) attachment APIs as on-device Apple Intelligence—with zero external package dependencies and zero `UIKit` / `AppKit` imports.
+Plug any supported remote model straight into `LanguageModelSession` using `Prompt`, `@Generable`, `Tool`, streaming, reasoning, and native images—with zero external package dependencies and zero `UIKit` / `AppKit` imports. On OS 27.2+, opt into text files, PDFs, and supported Office and OpenDocument files.
 
 ## Highlights
 
@@ -135,13 +135,28 @@ For protocol-specific details, see [gateway and Gemini options](Sources/RemoteFo
 
 Choose the factory by protocol, not provider. Use `try` when passing a custom HTTP(S) `baseURL`. For `.openAI`, supply the full API prefix, including any required version. For `.gemini`, supply the service root or proxy prefix and select `apiVersion` separately. See [URL examples](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md#supply-an-opaque-path-prefix).
 
-All three adapters accept `ExecutionPolicy` and `AttachmentPolicy`. Chat Completions and Responses share `OpenAIStructuredOutput` through `structuredOutput` and `OpenAIToolOptions` through `tools`.
+All three adapters take `support` and `options` separately. Use `support` to describe the model's capabilities and accepted input types. Use `options.execution` for timeouts and retries, and `options.attachments` to control which attachments the app may send, their encoding, and size limits. Models using the same adapter can share `Options` even when their capabilities differ.
+
+Chat Completions and Responses share `OpenAIStructuredOutput` through `structuredOutput` and `OpenAIToolOptions` through `tools`.
+
+`ModelSupport` defaults to `.vision`, `.guidedGeneration`, `.reasoning`, and `.toolCalling`. Setting `capabilities` replaces that set. The read-only `model.capabilities` reflects the attachment policy as well.
+
+This example omits reasoning, limits data attachments to PNG and PDF, and allows up to 20 MiB of PDFs per request:
 
 ```swift
+import UniformTypeIdentifiers
+
+let support = ModelSupport(
+  capabilities: [.vision, .guidedGeneration, .toolCalling],
+  dataAttachmentTypes: [.png, .pdf]
+)
 let execution = ExecutionPolicy(requestTimeout: .seconds(90), retryPolicy: .disabled)
-let attachments = AttachmentPolicy(pdfAttachments: .default)
+let attachments = AttachmentPolicy(image: .losslessPNG, pdf: .init(maxTotalBytes: 20 * 1024 * 1024))
 let options = OpenAIResponsesModel.Options(execution: execution, attachments: attachments)
+let model = OpenAIResponsesModel(id: modelID, endpoint: endpoint, support: support, options: options)
 ```
+
+On OS 27.2+, `support.dataAttachmentTypes` matches the original `UTType` **exactly**: `.image` doesn't include `.png`. `nil` adds no filter; `[]` rejects all data attachments, including those created with `Attachment(fileURL:)`. This filter doesn't affect native `Attachment(cgImage)` or `Attachment(imageURL:)`. Listing a type never enables a disabled category or adds support to a protocol.
 
 Both OpenAI adapters reject top-K sampling (`.random(top:seed:)`) and accept top-P. Only Chat accepts a seed, which must fit in `Int64`. Gemini Interactions rejects explicit `temperature` and `samplingMode`. Unsupported combinations throw `RemoteModelError.incompatibleEndpoint` before authentication.
 
@@ -217,9 +232,11 @@ Each result pairs with one earlier call by tool name and ID. Unmatched calls and
 
 Keep transcripts separate for each account and tenant. Replay identity excludes credentials, headers and URL queries, and treats equivalent path spellings such as `/a` and `/%61` as the same route.
 
-### Native Image & Opt-In PDF Attachments
+### Images and opt-in file attachments
 
-Pass images using standard `FoundationModels` `Attachment(cgImage)` / `Attachment(imageURL:)` segments (or, on OS 27.2+, `DataAttachmentRepresentable` / `Transcript.DataAttachment`, with `supportsDataAttachmentType(_:)` implemented on all three models):
+Pass `attachments: .disabled` to disable all attachments. Images require both `.vision` in `support.capabilities` and a non-`nil` `options.attachments.image`. Setting `image: nil` removes `.vision` from `model.capabilities` without affecting other capabilities. The adapters reject disallowed images in prompts, paired tool results, and replayed history, including Responses messages and Gemini thought summaries.
+
+Use the standard `FoundationModels` initializers `Attachment(cgImage)` or `Attachment(imageURL:)`. On OS 27.2+, you can also pass encoded bytes using `Attachment(data: imageData, contentType: .png)`:
 
 ```swift
 let prompt = Prompt {
@@ -229,17 +246,41 @@ let prompt = Prompt {
 let response = try await session.respond(to: prompt)
 ```
 
-`ImageEncoding` uses `CoreGraphics` and `ImageIO` with a memory-pressure-aware LRU cache. It bakes orientation upright, strips EXIF, GPS, TIFF and IPTC metadata, and disables embedded thumbnails. By default, it limits the long edge to 2048 pixels, flattens transparency onto white and encodes sRGB JPEG at quality 0.85. Set `attachments.imageEncoding` to `.losslessPNG` to retain alpha or use `ImageEncoding(format: .png, maxLongEdge: nil)` to also disable downscaling. Gemini's `imageResolution` controls server-side image tokenization, not the local encoder.
+`ImageEncoding` uses `CoreGraphics` and `ImageIO` with a memory-pressure-aware LRU cache. It bakes orientation upright, strips EXIF, GPS, TIFF and IPTC metadata, and disables embedded thumbnails. By default, it limits the long edge to 2048 pixels, flattens transparency onto white and encodes sRGB JPEG at quality 0.85. Set `attachments.image` to `.losslessPNG` to retain alpha or use `ImageEncoding(format: .png, maxLongEdge: nil)` to also disable downscaling. Gemini's `imageResolution` controls server-side image tokenization, not the local encoder.
+
+#### Text and documents (OS 27.2+)
+
+Use `Attachment(data:contentType:)` for in-memory bytes or `try Attachment(fileURL:)` for a local file. Enable each category separately; none requires `.vision`.
+
+- `text`: All three adapters send UTF-8 plain text, Markdown, JSON, delimited text (including CSV and TSV), and recognized source code as text parts, preserving whitespace and order.
+- `document`: Responses and Gemini Interactions accept DOC, DOCX, XLS, XLSX, PPT, PPTX, and ODT. Gemini also accepts DOTX, ODS, and ODP. Chat Completions rejects these documents locally.
+- `pdf`: All three adapters accept PDFs when explicitly enabled, independently of `document`.
+
+```swift
+import UniformTypeIdentifiers
+
+let files = AttachmentPolicy(image: nil, text: .init(maxTotalBytes: 64 * 1024), document: .default)
+let model = OpenAIResponsesModel(id: modelID, endpoint: endpoint, options: .init(attachments: files))
+let response = try await LanguageModelSession(model: model).respond {
+  "Compare the notes with the report."
+  Attachment(data: notesData, contentType: .plainText).label("Notes")
+  try Attachment(fileURL: reportURL).label("Report")
+}
+```
+
+`reportURL` points to a local file such as `report.docx`. The initializer infers its type and reads its bytes synchronously, including for security-scoped URLs. It doesn't send the path or original filename. Read large files off the main actor; the model's size limits apply at dispatch, not during the read.
+
+Files are restricted to user prompts. `pdf`, `text`, and `document` each use `FileAttachmentOptions` with a separate `maxTotalBytes` budget (10 MiB by default), including retained history. Text must be nonempty UTF-8 without NULs. Documents are sent intact, including metadata. The adapter checks the file type and container header, not the full document or remote model support. See [file validation and wire formats](Sources/RemoteFoundationModels/Documentation.docc/ImageAndFileAttachments.md).
 
 #### Opt-In Inline PDF Attachments (OS 27.2+)
 
-Inline PDF prompt attachments (`UTType.pdf` via `Transcript.DataAttachment` / `DataAttachmentRepresentable`) are **disabled by default** (`attachments.pdfAttachments == nil`) across all adapters. Opt in on a model whose `capabilities` include `.vision`:
+Inline PDF prompt attachments (`Attachment(data: pdfData, contentType: .pdf)`) are **disabled by default** (`attachments.pdf == nil`) and independent of `.vision`. Only enable them if the remote model accepts PDFs. Use `AttachmentPolicy(pdf: .default)` to keep image encoding enabled, or allow PDFs alone:
 
 ```swift
 let pdfModel = OpenAIResponsesModel(
   id: "gpt-6.2-sol",
   endpoint: .openAI(authentication: .apiKey(apiKey)),
-  options: .init(attachments: .init(pdfAttachments: .default)) // 10 MiB aggregate raw byte limit
+  options: .init(attachments: .init(image: nil, pdf: .default)) // 10 MiB aggregate raw byte limit
 )
 ```
 
@@ -292,7 +333,7 @@ let gemini = RemoteEndpoint.gemini(apiVersion: .v1beta, authentication: .apiKey(
 let geminiModels = try await gemini.listModels(maxPages: 5)
 ```
 
-Use `DiscoveredModel.id`, not the display name, to select a model. OpenAI-compatible IDs retain any `models/` prefix; only native Gemini resource names drop it. Results include optional display name, owner, context and output limits, and **tri-state `Bool?` capabilities** (`supportsVision`, `supportsToolCalling`, `supportsStructuredOutput`, `supportsReasoning`). Missing information stays `nil`. Discovery never changes the `capabilities` you declare on a model. Apps with their own catalog can supply identifiers directly.
+Use `DiscoveredModel.id`, not the display name, to select a model. OpenAI-compatible IDs retain any `models/` prefix; only native Gemini resource names drop it. Results include optional display name, owner, context and output limits, and **tri-state `Bool?` capabilities** (`supportsVision`, `supportsToolCalling`, `supportsStructuredOutput`, `supportsReasoning`). Missing information stays `nil`. Discovery never sets the model's `support` automatically. Apps with their own catalog can supply identifiers directly.
 
 ## Authentication, Privacy & Observability
 
@@ -348,7 +389,7 @@ Implement `HTTPTransport.send(_:)` to [add tracing or use a custom network stack
 ### Privacy & Security by Default
 
 - **Built-in transports**: Ephemeral sessions disable caching, cookies, and credential storage. Same-origin redirects preserve authentication; cross-origin redirects fail with `RemoteModelError.redirectRefused`. Replacement network stacks must enforce their own redirect and privacy policies.
-- **Metadata-free images (opt-in raw PDFs)**: `ImageEncoding` always strips 100% of EXIF, GPS, TIFF, and IPTC metadata and disables embedded thumbnails before upload; opt-in inline PDFs (`PDFAttachmentOptions`) are transmitted verbatim without stripping original PDF document metadata.
+- **Image and file privacy**: `ImageEncoding` strips EXIF, GPS, TIFF, and IPTC metadata and disables embedded thumbnails. Opt-in documents and PDFs retain original metadata and embedded objects. Text files become prompt text.
 - **Stateless requests**: OpenAI Responses and Gemini Interactions send `"store": false`. This is separate from Gemini's implicit prefix caching.
 - **Replay metadata**: Responses citations and Gemini summary links omit URL credentials, queries and fragments. If redaction would change a signed Gemini thought, the adapter rejects the response rather than storing the private URL or rewriting signed content. This doesn't sanitize generated text.
 
@@ -360,7 +401,7 @@ Inference adapters map remote failures to the errors below. Model discovery repo
 
 | Layer | Error Types | Notes |
 | --- | --- | --- |
-| **Apple `FoundationModels`** | `LanguageModelError.rateLimited`, `.timeout`, `.contextSizeExceeded`, `.guardrailViolation`, `.refusal`, `.unsupportedTranscriptContent`, `.unsupportedGenerationGuide`, `GeneratedContent.ParsingError`, `CancellationError` | Honors `Retry-After`, `retry-after-ms`, `google.rpc.RetryInfo`, and `x-should-retry`; `CancellationError` is strictly propagated and never retried. |
+| **Apple `FoundationModels`** | `LanguageModelError.rateLimited`, `.timeout`, `.contextSizeExceeded`, `.guardrailViolation`, `.refusal`, `.unsupportedCapability`, `.unsupportedTranscriptContent`, `.unsupportedGenerationGuide`, `GeneratedContent.ParsingError`, `CancellationError` | Honors `Retry-After`, `retry-after-ms`, `google.rpc.RetryInfo`, and `x-should-retry`; `CancellationError` is strictly propagated and never retried. |
 | **Structured `RemoteModelError`** | `missingCredentials`, `unauthorized`, `forbidden`, `quotaExceeded`, `incompatibleEndpoint`, `streamInterrupted`, `redirectRefused`, `authenticationChallengeCancelled`, `networkUnavailable`, `serverError`, `httpError` | Exposes `statusCode`, `providerCode`, `retryAfter`, `isRetryable`, and `isQuotaExhausted`. |
 
 Key reliability guarantees:

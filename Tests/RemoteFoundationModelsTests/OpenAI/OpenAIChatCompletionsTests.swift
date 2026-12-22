@@ -11,11 +11,6 @@ struct OpenAIChatCompletionsTests {
   func configurationIsKeylessPureValue() throws {
     let baseURL = RemoteEndpoint.openAIBaseURL
     #expect(baseURL.absoluteString == "https://api.openai.com/v1")
-    #expect(OpenAIChatCompletionsModel.defaultCapabilities.contains(.vision))
-    #expect(OpenAIChatCompletionsModel.defaultCapabilities.contains(.guidedGeneration))
-    #expect(OpenAIChatCompletionsModel.defaultCapabilities.contains(.reasoning))
-    #expect(OpenAIChatCompletionsModel.defaultCapabilities.contains(.toolCalling))
-
     let defaultOptions = OpenAIChatCompletionsModel.Options.default
     #expect(defaultOptions.structuredOutput == .default)
     #expect(defaultOptions.tools.schema.strict)
@@ -23,7 +18,7 @@ struct OpenAIChatCompletionsTests {
     #expect(defaultOptions.compatibility.includesStreamUsage)
     #expect(!defaultOptions.compatibility.extractsTaggedReasoning)
     #expect(defaultOptions.reasoningReplay == .replay(scope: .currentTurn, dialect: .auto))
-    #expect(defaultOptions.attachments.pdfAttachments == nil)
+    #expect(defaultOptions.attachments.pdf == nil)
 
     let modelA = OpenAIChatCompletionsModel(
       id: "gpt-5.2",

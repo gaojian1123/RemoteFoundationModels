@@ -64,10 +64,11 @@ protocol OpenAITurnDecoder: Sendable {
 protocol OpenAIProtocolDialect: Sendable {
   associatedtype Decoder: OpenAITurnDecoder
 
+  static var documentFormats: Set<InlineDocument.Format> { get }
   var protocolID: String { get }
   var roundPrefixTag: String { get }
 
-  func buildRequestBody(context: OpenAIRequestBuildContext) -> JSONObject
+  func buildRequestBody(context: OpenAIRequestBuildContext) throws -> JSONObject
   func makeTurnDecoder(output: PreparedGenerationSchema?) -> Decoder
 }
 
@@ -77,7 +78,7 @@ struct OpenAITurnDriverConfiguration: Sendable {
   var runtimeURL: URL
   var modelID: String
   var endpoint: OpenAIEndpoint
-  var capabilities: LanguageModelCapabilities
+  var support: ModelSupport
   var execution: ExecutionPolicy
   var attachments: AttachmentPolicy
   var reasoningScope: ReasoningReplayScope?
@@ -108,11 +109,12 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       modelID: configuration.modelID,
     )
 
-    // 2. Normalize transcript, tool pairing, image/PDF attachments, and options once per turn.
+    // 2. Normalize transcript, tool pairing, attachments, and options once per turn.
     let bridged = try BridgedGenerationRequest(
       request,
       attachments: configuration.attachments,
-      capabilities: configuration.capabilities,
+      documentFormats: Dialect.documentFormats,
+      support: configuration.support,
       reasoningScope: configuration.reasoningScope,
     )
 
@@ -123,6 +125,12 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       target: .openAI(output: configuration.structuredOutput, toolSchema: configuration.toolSchema),
     )
 
+    let buildContext = OpenAIRequestBuildContext(
+      origin: resolvedEndpoint.canonicalOrigin,
+      bridged: bridged,
+      preparedSchemas: preparedSchemas,
+    )
+    let body = try dialect.buildRequestBody(context: buildContext)
     let endpoint = configuration.endpoint
     let headers = try await endpoint.prepareHeaders(for: .inference)
     let httpClient = RemoteHTTPClient(
@@ -131,12 +139,6 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     )
     let sink = GenerationChannelSink(channel: channel)
 
-    let buildContext = OpenAIRequestBuildContext(
-      origin: resolvedEndpoint.canonicalOrigin,
-      bridged: bridged,
-      preparedSchemas: preparedSchemas,
-    )
-    let body = dialect.buildRequestBody(context: buildContext)
     let httpRequest = headers.makeRequest(
       method: "POST", url: resolvedEndpoint.url, body: body.encodedData(),
       timeout: configuration.execution.requestTimeout,
