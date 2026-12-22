@@ -1,10 +1,57 @@
 # Structured Output, Tool Calling, and Reasoning
 
-Configure deterministic wire schema encoding, rely on full client-side `@Guide` validation for both structured outputs and tool calls, and understand how transcripts, tool pairing, and reasoning replay work across turns.
+Generate typed answers, register Swift tools, and control which reasoning a model can reuse across turns.
 
 ## Overview
 
-`RemoteFoundationModels` bridges Apple `FoundationModels`' `@Generable`, `@Guide`, `Tool`, and `Transcript.Reasoning` APIs onto OpenAI Responses, OpenAI Chat Completions, and Google Gemini Interactions without runtime HTTP 400 fallback probing.
+The examples use `model` and `session` from the ``RemoteFoundationModels`` quick start. The same `FoundationModels` APIs work with OpenAI Responses, OpenAI Chat Completions, and Google Gemini Interactions.
+
+### Generate a structured answer
+
+Pass an `@Generable` type to `respond(to:generating:)` for a complete answer or `streamResponse(to:generating:)` for partial values. All three adapters validate the final answer against the original `@Guide` constraints.
+
+```swift
+@Generable
+struct ReceiptSummary {
+  @Guide(description: "Merchant name")
+  var merchant: String
+
+  @Guide(description: "Confidence score from 1 to 10", .range(1...10))
+  var confidence: Int
+}
+
+let response = try await session.respond(
+  to: Prompt("Extract the merchant from: Blue Bottle Coffee, $6.50."),
+  generating: ReceiptSummary.self
+)
+print(response.content.merchant, response.content.confidence)
+```
+
+### Register a tool
+
+Pass a `FoundationModels.Tool` to `LanguageModelSession` when you create the session. This example returns sample weather data:
+
+```swift
+struct WeatherTool: Tool {
+  let name = "get_weather"
+  let description = "Return the current weather for a city."
+
+  @Generable
+  struct Arguments {
+    @Guide(description: "City name")
+    var city: String
+  }
+
+  func call(arguments: Arguments) async throws -> String {
+    "Sunny, 22°C in \(arguments.city)"
+  }
+}
+
+let toolSession = LanguageModelSession(model: model, tools: [WeatherTool()])
+let forecast = try await toolSession.respond(to: "What's the weather in Tokyo?")
+```
+
+The adapter waits for a successful tool round and validates the arguments before the session calls the tool. Complete arguments or a Gemini `step.stop` event alone don't trigger execution.
 
 ### Schema Encoding Strategies
 
@@ -102,22 +149,6 @@ For structured answers and tool arguments, `additionalProperties: false` tells t
 - **Integer precision**: An integer field accepts `1.0` and `1e3`, but not a fraction that rounds to a whole number. Because `GeneratedContent` stores numbers as `Double`, the adapters reject integers that would change value during delivery. Use a string for identifiers that must preserve every digit.
 - **Tool call arguments**: Before any tool call is emitted to `LanguageModelSession` (and before `Tool.call(arguments:)` runs), all three adapters require a tool enabled for this turn and validate the assembled JSON arguments against its original `GenerationSchema`. Disabled or unknown tools and schema violations throw `GeneratedContent.ParsingError`; on OpenAI protocols, structurally malformed tool JSON throws ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)``.
 - **Tool execution**: Failed, cancelled, incomplete, or content-filtered rounds do not dispatch tools. A completed Responses envelope cannot authorize a function item marked `incomplete`. Gemini holds validated calls across continuation hops until the interaction finishes with `requires_action` or `completed`, and discards calls from failed attempts before retrying.
-
-```swift
-@Generable
-struct ReceiptSummary {
-  @Guide(description: "Merchant name")
-  var merchant: String
-
-  @Guide(description: "Confidence score from 1 to 10", .range(1...10))
-  var confidence: Int
-}
-
-let response = try await session.respond(
-  to: Prompt("Extract the merchant from: Blue Bottle Coffee, $6.50."),
-  generating: ReceiptSummary.self
-)
-```
 
 ### Tool Pairing and Parallel Tool Assembly
 

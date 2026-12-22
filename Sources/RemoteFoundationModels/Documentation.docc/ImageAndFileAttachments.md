@@ -4,7 +4,7 @@ Normalize images and opt into UTF-8 text files, PDFs, and supported Office and O
 
 ## Overview
 
-All three adapters support standard `FoundationModels` image attachments (`Attachment(cgImage)` and `Attachment(imageURL:)`) across iOS, macOS, visionOS, and watchOS using `CoreGraphics` and `ImageIO` with zero `UIKit` or `AppKit` imports. On OS 27.2+, the package extends `Attachment` with `init(data:contentType:)` and `init(fileURL:)`.
+All three adapters support standard `FoundationModels` image attachments (`Attachment(cgImage)` and `Attachment(imageURL:)`) across iOS, macOS, visionOS, and watchOS using `CoreGraphics` and `ImageIO` with zero `UIKit` or `AppKit` imports. On OS 27.2+, you can also pass encoded bytes with `Attachment(data: imageData, contentType: .png)` or read a local file with `try Attachment(fileURL: imageURL)`.
 
 When building a transcript directly, use `Transcript.Attachment.data` with a `Transcript.DataAttachment`. To reuse that value in a `Prompt` without losing its metadata, use `Attachment(PromptFile(attachment))`. Both convenience initializers create a ``PromptFile`` for you. You can also pass your own `DataAttachmentRepresentable` to `Attachment`.
 
