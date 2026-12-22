@@ -46,10 +46,22 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
         annotations.removeAll()
         text = snapshot
       }
-      // Even a shorter snapshot can supply citations for the common prefix.
-      if let values {
-        for (index, value) in values.enumerated() { annotations[index] = value }
+      // Snapshot arrays can omit earlier citations. Only streamed indices are authoritative.
+      if let values, !values.isEmpty {
+        var seen = Set(annotations.values)
+        var next = 0
+        for (index, value) in values.enumerated() where seen.insert(value).inserted {
+          next = max(next, index)
+          while annotations[next] != nil { next += 1 }
+          annotations[next] = value
+        }
       }
+    }
+
+    var replayBlock: JSONValue {
+      var block: JSONObject = ["type": "output_text", "text": .string(text)]
+      block.setIfPresent("annotations", replayAnnotations)
+      return .object(block)
     }
 
     var replayAnnotations: JSONValue? {
@@ -139,9 +151,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
           block["text"] = .string(part.text)
           content[index] = .object(block)
         } else {
-          var block: JSONObject = ["type": "output_text", "text": .string(part.text)]
-          block.setIfPresent("annotations", part.replayAnnotations)
-          content.append(.object(block))
+          content.append(part.replayBlock)
         }
       }
       if !text.utf8.starts(with: OpenAIResponsesSSEAccumulator.messageText(content).utf8) { content = snapshot }
@@ -621,6 +631,20 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   }
 
   private mutating func applyDoneItem(_ item: JSONObject, to slot: inout ItemSlot) -> [Emission] {
+    var item = item
+    if slot.type == "message", let content = item["content"]?.arrayValue,
+      slot.textParts.values.contains(where: { !$0.text.isEmpty && !$0.annotations.isEmpty })
+    {
+      let parts = slot.orderedParts.map(\.value)
+      let streamed = parts.map(\.text)
+      let terminal = content.compactMap(TextPart.text(in:))
+      // Part-local offsets cannot follow a split or joined block. Keep the cited layout.
+      if terminal.count == content.count, streamed != terminal,
+        streamed.joined().utf8.elementsEqual(terminal.joined().utf8)
+      {
+        item["content"] = .array(parts.map(\.replayBlock))
+      }
+    }
     applyAddedItem(item, to: &slot)
     var snapshot = slot.doneItem ?? JSONObject()
     for (key, value) in item where !value.isNull {

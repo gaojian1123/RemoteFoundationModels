@@ -623,20 +623,15 @@ final class GeminiStreamTranslator {
       switch target {
       case .thought(let thought):
         guard step["type"] == "thought" else { continue }
-        if let previous = thought.rawStep["signature"]?.stringValue, !previous.isEmpty { continue }
         var updated = thought.rawStep
+        let previous = updated["signature"]?.stringValue
         let signature = step["signature"]?.stringValue
+        if let previous, !previous.isEmpty, signature != previous { continue }
         if let summary = step["summary"]?.arrayValue, !summary.isEmpty {
-          let text = Self.extractBlocksText(from: updated["summary"])
-          guard text.isEmpty || text.utf8.elementsEqual(Self.extractBlocksText(from: .array(summary)).utf8) else {
-            continue
-          }
-          // A late signature belongs to the provider's original blocks, not the stream's chunk boundaries.
-          if signature?.isEmpty == false || summary.starts(with: updated["summary"]?.arrayValue ?? []) {
-            updated["summary"] = .array(summary)
-          }
+          guard Self.preservesSummary(updated["summary"], in: summary) else { continue }
+          updated["summary"] = .array(summary)
         }
-        if let signature, !signature.isEmpty {
+        if let signature, !signature.isEmpty, signature != previous {
           updated["signature"] = .string(signature)
           try await sink.updateReasoningSignature(Data(signature.utf8), entryID: thought.entryID)
         }
@@ -652,6 +647,13 @@ final class GeminiStreamTranslator {
         let original = recordedResponseSteps[position].step["content"]
         let text = Self.extractBlocksText(from: original)
         guard text.utf8.elementsEqual(Self.extractBlocksText(from: .array(parts)).utf8) else { continue }
+        if let streamed = original?.arrayValue,
+          streamed.contains(where: { $0["annotations"]?.arrayValue?.isEmpty == false }),
+          streamed.map({ $0["text"] }) != parts.map({ $0["text"] })
+        {
+          // Keep the cited blocks rather than guessing offsets in a different partition.
+          continue
+        }
         for i in parts.indices {
           guard var block = original?[i]?.objectValue, block["text"] == parts[i]["text"] else { continue }
           Self.addAnnotations(parts[i]["annotations"]?.arrayValue ?? [], to: &block)
@@ -664,6 +666,19 @@ final class GeminiStreamTranslator {
     if changedResponse, let entryID = sink.lastResponseEntryID {
       try await publishResponseMetadata(entryID: entryID)
     }
+  }
+
+  // Take a provider-supplied summary intact. Only plain text can be rechunked without losing metadata.
+  private static func preservesSummary(_ existing: JSONValue?, in summary: [JSONValue]) -> Bool {
+    guard let existing, !existing.isNull else { return true }
+    let blocks = existing.arrayValue ?? [existing]
+    if summary.starts(with: blocks) { return true }
+    for block in blocks where block.stringValue == nil {
+      guard block["type"] == "text", block["text"]?.stringValue != nil, block.objectValue?.count == 2 else {
+        return false
+      }
+    }
+    return extractBlocksText(from: .array(summary)).utf8.starts(with: extractBlocksText(from: existing).utf8)
   }
 
   private static func addAnnotations(_ values: [JSONValue], to block: inout JSONObject) {

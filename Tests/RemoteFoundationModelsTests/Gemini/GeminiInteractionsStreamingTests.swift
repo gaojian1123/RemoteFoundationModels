@@ -101,7 +101,7 @@ struct GeminiInteractionsStreamingTests {
 
       data: {"event_type":"step.stop","index":0}
 
-      data: {"event_type":"interaction.completed","interaction":{"status":"completed"}}
+      data: {"event_type":"interaction.completed","interaction":{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"OneTwo!","annotations":[{"type":"url_citation","url":"\(second)"}]}]}]}}
 
       """
     let unary = #"{"status":"completed","steps":[{"type":"model_output","content":\#(blocks)}]}"#
@@ -120,16 +120,27 @@ struct GeminiInteractionsStreamingTests {
     #expect(parts.map { $0["annotations"]?[0]?["url"]?.stringValue } == [first, streaming ? second : nil])
   }
 
-  @Test("Gemini completion adds metadata only to matching steps", arguments: [true, false])
-  func terminalReplayMetadata(matching: Bool) async throws {
+  @Test("Gemini completion adds metadata only to matching steps", arguments: [true, false], [true, false])
+  func terminalReplayMetadata(matching: Bool, signed: Bool) async throws {
     let url = "https://example.test/source?part=A%2BB#section"
     let streamed = "https://example.test/first?page=1"
     let repeated = "https://example.test/second#fees"
     let terminal = matching ? "Answer" : "Different"
-    let events = """
+    let signature = signed && !matching ? "other" : "signed"
+    let thought =
+      signed
+      ? #"""
+      data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","text":"Reason"}}
+
+      data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"\#(signature)"}}
+      """#
+      : """
       data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","text":"Re"}}
 
       data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","text":"ason"}}
+      """
+    let events = """
+      \(thought)
 
       data: {"event_type":"step.stop","index":0}
 
@@ -151,9 +162,9 @@ struct GeminiInteractionsStreamingTests {
     let body = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
     let steps = try #require(body["input"]?.arrayValue)
     #expect(steps.compactMap { $0["type"]?.stringValue } == ["user_input", "thought", "model_output", "user_input"])
-    let thought = try #require(steps.first { $0["type"] == .string("thought") })
-    #expect(thought["signature"] == .string("signed"))
-    #expect(thought["summary"]?[1]?["uri"] == .string(url))
+    let replayed = try #require(steps.first { $0["type"] == .string("thought") })
+    #expect(replayed["signature"] == .string(signature))
+    #expect(replayed["summary"]?[1]?["uri"]?.stringValue == (signed && !matching ? nil : url))
     let output = try #require(steps.first { $0["type"] == .string("model_output") })
     #expect(output["content"]?[0]?["text"] == .string("Answer"))
     let citations = try #require(output["content"]?[0]?["annotations"]?.arrayValue)

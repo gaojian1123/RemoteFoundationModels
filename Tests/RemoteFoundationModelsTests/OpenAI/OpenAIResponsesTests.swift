@@ -975,7 +975,7 @@ struct OpenAIResponsesTests {
 
   @Test(
     "Streamed citations survive missing and partial message snapshots",
-    arguments: ["none", "part", "prefix", "shorter", "partialCitation", "layout"],
+    arguments: ["none", "part", "prefix", "shorter", "partialCitation", "repeatedCitation", "layout"],
   )
   func citationOnlyDeltas(_ snapshot: String) async throws {
     let second = snapshot == "part" ? "he" : "here"
@@ -986,6 +986,8 @@ struct OpenAIResponsesTests {
         #"data: {"type":"response.content_part.done","item_id":"m","content_index":1,"part":{"type":"output_text","text":"here"}}"#
       case "partialCitation":
         #"data: {"type":"response.content_part.done","item_id":"m","content_index":1,"part":{"type":"output_text","text":"he","annotations":[{"type":"url_citation","url":"https://example.test/a?x=1"}]}}"#
+      case "repeatedCitation":
+        #"data: {"type":"response.content_part.done","item_id":"m","content_index":1,"part":{"type":"output_text","text":"here","annotations":[{"type":"url_citation","url":"https://example.test/b#2"}]}}"#
       default: ""
       }
     let firstCitation =
@@ -1031,6 +1033,46 @@ struct OpenAIResponsesTests {
     let annotations = try #require(parts.last?["annotations"]?.arrayValue)
     #expect(
       annotations.compactMap { $0["url"]?.stringValue } == ["https://example.test/a?x=1", "https://example.test/b#2"])
+  }
+
+  @Test("Responses keeps citation offsets when terminal parts split or join", arguments: [true, false])
+  func repartitionedCitations(split: Bool) async throws {
+    let deltas =
+      split
+      ? """
+      data: {"type":"response.output_text.delta","item_id":"m","content_index":0,"delta":"See "}
+
+      data: {"type":"response.output_text.delta","item_id":"m","content_index":1,"delta":"here"}
+      """
+      : #"data: {"type":"response.output_text.delta","item_id":"m","delta":"See here"}"#
+    let terminal =
+      split
+      ? #"[{"type":"output_text","text":"See here"}]"#
+      : #"[{"type":"output_text","text":"See "},{"type":"output_text","text":"here"}]"#
+    let start = split ? 0 : 4
+    let citation =
+      #"{"type":"url_citation","url":"https://example.test/a?x=1#fees","start_index":\#(start),"end_index":\#(start + 4)}"#
+    let events = """
+      \(deltas)
+
+      data: {"type":"response.output_text.annotation.added","item_id":"m","content_index":\(split ? 1 : 0),"annotation_index":0,"annotation":\(citation)}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"m","content":\(terminal)}]}}
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(events.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let model = OpenAIResponsesModel(id: "test", endpoint: .openAI(authentication: .none, transport: transport))
+    let session = LanguageModelSession(model: model)
+    let answer = try await session.respond(to: "Cite")
+    #expect(answer.content == "See here")
+    try await session.respond(to: "Next")
+    let request = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let message = try #require(request["input"]?.arrayValue?.first { $0["id"] == .string("m") })
+    let parts = try #require(message["content"]?.arrayValue)
+    #expect(parts.compactMap { $0["text"]?.stringValue } == (split ? ["See ", "here"] : ["See here"]))
+    #expect(try parts.last?["annotations"]?[0] == TestJSON.parse(Data(citation.utf8)))
   }
 
   @Test("Refusal snapshots complete the explanation without quoting it in a diagnostic", arguments: [true, false])
