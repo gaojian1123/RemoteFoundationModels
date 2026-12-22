@@ -452,7 +452,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
       endpoint: .openAI(authentication: .apiKey("sk-img"), transport: transport),
-      options: .init(attachments: .init(imageEncoding: ImageEncoding(format: .jpeg(quality: 0.8), maxLongEdge: 16))),
+      options: .init(attachments: .init(image: .init(format: .jpeg(quality: 0.8), maxLongEdge: 16))),
     )
 
     let cgImage = try makeSampleCGImage(width: 64, height: 32)
@@ -484,7 +484,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
         authentication: .apiKey("sk-img"),
         transport: pngTransport,
       ),
-      options: .init(attachments: .init(imageEncoding: .losslessPNG)),
+      options: .init(attachments: .init(image: .losslessPNG)),
     )
     try await LanguageModelSession(model: pngModel).respond(to: prompt)
     let pngReqBody = try TestJSON.parse(try #require(pngTransport.recordedRequests[0].body))
@@ -549,29 +549,30 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
       endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-chat"), transport: transport),
-      options: .init(attachments: .init(pdfAttachments: .init(maxTotalBytes: pdfBytes.count))),
+      options: .init(attachments: .init(pdf: .init(maxTotalBytes: pdfBytes.count))),
     )
     #expect(try await model.supportsDataAttachmentType(.pdf) == true)
 
     let noVisionModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-chat")),
-      options: .init(attachments: .init(pdfAttachments: .default)),
-      capabilities: LanguageModelCapabilities([.toolCalling]),
+      endpoint: model.endpoint,
+      support: .init(capabilities: [.toolCalling]),
+      options: .init(attachments: .init(pdf: .default)),
     )
-    #expect(try await noVisionModel.supportsDataAttachmentType(.pdf) == false)
+    #expect(try await noVisionModel.supportsDataAttachmentType(.pdf) == true)
+    #expect(try await noVisionModel.supportsDataAttachmentType(.png) == false)
 
     // 1. PDF-only prompt stays multimodal (array, not plain string) with exact Chat Completions wire shape.
     let pdfOnlyPrompt = Prompt {
-      Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes))
+      Attachment(data: pdfBytes, contentType: .pdf)
     }
-    try await LanguageModelSession(model: model).respond(to: pdfOnlyPrompt)
+    try await LanguageModelSession(model: noVisionModel).respond(to: pdfOnlyPrompt)
 
     // 2. Mixed prompt preserves text, trimmed label, PDF, and image order.
     let cgImage = try makeSampleCGImage(width: 32, height: 16)
     let mixedPrompt = Prompt {
       "Inspect both attachments."
-      Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes)).label("  Policy PDF  ")
+      Attachment(data: pdfBytes, contentType: .pdf).label("  Policy PDF  ")
       Attachment(cgImage).label("Chart")
     }
     try await LanguageModelSession(model: model).respond(to: mixedPrompt)
@@ -602,14 +603,11 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     #expect(mixedParts[3] == .object(["type": .string("text"), "text": .string("Chart")]))
     #expect(mixedParts[4]["type"] == .string("image_url"))
 
-    // 3. Rejections dispatch zero HTTP requests (disabled, missing .vision, invalid header, multi-PDF over-limit, paired toolOutput).
-    try await assertPDFRejectionsDispatchZeroRequests(pdfA: pdfBytes, pdfB: pdfBytesB) {
-      pdfOptions, caps, transport in
+    try await assertPDFRejectionsDispatchZeroRequests(pdfA: pdfBytes, pdfB: pdfBytesB) { pdfOptions, transport in
       OpenAIChatCompletionsModel(
         id: "gpt-5.2",
         endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-chat"), transport: transport),
-        options: .init(attachments: .init(pdfAttachments: pdfOptions)),
-        capabilities: caps,
+        options: .init(attachments: .init(pdf: pdfOptions)),
       )
     }
   }

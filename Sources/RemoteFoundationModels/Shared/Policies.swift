@@ -28,20 +28,49 @@ public struct ExecutionPolicy: Sendable, Hashable {
   }
 }
 
-/// Local image encoding and permission to send unmodified PDF attachments.
+/// Per-request byte budget shared by all files in one attachment category.
+public struct FileAttachmentOptions: Sendable, Hashable {
+  /// Maximum aggregate raw size across retained files in this category, clamped to at least one byte.
+  public var maxTotalBytes: Int {
+    didSet { maxTotalBytes = max(1, maxTotalBytes) }
+  }
+
+  /// Allows up to 10 MiB of files in this category per request.
+  public static let `default` = FileAttachmentOptions()
+
+  /// Sets the raw byte limit before decoding or Base64 encoding.
+  public init(maxTotalBytes: Int = 10 * 1024 * 1024) {
+    self.maxTotalBytes = max(1, maxTotalBytes)
+  }
+}
+
+/// Independent policies for sending images and prompt files.
 public struct AttachmentPolicy: Sendable, Hashable {
-  /// How to normalize and encode images before sending them.
-  public var imageEncoding: ImageEncoding
-  /// Aggregate PDF budget, or `nil` to disable PDF input.
-  public var pdfAttachments: PDFAttachmentOptions?
+  /// How to encode images, or `nil` to disable image input and remove `.vision` from the model's capabilities.
+  public var image: ImageEncoding?
+  /// Aggregate PDF budget independent of `.vision`, or `nil` to disable PDF input.
+  public var pdf: PDFAttachmentOptions?
+  /// Budget for UTF-8 files sent as prompt text, or `nil` to disable text attachments.
+  public var text: FileAttachmentOptions?
+  /// Budget for unmodified Office and OpenDocument files, or `nil` to disable document input.
+  public var document: FileAttachmentOptions?
 
-  /// Uses the default image encoder and disables PDF attachments.
+  /// Uses the default image encoder and disables file attachments.
   public static let `default` = AttachmentPolicy()
+  /// Disables all attachment input, including images returned by tools.
+  public static let disabled = AttachmentPolicy(image: nil, pdf: nil, text: nil, document: nil)
 
-  /// Configures image encoding and optional inline PDF input.
-  public init(imageEncoding: ImageEncoding = .default, pdfAttachments: PDFAttachmentOptions? = nil) {
-    self.imageEncoding = imageEncoding
-    self.pdfAttachments = pdfAttachments
+  /// Configures each attachment type independently, with `nil` disabling that type.
+  public init(
+    image: ImageEncoding? = .default,
+    pdf: PDFAttachmentOptions? = nil,
+    text: FileAttachmentOptions? = nil,
+    document: FileAttachmentOptions? = nil,
+  ) {
+    self.image = image
+    self.pdf = pdf
+    self.text = text
+    self.document = document
   }
 }
 

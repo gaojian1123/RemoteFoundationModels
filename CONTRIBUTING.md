@@ -72,6 +72,9 @@ RFM_LIVE_TESTS=1 swift test --filter OpenAIStructuredOutputLiveTests
 # Gemini Interactions, structured output, model discovery, and image input
 RFM_LIVE_TESTS=1 swift test --filter GeminiLiveSmokeTests
 
+# OS 27.2+: synthetic text on Chat; synthetic text and a bundled DOCX on Responses and Interactions
+RFM_LIVE_TESTS=1 swift test --filter FileAttachmentLiveTests
+
 # A single stateless Responses prompt on a third-party or local gateway
 RFM_LIVE_TESTS=1 \
 RFM_LIVE_RESPONSES_BASE_URL="http://localhost:11434/v1" \
@@ -79,8 +82,9 @@ RFM_LIVE_RESPONSES_MODEL="qwen3:8b" \
 swift test --filter ResponsesGatewayLiveSmokeTests
 ```
 
-- **OpenAI**: Both suites default to `gpt-6-luna` and allow 1,024 output tokens per request to accommodate reasoning. Set `RFM_LIVE_OPENAI_MODEL` to override the model; other models use a 16-token limit. Set `RFM_LIVE_OPENAI_BASE_URL` to the full API prefix, including `/v1` if required. The `OpenAILiveSmokeTests` filter excludes the structured output suite.
+- **OpenAI**: The default model is `gpt-6-luna`. Set `RFM_LIVE_OPENAI_MODEL` to override it. Smoke and structured output tests allow 1,024 output tokens on the default model and 16 on other models. Set `RFM_LIVE_OPENAI_BASE_URL` to the full API prefix, including `/v1` if required. The `OpenAILiveSmokeTests` filter excludes the structured output and file attachment suites.
 - **Gemini**: Override the model with `RFM_LIVE_GEMINI_MODEL` and the service root or proxy prefix with `RFM_LIVE_GEMINI_BASE_URL`. Omit the API version; the endpoint appends it.
+- **File attachments**: The suite checks for reference codes that appear only in the synthetic files. It makes one request per configured adapter, with retries and Gemini continuations disabled and up to 1,024 output tokens. It doesn't read personal files.
 - **Responses gateway**: Both `RFM_LIVE_RESPONSES_BASE_URL` (full API prefix) and `RFM_LIVE_RESPONSES_MODEL` are required. Set `RFM_LIVE_RESPONSES_API_KEY` only if the gateway needs authentication. A missing or blank key selects `.none`; the suite never falls back to `RFM_LIVE_OPENAI_API_KEY`.
 
 ## Versioning & API Stability

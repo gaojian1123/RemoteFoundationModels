@@ -55,7 +55,7 @@ extension GeminiInteractionsModel {
   public struct Options: Sendable, Hashable {
     /// Inference timeouts and retries.
     public var execution: ExecutionPolicy
-    /// Local image encoding and opt-in PDF input.
+    /// Local image encoding and opt-in text, PDF, and document files.
     public var attachments: AttachmentPolicy
     /// Whether to request that the service skip new prefix cache writes.
     public var cacheWrites: CacheWrites

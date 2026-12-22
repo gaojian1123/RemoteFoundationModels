@@ -8,14 +8,6 @@ import os
 /// Output and tool schemas preserve optional properties, numeric bounds, and array counts.
 /// Guides such as regular expressions become description hints and are enforced locally.
 public struct GeminiInteractionsModel: LanguageModel, Sendable {
-  /// Default capability set advertised by `GeminiInteractionsModel`.
-  public static let defaultCapabilities = LanguageModelCapabilities([
-    .vision,
-    .guidedGeneration,
-    .reasoning,
-    .toolCalling,
-  ])
-
   /// Stateless `LanguageModelExecutor` for `GeminiInteractionsModel`.
   public struct Executor: LanguageModelExecutor, Sendable {
     /// Opaque, keyless `Sendable & Hashable` executor configuration obtained from
@@ -24,6 +16,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
       let executorURL: URL
       let apiVersion: GeminiAPIVersion
       let id: String
+      let support: ModelSupport
       let options: Options
     }
 
@@ -71,11 +64,18 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
       let bridged = try BridgedGenerationRequest(
         request,
         attachments: options.attachments,
-        capabilities: model.capabilities,
+        documentFormats: InlineDocument.Format.interactions,
+        support: configuration.support,
         reasoningScope: .allTurns,
       )
       let preparedSchemas = try PreparedTurnSchemas(
         schema: bridged.schema, tools: bridged.options.effectiveTools, target: .gemini,
+      )
+      var body = try GeminiTranscriptEncoder.encode(
+        bridged: bridged,
+        schemas: preparedSchemas,
+        configuration: configuration,
+        expectedOrigin: resolvedEndpoint.canonicalOrigin,
       )
       let headers = try await model.endpoint.prepareHeaders(for: .inference)
       let httpClient = RemoteHTTPClient(
@@ -88,7 +88,6 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
         schemas: preparedSchemas,
         sink: sink,
       )
-      var continuationToken: String? = nil
       var continuationsUsed = 0
       var finalStatus = "completed"
 
@@ -97,15 +96,6 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
         defer { translator.notifyUsageObserver(model.tokenUsageObserver) }
         while true {
           try Task.checkCancellation()
-
-          let body = GeminiTranscriptEncoder.encode(
-            bridged: bridged,
-            schemas: preparedSchemas,
-            modelID: configuration.id,
-            options: options,
-            expectedOrigin: resolvedEndpoint.canonicalOrigin,
-            continuationToken: continuationToken,
-          )
 
           let httpRequest = headers.makeRequest(
             method: "POST", url: resolvedEndpoint.url, body: body.encodedData(),
@@ -131,7 +121,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
               !token.isEmpty
             {
               continuationsUsed += 1
-              continuationToken = token
+              body["continuation_token"] = .string(token)
               continue
             }
 
@@ -184,16 +174,19 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
   public let id: String
   /// Remote endpoint used for inference.
   public let endpoint: GeminiEndpoint
+  /// Features and input types the model supports before applying the attachment policy.
+  public let support: ModelSupport
   /// Gemini Interactions protocol options.
   public let options: Options
-  /// Capabilities exposed to `FoundationModels` for this model instance.
+  /// Capabilities declared to `FoundationModels` after applying ``AttachmentPolicy`` to ``ModelSupport``.
   public let capabilities: LanguageModelCapabilities
   private let tokenUsageObserver: TokenUsageObserver?
 
   /// Pure-value executor configuration required by `LanguageModel`.
   public var executorConfiguration: Executor.Configuration {
     Executor.Configuration(
-      executorURL: endpoint.api.interactions.executorURL, apiVersion: endpoint.apiVersion, id: id, options: options,
+      executorURL: endpoint.api.interactions.executorURL, apiVersion: endpoint.apiVersion, id: id,
+      support: support, options: options,
     )
   }
 
@@ -206,29 +199,30 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
   public init(
     id: String,
     endpoint: GeminiEndpoint,
+    support: ModelSupport = .default,
     options: Options = .default,
-    capabilities: LanguageModelCapabilities = Self.defaultCapabilities,
     tokenUsageObserver: TokenUsageObserver? = nil,
   ) {
     self.id = id
     self.endpoint = endpoint
+    self.support = support
     self.options = options
-    self.capabilities = capabilities
+    self.capabilities = support.declaredCapabilities(for: options.attachments)
     self.tokenUsageObserver = tokenUsageObserver
   }
 
-  /// Reports whether this model accepts data attachments conforming to `type`.
+  /// Reports whether the model accepts a data attachment with the given input type.
   ///
-  /// Returns `true` for image types (`UTType.image`) when ``capabilities`` contains `.vision`,
-  /// and for PDF types (`UTType.pdf`) when ``capabilities`` contains `.vision` and
-  /// ``AttachmentPolicy/pdfAttachments`` has ``PDFAttachmentOptions/maxTotalBytes``
-  /// of at least `5` bytes (the mandatory `%PDF-` header length).
+  /// ``ModelSupport/dataAttachmentTypes`` can restrict inputs to exact types.
+  /// Images require `.vision` in ``capabilities``. Text, PDF, and document inputs depend on their
+  /// respective ``AttachmentPolicy`` budgets and the file formats supported by Interactions.
   @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
   public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
     BridgedGenerationRequest.supportsDataAttachmentType(
       type,
-      capabilities: capabilities,
-      pdfAttachments: options.attachments.pdfAttachments,
+      support: support,
+      attachments: options.attachments,
+      documentFormats: InlineDocument.Format.interactions,
     )
   }
 }

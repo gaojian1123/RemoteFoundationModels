@@ -4,14 +4,6 @@ public import UniformTypeIdentifiers
 
 /// Remote `LanguageModel` targeting the OpenAI Responses wire protocol (`POST .../responses`).
 public struct OpenAIResponsesModel: LanguageModel, Sendable {
-  /// Default capability set advertised by `OpenAIResponsesModel`.
-  public static let defaultCapabilities = LanguageModelCapabilities([
-    .vision,
-    .guidedGeneration,
-    .reasoning,
-    .toolCalling,
-  ])
-
   /// Stateless `LanguageModelExecutor` for `OpenAIResponsesModel`.
   public struct Executor: LanguageModelExecutor, Sendable {
     /// Opaque, keyless `Sendable & Hashable` executor configuration obtained from
@@ -19,6 +11,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     public struct Configuration: Sendable, Hashable {
       let executorURL: URL
       let id: String
+      let support: ModelSupport
       let options: Options
     }
 
@@ -56,15 +49,20 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
   public let id: String
   /// Remote endpoint used for inference.
   public let endpoint: OpenAIEndpoint
+  /// Features and input types the model supports before applying the attachment policy.
+  public let support: ModelSupport
   /// Responses protocol options.
   public let options: Options
-  /// Capabilities exposed to `FoundationModels` for this model instance.
+  /// Capabilities declared to `FoundationModels` after applying ``AttachmentPolicy`` to ``ModelSupport``.
   public let capabilities: LanguageModelCapabilities
   private let tokenUsageObserver: TokenUsageObserver?
 
   /// Pure-value executor configuration required by `LanguageModel`.
   public var executorConfiguration: Executor.Configuration {
-    Executor.Configuration(executorURL: endpoint.api.responses.executorURL, id: id, options: options)
+    Executor.Configuration(
+      executorURL: endpoint.api.responses.executorURL, id: id,
+      support: support, options: options,
+    )
   }
 
   /// The supplied API prefix with `responses` appended.
@@ -76,29 +74,30 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
   public init(
     id: String,
     endpoint: OpenAIEndpoint,
+    support: ModelSupport = .default,
     options: Options = .default,
-    capabilities: LanguageModelCapabilities = Self.defaultCapabilities,
     tokenUsageObserver: TokenUsageObserver? = nil,
   ) {
     self.id = id
     self.endpoint = endpoint
+    self.support = support
     self.options = options
-    self.capabilities = capabilities
+    self.capabilities = support.declaredCapabilities(for: options.attachments)
     self.tokenUsageObserver = tokenUsageObserver
   }
 
-  /// Reports whether this model accepts data attachments conforming to `type`.
+  /// Reports whether the model accepts a data attachment with the given input type.
   ///
-  /// Returns `true` for image types (`UTType.image`) when ``capabilities`` contains `.vision`,
-  /// and for PDF types (`UTType.pdf`) when ``capabilities`` contains `.vision` and
-  /// ``AttachmentPolicy/pdfAttachments`` has ``PDFAttachmentOptions/maxTotalBytes``
-  /// of at least `5` bytes (the mandatory `%PDF-` header length).
+  /// ``ModelSupport/dataAttachmentTypes`` can restrict inputs to exact types.
+  /// Images require `.vision` in ``capabilities``. Text, PDF, and document inputs depend on their
+  /// respective ``AttachmentPolicy`` budgets and the file formats supported by Responses.
   @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
   public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
     BridgedGenerationRequest.supportsDataAttachmentType(
       type,
-      capabilities: capabilities,
-      pdfAttachments: options.attachments.pdfAttachments,
+      support: support,
+      attachments: options.attachments,
+      documentFormats: Dialect.documentFormats,
     )
   }
 
@@ -112,7 +111,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         runtimeURL: endpointURL,
         modelID: configuration.id,
         endpoint: endpoint,
-        capabilities: capabilities,
+        support: configuration.support,
         execution: options.execution,
         attachments: options.attachments,
         reasoningScope: options.reasoningScope,
@@ -125,13 +124,14 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
   }
 
   struct Dialect: OpenAIProtocolDialect {
+    static let documentFormats = InlineDocument.Format.responses
     let configuration: Executor.Configuration
 
     var protocolID: String { "responses" }
     var roundPrefixTag: String { "r" }
 
-    func buildRequestBody(context: OpenAIRequestBuildContext) -> JSONObject {
-      OpenAIResponsesModel.buildRequestBody(context: context, configuration: configuration)
+    func buildRequestBody(context: OpenAIRequestBuildContext) throws -> JSONObject {
+      try OpenAIResponsesModel.buildRequestBody(context: context, configuration: configuration)
     }
 
     func makeTurnDecoder(output: PreparedGenerationSchema?) -> TurnDecoder {

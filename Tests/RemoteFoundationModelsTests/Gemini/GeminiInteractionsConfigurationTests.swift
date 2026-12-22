@@ -81,7 +81,7 @@ struct GeminiInteractionsConfigurationTests {
     #expect(options.maxContinuations == 0)
     options.maxContinuations = -7
     #expect(options.maxContinuations == 0)
-    options.attachments.pdfAttachments = .init(maxTotalBytes: 2048)
+    options.attachments.pdf = .init(maxTotalBytes: 2048)
 
     let model = GeminiInteractionsModel(
       id: "sample", endpoint: .gemini(authentication: .apiKey("key-A")), options: options,

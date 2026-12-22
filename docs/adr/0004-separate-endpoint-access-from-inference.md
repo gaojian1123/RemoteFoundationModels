@@ -1,6 +1,6 @@
 # Share endpoint access and let callers of the transport consume responses
 
-`RemoteEndpoint` owns the explicit base URL, authentication, extra headers, and transport for both model discovery and inference. Each model selects an identifier and a wire protocol dialect; its executor configuration contains only the address, identifier, and value options, never credentials, headers, or closures. This lets an application reuse access settings without making discovery mandatory or treating advertised capabilities as verified support.
+`RemoteEndpoint` owns the explicit base URL, authentication, extra headers, and transport for both model discovery and inference. Each model selects an identifier and a wire protocol dialect; its executor configuration contains only the address, identifier, caller-declared model support, and inference options, never credentials, headers, or closures. This lets an application reuse access settings without making discovery mandatory or treating advertised capabilities as verified support.
 
 ## Considered Options
 

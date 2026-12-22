@@ -3,6 +3,7 @@ import Foundation
 import FoundationModels
 import RemoteFoundationModels
 import Testing
+import UniformTypeIdentifiers
 
 private struct ConsumerTransport: HTTPTransport {
   func send(_ request: HTTPRequest) async throws -> HTTPResponse {
@@ -87,13 +88,105 @@ struct PublicAPISurfaceTests {
     #expect(Set(configurations).count == variants.count)
   }
 
+  @Test("Models sharing options keep separate capabilities, input types, and executor identities")
+  func sharedOptions() async throws {
+    let endpoint = RemoteEndpoint.openAI(authentication: .none)
+    let options = OpenAIResponsesModel.Options(
+      execution: .init(retryPolicy: .disabled), attachments: .init(pdf: .default),
+    )
+    func model(_ support: ModelSupport) -> OpenAIResponsesModel {
+      OpenAIResponsesModel(id: "sample", endpoint: endpoint, support: support, options: options)
+    }
+    let standard = OpenAIResponsesModel(id: "sample", endpoint: endpoint, options: options)
+    let noFeatures = model(.init(capabilities: []))
+    let noData = model(.init(dataAttachmentTypes: []))
+    let limited = model(.init(dataAttachmentTypes: [.png, .pdf]))
+    let reordered = model(
+      .init(capabilities: [.reasoning, .toolCalling, .vision, .guidedGeneration], dataAttachmentTypes: [.pdf, .png]))
+    let configurations = [standard, noFeatures, noData, limited].map(\.executorConfiguration)
+    #expect(Set(configurations).count == configurations.count)
+    #expect(limited.executorConfiguration == reordered.executorConfiguration)
+    #expect(!noFeatures.capabilities.contains(.vision))
+    #expect(noData.capabilities.contains(.vision))
+    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      #expect(try await noData.supportsDataAttachmentType(.pdf) == false)
+      #expect(try await limited.supportsDataAttachmentType(.pdf))
+    }
+  }
+
+  @Test("Disabling images removes only vision, with or without PDF input", arguments: [false, true])
+  func declaredCapabilities(pdfEnabled: Bool) async throws {
+    let openAI = RemoteEndpoint.openAI(authentication: .none)
+    let attachments: AttachmentPolicy = pdfEnabled ? .init(image: nil, pdf: .default) : .disabled
+    let support = ModelSupport(capabilities: [.vision, .toolCalling, .reasoning])
+    let models: [any LanguageModel] = [
+      OpenAIChatCompletionsModel(
+        id: "test", endpoint: openAI, support: support, options: .init(attachments: attachments),
+      ),
+      OpenAIResponsesModel(
+        id: "test", endpoint: openAI, support: support, options: .init(attachments: attachments),
+      ),
+      GeminiInteractionsModel(
+        id: "test", endpoint: .gemini(authentication: .none), support: support,
+        options: .init(attachments: attachments),
+      ),
+    ]
+    for model in models {
+      #expect(!model.capabilities.contains(.vision))
+      #expect(!model.capabilities.contains(.guidedGeneration))
+      #expect(model.capabilities.contains(.reasoning))
+      #expect(model.capabilities.contains(.toolCalling))
+      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+        #expect(try await model.supportsDataAttachmentType(.png) == false)
+        #expect(try await model.supportsDataAttachmentType(.pdf) == pdfEnabled)
+      }
+    }
+  }
+
+  @Test(
+    "Direct requests cannot enable features missing from the executor's model support",
+    arguments: [LanguageModelCapabilities.Capability.toolCalling, .guidedGeneration, .reasoning],
+  )
+  func executorCapabilities(_ feature: LanguageModelCapabilities.Capability) async throws {
+    let endpoint = RemoteEndpoint.openAI(
+      authentication: .apiKey {
+        Issue.record("Unsupported capabilities must fail before authentication")
+        throw CancellationError()
+      },
+      transport: ConsumerTransport(),
+    )
+    let model = OpenAIResponsesModel(id: "sample", endpoint: endpoint, support: .init(capabilities: []))
+    let executor = try OpenAIResponsesModel.Executor(configuration: model.executorConfiguration)
+    let tool = Transcript.ToolDefinition(
+      name: "weather", description: "Forecast", parameters: ReadmeWeatherTool.Arguments.generationSchema,
+    )
+    let request = LanguageModelExecutorGenerationRequest(
+      id: UUID(), transcript: Transcript(entries: [.prompt(.init(segments: [.text(.init(content: "Hi"))]))]),
+      enabledTools: feature == .toolCalling ? [tool] : [],
+      schema: feature == .guidedGeneration ? ReadmeReceiptSummary.generationSchema : nil,
+      generationOptions: .init(), contextOptions: feature == .reasoning ? .init(reasoningLevel: .deep) : .init(),
+      metadata: [:],
+    )
+    do {
+      try await executor.respond(to: request, model: .init(id: model.id, endpoint: endpoint), streamingInto: .init())
+      Issue.record("Expected the unsupported capability to be rejected")
+    } catch LanguageModelError.unsupportedCapability(let error) {
+      #expect(error.capability == feature)
+    }
+  }
+
   @Test("README model, discovery and session examples compile without importing test support")
   func readmeExamples() throws {
     let endpoint = RemoteEndpoint.openAI(authentication: .apiKey("test"))
-    let attachments = AttachmentPolicy(pdfAttachments: .default)
+    let support = ModelSupport(
+      capabilities: [.vision, .guidedGeneration, .toolCalling],
+      dataAttachmentTypes: [.png, .pdf],
+    )
+    let execution = ExecutionPolicy(requestTimeout: .seconds(90), retryPolicy: .disabled)
+    let attachments = AttachmentPolicy(image: .losslessPNG, pdf: .init(maxTotalBytes: 20 * 1024 * 1024))
     let responses = OpenAIResponsesModel(
-      id: "gpt-5", endpoint: endpoint,
-      options: OpenAIResponsesModel.Options(attachments: attachments),
+      id: "gpt-5", endpoint: endpoint, support: support,
+      options: .init(execution: execution, attachments: attachments),
       tokenUsageObserver: { usage in
         _ = (usage.inputTokens, usage.outputTokens, usage.cachedInputTokens, usage.reasoningTokens)
       },
@@ -115,7 +208,8 @@ struct PublicAPISurfaceTests {
     )
     #expect(gemini.endpointURL.absoluteString == "https://generativelanguage.googleapis.com/v1beta/interactions")
     #expect(local.endpointURL.absoluteString == "http://localhost:11434/v1/chat/completions")
-    #expect(responses.options.attachments.pdfAttachments == .default)
+    #expect(responses.options.attachments.pdf?.maxTotalBytes == 20 * 1024 * 1024)
+    #expect(gemini.options.attachments.image == .losslessPNG)
     #expect(chat.capabilities.contains(.toolCalling))
 
     let responsesSession = LanguageModelSession(model: responses, instructions: "Answer concisely.")

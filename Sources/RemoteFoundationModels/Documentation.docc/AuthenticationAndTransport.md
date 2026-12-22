@@ -16,7 +16,7 @@ let available = try await endpoint.listModels()
 let model = OpenAIResponsesModel(id: "gpt-6.2-sol", endpoint: endpoint)
 ```
 
-Executor configurations are opaque `Hashable & Sendable` values. The operation address, including the native Gemini version, participates in identity. Credentials, additional headers, transports, callbacks, and URL user information, query, and fragment do not. Routing queries such as `api-version` come from the runtime endpoint only when the operation paths match. A direct executor call rejects a model with a different scheme, host, or effective port before looking up credentials. Store application preferences separately from model options.
+Executor configurations are opaque `Hashable & Sendable` values. The operation address (including the native Gemini version), model ID, ``ModelSupport``, and model options determine executor identity. Credentials, additional headers, transports, callbacks, and URL user information, query, and fragment do not. Routing queries such as `api-version` come from the runtime endpoint only when the operation paths match. A direct executor call rejects a model with a different scheme, host, or effective port before looking up credentials. Store application preferences separately from model options.
 
 ### Authentication
 

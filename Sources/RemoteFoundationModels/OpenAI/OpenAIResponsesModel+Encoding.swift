@@ -7,7 +7,7 @@ extension OpenAIResponsesModel {
   static func buildRequestBody(
     context: OpenAIRequestBuildContext,
     configuration: Executor.Configuration,
-  ) -> JSONObject {
+  ) throws -> JSONObject {
     let options = configuration.options
     let bridged = context.bridged
 
@@ -41,7 +41,7 @@ extension OpenAIResponsesModel {
       }
     }
 
-    let inputItems = encodeInput(from: bridged, origin: context.origin)
+    let inputItems = try encodeInput(from: bridged, origin: context.origin)
     if let instructions = bridged.joinedInstructions(appending: jsonObjectInstruction), !instructions.isEmpty {
       body["instructions"] = .string(instructions)
     }
@@ -100,13 +100,13 @@ extension OpenAIResponsesModel {
     var sequenceIndex: Int
     var wireOrder: Int
     var item: JSONObject
-    var isReasoning: Bool
+    var source: BridgedGenerationRequest.AssistantTurn.Item
   }
 
   private static func encodeInput(
     from bridged: BridgedGenerationRequest,
     origin: String,
-  ) -> [JSONValue] {
+  ) throws -> [JSONValue] {
     var inputItems: [JSONValue] = []
 
     for turn in bridged.turns {
@@ -124,7 +124,7 @@ extension OpenAIResponsesModel {
           ]))
 
       case .assistant(let assistantTurn):
-        let encodedItems = encodeAssistantTurn(assistantTurn, origin: origin)
+        let encodedItems = try encodeAssistantTurn(assistantTurn, origin: origin)
         inputItems.append(contentsOf: encodedItems)
 
       case .toolOutput(let id, _, let content):
@@ -133,7 +133,7 @@ extension OpenAIResponsesModel {
           multimodal: { .array($0) },
           textPart: { .object(["type": .string("input_text"), "text": .string($0)]) },
           imagePart: { .object(["type": .string("input_image"), "image_url": .string($0.dataURI)]) },
-          pdfPart: { encodePDFPart($0) },
+          documentPart: encodeDocument,
         )
         inputItems.append(
           .object([
@@ -152,25 +152,28 @@ extension OpenAIResponsesModel {
       emptyTextFallback: true,
       text: { .object(["type": .string("input_text"), "text": .string($0)]) },
       image: { .object(["type": .string("input_image"), "image_url": .string($0.dataURI)]) },
-      pdf: { encodePDFPart($0) },
+      document: encodeDocument,
     )
   }
 
-  private static func encodePDFPart(_ pdfData: Data) -> JSONValue {
+  private static func encodeDocument(_ document: InlineDocument) -> JSONValue {
     .object([
       "type": .string("input_file"),
-      "filename": .string("document.pdf"),
-      "file_data": .string("data:application/pdf;base64,\(pdfData.base64EncodedString())"),
+      "filename": .string(document.filename),
+      "file_data": .string(document.dataURI),
     ])
   }
 
   private static func encodeAssistantTurn(
     _ assistantTurn: BridgedGenerationRequest.AssistantTurn,
     origin: String,
-  ) -> [JSONValue] {
+  ) throws -> [JSONValue] {
     var records: [OrderedOutputRecord] = []
 
-    func appendHeldMessages(from metadata: [String: GeneratedContent], fallbackOrder: Int) {
+    func appendHeldMessages(
+      from metadata: [String: GeneratedContent], fallbackOrder: Int,
+      source: BridgedGenerationRequest.AssistantTurn.Item,
+    ) {
       guard let json = OpenAIReplayMetadata.string(for: OpenAIReplayMetadata.heldMessagesJSON, in: metadata),
         let items = try? JSONValue.parse(json).arrayValue
       else { return }
@@ -181,7 +184,7 @@ extension OpenAIResponsesModel {
             sequenceIndex: records.count,
             wireOrder: record["at"]?.intValue ?? fallbackOrder,
             item: item,
-            isReasoning: false,
+            source: source,
           ))
       }
     }
@@ -226,7 +229,7 @@ extension OpenAIResponsesModel {
             sequenceIndex: records.count,
             wireOrder: wireOrder,
             item: itemObj,
-            isReasoning: true,
+            source: item,
           ))
 
       case .response(let response, let plainText, let transcriptIndex):
@@ -234,7 +237,7 @@ extension OpenAIResponsesModel {
         let baseOrder =
           OpenAIReplayMetadata.int(for: OpenAIReplayMetadata.outputOrder, in: response.metadata) ?? transcriptIndex
 
-        if sameOrigin { appendHeldMessages(from: response.metadata, fallbackOrder: baseOrder) }
+        if sameOrigin { appendHeldMessages(from: response.metadata, fallbackOrder: baseOrder, source: item) }
 
         let itemObj: JSONObject
         if sameOrigin,
@@ -261,7 +264,7 @@ extension OpenAIResponsesModel {
             sequenceIndex: records.count,
             wireOrder: baseOrder,
             item: itemObj,
-            isReasoning: false,
+            source: item,
           ))
 
       case .toolCall(let call, let transcriptIndex, let roundMetadata):
@@ -284,14 +287,14 @@ extension OpenAIResponsesModel {
         let wireOrder =
           OpenAIReplayMetadata.int(for: OpenAIReplayMetadata.outputOrder, in: call.metadata) ?? transcriptIndex
         if let roundMetadata, OpenAIReplayMetadata.matchesOrigin(roundMetadata, expectedOrigin: origin) {
-          appendHeldMessages(from: roundMetadata, fallbackOrder: wireOrder)
+          appendHeldMessages(from: roundMetadata, fallbackOrder: wireOrder, source: item)
         }
         records.append(
           OrderedOutputRecord(
             sequenceIndex: records.count,
             wireOrder: wireOrder,
             item: itemObj,
-            isReasoning: false,
+            source: item,
           ))
       }
     }
@@ -305,10 +308,16 @@ extension OpenAIResponsesModel {
       return lhs.sequenceIndex < rhs.sequenceIndex
     }
     // Strip any trailing dangling `reasoning` items with no following output message or function call.
-    while let last = trimmed.last, last.isReasoning {
+    while let last = trimmed.last, case .reasoning = last.source {
       trimmed.removeLast()
     }
 
-    return trimmed.map { .object($0.item) }
+    return try trimmed.map { record in
+      try assistantTurn.validateReplay(
+        record.item, from: record.source,
+        imageType: "input_image", fileType: "input_file",
+      )
+      return .object(record.item)
+    }
   }
 }

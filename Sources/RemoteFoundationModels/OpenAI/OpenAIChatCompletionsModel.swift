@@ -4,14 +4,6 @@ public import UniformTypeIdentifiers
 
 /// Remote `LanguageModel` targeting the OpenAI Chat Completions wire protocol (`POST .../chat/completions`).
 public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
-  /// Default capability set advertised by `OpenAIChatCompletionsModel`.
-  public static let defaultCapabilities = LanguageModelCapabilities([
-    .vision,
-    .guidedGeneration,
-    .reasoning,
-    .toolCalling,
-  ])
-
   /// Stateless `LanguageModelExecutor` for `OpenAIChatCompletionsModel`.
   public struct Executor: LanguageModelExecutor, Sendable {
     /// Opaque, keyless `Sendable & Hashable` executor configuration obtained from
@@ -19,6 +11,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     public struct Configuration: Sendable, Hashable {
       let executorURL: URL
       let id: String
+      let support: ModelSupport
       let options: Options
     }
 
@@ -52,15 +45,20 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   public let id: String
   /// Remote endpoint used for inference.
   public let endpoint: OpenAIEndpoint
+  /// Features and input types the model supports before applying the attachment policy.
+  public let support: ModelSupport
   /// Chat Completions protocol options.
   public let options: Options
-  /// Capabilities exposed to `FoundationModels` for this model instance.
+  /// Capabilities declared to `FoundationModels` after applying ``AttachmentPolicy`` to ``ModelSupport``.
   public let capabilities: LanguageModelCapabilities
   private let tokenUsageObserver: TokenUsageObserver?
 
   /// Pure-value executor configuration required by `LanguageModel`.
   public var executorConfiguration: Executor.Configuration {
-    Executor.Configuration(executorURL: endpoint.api.chatCompletions.executorURL, id: id, options: options)
+    Executor.Configuration(
+      executorURL: endpoint.api.chatCompletions.executorURL, id: id,
+      support: support, options: options,
+    )
   }
 
   /// The supplied API prefix with `chat/completions` appended.
@@ -72,29 +70,30 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   public init(
     id: String,
     endpoint: OpenAIEndpoint,
+    support: ModelSupport = .default,
     options: Options = .default,
-    capabilities: LanguageModelCapabilities = Self.defaultCapabilities,
     tokenUsageObserver: TokenUsageObserver? = nil,
   ) {
     self.id = id
     self.endpoint = endpoint
+    self.support = support
     self.options = options
-    self.capabilities = capabilities
+    self.capabilities = support.declaredCapabilities(for: options.attachments)
     self.tokenUsageObserver = tokenUsageObserver
   }
 
-  /// Reports whether this model accepts data attachments conforming to `type`.
+  /// Reports whether the model accepts a data attachment with the given input type.
   ///
-  /// Returns `true` for image types (`UTType.image`) when ``capabilities`` contains `.vision`,
-  /// and for PDF types (`UTType.pdf`) when ``capabilities`` contains `.vision` and
-  /// ``AttachmentPolicy/pdfAttachments`` has ``PDFAttachmentOptions/maxTotalBytes``
-  /// of at least `5` bytes (the mandatory `%PDF-` header length).
+  /// ``ModelSupport/dataAttachmentTypes`` can restrict inputs to exact types.
+  /// Images require `.vision` in ``capabilities``. UTF-8 files and PDFs use ``AttachmentPolicy/text``
+  /// and ``AttachmentPolicy/pdf`` independently. Chat Completions doesn't accept Office or OpenDocument files.
   @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
   public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
     BridgedGenerationRequest.supportsDataAttachmentType(
       type,
-      capabilities: capabilities,
-      pdfAttachments: options.attachments.pdfAttachments,
+      support: support,
+      attachments: options.attachments,
+      documentFormats: Dialect.documentFormats,
     )
   }
 
@@ -108,7 +107,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
         runtimeURL: endpointURL,
         modelID: configuration.id,
         endpoint: endpoint,
-        capabilities: capabilities,
+        support: configuration.support,
         execution: options.execution,
         attachments: options.attachments,
         reasoningScope: options.reasoningReplay.scope,
@@ -121,6 +120,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   }
 
   struct Dialect: OpenAIProtocolDialect {
+    static let documentFormats: Set<InlineDocument.Format> = [.pdf]
     let configuration: Executor.Configuration
 
     var protocolID: String { "chat_completions" }

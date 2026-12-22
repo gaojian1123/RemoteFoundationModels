@@ -2,9 +2,9 @@ import Foundation
 
 /// Opt-in configuration for inline PDF prompt attachments (`UTType.pdf`) on OS 27.2+.
 ///
-/// Inline PDF attachments are disabled by default (`attachments.pdfAttachments == nil`) across all adapters.
-/// When configured on a model whose capabilities include `.vision`, non-empty PDF bytes beginning
-/// with the 5-byte `%PDF-` header from user `.prompt` entries are serialized inline as Base64
+/// Inline PDF attachments are disabled by default (`attachments.pdf == nil`) across all adapters.
+/// Enable PDFs only for endpoints that accept them. PDF input is independent of `.vision`.
+/// PDF bytes beginning with the 5-byte `%PDF-` header from user `.prompt` entries are serialized inline as Base64
 /// without stripping original PDF document metadata or modifying document contents. Violations
 /// throw `LanguageModelError.unsupportedTranscriptContent` before any HTTP request is dispatched.
 public struct PDFAttachmentOptions: Sendable, Hashable, Codable {
@@ -13,7 +13,7 @@ public struct PDFAttachmentOptions: Sendable, Hashable, Codable {
   ///
   /// Exact-limit payloads (`totalBytes == maxTotalBytes`) are accepted; payloads exceeding this
   /// limit are rejected before Base64 encoding or dispatching any HTTP request. Set
-  /// `attachments.pdfAttachments = nil` on model options to disable inline PDF attachments entirely.
+  /// `attachments.pdf = nil` on model options to disable inline PDF attachments entirely.
   public var maxTotalBytes: Int {
     didSet { maxTotalBytes = max(1, maxTotalBytes) }
   }

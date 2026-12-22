@@ -11,7 +11,7 @@
 
 面向远端 OpenAI、Google Gemini 以及 OpenAI 兼容推理服务的 Apple OS 27 `FoundationModels`（`LanguageModel` 与 `LanguageModelExecutor`）即插即用适配器。
 
-将任意受支持的远端模型直接接入 `LanguageModelSession`，即可复用与端侧 Apple Intelligence 完全一致的 `Prompt`、`@Generable`、`Tool`、流式响应、推理过程（reasoning）及原生图像（以及 OS 27.2+ 可选内联 PDF）附件 API——零外部包依赖，零 `UIKit` / `AppKit` 导入。
+将任意受支持的远端模型接入 `LanguageModelSession`，即可使用 `Prompt`、`@Generable`、`Tool`、流式响应、推理过程（reasoning）及原生图像附件，零外部包依赖，零 `UIKit` / `AppKit` 导入。OS 27.2+ 还可按需启用文本、PDF 及受支持的 Office 和 OpenDocument 文件。
 
 ## 核心特性
 
@@ -135,13 +135,28 @@ let response = try await session.respond(
 
 按协议族而非服务商选择工厂。显式传入 HTTP(S) `baseURL` 时需要 `try`。`.openAI` 接受完整的 API 路径前缀，包括服务要求的版本号。`.gemini` 接受服务根地址或代理前缀，版本由 `apiVersion` 单独指定。详见 [URL 示例](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md#supply-an-opaque-path-prefix)。
 
-三个适配器都支持 `ExecutionPolicy` 和 `AttachmentPolicy`。Chat Completions 和 Responses 共用 `structuredOutput`（`OpenAIStructuredOutput`）和 `tools`（`OpenAIToolOptions`）两组选项。
+三个适配器都分别接收 `support` 和 `options`。`support` 声明模型支持的能力和输入类型；`options.execution` 配置超时和重试，`options.attachments` 决定应用允许发送哪些附件、如何编码以及大小限制。使用同一适配器的不同模型即使能力不同，也可以共用一份 `Options`。
+
+Chat Completions 和 Responses 共用 `structuredOutput`（`OpenAIStructuredOutput`）和 `tools`（`OpenAIToolOptions`）两组选项。
+
+`ModelSupport` 默认包含 `.vision`、`.guidedGeneration`、`.reasoning` 和 `.toolCalling`。传入 `capabilities` 会替换整个默认集合。只读属性 `model.capabilities` 表示结合附件策略后向会话声明的实际能力。
+
+下面的示例不声明推理能力，只接受 PNG 和 PDF 数据附件，并将每次请求的 PDF 总大小限制为 20 MiB：
 
 ```swift
+import UniformTypeIdentifiers
+
+let support = ModelSupport(
+  capabilities: [.vision, .guidedGeneration, .toolCalling],
+  dataAttachmentTypes: [.png, .pdf]
+)
 let execution = ExecutionPolicy(requestTimeout: .seconds(90), retryPolicy: .disabled)
-let attachments = AttachmentPolicy(pdfAttachments: .default)
+let attachments = AttachmentPolicy(image: .losslessPNG, pdf: .init(maxTotalBytes: 20 * 1024 * 1024))
 let options = OpenAIResponsesModel.Options(execution: execution, attachments: attachments)
+let model = OpenAIResponsesModel(id: modelID, endpoint: endpoint, support: support, options: options)
 ```
+
+在 OS 27.2+ 上，`support.dataAttachmentTypes` **精确匹配**原始 `UTType`，例如 `.image` 不会放行 `.png`。`nil` 表示不额外限制，`[]` 拒绝所有数据附件，包括通过 `Attachment(fileURL:)` 创建的附件。该限制不影响原生 `Attachment(cgImage)` 或 `Attachment(imageURL:)`。列出某个类型不能启用已禁用的附件类别，也不能突破协议支持范围。
 
 两个 OpenAI 适配器都不支持 Top-K 采样（`.random(top:seed:)`），均支持 Top-P。只有 Chat 接受种子，且数值不能超过 `Int64.max`。Gemini Interactions 不接受显式设置的 `temperature` 和 `samplingMode`。不支持的组合会在读取凭据前抛出 `RemoteModelError.incompatibleEndpoint`。
 
@@ -217,9 +232,11 @@ let response = try await session.respond(to: "What's the weather in Tokyo?")
 
 请为不同账号和租户分别保存对话记录。回放身份不包含凭据、请求头或 URL 查询参数，并将 `/a` 与 `/%61` 这样的等价路径视为同一路由。
 
-### 原生图像与可选内联 PDF 附件
+### 原生图像与可选文件附件
 
-使用标准 `FoundationModels` 的 `Attachment(cgImage)` / `Attachment(imageURL:)` 传入图像（在 OS 27.2+ 上也支持 `DataAttachmentRepresentable` / `Transcript.DataAttachment`，且三个模型均实现了 `supportsDataAttachmentType(_:)`）：
+传入 `attachments: .disabled` 可禁用所有附件。发送图像需要 `support.capabilities` 包含 `.vision`，且 `options.attachments.image` 不为 `nil`。设置 `image: nil` 会从 `model.capabilities` 中移除 `.vision`，不影响其他能力。适配器会拒绝提示、已配对工具结果和回放历史中的禁用图像，包括 Responses 消息和 Gemini 推理摘要中的图像。
+
+使用 `FoundationModels` 原生的 `Attachment(cgImage)` 或 `Attachment(imageURL:)` 传入图像。OS 27.2+ 还可用 `Attachment(data: imageData, contentType: .png)` 传入已编码的图像数据：
 
 ```swift
 let prompt = Prompt {
@@ -229,17 +246,41 @@ let prompt = Prompt {
 let response = try await session.respond(to: prompt)
 ```
 
-`ImageEncoding` 基于 `CoreGraphics` 和 `ImageIO`，内置感知内存压力的 LRU 缓存。它按 EXIF 方向旋正图像，剥离 EXIF/GPS/TIFF/IPTC 元数据并禁用内嵌缩略图。默认长边上限为 2048 像素，透明区域铺白，并以质量 0.85 编码为 sRGB JPEG。将 `attachments.imageEncoding` 设为 `.losslessPNG` 可保留透明度；用 `ImageEncoding(format: .png, maxLongEdge: nil)` 可同时禁用缩放。Gemini 的 `imageResolution` 控制服务端的图像处理精度，不控制本地编码。
+`ImageEncoding` 基于 `CoreGraphics` 和 `ImageIO`，内置感知内存压力的 LRU 缓存。它按 EXIF 方向旋正图像，剥离 EXIF/GPS/TIFF/IPTC 元数据并禁用内嵌缩略图。默认长边上限为 2048 像素，透明区域铺白，并以质量 0.85 编码为 sRGB JPEG。将 `attachments.image` 设为 `.losslessPNG` 可保留透明度；用 `ImageEncoding(format: .png, maxLongEdge: nil)` 可同时禁用缩放。Gemini 的 `imageResolution` 控制服务端的图像处理精度，不控制本地编码。
+
+#### 文本与文档（OS 27.2+）
+
+使用 `Attachment(data:contentType:)` 传入内存中的数据，或用 `try Attachment(fileURL:)` 读取本地文件。以下类别均需独立启用，不依赖 `.vision`：
+
+- `text`：三个适配器均将 UTF-8 纯文本、Markdown、JSON、CSV、TSV 和系统识别的源码作为文本片段发送，保留空白和顺序。
+- `document`：Responses 和 Gemini Interactions 支持 DOC、DOCX、XLS、XLSX、PPT、PPTX、ODT。Gemini 另支持 DOTX、ODS、ODP。Chat Completions 在本地拒绝这些文档。
+- `pdf`：三个适配器均支持显式启用 PDF，开关独立于 `document`。
+
+```swift
+import UniformTypeIdentifiers
+
+let files = AttachmentPolicy(image: nil, text: .init(maxTotalBytes: 64 * 1024), document: .default)
+let model = OpenAIResponsesModel(id: modelID, endpoint: endpoint, options: .init(attachments: files))
+let response = try await LanguageModelSession(model: model).respond {
+  "Compare the notes with the report."
+  Attachment(data: notesData, contentType: .plainText).label("Notes")
+  try Attachment(fileURL: reportURL).label("Report")
+}
+```
+
+`reportURL` 指向 `report.docx` 等本地文件。初始化器会推断文件类型并同步读取内容，支持安全作用域 URL，不会发送本地路径或原始文件名。大文件请在主线程之外读取；模型的大小限制在发送前生效，不限制本地读取量。
+
+各类文件仅限用户提示，按类别分别累计 `maxTotalBytes`（默认各 10 MiB），包括保留的历史附件。文本必须是非空且不含 NUL 的 UTF-8。文档连同元数据原样发送，适配器只校验类型和容器文件头，不解析文件内容，也不探测远端模型是否支持。详见[文件校验和传输格式](Sources/RemoteFoundationModels/Documentation.docc/ImageAndPDFAttachments.md)。
 
 #### 可选内联 PDF 附件（OS 27.2+）
 
-三种模型均**默认禁用**内联 PDF 提示附件（`attachments.pdfAttachments == nil`）。可在包含 `.vision` 能力的模型上显式启用，使用 `Transcript.DataAttachment` 或 `DataAttachmentRepresentable` 传入 `UTType.pdf`：
+三种模型均**默认禁用**内联 PDF 提示附件（`attachments.pdf == nil`），与 `.vision` 相互独立。仅在确认远端模型接受 PDF 后启用，使用 `Attachment(data: pdfData, contentType: .pdf)` 传入 PDF。可用 `AttachmentPolicy(pdf: .default)` 保留图像编码，也可以只允许 PDF：
 
 ```swift
 let pdfModel = OpenAIResponsesModel(
   id: "gpt-6.2-sol",
   endpoint: .openAI(authentication: .apiKey(apiKey)),
-  options: .init(attachments: .init(pdfAttachments: .default)) // 10 MiB 原始字节总量上限
+  options: .init(attachments: .init(image: nil, pdf: .default)) // 10 MiB 原始字节总量上限
 )
 ```
 
@@ -292,7 +333,7 @@ let gemini = RemoteEndpoint.gemini(apiVersion: .v1beta, authentication: .apiKey(
 let geminiModels = try await gemini.listModels(maxPages: 5)
 ```
 
-选择模型时传入 `DiscoveredModel.id`，而不是展示名称。OpenAI 兼容目录保留 ID 中的 `models/` 前缀，仅原生 Gemini 资源名称会去掉该前缀。结果包含可选的展示名称、归属、上下文和输出上限，以及**三态 `Bool?` 能力标记**（`supportsVision`、`supportsToolCalling`、`supportsStructuredOutput`、`supportsReasoning`）。服务商未上报的字段保持为 `nil`。查询不会改写模型声明的 `capabilities`。使用自有目录的应用可以直接传入模型 ID。
+选择模型时传入 `DiscoveredModel.id`，而不是展示名称。OpenAI 兼容目录保留 ID 中的 `models/` 前缀，仅原生 Gemini 资源名称会去掉该前缀。结果包含可选的展示名称、归属、上下文和输出上限，以及**三态 `Bool?` 能力标记**（`supportsVision`、`supportsToolCalling`、`supportsStructuredOutput`、`supportsReasoning`）。服务商未上报的字段保持为 `nil`。查询不会自动设置模型的 `support`。使用自有目录的应用可以直接传入模型 ID。
 
 ## 认证、隐私与可观测性
 
@@ -349,7 +390,7 @@ dedicated.close()
 
 - **内置传输**：临时会话禁用缓存、Cookie 与凭据存储。同源重定向保留认证头，跨源重定向以 `RemoteModelError.redirectRefused` 拒绝。自行替换网络实现时需自行落实重定向和隐私策略。
 - **回放元数据**：Responses 引用和 Gemini 摘要中的链接会移除 URL 用户信息、查询参数和片段。如果脱敏会改动已签名的 Gemini 思考步骤，适配器会拒绝该响应，既不保存敏感链接，也不篡改签名内容。这项处理不适用于生成的正文。
-- **无元数据图像（可选原始 PDF）**：`ImageEncoding` 上传前始终 100% 剥离 EXIF、GPS、TIFF 与 IPTC 元数据并禁用内嵌缩略图；可选内联 PDF（`PDFAttachmentOptions`）按原字节传输，不剥离原始 PDF 文档元数据。
+- **图像与文件隐私**：`ImageEncoding` 会剥离 EXIF、GPS、TIFF 与 IPTC 元数据并禁用内嵌缩略图。显式启用的文档和 PDF 保留原始元数据和内嵌对象，文本文件则作为提示文本发送。
 - **无状态请求**：OpenAI Responses 与 Gemini Interactions 始终发送 `"store": false`。Gemini 隐式前缀缓存单独控制。
 
 如需私密报告安全问题，请参阅 [SECURITY.md](SECURITY.md)。
@@ -360,7 +401,7 @@ dedicated.close()
 
 | 层级 | 错误类型 | 说明 |
 | --- | --- | --- |
-| **Apple `FoundationModels`** | `LanguageModelError.rateLimited`、`.timeout`、`.contextSizeExceeded`、`.guardrailViolation`、`.refusal`、`.unsupportedTranscriptContent`、`.unsupportedGenerationGuide`、`GeneratedContent.ParsingError`、`CancellationError` | 遵循 `Retry-After`、`retry-after-ms`、`google.rpc.RetryInfo` 与 `x-should-retry`；`CancellationError` 严格透传且永不重试。 |
+| **Apple `FoundationModels`** | `LanguageModelError.rateLimited`、`.timeout`、`.contextSizeExceeded`、`.guardrailViolation`、`.refusal`、`.unsupportedCapability`、`.unsupportedTranscriptContent`、`.unsupportedGenerationGuide`、`GeneratedContent.ParsingError`、`CancellationError` | 遵循 `Retry-After`、`retry-after-ms`、`google.rpc.RetryInfo` 与 `x-should-retry`；`CancellationError` 严格透传且永不重试。 |
 | **结构化 `RemoteModelError`** | `missingCredentials`、`unauthorized`、`forbidden`、`quotaExceeded`、`incompatibleEndpoint`、`streamInterrupted`、`redirectRefused`、`authenticationChallengeCancelled`、`networkUnavailable`、`serverError`、`httpError` | 提供 `statusCode`、`providerCode`、`retryAfter`、`isRetryable` 与 `isQuotaExhausted`。 |
 
 关键可靠性保证：

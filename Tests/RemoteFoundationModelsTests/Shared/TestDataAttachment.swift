@@ -5,39 +5,16 @@ import RemoteFoundationModelsTestSupport
 import Testing
 import UniformTypeIdentifiers
 
-@available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
-struct TestDataAttachment: DataAttachmentRepresentable {
-  let contentType: UTType
-  let data: Data
-
-  init(contentType: UTType, data: Data) {
-    self.contentType = contentType
-    self.data = data
-  }
-
-  init(_ attachment: Transcript.DataAttachment) throws {
-    self.contentType = attachment.contentType
-    self.data = attachment.content
-  }
-
-  var transcriptRepresentation: Transcript.DataAttachment {
-    Transcript.DataAttachment(contentType: contentType, content: data)
-  }
-}
-
-/// Exercises the five mandatory PDF rejection cases (disabled, missing `.vision`, invalid header,
-/// multi-PDF over-limit, paired `.toolOutput`) against an adapter and asserts zero HTTP requests.
+/// Verifies disabled, malformed, over-budget, and tool-output PDFs fail before dispatch.
 @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
 func assertPDFRejectionsDispatchZeroRequests<Model: LanguageModel>(
   pdfA: Data,
   pdfB: Data,
-  makeModel: (PDFAttachmentOptions?, LanguageModelCapabilities, any HTTPTransport) throws -> Model,
+  makeModel: (PDFAttachmentOptions?, any HTTPTransport) throws -> Model,
   sourceLocation: SourceLocation = #_sourceLocation,
 ) async throws {
   let rejectTransport = StubHTTPTransport()
-  let defaultCaps = LanguageModelCapabilities([.vision, .guidedGeneration, .reasoning, .toolCalling])
-  let noVisionCaps = LanguageModelCapabilities([.guidedGeneration, .toolCalling])
-  let pdfPrompt = Prompt { Attachment(TestDataAttachment(contentType: .pdf, data: pdfA)) }
+  let pdfPrompt = Prompt { Attachment(data: pdfA, contentType: .pdf) }
 
   let pairedToolTranscript = Transcript(entries: [
     .prompt(.init(segments: [.text(.init(content: "Fetch"))])),
@@ -54,22 +31,21 @@ func assertPDFRejectionsDispatchZeroRequests<Model: LanguageModel>(
   ])
 
   let rejectCases: [(Model, Transcript?, Prompt)] = try [
-    (makeModel(nil, defaultCaps, rejectTransport), nil, pdfPrompt),
-    (makeModel(.default, noVisionCaps, rejectTransport), nil, pdfPrompt),
+    (makeModel(nil, rejectTransport), nil, pdfPrompt),
     (
-      makeModel(.default, defaultCaps, rejectTransport),
+      makeModel(.default, rejectTransport),
       nil,
-      Prompt { Attachment(TestDataAttachment(contentType: .pdf, data: Data("not-a-pdf".utf8))) },
+      Prompt { Attachment(data: Data("not-a-pdf".utf8), contentType: .pdf) },
     ),
     (
-      makeModel(.init(maxTotalBytes: pdfA.count + pdfB.count - 1), defaultCaps, rejectTransport),
+      makeModel(.init(maxTotalBytes: pdfA.count + pdfB.count - 1), rejectTransport),
       nil,
       Prompt {
-        Attachment(TestDataAttachment(contentType: .pdf, data: pdfA))
-        Attachment(TestDataAttachment(contentType: .pdf, data: pdfB))
+        Attachment(data: pdfA, contentType: .pdf)
+        Attachment(data: pdfB, contentType: .pdf)
       },
     ),
-    (makeModel(.default, defaultCaps, rejectTransport), pairedToolTranscript, Prompt("Continue")),
+    (makeModel(.default, rejectTransport), pairedToolTranscript, Prompt("Continue")),
   ]
 
   for (modelCase, transcriptCase, promptCase) in rejectCases {

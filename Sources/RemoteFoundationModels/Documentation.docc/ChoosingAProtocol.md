@@ -23,6 +23,21 @@ let gemini = RemoteEndpoint.gemini(apiVersion: .v1, authentication: .apiKey(gemi
 let interactions = GeminiInteractionsModel(id: geminiID, endpoint: gemini)
 ```
 
+### Declare model capabilities
+
+Pass ``ModelSupport`` directly to any model initializer as `support`. Its ``ModelSupport/capabilities`` set defaults to `[.vision, .guidedGeneration, .reasoning, .toolCalling]`. Supply a replacement set to describe a particular model. For example, a text model that supports only tool calling can use:
+
+```swift
+let textModel = OpenAIResponsesModel(
+  id: textModelID, endpoint: openAI,
+  support: .init(capabilities: [.toolCalling])
+)
+```
+
+The model's read-only `capabilities` reflects ``AttachmentPolicy`` as well. Disabling images removes `.vision`, but enabling images cannot add a capability the model lacks. Text files, PDFs, and other documents are independent of `.vision`. To restrict individual input types, use ``ModelSupport/dataAttachmentTypes``; see <doc:ImageAndPDFAttachments>.
+
+Models using the same adapter can share `options` for retries, attachment permissions, and protocol settings without sharing `support`. The executor captures both values when configured. Supplying another model at execution time cannot override them. Both sets in ``ModelSupport`` participate in executor identity, independent of element order.
+
 ### Supply an opaque path prefix
 
 Omit `baseURL` to use the official endpoint without `try`, including when selecting a Gemini version. Passing `baseURL` explicitly selects the throwing overload, even if the URL happens to be the official address. It requires an HTTP(S) address with a host and throws ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` at creation, before credentials are resolved.
@@ -106,4 +121,4 @@ let openAIModels = try await openAI.listModels()
 let geminiModels = try await gemini.listModels(maxPages: 5)
 ```
 
-Pass the selected ``DiscoveredModel/id``, not its display name, to the model initializer. A `models/` prefix is removed only from native Gemini resource names, not OpenAI-compatible IDs. The directory can also report ownership, context and output limits, and optional support for vision, tools, structured output, and reasoning. Missing capability information stays `nil`, not `false`. These hints never override the `capabilities` you declare when creating a model. For an application-specific directory, supply identifiers from your own catalog.
+Pass the selected ``DiscoveredModel/id``, not its display name, to the model initializer. A `models/` prefix is removed only from native Gemini resource names, not OpenAI-compatible IDs. The directory can also report ownership, context and output limits, and optional support for vision, tools, structured output, and reasoning. Missing capability information stays `nil`, not `false`. These hints never set the model's `support` automatically. For an application-specific directory, supply identifiers from your own catalog.

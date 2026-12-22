@@ -32,6 +32,16 @@ private struct StockLookupTool: Tool {
   }
 }
 
+private struct StockChartTool: Tool {
+  let name = "lookup_stock"
+  let description = "Return a stock chart for a SKU."
+
+  func call(arguments: StockLookupTool.Arguments) async throws -> Prompt {
+    let image = try makeResponsesTestImage()
+    return Prompt { Attachment(image) }
+  }
+}
+
 private func makeResponsesTestImage(width: Int = 32, height: Int = 16) throws -> CGImage {
   let cs = try #require(CGColorSpace(name: CGColorSpace.sRGB))
   let ctx = try #require(
@@ -55,16 +65,11 @@ struct OpenAIResponsesTests {
   func configurationIsKeylessAndStatelessByDefault() throws {
     let baseURL = RemoteEndpoint.openAIBaseURL
     #expect(baseURL.absoluteString == "https://api.openai.com/v1")
-    #expect(OpenAIResponsesModel.defaultCapabilities.contains(.vision))
-    #expect(OpenAIResponsesModel.defaultCapabilities.contains(.guidedGeneration))
-    #expect(OpenAIResponsesModel.defaultCapabilities.contains(.reasoning))
-    #expect(OpenAIResponsesModel.defaultCapabilities.contains(.toolCalling))
-
     let defaultOptions = OpenAIResponsesModel.Options.default
     #expect(defaultOptions.reasoningScope == .currentTurn)
     #expect(defaultOptions.structuredOutput == .default)
     #expect(defaultOptions.tools.schema.strict)
-    #expect(defaultOptions.attachments.pdfAttachments == nil)
+    #expect(defaultOptions.attachments.pdf == nil)
 
     let modelA = OpenAIResponsesModel(
       id: "gpt-5.2",
@@ -746,6 +751,52 @@ struct OpenAIResponsesTests {
     #expect(parts.map { $0["annotations"] } == [nil, unchanged, nil])
   }
 
+  @Test(
+    "Replayed Responses content cannot send disabled images or non-prompt files",
+    arguments: [true, false],
+  )
+  func rejectReplayAttachments(held: Bool) async throws {
+    let attachment =
+      held
+      ? #"{"type":"input_file","filename":"report.pdf","file_data":"data:application/pdf;base64,JVBERi0="}"#
+      : #"{"type":"input_image","image_url":"data:image/png;base64,AQID"}"#
+    let first = """
+      {"status":"completed","output":[
+        {"type":"message","id":"m1","phase":"commentary","content":[{"type":"output_text","text":"Note"},\(attachment)]},
+        {"type":"message","id":"m2","content":[{"type":"output_text","text":"12"}]}
+      ]}
+      """
+    let transport = StubHTTPTransport([.json(body: first)])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
+      options: .init(structuredOutput: .jsonObject),
+    )
+    let session = LanguageModelSession(model: model)
+    if held {
+      try await session.respond(to: "Number", generating: Double.self)
+    } else {
+      try await session.respond(to: "Chart")
+    }
+    let restricted = OpenAIResponsesModel(
+      id: model.id,
+      endpoint: .openAI(
+        authentication: .apiKey {
+          Issue.record("Disallowed replay must fail before authentication")
+          throw CancellationError()
+        },
+        transport: transport,
+      ),
+      options: .init(attachments: held ? .init(pdf: .default) : .disabled),
+    )
+    do {
+      try await LanguageModelSession(model: restricted, transcript: session.transcript).respond(to: "Continue")
+      Issue.record("Expected unsupported replay content")
+    } catch LanguageModelError.unsupportedTranscriptContent(let details) {
+      #expect(details.unsupportedContent.count == 1)
+    }
+    #expect(transport.recordedRequests.count == 1)
+  }
+
   @Test("Held and visible Responses citations do not persist private URL components")
   func replayCitationURLs() async throws {
     let citation =
@@ -986,7 +1037,7 @@ struct OpenAIResponsesTests {
     #expect(jsonObjReq["text"]?["format"]?["type"] == .string("json_object"))
   }
 
-  @Test("Encodes native image attachments into Responses input_image data URIs and supports OS 27.2 data attachments")
+  @Test("An empty data allowlist still permits native images while the default accepts image data")
   func encodesResponsesImageAttachments() async throws {
     let transport = StubHTTPTransport([
       try .sseFixture(named: "openai-responses-basic-stream.sse", chunking: .whole)
@@ -994,7 +1045,9 @@ struct OpenAIResponsesTests {
     let model = OpenAIResponsesModel(
       id: "gpt-5.2",
       endpoint: .openAI(authentication: .apiKey("sk-resp"), transport: transport),
+      support: .init(dataAttachmentTypes: []),
     )
+    #expect(model.capabilities.contains(.vision))
     let cgImage = try makeResponsesTestImage()
     let session = LanguageModelSession(model: model)
     let prompt = Prompt {
@@ -1015,8 +1068,7 @@ struct OpenAIResponsesTests {
     #expect(imageURL.hasPrefix("data:image/jpeg;base64,"))
 
     if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
-      #expect(try await model.supportsDataAttachmentType(.png) == true)
-      #expect(try await model.supportsDataAttachmentType(.plainText) == false)
+      #expect(try await model.supportsDataAttachmentType(.jpeg) == false)
 
       // Verify OS 27.2 Transcript.DataAttachment image passes through OpenAIResponsesModel
       let jpegBuffer = NSMutableData()
@@ -1034,6 +1086,12 @@ struct OpenAIResponsesTests {
             ),
           ]))
       ])
+      do {
+        try await LanguageModelSession(model: model, transcript: dataTranscript).respond(to: "Go")
+        Issue.record("Expected image data in history to be rejected")
+      } catch LanguageModelError.unsupportedTranscriptContent {
+        #expect(transport.recordedRequests.count == 1)
+      }
       let dataTransport = StubHTTPTransport([
         try .sseFixture(named: "openai-responses-basic-stream.sse", chunking: .whole)
       ])
@@ -1044,11 +1102,32 @@ struct OpenAIResponsesTests {
           transport: dataTransport,
         ),
       )
+      #expect(try await dataModel.supportsDataAttachmentType(.jpeg))
       try await LanguageModelSession(model: dataModel, transcript: dataTranscript).respond(to: "Go")
       let dataBody = try TestJSON.parse(try #require(dataTransport.recordedRequests[0].body))
       let firstInputParts = try #require(dataBody["input"]?.arrayValue?.first?["content"]?.arrayValue)
       #expect(firstInputParts.contains(where: { $0["type"] == .string("input_image") }))
     }
+  }
+
+  @Test("An image returned by a tool cannot bypass the model's missing vision capability")
+  func rejectsToolImageBeforeFollowUp() async throws {
+    let transport = StubHTTPTransport([try .sseFixture(named: "openai-responses-reasoning-and-tools.sse")])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
+      support: .init(capabilities: [.reasoning, .toolCalling]),
+    )
+    let session = LanguageModelSession(model: model, tools: [StockChartTool()])
+    do {
+      try await session.respond(to: "Stock for A-42?")
+      Issue.record("Expected the image in the tool result to be rejected")
+    } catch LanguageModelError.unsupportedTranscriptContent(let details) {
+      guard case .toolOutput = details.unsupportedContent.first else {
+        Issue.record("Expected the rejected tool result")
+        return
+      }
+    }
+    #expect(transport.recordedRequests.count == 1)
   }
 
   @Test("Prunes orphaned tools and trailing dangling reasoning during stateless replay")
@@ -1342,7 +1421,7 @@ struct OpenAIResponsesTests {
     let pdfBytesB = Data("%PDF-1.4\nsecond-doc".utf8)
     let basicFixture = try Fixtures.loadData(named: "openai-responses-basic-stream.sse")
 
-    // 1. supportsDataAttachmentType(.pdf) requires pdfAttachments with maxTotalBytes >= 5 and .vision.
+    // 1. PDF support requires a PDF budget large enough for the header.
     let defaultModel = OpenAIResponsesModel(
       id: "gpt-5.2",
       endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-resp")),
@@ -1353,27 +1432,19 @@ struct OpenAIResponsesTests {
     let clampedLimitModel = OpenAIResponsesModel(
       id: "gpt-5.2",
       endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: clampedLimitTransport),
-      options: .init(attachments: .init(pdfAttachments: .init(maxTotalBytes: 0))),
+      options: .init(attachments: .init(pdf: .init(maxTotalBytes: 0))),
     )
-    #expect(clampedLimitModel.options.attachments.pdfAttachments?.maxTotalBytes == 1)
+    #expect(clampedLimitModel.options.attachments.pdf?.maxTotalBytes == 1)
     #expect(try await clampedLimitModel.supportsDataAttachmentType(.pdf) == false)
     do {
       try await LanguageModelSession(model: clampedLimitModel).respond(
-        to: Prompt { Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes)) }
+        to: Prompt { Attachment(data: pdfBytes, contentType: .pdf) }
       )
       Issue.record("Expected LanguageModelError.unsupportedTranscriptContent for clamped 1-byte limit")
     } catch LanguageModelError.unsupportedTranscriptContent {
       // expected
     }
     #expect(clampedLimitTransport.recordedRequests.isEmpty)
-
-    let noVisionModel = OpenAIResponsesModel(
-      id: "gpt-5.2",
-      endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-resp")),
-      options: .init(attachments: .init(pdfAttachments: .default)),
-      capabilities: LanguageModelCapabilities([.guidedGeneration, .toolCalling]),
-    )
-    #expect(try await noVisionModel.supportsDataAttachmentType(.pdf) == false)
 
     // 2. PDF-only, mixed, and text-only prompts must preserve their content and order.
     let transport = StubHTTPTransport([
@@ -1384,21 +1455,29 @@ struct OpenAIResponsesTests {
     let pdfModel = OpenAIResponsesModel(
       id: "gpt-5.2",
       endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: transport),
-      options: .init(attachments: .init(pdfAttachments: .init(maxTotalBytes: pdfBytes.count + pdfBytesB.count))),
+      options: .init(attachments: .init(pdf: .init(maxTotalBytes: pdfBytes.count + pdfBytesB.count))),
     )
     #expect(try await pdfModel.supportsDataAttachmentType(.pdf) == true)
 
+    let pdfOnlyModel = OpenAIResponsesModel(
+      id: pdfModel.id, endpoint: pdfModel.endpoint,
+      options: .init(attachments: .init(image: nil, pdf: .default)),
+    )
+    #expect(!pdfOnlyModel.capabilities.contains(.vision))
+    #expect(try await pdfOnlyModel.supportsDataAttachmentType(.pdf) == true)
+    #expect(try await pdfOnlyModel.supportsDataAttachmentType(.png) == false)
+
     let pdfOnlyPrompt = Prompt {
-      Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes))
+      Attachment(data: pdfBytes, contentType: .pdf)
     }
-    try await LanguageModelSession(model: pdfModel).respond(to: pdfOnlyPrompt)
+    try await LanguageModelSession(model: pdfOnlyModel).respond(to: pdfOnlyPrompt)
 
     let cgImage = try makeResponsesTestImage()
     let mixedPrompt = Prompt {
       "Compare the PDF and scan."
-      Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytes)).label("Invoice PDF")
+      Attachment(data: pdfBytes, contentType: .pdf).label("Invoice PDF")
       Attachment(cgImage).label("Receipt scan")
-      Attachment(TestDataAttachment(contentType: .pdf, data: pdfBytesB))
+      Attachment(data: pdfBytesB, contentType: .pdf)
     }
     try await LanguageModelSession(model: pdfModel).respond(to: mixedPrompt)
     try await LanguageModelSession(model: pdfModel).respond(to: "Plain text only")
@@ -1431,14 +1510,11 @@ struct OpenAIResponsesTests {
     #expect(plainParts.count == 1)
     #expect(plainParts[0] == .object(["type": .string("input_text"), "text": .string("Plain text only")]))
 
-    // 3. Rejections dispatch ZERO HTTP requests: disabled, missing .vision, invalid header, over-limit, paired toolOutput.
-    try await assertPDFRejectionsDispatchZeroRequests(pdfA: pdfBytes, pdfB: pdfBytesB) {
-      pdfOptions, caps, transport in
+    try await assertPDFRejectionsDispatchZeroRequests(pdfA: pdfBytes, pdfB: pdfBytesB) { pdfOptions, transport in
       OpenAIResponsesModel(
         id: "gpt-5.2",
         endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: transport),
-        options: .init(attachments: .init(pdfAttachments: pdfOptions)),
-        capabilities: caps,
+        options: .init(attachments: .init(pdf: pdfOptions)),
       )
     }
   }

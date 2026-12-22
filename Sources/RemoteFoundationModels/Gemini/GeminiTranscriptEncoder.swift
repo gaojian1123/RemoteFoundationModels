@@ -18,11 +18,10 @@ enum GeminiTranscriptEncoder {
   static func encode(
     bridged: BridgedGenerationRequest,
     schemas: PreparedTurnSchemas,
-    modelID: String,
-    options: GeminiInteractionsModel.Options,
+    configuration: GeminiInteractionsModel.Executor.Configuration,
     expectedOrigin: String,
-    continuationToken: String? = nil,
-  ) -> JSONObject {
+  ) throws -> JSONObject {
+    let options = configuration.options
     var steps: [JSONObject] = []
 
     for turn in bridged.turns {
@@ -45,11 +44,7 @@ enum GeminiTranscriptEncoder {
         }
 
       case .assistant(let assistantTurn):
-        steps.append(
-          contentsOf: encodeAssistantTurn(
-            assistantTurn,
-            expectedOrigin: expectedOrigin,
-          ))
+        steps.append(contentsOf: try encodeAssistantTurn(assistantTurn, expectedOrigin: expectedOrigin))
 
       case .toolOutput(let id, let toolName, let content):
         let resultBlocks = contentBlocks(
@@ -68,7 +63,7 @@ enum GeminiTranscriptEncoder {
     }
 
     var body = JSONObject()
-    body["model"] = .string(modelID)
+    body["model"] = .string(configuration.id)
 
     body["store"] = .bool(false)
     body["stream"] = .bool(true)
@@ -78,10 +73,6 @@ enum GeminiTranscriptEncoder {
       break
     case .off:
       body["cache_control"] = .string("off")
-    }
-
-    if let continuationToken, !continuationToken.isEmpty {
-      body["continuation_token"] = .string(continuationToken)
     }
 
     if let systemInstruction = bridged.instructions {
@@ -129,7 +120,7 @@ enum GeminiTranscriptEncoder {
   private static func encodeAssistantTurn(
     _ assistantTurn: BridgedGenerationRequest.AssistantTurn,
     expectedOrigin: String,
-  ) -> [JSONObject] {
+  ) throws -> [JSONObject] {
     var sequenced: [SequencedStep] = []
     var turnGroupByKey: [String: Int] = [:]
     var nextTurnGroup = 0
@@ -151,17 +142,10 @@ enum GeminiTranscriptEncoder {
     }
 
     for item in assistantTurn.items {
+      let record = try extractStepRecord(from: item, in: assistantTurn, expectedOrigin: expectedOrigin)
       switch item {
-      case .reasoning(let reasoning, _, _):
-        guard
-          let record = extractStepRecord(
-            from: reasoning.metadata[GeminiStepMetadata.key],
-            expectedOrigin: expectedOrigin,
-          )
-        else {
-          // Canonical origin isolation: never replay foreign or untagged reasoning.
-          continue
-        }
+      case .reasoning:
+        guard let record else { continue }
         let group = groupIndex(for: record.turn)
         for stepItem in record.steps {
           sequenced.append(
@@ -174,11 +158,8 @@ enum GeminiTranscriptEncoder {
           fallbackCounter += 1
         }
 
-      case .response(let response, let entryText, _):
-        if let record = extractStepRecord(
-          from: response.metadata[GeminiStepMetadata.key],
-          expectedOrigin: expectedOrigin,
-        ), !record.steps.isEmpty {
+      case .response(_, let entryText, _):
+        if let record, !record.steps.isEmpty {
           let group = groupIndex(for: record.turn)
           var recordedText = ""
           var maxAt = 0
@@ -223,10 +204,7 @@ enum GeminiTranscriptEncoder {
         }
 
       case .toolCall(let call, _, _):
-        if let record = extractStepRecord(
-          from: call.metadata[GeminiStepMetadata.key],
-          expectedOrigin: expectedOrigin,
-        ), !record.steps.isEmpty {
+        if let record, !record.steps.isEmpty {
           let group = groupIndex(for: record.turn)
           for stepItem in record.steps {
             sequenced.append(
@@ -278,10 +256,17 @@ enum GeminiTranscriptEncoder {
   }
 
   private static func extractStepRecord(
-    from content: GeneratedContent?,
+    from item: BridgedGenerationRequest.AssistantTurn.Item,
+    in turn: BridgedGenerationRequest.AssistantTurn,
     expectedOrigin: String,
-  ) -> DecodedStepRecord? {
-    guard let content,
+  ) throws -> DecodedStepRecord? {
+    let metadata =
+      switch item {
+      case .reasoning(let reasoning, _, _): reasoning.metadata
+      case .response(let response, _, _): response.metadata
+      case .toolCall(let call, _, _): call.metadata
+      }
+    guard let content = metadata[GeminiStepMetadata.key],
       let root = try? JSONObject.parse(content.jsonString),
       let origin = root["origin"]?.stringValue,
       origin == expectedOrigin,
@@ -298,6 +283,7 @@ enum GeminiTranscriptEncoder {
       else {
         continue
       }
+      try turn.validateReplay(step, from: item, imageType: "image", fileType: "document")
       let at = obj["at"]?.intValue ?? 0
       items.append((at: at, step: step))
     }
@@ -331,12 +317,12 @@ enum GeminiTranscriptEncoder {
         }
         return .object(imageBlock)
       },
-      pdf: { pdfData in
+      document: { document in
         .object(
           JSONObject([
             ("type", .string("document")),
-            ("mime_type", .string("application/pdf")),
-            ("data", .string(pdfData.base64EncodedString())),
+            ("mime_type", .string(document.format.mimeType)),
+            ("data", .string(document.data.base64EncodedString())),
           ]))
       },
     )

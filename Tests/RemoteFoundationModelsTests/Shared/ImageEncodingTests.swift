@@ -123,7 +123,7 @@ struct ImageEncodingTests {
       endpoint: .openAI(
         authentication: .apiKey("sk-img-test"), transport: transport,
       ),
-      options: .init(attachments: .init(imageEncoding: encoding)),
+      options: .init(attachments: .init(image: encoding)),
     )
     let transcript = Transcript(entries: [.prompt(.init(segments: [.attachment(segment)]))])
     let session = LanguageModelSession(model: model, transcript: transcript)
@@ -578,11 +578,11 @@ struct ImageEncodingTests {
             endpoint: .openAI(
               authentication: .apiKey("sk-test"), transport: transport,
             ),
-            options: .init(attachments: .init(imageEncoding: encoding)),
+            options: .init(attachments: .init(image: encoding)),
           )
           let session = LanguageModelSession(model: model)
           let badPrompt = Prompt {
-            Attachment(TestDataAttachment(contentType: .jpeg, data: badBytes))
+            Attachment(data: badBytes, contentType: .jpeg)
           }
           await #expect(throws: ImageEncodingError.unreadableImageData) {
             try await session.respond(to: badPrompt)
