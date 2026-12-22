@@ -28,8 +28,9 @@ public struct ExecutionPolicy: Sendable, Hashable {
   }
 }
 
-/// Per-request byte budget shared by all files in one attachment category.
-public struct FileAttachmentOptions: Sendable, Hashable {
+/// Per-request byte budget for one of ``AttachmentPolicy/pdf``, ``AttachmentPolicy/text``,
+/// or ``AttachmentPolicy/document``. Each category has its own limit, including retained history.
+public struct FileAttachmentOptions: Sendable, Hashable, Codable {
   /// Maximum aggregate raw size across retained files in this category, clamped to at least one byte.
   public var maxTotalBytes: Int {
     didSet { maxTotalBytes = max(1, maxTotalBytes) }
@@ -42,6 +43,12 @@ public struct FileAttachmentOptions: Sendable, Hashable {
   public init(maxTotalBytes: Int = 10 * 1024 * 1024) {
     self.maxTotalBytes = max(1, maxTotalBytes)
   }
+
+  /// Decodes the budget, clamping the limit to at least one byte.
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(maxTotalBytes: try container.decode(Int.self, forKey: .maxTotalBytes))
+  }
 }
 
 /// Independent policies for sending images and prompt files.
@@ -49,7 +56,7 @@ public struct AttachmentPolicy: Sendable, Hashable {
   /// How to encode images, or `nil` to disable image input and remove `.vision` from the model's capabilities.
   public var image: ImageEncoding?
   /// Aggregate PDF budget independent of `.vision`, or `nil` to disable PDF input.
-  public var pdf: PDFAttachmentOptions?
+  public var pdf: FileAttachmentOptions?
   /// Budget for UTF-8 files sent as prompt text, or `nil` to disable text attachments.
   public var text: FileAttachmentOptions?
   /// Budget for unmodified Office and OpenDocument files, or `nil` to disable document input.
@@ -63,7 +70,7 @@ public struct AttachmentPolicy: Sendable, Hashable {
   /// Configures each attachment type independently, with `nil` disabling that type.
   public init(
     image: ImageEncoding? = .default,
-    pdf: PDFAttachmentOptions? = nil,
+    pdf: FileAttachmentOptions? = nil,
     text: FileAttachmentOptions? = nil,
     document: FileAttachmentOptions? = nil,
   ) {

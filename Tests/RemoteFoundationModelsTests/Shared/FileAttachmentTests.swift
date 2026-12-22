@@ -74,16 +74,17 @@ struct FileAttachmentTests {
     }
   }
 
-  @Test("Responses and Interactions send a local Word document after its source file is removed")
+  @Test("Responses and Interactions retain local documents and count their bytes separately from PDFs")
   func inlineDocument() async throws {
     guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
     let bytes = try Fixtures.loadData(named: "attachment.docx")
     let mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     let text = "Reference"
     let docx = try #require(UTType(filenameExtension: "docx"))
-    let support = ModelSupport(capabilities: [], dataAttachmentTypes: [.plainText, docx])
+    let support = ModelSupport(capabilities: [], dataAttachmentTypes: [.plainText, docx, .pdf])
+    let budget = FileAttachmentOptions(maxTotalBytes: bytes.count)
     let attachments = AttachmentPolicy(
-      image: nil, text: .init(maxTotalBytes: text.utf8.count), document: .init(maxTotalBytes: bytes.count),
+      image: nil, pdf: budget, text: .init(maxTotalBytes: text.utf8.count), document: budget,
     )
     let transport = StubHTTPTransport([
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
@@ -105,6 +106,7 @@ struct FileAttachmentTests {
       prompt = try Prompt {
         Attachment(data: Data(text.utf8), contentType: .plainText)
         try Attachment(fileURL: url).label("  Invoice  ")
+        Attachment(data: Data("%PDF-1.7".utf8), contentType: .pdf)
         "Extract"
       }
     }
@@ -115,16 +117,18 @@ struct FileAttachmentTests {
     for (index, request) in requests.enumerated() {
       let body = try TestJSON.parse(try #require(request.body))
       let parts = try #require(body["input"]?[0]?["content"]?.arrayValue)
-      try #require(parts.count == 4)
+      try #require(parts.count == 5)
       #expect(parts.compactMap { $0["text"]?.stringValue } == [text, "Invoice", "Extract"])
       if index == 0 {
         #expect(parts[2]["type"] == .string("input_file"))
         #expect(parts[2]["filename"] == .string("document.docx"))
         #expect(parts[2]["file_data"] == .string("data:\(mime);base64,\(bytes.base64EncodedString())"))
+        #expect(parts[3]["filename"] == .string("document.pdf"))
       } else {
         #expect(parts[2]["type"] == .string("document"))
         #expect(parts[2]["mime_type"] == .string(mime))
         #expect(parts[2]["data"] == .string(bytes.base64EncodedString()))
+        #expect(parts[3]["mime_type"] == .string("application/pdf"))
       }
     }
   }

@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 func assertPDFRejectionsDispatchZeroRequests<Model: LanguageModel>(
   pdfA: Data,
   pdfB: Data,
-  makeModel: (PDFAttachmentOptions?, any HTTPTransport) throws -> Model,
+  makeModel: (FileAttachmentOptions?, any HTTPTransport) throws -> Model,
   sourceLocation: SourceLocation = #_sourceLocation,
 ) async throws {
   let rejectTransport = StubHTTPTransport()

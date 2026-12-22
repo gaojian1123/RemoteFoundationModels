@@ -105,7 +105,6 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 - ``ImageEncodingError``
 - ``PromptFile``
 - ``FileAttachmentOptions``
-- ``PDFAttachmentOptions``
 
 ### HTTP Transport
 

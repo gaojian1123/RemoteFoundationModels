@@ -962,14 +962,12 @@ struct BridgedGenerationRequestTests {
 
     let vision = ModelSupport(capabilities: [.vision, .toolCalling])
     let noVision = ModelSupport(capabilities: [.toolCalling, .reasoning])
-    let enabledPDF = PDFAttachmentOptions()
+    let enabledPDF = FileAttachmentOptions()
     let attachments = AttachmentPolicy(pdf: enabledPDF)
     #expect(enabledPDF.maxTotalBytes == 10 * 1024 * 1024)
 
     #expect(BridgedGenerationRequest.supportsDataAttachmentType(.pdf, support: vision, attachments: attachments))
     #expect(!BridgedGenerationRequest.supportsDataAttachmentType(.pdf, support: vision, attachments: .init(pdf: nil)))
-    #expect(PDFAttachmentOptions(maxTotalBytes: 0).maxTotalBytes == 1)
-    #expect(PDFAttachmentOptions(maxTotalBytes: -5).maxTotalBytes == 1)
     #expect(
       BridgedGenerationRequest.supportsDataAttachmentType(
         .pdf,
@@ -1101,7 +1099,7 @@ struct BridgedGenerationRequestTests {
     func pdfPrompt(_ data: Data) -> Transcript.Entry {
       .prompt(.init(segments: [.attachment(.init(content: .data(.init(contentType: .pdf, content: data))))]))
     }
-    let invalidCases: [(Transcript.Entry, PDFAttachmentOptions?)] = [
+    let invalidCases: [(Transcript.Entry, FileAttachmentOptions?)] = [
       (pdfPrompt(pdfA), nil),
       (pdfPrompt(pdfA), .init(maxTotalBytes: 0)),
       (pdfPrompt(pdfA), .init(maxTotalBytes: 4)),

@@ -71,7 +71,7 @@ let response = try await LanguageModelSession(model: model).respond {
 
 `init(fileURL:)` synchronously reads a regular local file, such as `report.docx`, and uses the content type reported by the system. It balances security-scoped access during the read. Remote URLs, unreadable files, and unknown types throw during construction. The transcript retains the bytes, not the URL or original filename. For large files, read off the main actor or load the bytes yourself and use `init(data:contentType:)`.
 
-Each enabled file category has its own aggregate raw byte limit (10 MiB by default). ``FileAttachmentOptions/maxTotalBytes`` counts retained files across the entire request, including history, before decoding or Base64 encoding. An exact fit is allowed. A byte limit isn't a token limit.
+Each enabled file category has its own aggregate raw byte limit (10 MiB by default), even when you reuse the same ``FileAttachmentOptions`` value. ``FileAttachmentOptions/maxTotalBytes`` counts retained files across the entire request, including history, before decoding or Base64 encoding. An exact fit is allowed. A byte limit isn't a token limit.
 
 Files must be nonempty. Text must be valid UTF-8 without NUL bytes. Office and OpenDocument inputs must have the expected ZIP or legacy Office compound-file header. The adapter checks the container signature, not the contents. Disabled, unsupported, malformed, or oversized inputs fail with `LanguageModelError.unsupportedTranscriptContent` before the affected request is sent.
 
@@ -122,7 +122,7 @@ Decoding or encoding failures surface as ``ImageEncodingError``.
 
 ### Opt-In Inline PDF Attachments (OS 27.2+)
 
-Inline PDF prompt attachments (`Attachment(data: pdfData, contentType: .pdf)`) are **disabled by default** and independent of `.vision`. Enable them only if the remote model accepts PDFs. Set ``AttachmentPolicy/pdf`` to a ``PDFAttachmentOptions`` value (``PDFAttachmentOptions/maxTotalBytes`` defaults to `10 MiB`, clamped to `>= 1`):
+Inline PDF prompt attachments (`Attachment(data: pdfData, contentType: .pdf)`) are **disabled by default** and independent of `.vision`. Enable them only if the remote model accepts PDFs. Set ``AttachmentPolicy/pdf`` to a ``FileAttachmentOptions`` value or use `.default` for a 10 MiB PDF budget:
 
 ```swift
 let model = OpenAIResponsesModel(

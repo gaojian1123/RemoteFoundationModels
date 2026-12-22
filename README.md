@@ -270,7 +270,7 @@ let response = try await LanguageModelSession(model: model).respond {
 
 `reportURL` points to a local file such as `report.docx`. The initializer infers its type and reads its bytes synchronously, including for security-scoped URLs. It doesn't send the path or original filename. Read large files off the main actor; the model's size limits apply at dispatch, not during the read.
 
-Each file category is restricted to user prompts and has a separate `maxTotalBytes` budget (10 MiB by default), including retained history. Text must be nonempty UTF-8 without NULs. Documents are sent intact, including metadata. The adapter checks the file type and container header, not the full document or remote model support. See [file validation and wire formats](Sources/RemoteFoundationModels/Documentation.docc/ImageAndFileAttachments.md).
+Files are restricted to user prompts. `pdf`, `text`, and `document` each use `FileAttachmentOptions` with a separate `maxTotalBytes` budget (10 MiB by default), including retained history. Text must be nonempty UTF-8 without NULs. Documents are sent intact, including metadata. The adapter checks the file type and container header, not the full document or remote model support. See [file validation and wire formats](Sources/RemoteFoundationModels/Documentation.docc/ImageAndFileAttachments.md).
 
 #### Opt-In Inline PDF Attachments (OS 27.2+)
 
