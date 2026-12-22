@@ -17,7 +17,7 @@ Remote inference calls can fail due to semantic model limits, schema validation 
 
 If the adapter can't represent a schema, it throws `LanguageModelError.unsupportedGenerationGuide` before authentication or HTTP. A server's schema rejection isn't retried with a different schema.
 
-Malformed tool argument JSON throws `RemoteModelError.incompatibleEndpoint` on Chat Completions and Responses, but `GeneratedContent.ParsingError` on Gemini Interactions. Valid JSON that violates the tool's schema throws `GeneratedContent.ParsingError` on all three adapters.
+Malformed tool argument JSON throws `RemoteModelError.incompatibleEndpoint` on Chat Completions and Responses, but `GeneratedContent.ParsingError` on Gemini Interactions. Missing required arguments, incorrect types, and `@Guide` violations throw `GeneratedContent.ParsingError` on all three adapters. Extra fields alone don't cause an error.
 
 Before dispatch, inference can also propagate an error thrown by a credential provider or an ``ImageEncodingError`` from preparing an attachment.
 

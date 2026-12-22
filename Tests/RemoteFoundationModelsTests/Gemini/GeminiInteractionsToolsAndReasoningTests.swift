@@ -439,14 +439,14 @@ struct GeminiInteractionsToolsAndReasoningTests {
     #expect(try thought["summary"] == TestJSON.parse(Data(summary.utf8)))
   }
 
-  @Test("Accepts step.start-seeded function_call arguments object when no arguments_delta arrives")
+  @Test("Seeded tool arguments ignore extra fields for typed calls but retain them in history and replay")
   func stepStartSeededFunctionCallArguments() async throws {
     let seededToolSSE = """
       event: interaction.created
       data: {"event_type":"interaction.created","interaction":{"id":"int_seeded","status":"in_progress"}}
 
       event: step.start
-      data: {"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_paris","name":"get_weather","arguments":{"city":"Paris","unit":"celsius"}}}
+      data: {"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_paris","name":"get_weather","arguments":{"city":"Paris","unit":"celsius","extra":true}}}
 
       event: step.stop
       data: {"event_type":"step.stop","index":0}
@@ -479,6 +479,17 @@ struct GeminiInteractionsToolsAndReasoningTests {
     #expect(calls.count == 1)
     #expect(calls[0].city == "Paris")
     #expect(calls[0].unit == "celsius")
+
+    let recorded = session.transcript.compactMap { entry -> Transcript.ToolCall? in
+      guard case .toolCalls(let calls) = entry else { return nil }
+      return calls.first
+    }
+    let call = try #require(recorded.first)
+    let raw = try TestJSON.parse(Data(call.arguments.jsonString.utf8))
+    #expect(raw["extra"] == .bool(true))
+    let next = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let replay = try #require(next["input"]?.arrayValue?.first { $0["type"] == .string("function_call") })
+    #expect(replay["arguments"] == raw)
   }
 
   @Test("Gemini tool parameters retain numeric bounds")

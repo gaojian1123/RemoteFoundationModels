@@ -103,11 +103,12 @@ private final class SchemaCaptureModel: LanguageModel, Sendable {
 
 @Suite("PreparedGenerationSchema Deep Module")
 struct PreparedGenerationSchemaTests {
-  @Test("@Generable encodes per protocol and enforces the original range in every mode")
+  @Test("@Generable ignores extra fields locally but preserves wire constraints and the original range")
   func generableFullLifecycle() throws {
     let schema = PreparedReceiptSample.generationSchema
     let prepared = try PreparedGenerationSchema(schema)
     let openAI = try PreparedGenerationSchema(schema, encoding: .openAI(.init(constraintEncoding: .descriptionHints)))
+    let nonStrict = try PreparedGenerationSchema(schema, encoding: .openAI(.init(strict: false)))
     let gemini = try PreparedGenerationSchema(schema, encoding: .gemini)
     let prompted = try PreparedGenerationSchema(schema, encoding: .jsonObject)
     #expect(prepared == (try PreparedGenerationSchema(schema)))
@@ -128,13 +129,12 @@ struct PreparedGenerationSchemaTests {
     #expect(score["description"]?.stringValue?.contains("Minimum value: 1.") == true)
     #expect(score["description"]?.stringValue?.contains("Maximum value: 10.") == true)
     #expect(gemini.wireSchema["properties"]?["score"] == strict["properties"]?["score"])
+    let withExtra = #"{"merchant":"Cafe","score":1,"note":"fresh","extra":{"score":99}}"#
     try assertSchemaInvariants(
       JSONObject.parse(JSONEncoder().encode(schema)),
       validExamples: [#"{"merchant":"Cafe","score":1,"note":"fresh"}"#],
       optionalExamples: [(#"{"merchant":"Cafe","score":8,"note":null}"#, #"{"merchant":"Cafe","score":8}"#)],
-      invalidExamples: [
-        #"{"merchant":"Cafe","score":99,"note":null}"#
-      ],
+      invalidExamples: [withExtra, #"{"merchant":"Cafe","score":99,"note":null}"#],
     )
 
     for output in [prepared, openAI] {
@@ -155,14 +155,18 @@ struct PreparedGenerationSchemaTests {
     let validJSONObject = try prompted.validateOutput("```json\n{\"merchant\":\"Roastery\",\"score\":7}\n```")
     #expect(validJSONObject == #"{"merchant":"Roastery","score":7}"#)
 
-    for output in [prepared, openAI, gemini, prompted] {
-      try output.validateOutput(#"{"merchant":"Cafe","score":1,"note":"fresh"}"#)
+    for output in [prepared, openAI, nonStrict, gemini, prompted] {
+      #expect(try output.validateOutput(withExtra) == withExtra)
+      #expect(throws: GeneratedContent.ParsingError.self) {
+        try validateWire(withExtra, against: output.wireSchema)
+      }
       do {
-        try output.validateOutput(#"{"merchant":"Cafe","score":99,"note":null}"#)
+        try output.validateOutput(#"{"merchant":"Cafe","score":99,"note":null,"extra":true}"#)
         Issue.record("Expected GeneratedContent.ParsingError")
       } catch {
         #expect(error.rawContent.contains("99"))
         #expect(error.debugDescription.contains("$.score"))
+        #expect(!error.debugDescription.contains("$.extra"))
       }
     }
   }
@@ -213,6 +217,12 @@ struct PreparedGenerationSchemaTests {
     #expect(allowedTurn.tools[0].description == "Look up a receipt by identifier.")
     #expect(allowedTurn.tools[0].parameters.wireSchema["additionalProperties"] == .bool(false))
     #expect(allowedTurn.tools[0].parameters.wireSchema["properties"]?.objectValue?.keys == ["id", "locale"])
+    try allowedTurn.validateToolArguments(#"{"id":"r-1","extra":true}"#, forToolNamed: "lookup_receipt")
+    for invalid in [#"{"extra":"r-1"}"#, #"{"id":1,"extra":"r-1"}"#] {
+      #expect(throws: GeneratedContent.ParsingError.self) {
+        try allowedTurn.validateToolArguments(invalid, forToolNamed: "lookup_receipt")
+      }
+    }
     try assertSchemaInvariants(
       JSONObject.parse(JSONEncoder().encode(PreparedReceiptSample.generationSchema)),
       optionalExamples: [
