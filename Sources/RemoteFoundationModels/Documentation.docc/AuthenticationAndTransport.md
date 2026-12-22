@@ -20,7 +20,9 @@ Executor configurations are opaque `Hashable & Sendable` values. The operation a
 
 ### Authentication
 
-Use ``RemoteAuthentication/apiKey(_:)`` for the protocol's standard header: `Authorization: Bearer` for OpenAI or `x-goog-api-key` for Gemini. Keep long-lived provider keys on your backend when distributing an app.
+Use ``RemoteAuthentication/apiKey(_:)`` for the protocol's standard header: `Authorization: Bearer` for OpenAI or `x-goog-api-key` for Gemini.
+
+When distributing an app, keep long-lived provider keys on your backend. Point `baseURL` at your proxy and have it issue short-lived tokens for each user. Use `.apiKey { ... }` if the proxy accepts the standard header, or `.headers { ... }` for custom headers.
 
 ``RemoteAuthentication/apiKey(provider:)`` and ``RemoteAuthentication/headers(provider:)`` call the provider once when preparing a catalog lookup or inference turn. If the provider throws, its error propagates unchanged before any request is sent. All pages, retries, and Gemini continuation hops in that operation reuse the same credentials. The next lookup or turn calls the provider again.
 
@@ -44,7 +46,8 @@ let model = OpenAIResponsesModel(
   id: "gpt-6.2-sol",
   endpoint: endpoint,
   tokenUsageObserver: { usage in
-    print("Input: \(usage.inputTokens), output: \(usage.outputTokens)")
+    print("Input: \(usage.inputTokens), cached: \(usage.cachedInputTokens)")
+    print("Output: \(usage.outputTokens), reasoning: \(usage.reasoningTokens)")
   }
 )
 ```

@@ -51,6 +51,10 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 - <doc:AuthenticationAndTransport>
 - <doc:ErrorHandlingAndRetries>
 
+### 简体中文
+
+- <doc:ChineseGuide>
+
 ### Endpoints and Model Discovery
 
 - ``RemoteEndpoint``
