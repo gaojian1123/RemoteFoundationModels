@@ -252,7 +252,7 @@ let response = try await session.respond(to: prompt)
 
 Use `Attachment(data:contentType:)` for in-memory bytes or `try Attachment(fileURL:)` for a local file. Enable each category separately; none requires `.vision`.
 
-- `text`: All three adapters send UTF-8 plain text, Markdown, JSON, CSV, TSV, and recognized source code as text parts, preserving whitespace and order.
+- `text`: All three adapters send UTF-8 plain text, Markdown, JSON, delimited text (including CSV and TSV), and recognized source code as text parts, preserving whitespace and order.
 - `document`: Responses and Gemini Interactions accept DOC, DOCX, XLS, XLSX, PPT, PPTX, and ODT. Gemini also accepts DOTX, ODS, and ODP. Chat Completions rejects these documents locally.
 - `pdf`: All three adapters accept PDFs when explicitly enabled, independently of `document`.
 

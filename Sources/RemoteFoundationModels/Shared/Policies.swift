@@ -28,8 +28,10 @@ public struct ExecutionPolicy: Sendable, Hashable {
   }
 }
 
-/// Per-request byte budget for one of ``AttachmentPolicy/pdf``, ``AttachmentPolicy/text``,
-/// or ``AttachmentPolicy/document``. Each category has its own limit, including retained history.
+/// A per-request byte budget for one file attachment category.
+///
+/// ``AttachmentPolicy/pdf``, ``AttachmentPolicy/text``, and ``AttachmentPolicy/document``
+/// have independent limits that include retained history.
 public struct FileAttachmentOptions: Sendable, Hashable, Codable {
   /// Maximum aggregate raw size across retained files in this category, clamped to at least one byte.
   public var maxTotalBytes: Int {

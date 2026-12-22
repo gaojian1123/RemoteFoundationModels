@@ -449,7 +449,8 @@ struct BridgedGenerationRequest: Sendable {
 
   private static func isTextFile(_ type: UTType) -> Bool {
     guard !type.conforms(to: .utf16PlainText), !type.conforms(to: .utf16ExternalPlainText) else { return false }
-    return type == .text || type.conforms(to: .plainText) || type.conforms(to: .json)
+    return type == .text || type.conforms(to: .plainText) || type.conforms(to: .delimitedText)
+      || type.conforms(to: .json)
   }
 
   // MARK: - Private Normalization Helpers

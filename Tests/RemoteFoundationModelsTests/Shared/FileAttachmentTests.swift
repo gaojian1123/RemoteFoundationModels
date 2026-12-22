@@ -41,12 +41,16 @@ struct FileAttachmentTests {
     )
     let markdown = try #require(UTType(filenameExtension: "md"))
     let log = try #require(UTType(filenameExtension: "log", conformingTo: .plainText))
+    let delimited = try #require(UTType(filenameExtension: "rfm-delimited", conformingTo: .delimitedText))
     #expect(try await model.supportsDataAttachmentType(log))
     #expect(try await model.supportsDataAttachmentType(.geoJSON))
+    #expect(try await model.supportsDataAttachmentType(delimited))
     #expect(try await model.supportsDataAttachmentType(.utf16ExternalPlainText) == false)
     let prompt = Prompt {
       Attachment(data: Data("# Report".utf8), contentType: markdown)
       Attachment(data: Data("a,b\n1,2".utf8), contentType: .commaSeparatedText)
+      Attachment(data: Data("a\tb\n3\t4".utf8), contentType: .tabSeparatedText)
+      Attachment(data: Data("a|b\n5|6".utf8), contentType: delimited)
       Attachment(data: Data(#"{"ok":true}"#.utf8), contentType: .json)
       Attachment(data: Data("let a = 42".utf8), contentType: .swiftSource)
       Attachment(data: Data("Done\n".utf8), contentType: log)
@@ -58,7 +62,8 @@ struct FileAttachmentTests {
     #expect(parts.allSatisfy { $0["type"] == .string("text") })
     #expect(
       parts.compactMap { $0["text"]?.stringValue } == [
-        "# Report", "a,b\n1,2", #"{"ok":true}"#, "let a = 42", "Done\n", #"{"type":"Point","coordinates":[0,0]}"#,
+        "# Report", "a,b\n1,2", "a\tb\n3\t4", "a|b\n5|6",
+        #"{"ok":true}"#, "let a = 42", "Done\n", #"{"type":"Point","coordinates":[0,0]}"#,
       ])
 
     let docx = try #require(UTType(filenameExtension: "docx"))
@@ -225,7 +230,7 @@ struct FileAttachmentTests {
       #expect(try await gemini.supportsDataAttachmentType(type))
       #expect(try await responses.supportsDataAttachmentType(type) == false)
     }
-    for type in [UTType.pdf, .plainText, .commaSeparatedText, .zip, .data] {
+    for type in [UTType.pdf, .plainText, .delimitedText, .commaSeparatedText, .zip, .data] {
       #expect(try await responses.supportsDataAttachmentType(type) == false)
       #expect(try await gemini.supportsDataAttachmentType(type) == false)
     }
@@ -236,7 +241,7 @@ struct FileAttachmentTests {
     guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
     let docx = try #require(UTType(filenameExtension: "docx"))
     let xlsx = try #require(UTType(filenameExtension: "xlsx"))
-    let support = ModelSupport(dataAttachmentTypes: [.image, .png, .json, .pdf, docx, .zip])
+    let support = ModelSupport(dataAttachmentTypes: [.image, .png, .json, .delimitedText, .pdf, docx, .zip])
     let policy = AttachmentPolicy(text: .default, document: .default)
     let endpoint = RemoteEndpoint.openAI(authentication: .none)
     let chat = OpenAIChatCompletionsModel(
@@ -252,7 +257,8 @@ struct FileAttachmentTests {
     for model in models {
       #expect(try await model.supportsDataAttachmentType(.png))
       #expect(try await model.supportsDataAttachmentType(.json))
-      for denied in [UTType.jpeg, .plainText, .geoJSON, .pdf, xlsx, .zip] {
+      #expect(try await model.supportsDataAttachmentType(.delimitedText))
+      for denied in [UTType.jpeg, .plainText, .geoJSON, .commaSeparatedText, .pdf, xlsx, .zip] {
         #expect(try await model.supportsDataAttachmentType(denied) == false)
       }
     }

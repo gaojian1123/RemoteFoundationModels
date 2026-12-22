@@ -52,7 +52,7 @@ This configuration accepts JSON and PDF data attachments but not other text form
 | `document` | Not supported | DOC, DOCX, XLS, XLSX, PPT, PPTX, ODT | Same as Responses, plus DOTX, ODS, ODP |
 | `pdf` | PDF | PDF | PDF |
 
-Text inputs include plain text, Markdown, JSON, CSV, TSV, and source code identified by `UTType`. Plain text and JSON subtypes are accepted unless the type specifies UTF-16 or the exact input filter excludes them. Each becomes a text part in its original position, preserving whitespace. A nonblank attachment label precedes its content as a separate text part. CSV is text, not a native spreadsheet upload.
+Text inputs include plain text, Markdown, JSON, CSV, TSV, and source code identified by `UTType`. The adapters accept subtypes of `.plainText`, `.delimitedText`, and `.json` unless the type specifies UTF-16 or the exact input filter excludes it. Each becomes a text part in its original position, preserving whitespace. A nonblank attachment label precedes its content as a separate text part. CSV and TSV are sent as text, not as native spreadsheets.
 
 ```swift
 import Foundation

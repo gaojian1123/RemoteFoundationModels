@@ -252,7 +252,7 @@ let response = try await session.respond(to: prompt)
 
 使用 `Attachment(data:contentType:)` 传入内存中的数据，或用 `try Attachment(fileURL:)` 读取本地文件。以下类别均需独立启用，不依赖 `.vision`：
 
-- `text`：三个适配器均将 UTF-8 纯文本、Markdown、JSON、CSV、TSV 和系统识别的源码作为文本片段发送，保留空白和顺序。
+- `text`：三个适配器均将 UTF-8 纯文本、Markdown、JSON、分隔符文本（包括 CSV 和 TSV）和系统识别的源码作为文本片段发送，保留空白和顺序。
 - `document`：Responses 和 Gemini Interactions 支持 DOC、DOCX、XLS、XLSX、PPT、PPTX、ODT。Gemini 另支持 DOTX、ODS、ODP。Chat Completions 在本地拒绝这些文档。
 - `pdf`：三个适配器均支持显式启用 PDF，开关独立于 `document`。
 
