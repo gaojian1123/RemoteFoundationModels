@@ -874,11 +874,15 @@ struct OpenAIResponsesTests {
     #expect(parts.map { $0["annotations"]?[0]?["url"]?.stringValue } == [note, nil, answer])
   }
 
-  @Test("Mixed text indices do not duplicate a completed part", arguments: ["aggregate", "start", "stop", "empty"])
+  @Test(
+    "Mixed text indices do not duplicate a completed part",
+    arguments: ["aggregate", "start", "stop", "empty", "implicit"],
+  )
   func mixedTextIndices(_ variant: String) async throws {
     let first = variant == "empty" ? "" : "1"
     let boundary =
       switch variant {
+      case "implicit": ""
       case "empty": #"{"type":"response.output_text.done","item_id":"m","content_index":0,"text":""}"#
       case "stop":
         #"{"type":"response.content_part.done","item_id":"m","content_index":0,"part":{"type":"output_text","text":"1"}}"#
@@ -889,14 +893,15 @@ struct OpenAIResponsesTests {
     let done =
       switch variant {
       case "aggregate": #"{"type":"response.output_text.done","item_id":"m","text":"12"}"#
-      case "start", "empty": #"{"type":"response.output_text.done","item_id":"m","content_index":1,"text":"2"}"#
+      case "start", "empty", "implicit":
+        #"{"type":"response.output_text.done","item_id":"m","content_index":1,"text":"2"}"#
       default:
         #"{"type":"response.content_part.done","item_id":"m","content_index":1,"part":{"type":"output_text","text":"2"}}"#
       }
     let events = """
       data: {"type":"response.output_text.delta","item_id":"m","content_index":0,"delta":"\(first)"}
 
-      data: \(boundary)
+      \(boundary.isEmpty ? "" : "data: \(boundary)")
 
       data: {"type":"response.output_text.delta","item_id":"m",\(second)"delta":"2"}
 
@@ -975,14 +980,22 @@ struct OpenAIResponsesTests {
 
   @Test(
     "Streamed citations survive missing and partial message snapshots",
-    arguments: ["none", "part", "prefix", "shorter", "partialCitation", "repeatedCitation", "layout"],
+    arguments: [
+      "none", "part", "prefix", "shorter", "partialCitation", "repeatedCitation", "earlyCitation", "layout",
+      "implicitPart",
+    ],
   )
   func citationOnlyDeltas(_ snapshot: String) async throws {
-    let second = snapshot == "part" ? "he" : "here"
-    let index = snapshot == "layout" ? "" : #""content_index":1,"#
+    let second = snapshot == "part" || snapshot == "implicitPart" ? "he" : "here"
+    let index = snapshot == "layout" || snapshot == "implicitPart" ? "" : #""content_index":1,"#
+    let early = snapshot == "earlyCitation"
+    let secondCitation =
+      early
+      ? #"{"type":"response.content_part.added","item_id":"m","content_index":1,"part":{"type":"output_text","text":"","annotations":[{"type":"url_citation","url":"https://example.test/b#2"}]}}"#
+      : #"{"type":"response.output_text.annotation.added","item_id":"m","content_index":1,"annotation_index":1,"annotation":{"type":"url_citation","url":"https://example.test/b#2"}}"#
     let completion =
       switch snapshot {
-      case "part":
+      case "part", "implicitPart":
         #"data: {"type":"response.content_part.done","item_id":"m","content_index":1,"part":{"type":"output_text","text":"here"}}"#
       case "partialCitation":
         #"data: {"type":"response.content_part.done","item_id":"m","content_index":1,"part":{"type":"output_text","text":"he","annotations":[{"type":"url_citation","url":"https://example.test/a?x=1"}]}}"#
@@ -1007,9 +1020,11 @@ struct OpenAIResponsesTests {
     let events = """
       data: {"type":"response.output_text.delta","item_id":"m","output_index":0,"content_index":0,"delta":"See "}
 
+      \(early ? "data: \(secondCitation)" : "")
+
       data: {"type":"response.output_text.delta","item_id":"m","output_index":0,\(index)"delta":"\(second)"}
 
-      data: {"type":"response.output_text.annotation.added","item_id":"m","content_index":1,"annotation_index":1,"annotation":{"type":"url_citation","url":"https://example.test/b#2"}}
+      \(early ? "" : "data: \(secondCitation)")
 
       \(firstCitation)
 
@@ -1035,8 +1050,11 @@ struct OpenAIResponsesTests {
       annotations.compactMap { $0["url"]?.stringValue } == ["https://example.test/a?x=1", "https://example.test/b#2"])
   }
 
-  @Test("Responses keeps citation offsets when terminal parts split or join", arguments: [true, false])
-  func repartitionedCitations(split: Bool) async throws {
+  @Test(
+    "Responses keeps citation offsets when terminal parts split or join",
+    arguments: [true, false], ["here", "here!", "h"],
+  )
+  func repartitionedCitations(split: Bool, last: String) async throws {
     let deltas =
       split
       ? """
@@ -1047,8 +1065,8 @@ struct OpenAIResponsesTests {
       : #"data: {"type":"response.output_text.delta","item_id":"m","delta":"See here"}"#
     let terminal =
       split
-      ? #"[{"type":"output_text","text":"See here"}]"#
-      : #"[{"type":"output_text","text":"See "},{"type":"output_text","text":"here"}]"#
+      ? #"[{"type":"output_text","text":"See \#(last)"}]"#
+      : #"[{"type":"output_text","text":"See "},{"type":"output_text","text":"\#(last)"}]"#
     let start = split ? 0 : 4
     let citation =
       #"{"type":"url_citation","url":"https://example.test/a?x=1#fees","start_index":\#(start),"end_index":\#(start + 4)}"#
@@ -1066,12 +1084,13 @@ struct OpenAIResponsesTests {
     let model = OpenAIResponsesModel(id: "test", endpoint: .openAI(authentication: .none, transport: transport))
     let session = LanguageModelSession(model: model)
     let answer = try await session.respond(to: "Cite")
-    #expect(answer.content == "See here")
+    let expected = last == "here!" ? "here!" : "here"
+    #expect(answer.content == "See \(expected)")
     try await session.respond(to: "Next")
     let request = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
     let message = try #require(request["input"]?.arrayValue?.first { $0["id"] == .string("m") })
     let parts = try #require(message["content"]?.arrayValue)
-    #expect(parts.compactMap { $0["text"]?.stringValue } == (split ? ["See ", "here"] : ["See here"]))
+    #expect(parts.compactMap { $0["text"]?.stringValue } == (split ? ["See ", expected] : ["See \(expected)"]))
     #expect(try parts.last?["annotations"]?[0] == TestJSON.parse(Data(citation.utf8)))
   }
 

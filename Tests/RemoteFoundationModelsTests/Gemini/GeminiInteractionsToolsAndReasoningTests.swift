@@ -287,10 +287,14 @@ struct GeminiInteractionsToolsAndReasoningTests {
     #expect(otherSteps.compactMap { $0["type"]?.stringValue } == ["user_input", "model_output", "user_input"])
   }
 
-  @Test("Signed and unsigned Gemini thoughts replay their original URIs", arguments: [true, false])
-  func replayThoughtURI(signed: Bool) async throws {
+  @Test("Signed and unsigned Gemini thoughts replay their original URIs", arguments: [true, false], [true, false])
+  func replayThoughtURI(signed: Bool, extended: Bool) async throws {
     let uri = "https://cdn.example.test/image?part=A%2BB#figure"
     let signature = signed ? #""signed""# : "null"
+    let extra = "https://cdn.example.test/detail?page=2"
+    let terminal =
+      extended
+      ? #",{"type":"image","uri":"\#(uri)"},{"type":"image","uri":"\#(extra)"}"# : ""
     let events = """
       data: {"event_type":"step.start","index":0,"step":{"type":"thought"}}
 
@@ -304,7 +308,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
 
       data: {"event_type":"step.start","index":1,"step":{"type":"model_output","content":[{"type":"text","text":"OK"}]}}
 
-      data: {"event_type":"interaction.completed","interaction":{"status":"completed","steps":[{"type":"thought","signature":\(signature),"summary":[{"type":"text","text":"Reason"}]}],"usage":{"total_input_tokens":7}}}
+      data: {"event_type":"interaction.completed","interaction":{"status":"completed","steps":[{"type":"thought","signature":\(signature),"summary":[{"text":"Reason","type":"text"}\(terminal)]}],"usage":{"total_input_tokens":7}}}
 
       """
     let transport = StubHTTPTransport([
@@ -323,6 +327,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     let next = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
     let thought = try #require(next["input"]?.arrayValue?.first { $0["type"] == .string("thought") })
     #expect(thought["summary"]?[1]?["uri"] == .string(uri))
+    #expect(thought["summary"]?[2]?["uri"]?.stringValue == (extended ? extra : nil))
     #expect(thought["signature"]?.stringValue == (signed ? "signed" : nil))
   }
 

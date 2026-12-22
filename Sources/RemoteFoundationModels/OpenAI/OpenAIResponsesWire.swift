@@ -30,46 +30,6 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     case textDelta(entryID: String, text: String)
   }
 
-  private struct TextPart: Sendable {
-    var text = ""
-    var annotations: [Int: JSONValue] = [:]
-
-    static func text(in part: JSONValue) -> String? {
-      guard part["type"] == "output_text" || part["type"] == "text" else { return nil }
-      return part["text"]?.stringValue
-    }
-
-    mutating func merge(_ snapshot: String, annotations values: [JSONValue]? = nil) {
-      if snapshot.utf8.starts(with: text.utf8) {
-        text = snapshot
-      } else if !text.utf8.starts(with: snapshot.utf8) {
-        annotations.removeAll()
-        text = snapshot
-      }
-      // Snapshot arrays can omit earlier citations. Only streamed indices are authoritative.
-      if let values, !values.isEmpty {
-        var seen = Set(annotations.values)
-        var next = 0
-        for (index, value) in values.enumerated() where seen.insert(value).inserted {
-          next = max(next, index)
-          while annotations[next] != nil { next += 1 }
-          annotations[next] = value
-        }
-      }
-    }
-
-    var replayBlock: JSONValue {
-      var block: JSONObject = ["type": "output_text", "text": .string(text)]
-      block.setIfPresent("annotations", replayAnnotations)
-      return .object(block)
-    }
-
-    var replayAnnotations: JSONValue? {
-      guard !annotations.isEmpty else { return nil }
-      return .array(annotations.sorted { $0.key < $1.key }.map(\.value))
-    }
-  }
-
   private struct ItemSlot: Sendable {
     var outputIndex: Int
     var type: String = ""
@@ -83,6 +43,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     var textParts: [Int: TextPart] = [:]
     var activePart = 0
     var completedPartText: String?
+    var keepsCitedLayout = false
     var reasoningText: String = ""
     var refusal: String = ""
     var encryptedContent: String?
@@ -115,16 +76,31 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       flushCompletedParts()
       if let index { activePart = index }
       text += delta
-      textParts[activePart, default: TextPart()].text += delta
+      textParts[activePart, default: TextPart()].append(delta, indexed: index != nil)
     }
 
     mutating func completePart(_ value: String, at index: Int, annotations: [JSONValue]? = nil) {
-      textParts[index, default: TextPart()].merge(value, annotations: annotations)
+      var completed = value
+      if index > activePart {
+        textParts[activePart]?.reconcileBoundary(with: &completed)
+      }
+      textParts[index, default: TextPart()].merge(completed, annotations: annotations)
       if index >= activePart, index < Int.max { activePart = index + 1 }
       // A part can supply a suffix, but a later item snapshot can still disagree before publication.
       let candidate = orderedParts.map(\.value.text).joined()
       completedPartText =
         candidate.utf8.count > text.utf8.count && candidate.utf8.starts(with: text.utf8) ? candidate : nil
+    }
+
+    mutating func mergeContent(_ content: [JSONValue]) {
+      keepsCitedLayout =
+        textParts.values.contains { !$0.text.isEmpty && $0.hasAnnotations }
+        && TextPart.keepsLayout(of: orderedParts.map(\.value.text), over: content)
+      guard !keepsCitedLayout else { return }
+      for (index, part) in content.enumerated() {
+        guard let text = TextPart.text(in: part) else { continue }
+        textParts[index, default: TextPart()].merge(text, annotations: part["annotations"]?.arrayValue)
+      }
     }
 
     // Some streams never repeat an added item's ID in a final snapshot.
@@ -142,7 +118,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       if let itemID { item["id"] = .string(itemID) }
       if let phase { item["phase"] = .string(phase) }
       // Restore part boundaries before adding any aggregate suffix. Offsets are part-local.
-      let snapshot = item["content"]?.arrayValue ?? []
+      let snapshot = keepsCitedLayout ? [] : item["content"]?.arrayValue ?? []
       var content = snapshot
       for (index, part) in orderedParts {
         if snapshot.indices.contains(index) {
@@ -304,7 +280,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
         let part = obj["content_index"]?.intValue, part >= 0
       else { return [] }
       let outputIndex = prepareMessage(from: obj)
-      itemsByIndex[outputIndex]?.textParts[part, default: TextPart()].annotations[index] = .object(annotation)
+      itemsByIndex[outputIndex]?.textParts[part, default: TextPart()].indexedAnnotations[index] = .object(annotation)
       return []
 
     case "response.content_part.added", "response.content_part.done":
@@ -623,28 +599,11 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       slot.encryptedContent = enc
     }
     if slot.type == "message", let content = item["content"]?.arrayValue {
-      for (index, part) in content.enumerated() {
-        guard let text = TextPart.text(in: part) else { continue }
-        slot.textParts[index, default: TextPart()].merge(text, annotations: part["annotations"]?.arrayValue)
-      }
+      slot.mergeContent(content)
     }
   }
 
   private mutating func applyDoneItem(_ item: JSONObject, to slot: inout ItemSlot) -> [Emission] {
-    var item = item
-    if slot.type == "message", let content = item["content"]?.arrayValue,
-      slot.textParts.values.contains(where: { !$0.text.isEmpty && !$0.annotations.isEmpty })
-    {
-      let parts = slot.orderedParts.map(\.value)
-      let streamed = parts.map(\.text)
-      let terminal = content.compactMap(TextPart.text(in:))
-      // Part-local offsets cannot follow a split or joined block. Keep the cited layout.
-      if terminal.count == content.count, streamed != terminal,
-        streamed.joined().utf8.elementsEqual(terminal.joined().utf8)
-      {
-        item["content"] = .array(parts.map(\.replayBlock))
-      }
-    }
     applyAddedItem(item, to: &slot)
     var snapshot = slot.doneItem ?? JSONObject()
     for (key, value) in item where !value.isNull {

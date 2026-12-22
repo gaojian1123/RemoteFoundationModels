@@ -672,7 +672,7 @@ final class GeminiStreamTranslator {
   private static func preservesSummary(_ existing: JSONValue?, in summary: [JSONValue]) -> Bool {
     guard let existing, !existing.isNull else { return true }
     let blocks = existing.arrayValue ?? [existing]
-    if summary.starts(with: blocks) { return true }
+    if summary.starts(with: blocks, by: { $0.isJSONSchemaEqual(to: $1) }) { return true }
     for block in blocks where block.stringValue == nil {
       guard block["type"] == "text", block["text"]?.stringValue != nil, block.objectValue?.count == 2 else {
         return false
