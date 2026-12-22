@@ -346,7 +346,7 @@ struct OpenAIStructuredOutputEnvelopeTests {
     arguments: [true, false], [OpenAIConstraintEncoding.keywords, .descriptionHints],
   )
   func arrayReplay(chat: Bool, encoding: OpenAIConstraintEncoding) async throws {
-    let array = #"[{"value":"a\"]}\\b\u0021","count":3}]"#
+    let array = #"[{"value":"a\"]}\\b\u0021","count":3,"extra":true}]"#
     let wrapped = " \n { \"v\\u0061lue\" : \(array) } \t"
     let fragments = try wrapped.unicodeScalars.map { try delta(String($0), chat: chat) }.joined()
     let transport = StubHTTPTransport([
@@ -362,6 +362,8 @@ struct OpenAIStructuredOutputEnvelopeTests {
     let answer = try await stream.collect()
     #expect(answer.content.map(\.value) == [#"a"]}\b!"#])
     #expect(answer.content.map(\.count) == [3])
+    let raw = try TestJSON.parse(Data(answer.rawContent.jsonString.utf8))
+    #expect(raw[0]?["extra"] == .bool(true))
 
     try await session.respond(to: "Follow up")
     let requests = transport.recordedRequests

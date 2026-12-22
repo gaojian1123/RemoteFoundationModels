@@ -459,7 +459,8 @@ extension PreparedGenerationSchema {
       }
     }
 
-    if schema["additionalProperties"]?.boolValue == false {
+    // Foundation Models closes objects for generation, but @Generable decodes only declared fields.
+    if root.source != .generationSchema, schema["additionalProperties"]?.boolValue == false {
       for (key, _) in object where properties[key] == nil {
         violations.append(
           GuideViolation(path: "\(path).\(key)", reason: "Additional property '\(key)' is not allowed."))

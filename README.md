@@ -183,7 +183,9 @@ options.tools.schema.strict = false
 
 **Gemini Interactions** preserves optional fields, numeric bounds, and array counts automatically. It expresses constraints such as regular expressions as description hints.
 
-All adapters [validate against the original guides](Sources/RemoteFoundationModels/Documentation.docc/StructuredOutputAndTools.md#schema-encoding-strategies). Unsupported schema shapes detected before dispatch throw `LanguageModelError.unsupportedGenerationGuide`; invalid answers and arguments throw `GeneratedContent.ParsingError`. No adapter retries HTTP 400 with a different schema.
+All adapters [check required fields, types, and the original `@Guide` constraints](Sources/RemoteFoundationModels/Documentation.docc/StructuredOutputAndTools.md#client-side-guide-validation) for structured answers and tool arguments. `@Generable` ignores extra fields even when the server was asked for strict output. They remain in `rawContent`, transcripts, and replay.
+
+Unsupported schema shapes detected before dispatch throw `LanguageModelError.unsupportedGenerationGuide`; invalid answers and arguments throw `GeneratedContent.ParsingError`. No adapter retries HTTP 400 with a different schema.
 
 ### Tool Calling (`Tool`)
 

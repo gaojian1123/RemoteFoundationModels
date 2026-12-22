@@ -56,7 +56,7 @@ Responses omits annotations from replayed content parts whose text changes durin
 
 Only inner JSON fragments stream to Foundation Models, which controls snapshot timing. Responses holds text without a phase until it can distinguish an answer from commentary or the response completes. Snapshots are provisional: a missing, duplicate or extra field, trailing data, or an invalid inner value can still cause `GeneratedContent.ParsingError` at completion. After detecting a malformed envelope, the adapter stops forwarding answer text but still processes usage and terminal events.
 
-For a gateway that supports bare roots, set `structuredOutput: .jsonSchema(wrapsNonObjectRoots: false)`. This keeps strict validation. The setting doesn't affect non-strict or prompt-guided output, function parameters, or native Gemini.
+For a gateway that supports bare roots, set `structuredOutput: .jsonSchema(wrapsNonObjectRoots: false)`. This still requests strict generation. The setting doesn't affect non-strict or prompt-guided output, function parameters, or native Gemini.
 
 Local references keep their targets when a schema moves inside `value`. Unsupported subschema positions such as `contains`, `not`, and `patternProperties` fail before dispatch rather than sending potentially dangling references.
 
@@ -94,7 +94,9 @@ With active tools, ``OpenAIToolOptions/parallelToolCalls`` can allow multiple ca
 
 ### Client-Side `@Guide` Validation
 
-All three adapters validate against the original `GenerationSchema`, independently of the format, constraint encoding, or tool strictness:
+All three adapters check required fields, types, and `@Guide` constraints against the original `GenerationSchema`, independently of the format, constraint encoding, or tool strictness.
+
+For structured answers and tool arguments, `additionalProperties: false` tells the server not to generate extra fields. Local validation tolerates them, including in nested objects. `@Generable` ignores undeclared fields, but they remain in `rawContent`, transcripts, and replay. A schema-valued `additionalProperties` still constrains the extra values. The OpenAI envelope itself still requires exactly one `value` field.
 
 - **Structured outputs**: Final JSON text (after stripping an outer Markdown fence in `.jsonObject` mode) is parsed and validated against every original `@Guide` constraint. Truncated JSON, missing required fields, or constraint violations throw `GeneratedContent.ParsingError` after notifying ``TokenUsageObserver`` so consumed tokens remain accounted for.
 - **Integer precision**: An integer field accepts `1.0` and `1e3`, but not a fraction that rounds to a whole number. Because `GeneratedContent` stores numbers as `Double`, the adapters reject integers that would change value during delivery. Use a string for identifiers that must preserve every digit.

@@ -183,7 +183,9 @@ options.tools.schema.strict = false
 
 **Gemini Interactions** 自动保留可选字段、数值范围和数组长度，将正则表达式等约束写入描述提示。
 
-所有适配器都[按原始约束进行本地校验](Sources/RemoteFoundationModels/Documentation.docc/StructuredOutputAndTools.md#schema-encoding-strategies)。发送前发现无法表达的 Schema 结构时抛出 `LanguageModelError.unsupportedGenerationGuide`；返回值或工具参数违反约束时抛出 `GeneratedContent.ParsingError`。收到 HTTP 400 后不会改用其他 Schema 重试。
+所有适配器都会在本地[校验结构化输出和工具参数的必填字段、类型及原始 `@Guide` 约束](Sources/RemoteFoundationModels/Documentation.docc/StructuredOutputAndTools.md#client-side-guide-validation)。即使要求服务端严格生成，`@Generable` 解码时也会忽略额外字段，但 `rawContent`、对话记录和回放仍会保留这些字段。
+
+发送前发现无法表达的 Schema 结构时抛出 `LanguageModelError.unsupportedGenerationGuide`；返回值或工具参数违反约束时抛出 `GeneratedContent.ParsingError`。收到 HTTP 400 后不会改用其他 Schema 重试。
 
 ### 工具调用（`Tool`）
 
