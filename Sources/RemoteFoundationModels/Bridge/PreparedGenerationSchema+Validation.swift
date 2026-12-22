@@ -177,28 +177,18 @@ extension PreparedGenerationSchema {
         }
       }
       if matchCount != 1 {
-        violations.append(
-          GuideViolation(path: path, reason: "Value must satisfy exactly one branch of oneOf (matched \(matchCount))."))
+        violations.append(GuideViolation(path: path, reason: "Value must satisfy exactly one branch of oneOf."))
       }
     }
 
     if let expectedConst = schema["const"], !value.isJSONSchemaEqual(to: expectedConst) {
-      violations.append(
-        GuideViolation(
-          path: path,
-          reason: "Expected constant value \(expectedConst.encodedString()).",
-        ))
+      violations.append(GuideViolation(path: path, reason: "Value does not match the required constant."))
     }
 
     if let enumValues = schema["enum"]?.arrayValue,
       !enumValues.contains(where: { value.isJSONSchemaEqual(to: $0) })
     {
-      let allowed = enumValues.map { $0.encodedString() }.joined(separator: ", ")
-      violations.append(
-        GuideViolation(
-          path: path,
-          reason: "Value is not in allowed enum [\(allowed)].",
-        ))
+      violations.append(GuideViolation(path: path, reason: "Value is not in the allowed enum."))
     }
 
     if let typeNode = schema["type"],
@@ -244,7 +234,7 @@ extension PreparedGenerationSchema {
       default: true
       }
     }
-    guard matches else { return "Value does not match expected type \(typeNode.encodedString())." }
+    guard matches else { return "Value does not match the declared type." }
     // GeneratedContent stores every number as Double, even for an Int property.
     if forGeneratedContent, allowedTypes.contains("integer"), !allowedTypes.contains("number"),
       let integer = value.int64Value, Double(exactly: integer) == nil
@@ -261,53 +251,32 @@ extension PreparedGenerationSchema {
     into violations: inout [GuideViolation],
   ) {
     if let min = schema["minimum"], compareNumeric(value, min) == .orderedAscending {
-      violations.append(
-        GuideViolation(
-          path: path,
-          reason: "Value \(value.encodedString()) is less than minimum \(min.encodedString()).",
-        ))
+      violations.append(GuideViolation(path: path, reason: "Value is below the minimum."))
     }
     if let max = schema["maximum"], compareNumeric(value, max) == .orderedDescending {
-      violations.append(
-        GuideViolation(
-          path: path,
-          reason: "Value \(value.encodedString()) exceeds maximum \(max.encodedString()).",
-        ))
+      violations.append(GuideViolation(path: path, reason: "Value exceeds the maximum."))
     }
     if let exMin = schema["exclusiveMinimum"],
       let cmp = compareNumeric(value, exMin),
       cmp != .orderedDescending
     {
-      violations.append(
-        GuideViolation(
-          path: path,
-          reason: "Value \(value.encodedString()) must be greater than \(exMin.encodedString()).",
-        ))
+      violations.append(GuideViolation(path: path, reason: "Value must be greater than the exclusive minimum."))
     }
     if let exMax = schema["exclusiveMaximum"],
       let cmp = compareNumeric(value, exMax),
       cmp != .orderedAscending
     {
-      violations.append(
-        GuideViolation(
-          path: path,
-          reason: "Value \(value.encodedString()) must be less than \(exMax.encodedString()).",
-        ))
+      violations.append(GuideViolation(path: path, reason: "Value must be less than the exclusive maximum."))
     }
     if let divisorValue = schema["multipleOf"] {
       if case .integer(let intVal) = value, case .integer(let intDivisor) = divisorValue, intDivisor > 0 {
         if intVal % intDivisor != 0 {
-          violations.append(
-            GuideViolation(path: path, reason: "Value \(intVal) is not a multiple of \(intDivisor)."))
+          violations.append(GuideViolation(path: path, reason: "Value violates multipleOf."))
         }
       } else if let numeric = value.doubleValue, let divisor = divisorValue.doubleValue, divisor > 0 {
         let quotient = numeric / divisor
         if abs(quotient - quotient.rounded()) > 1e-9 {
-          violations.append(
-            GuideViolation(
-              path: path,
-              reason: "Value \(value.encodedString()) is not a multiple of \(divisorValue.encodedString()).",
-            ))
+          violations.append(GuideViolation(path: path, reason: "Value violates multipleOf."))
         }
       }
     }
@@ -359,24 +328,20 @@ extension PreparedGenerationSchema {
   ) {
     let scalarCount = value.unicodeScalars.count
     if let minLen = schema["minLength"]?.intValue, scalarCount < minLen {
-      violations.append(
-        GuideViolation(path: path, reason: "String length \(scalarCount) is less than minLength \(minLen)."))
+      violations.append(GuideViolation(path: path, reason: "String is shorter than minLength."))
     }
     if let maxLen = schema["maxLength"]?.intValue, scalarCount > maxLen {
-      violations.append(
-        GuideViolation(path: path, reason: "String length \(scalarCount) exceeds maxLength \(maxLen)."))
+      violations.append(GuideViolation(path: path, reason: "String exceeds maxLength."))
     }
     if let pattern = schema["pattern"]?.stringValue {
       do {
         let regex = try NSRegularExpression(pattern: pattern)
         let range = NSRange(value.startIndex..<value.endIndex, in: value)
         if regex.firstMatch(in: value, range: range) == nil {
-          violations.append(
-            GuideViolation(path: path, reason: "String does not match pattern '\(pattern)'."))
+          violations.append(GuideViolation(path: path, reason: "String does not match the pattern."))
         }
       } catch {
-        violations.append(
-          GuideViolation(path: path, reason: "Invalid regex pattern '\(pattern)': \(error.localizedDescription)"))
+        violations.append(GuideViolation(path: path, reason: "Invalid regular expression pattern."))
       }
     }
   }
@@ -390,12 +355,10 @@ extension PreparedGenerationSchema {
     into violations: inout [GuideViolation],
   ) {
     if let minItems = schema["minItems"]?.intValue, items.count < minItems {
-      violations.append(
-        GuideViolation(path: path, reason: "Array count \(items.count) is less than minItems \(minItems)."))
+      violations.append(GuideViolation(path: path, reason: "Array has fewer than minItems entries."))
     }
     if let maxItems = schema["maxItems"]?.intValue, items.count > maxItems {
-      violations.append(
-        GuideViolation(path: path, reason: "Array count \(items.count) exceeds maxItems \(maxItems)."))
+      violations.append(GuideViolation(path: path, reason: "Array exceeds maxItems."))
     }
     if schema["uniqueItems"]?.boolValue == true {
       for i in 0..<items.count {
@@ -437,7 +400,7 @@ extension PreparedGenerationSchema {
     let requiredList = schema["required"]?.arrayValue?.compactMap(\.stringValue) ?? []
     let requiredKeys = Set(requiredList)
     for req in requiredList where object[req] == nil {
-      violations.append(GuideViolation(path: "\(path).\(req)", reason: "Missing required property '\(req)'."))
+      violations.append(GuideViolation(path: "\(path).\(req)", reason: "Missing required property."))
     }
 
     let properties = schema["properties"]?.objectValue ?? JSONObject()
@@ -461,9 +424,8 @@ extension PreparedGenerationSchema {
 
     // Foundation Models closes objects for generation, but @Generable decodes only declared fields.
     if root.source != .generationSchema, schema["additionalProperties"]?.boolValue == false {
-      for (key, _) in object where properties[key] == nil {
-        violations.append(
-          GuideViolation(path: "\(path).\(key)", reason: "Additional property '\(key)' is not allowed."))
+      if object.contains(where: { properties[$0.key] == nil }) {
+        violations.append(GuideViolation(path: path, reason: "Unexpected property violates additionalProperties."))
       }
     } else if let addPropsSchema = schema["additionalProperties"]?.objectValue {
       for (key, propVal) in object where properties[key] == nil {
@@ -471,7 +433,7 @@ extension PreparedGenerationSchema {
           value: propVal,
           schema: addPropsSchema,
           root: root,
-          path: "\(path).\(key)",
+          path: "\(path).*",
           refDepth: refDepth,
           into: &violations,
         )

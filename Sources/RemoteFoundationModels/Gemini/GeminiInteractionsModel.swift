@@ -63,8 +63,8 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
       }
       let bridged = try BridgedGenerationRequest(
         request,
-        attachments: options.attachments,
-        documentFormats: InlineDocument.Format.interactions,
+        imageEncoding: options.imageEncoding,
+        supportsToolMedia: true,
         support: configuration.support,
         reasoningScope: .allTurns,
       )
@@ -174,11 +174,11 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
   public let id: String
   /// Remote endpoint used for inference.
   public let endpoint: GeminiEndpoint
-  /// Features and input types the model supports before applying the attachment policy.
+  /// Features and file inputs, defaulting to ``ModelSupport/geminiInteractions``.
   public let support: ModelSupport
   /// Gemini Interactions protocol options.
   public let options: Options
-  /// Capabilities declared to `FoundationModels` after applying ``AttachmentPolicy`` to ``ModelSupport``.
+  /// Capabilities declared to `FoundationModels` by ``ModelSupport``.
   public let capabilities: LanguageModelCapabilities
   private let tokenUsageObserver: TokenUsageObserver?
 
@@ -199,7 +199,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
   public init(
     id: String,
     endpoint: GeminiEndpoint,
-    support: ModelSupport = .default,
+    support: ModelSupport = .geminiInteractions,
     options: Options = .default,
     tokenUsageObserver: TokenUsageObserver? = nil,
   ) {
@@ -207,22 +207,16 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
     self.endpoint = endpoint
     self.support = support
     self.options = options
-    self.capabilities = support.declaredCapabilities(for: options.attachments)
+    self.capabilities = support.declaredCapabilities
     self.tokenUsageObserver = tokenUsageObserver
   }
 
-  /// Reports whether the model accepts a data attachment with the given input type.
+  /// Reports whether this type can be encoded in a Gemini Interactions prompt or tool result.
   ///
-  /// ``ModelSupport/dataAttachmentTypes`` can restrict inputs to exact types.
-  /// Images require `.vision` in ``capabilities``. Text, PDF, and document inputs depend on their
-  /// respective ``AttachmentPolicy`` budgets and the file formats supported by Interactions.
+  /// Images require `.vision`. Declare UTF-8 text files and documents in ``ModelSupport/fileInputs``.
+  /// This doesn't check server support.
   @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
   public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
-    BridgedGenerationRequest.supportsDataAttachmentType(
-      type,
-      support: support,
-      attachments: options.attachments,
-      documentFormats: InlineDocument.Format.interactions,
-    )
+    BridgedGenerationRequest.supportsDataAttachmentType(type, support: support)
   }
 }

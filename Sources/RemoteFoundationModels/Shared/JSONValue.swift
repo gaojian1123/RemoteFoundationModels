@@ -13,31 +13,17 @@ struct JSONParsingError: Error, LocalizedError, Sendable, Hashable {
     self.byteOffset = byteOffset
   }
 
-  /// Preserves the decoder's location and parser diagnostic without dumping its user info.
+  /// Keeps only the byte offset because decoder text and coding keys can quote the payload.
   init(_ error: DecodingError) {
-    let context: DecodingError.Context
+    let context: DecodingError.Context?
     switch error {
     case .dataCorrupted(let info), .typeMismatch(_, let info), .valueNotFound(_, let info), .keyNotFound(_, let info):
       context = info
     @unknown default:
-      self.init(error.localizedDescription)
-      return
+      context = nil
     }
-
-    var message = context.debugDescription
-    if !context.codingPath.isEmpty {
-      var path = "$"
-      for key in context.codingPath {
-        path += key.intValue.map { "[\($0)]" } ?? ".\(key.stringValue)"
-      }
-      message = "\(path): \(message)"
-    }
-    let cause = context.underlyingError as NSError?
-    if let cause {
-      let reason = cause.userInfo[NSDebugDescriptionErrorKey] as? String ?? cause.localizedDescription
-      message += " \(reason)"
-    }
-    self.init(message, byteOffset: cause?.userInfo["NSJSONSerializationErrorIndex"] as? Int)
+    let cause = context?.underlyingError as NSError?
+    self.init("Malformed value.", byteOffset: cause?.userInfo["NSJSONSerializationErrorIndex"] as? Int)
   }
 
   /// Localized human-readable description including `byteOffset` when present.

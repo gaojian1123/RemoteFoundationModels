@@ -479,7 +479,7 @@ struct RemoteEndpointTests {
       Issue.record("Expected invalid catalog JSON")
     } catch RemoteModelError.incompatibleEndpoint(_, _, let message) {
       #expect(message.contains("byte \(prefix.utf8.count)"))
-      #expect(message.contains("!"))
+      #expect(!message.contains("!"))
       #expect(!message.contains("private text"))
     }
   }
@@ -599,7 +599,9 @@ struct RemoteEndpointTests {
 
   @Test("Preserves underlying URLError and custom transport errors when retries are exhausted")
   func preservesUnderlyingTransportErrors() async throws {
-    struct CustomTransportFailure: Error, Equatable {}
+    struct CustomTransportFailure: LocalizedError, Equatable {
+      let errorDescription: String?
+    }
 
     let offlineTransport = StubHTTPTransport([
       .error(URLError(.notConnectedToInternet)),
@@ -617,17 +619,13 @@ struct RemoteEndpointTests {
     }
     #expect(offlineTransport.recordedRequests.count == 2)
 
-    let customTransport = StubHTTPTransport([
-      .error(CustomTransportFailure())
-    ])
+    let failure = CustomTransportFailure(errorDescription: "Catalog https://example.test/index?page=2")
+    let customTransport = StubHTTPTransport([.error(failure)])
     let custom = RemoteEndpoint.openAI(
       authentication: .none, transport: customTransport,
     )
-    do {
+    await #expect(throws: failure) {
       _ = try await custom.listModels(retryPolicy: .disabled)
-      Issue.record("Expected CustomTransportFailure")
-    } catch is CustomTransportFailure {
-      // expected
     }
   }
 

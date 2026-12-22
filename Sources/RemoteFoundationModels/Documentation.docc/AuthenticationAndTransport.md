@@ -39,6 +39,10 @@ The endpoint marks authentication headers as sensitive. Use `extraHeaders` only 
 
 ### Usage and privacy
 
+Your app chooses the endpoint, obtains consent, and decides what to send, save, export, or log. Requests can include earlier conversation turns, tool results, and attachments. Retries and continuation hops can send the same content again.
+
+Keep transcripts separate by account and tenant. Their [replay metadata](doc:StructuredOutputAndTools#Reasoning-Continuity-Pruning-and-Origin-Isolation) can contain complete URLs with temporary credentials. Treat [structured error details](doc:ErrorHandlingAndRetries) as sensitive too. The library doesn't save transcripts to disk or send usage reports to an analytics service.
+
 Pass a ``TokenUsageObserver`` to a model to receive ``RemoteTokenUsage`` for completed attempts, including output that subsequently fails client-side validation. Failed or cancelled attempts do not contribute usage. If a Gemini continuation fails, the observer still receives the total from previously completed hops once.
 
 ```swift

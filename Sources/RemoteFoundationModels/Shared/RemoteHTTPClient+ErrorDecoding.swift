@@ -151,12 +151,12 @@ extension RemoteHTTPClient {
       return existing
     }
     if let original = error as? RemoteModelError {
-      let remote = original.redactingDiagnostics(redact)
+      let remote = original.redactingDetails(redact)
       return RemoteHTTPFailure(
         classification: .remote(remote),
         statusCode: remote.statusCode,
         providerCode: remote.providerCode,
-        message: remote.errorDescription ?? String(describing: remote),
+        message: remote.description,
         hadCommittedOutput: hadCommittedOutput,
       )
     }
@@ -198,20 +198,12 @@ extension RemoteHTTPClient {
         )
       }
     }
-    let original = error.localizedDescription
-    let message = redact(original)
-    let underlying: any Error
-    if message == original {
-      underlying = error
-    } else {
-      let nsError = error as NSError
-      underlying = NSError(domain: nsError.domain, code: nsError.code, userInfo: [NSLocalizedDescriptionKey: message])
-    }
+    let message = "The HTTP transport failed."
     return RemoteHTTPFailure(
       classification: .remote(.networkUnavailable(message: message)),
       message: message,
       hadCommittedOutput: hadCommittedOutput,
-      underlyingTransportError: underlying,
+      underlyingTransportError: error,
     )
   }
 

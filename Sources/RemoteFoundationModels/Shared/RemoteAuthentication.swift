@@ -62,7 +62,7 @@ private func normalizedHeaders(
     let lowered = trimmedName.lowercased()
     if let existing = normalized[lowered] {
       guard existing.value == rawValue else {
-        throw errorFactory("Conflicting values in \(sourceDescription) for header '\(trimmedName)'.")
+        throw errorFactory("Conflicting header values in \(sourceDescription).")
       }
       continue
     }
@@ -143,7 +143,7 @@ public struct RemoteAuthentication: Sendable {
       return try normalized.mapValues { entry in
         let value = entry.value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else {
-          throw RemoteModelError.missingCredentials(message: "Authentication header '\(entry.name)' value is empty.")
+          throw RemoteModelError.missingCredentials(message: "Authentication header value is empty.")
         }
         return (entry.name, value)
       }

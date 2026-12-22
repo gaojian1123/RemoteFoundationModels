@@ -5,8 +5,7 @@ import Foundation
 import ImageIO
 import Synchronization
 
-/// Memory-pressure-aware LRU cache for encoded images keyed by content fingerprint
-/// and encoding policy.
+/// Bounded cache for duplicate images encountered while preparing one inference turn.
 final class EncodedImageCache: Sendable {
   private struct CacheKey: Hashable, Sendable {
     let fingerprint: Data
@@ -25,8 +24,6 @@ final class EncodedImageCache: Sendable {
     var totalBytes: Int = 0
     var tick: UInt64 = 0
   }
-
-  static let shared = EncodedImageCache()
 
   private let maxBytes: Int
   private let maxEntries: Int

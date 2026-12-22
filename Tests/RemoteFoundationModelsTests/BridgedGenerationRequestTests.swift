@@ -235,7 +235,7 @@ struct BridgedGenerationRequestTests {
     // Skip orphaned tool output before PDF validation, even when PDFs are enabled.
     let bridgedWithPDFEnabled = try BridgedGenerationRequest(
       request,
-      attachments: .init(pdf: .default),
+      support: .init(fileInputs: [.document(.pdf)]),
       imageCache: cache,
     )
     #expect(cache.entryCount == 0)
@@ -263,7 +263,7 @@ struct BridgedGenerationRequestTests {
     #expect(outputContent.plainText == "ok")
     #expect(!outputContent.hasAttachments)
 
-    // Conversely, a paired tool output retains and encodes its image attachment.
+    // Only protocols with multimodal tool results can encode a paired image.
     let pairedImageCache = EncodedImageCache(maxBytes: 1_000_000, maxEntries: 8)
     let pairedStructured = try GeneratedContent(json: #"{"ok":true}"#)
     let pairedImageRequest = makeRequest(entries: [
@@ -289,7 +289,16 @@ struct BridgedGenerationRequestTests {
         )
       ),
     ])
-    let bridgedWithToolImage = try BridgedGenerationRequest(pairedImageRequest, imageCache: pairedImageCache)
+    do {
+      _ = try BridgedGenerationRequest(pairedImageRequest, supportsToolMedia: false, imageCache: pairedImageCache)
+      Issue.record("Chat must reject a tool image before encoding")
+    } catch LanguageModelError.unsupportedTranscriptContent(let details) {
+      #expect(details.unsupportedContent.count == 1)
+      #expect(pairedImageCache.entryCount == 0)
+    }
+    let bridgedWithToolImage = try BridgedGenerationRequest(
+      pairedImageRequest, supportsToolMedia: true, imageCache: pairedImageCache,
+    )
     #expect(pairedImageCache.entryCount == 1)
     guard case .toolOutput(let imgOutID, let imgToolName, let imgOutContent) = bridgedWithToolImage.turns[2] else {
       Issue.record("Expected paired multimodal toolOutput turn")
@@ -680,7 +689,7 @@ struct BridgedGenerationRequestTests {
 
     let encoding = ImageEncoding(format: .jpeg(quality: 0.8), maxLongEdge: 120)
     let bridged = try BridgedGenerationRequest(
-      request, attachments: .init(image: encoding), imageCache: cacheA,
+      request, imageEncoding: encoding, imageCache: cacheA,
     )
 
     #expect(cacheA.entryCount == 2)
@@ -767,6 +776,31 @@ struct BridgedGenerationRequestTests {
       ) == [""])
   }
 
+  @Test("A new turn reads a replaced image even when its path, size, and modification date match")
+  func imageCacheIsLocalToTurn() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let date = Date(timeIntervalSince1970: 1_700_000_000)
+    let samples = try [CGFloat(0.2), 0.8].map { red in
+      try ImageEncoding.losslessPNG.encode(cgImage: makeCGImage(width: 1, height: 1, red: red)).data
+    }
+    try #require(samples[0].count == samples[1].count)
+    var images: [EncodedImage] = []
+    for data in samples {
+      try data.write(to: url)
+      try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+      let image = Transcript.ImageAttachment(imageURL: url, orientation: .up)
+      let request = makeRequest(entries: [.prompt(.init(segments: [.attachment(.init(content: .image(image)))]))])
+      let bridged = try BridgedGenerationRequest(request)
+      guard case .prompt(let content) = bridged.turns.first, case .image(let encoded, _) = content.parts.first else {
+        Issue.record("Expected an encoded image")
+        return
+      }
+      images.append(encoded)
+    }
+    #expect(images[0].data != images[1].data)
+  }
+
   @Test("File-URL ImageAttachment with EXIF .right rotates once to upright dimensions")
   func fileURLAttachmentWithEXIFRightRotatesOnce() throws {
     let rawCG = try makeCGImage(width: 40, height: 20)
@@ -804,13 +838,12 @@ struct BridgedGenerationRequestTests {
         ])
       )
     ])
-    let attachments = AttachmentPolicy(image: encoding)
-    let rotatedBridged = try BridgedGenerationRequest(rotatedRequest, attachments: attachments, imageCache: cache)
+    let rotatedBridged = try BridgedGenerationRequest(rotatedRequest, imageEncoding: encoding, imageCache: cache)
     #expect(cache.entryCount == 1)
     #expect(isolatedCache.entryCount == 0)
 
     // Repeated bridge with the same file URL reuses the injected cache without inserting a second entry.
-    let repeatedRotated = try BridgedGenerationRequest(rotatedRequest, attachments: attachments, imageCache: cache)
+    let repeatedRotated = try BridgedGenerationRequest(rotatedRequest, imageEncoding: encoding, imageCache: cache)
     #expect(cache.entryCount == 1)
     #expect(isolatedCache.entryCount == 0)
 
@@ -838,7 +871,7 @@ struct BridgedGenerationRequestTests {
         ])
       )
     ])
-    let upBridged = try BridgedGenerationRequest(upRequest, attachments: attachments, imageCache: cache)
+    let upBridged = try BridgedGenerationRequest(upRequest, imageEncoding: encoding, imageCache: cache)
     guard case .prompt(let upContent) = upBridged.turns.first,
       case .image(let upImage, _) = upContent.parts.first
     else {
@@ -849,7 +882,7 @@ struct BridgedGenerationRequestTests {
     #expect(upImage.pixelHeight == 20)
   }
 
-  @Test("Images require both vision and an enabled encoding before accessing the image cache")
+  @Test("Native and data images require vision and a supported role before accessing the image cache")
   func rejectsDisallowedImagesBeforeEncoding() throws {
     let image = try makeCGImage(width: 8, height: 8)
     var segments: [Transcript.Segment] = [.attachment(.init(content: .image(.init(image))))]
@@ -858,24 +891,16 @@ struct BridgedGenerationRequestTests {
       segments.append(.attachment(.init(content: .data(.init(contentType: .png, content: png)))))
     }
     let cache = EncodedImageCache()
-    let denied: [(AttachmentPolicy, ModelSupport)] = [
-      (.init(image: nil, pdf: .default), .init(capabilities: [.vision])),
-      (.init(pdf: .default), .init(capabilities: [])),
-    ]
-    let entries = segments.flatMap { segment -> [Transcript.Entry] in
-      [
-        .prompt(.init(segments: [segment])),
-        .response(.init(segments: [segment])),
-        .reasoning(.init(segments: [segment])),
+    let noVision = ModelSupport(capabilities: [], fileInputs: [.document(.pdf)])
+    for segment in segments {
+      let denied: [(Transcript.Entry, ModelSupport)] = [
+        (.prompt(.init(segments: [segment])), noVision),
+        (.response(.init(segments: [segment])), .default),
+        (.reasoning(.init(segments: [segment])), .default),
       ]
-    }
-    for entry in entries {
-      let request = makeRequest(entries: [entry])
-      for (policy, support) in denied {
+      for (entry, support) in denied {
         do {
-          _ = try BridgedGenerationRequest(
-            request, attachments: policy, support: support, imageCache: cache,
-          )
+          _ = try BridgedGenerationRequest(makeRequest(entries: [entry]), support: support, imageCache: cache)
           Issue.record("Expected the image attachment to be rejected")
         } catch LanguageModelError.unsupportedTranscriptContent(let details) {
           #expect(details.unsupportedContent.count == 1)
@@ -901,10 +926,6 @@ struct BridgedGenerationRequestTests {
     #expect(BridgedGenerationRequest.supportsDataAttachmentType(.jpeg, support: vision))
     #expect(!BridgedGenerationRequest.supportsDataAttachmentType(.plainText, support: vision))
     #expect(!BridgedGenerationRequest.supportsDataAttachmentType(.png, support: textOnly))
-    #expect(
-      !BridgedGenerationRequest.supportsDataAttachmentType(
-        .png, support: vision, attachments: .init(image: nil),
-      ))
 
     let pngData = try makePNGData(width: 64, height: 48)
     let cache = EncodedImageCache(maxBytes: 1_000_000, maxEntries: 8)
@@ -954,42 +975,19 @@ struct BridgedGenerationRequestTests {
     #expect(untouchedCache.entryCount == 0)
   }
 
-  @Test("Validates and bridges opt-in OS 27.2 PDF prompt attachments with ordering, byte limits, and cache bypass")
+  @Test("Declared PDFs preserve order and bytes across prompts without requiring vision or using the image cache")
   func validatesAndBridgesOptInPDFAttachments() throws {
     guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
       return
     }
 
-    let vision = ModelSupport(capabilities: [.vision, .toolCalling])
-    let noVision = ModelSupport(capabilities: [.toolCalling, .reasoning])
-    let enabledPDF = FileAttachmentOptions()
-    let attachments = AttachmentPolicy(pdf: enabledPDF)
-    #expect(enabledPDF.maxTotalBytes == 10 * 1024 * 1024)
-
-    #expect(BridgedGenerationRequest.supportsDataAttachmentType(.pdf, support: vision, attachments: attachments))
-    #expect(!BridgedGenerationRequest.supportsDataAttachmentType(.pdf, support: vision, attachments: .init(pdf: nil)))
-    #expect(
-      BridgedGenerationRequest.supportsDataAttachmentType(
-        .pdf,
-        support: vision,
-        attachments: .init(pdf: .init(maxTotalBytes: 0)),
-      ) == false)
-    #expect(
-      BridgedGenerationRequest.supportsDataAttachmentType(
-        .pdf,
-        support: vision,
-        attachments: .init(pdf: .init(maxTotalBytes: 4)),
-      ) == false)
-    #expect(
-      BridgedGenerationRequest.supportsDataAttachmentType(
-        .pdf,
-        support: vision,
-        attachments: .init(pdf: .init(maxTotalBytes: 5)),
-      ) == true)
-    #expect(BridgedGenerationRequest.supportsDataAttachmentType(.pdf, support: noVision, attachments: attachments))
+    let vision = ModelSupport(fileInputs: [.document(.pdf)])
+    let noVision = ModelSupport(capabilities: [], fileInputs: [.document(.pdf)])
+    #expect(BridgedGenerationRequest.supportsDataAttachmentType(.pdf, support: noVision))
+    #expect(!BridgedGenerationRequest.supportsDataAttachmentType(.pdf, support: .default))
 
     let pdfA = Data("%PDF-1.7\nhello".utf8)
-    let pdfB = Data("%PDF-1.4\nworld!".utf8)
+    let pdfB = Data("%PDF-1.4\n".utf8) + Data(repeating: 0x20, count: 10 * 1024 * 1024)
     let pngData = try makePNGData(width: 32, height: 24)
 
     // 1. PDF-only prompt bypasses the image cache and stays multimodal in fold().
@@ -1008,7 +1006,6 @@ struct BridgedGenerationRequestTests {
     ])
     let pdfOnlyBridged = try BridgedGenerationRequest(
       pdfOnlyReq,
-      attachments: .init(image: nil, pdf: .init(maxTotalBytes: pdfA.count)),
       support: noVision,
       imageCache: pdfOnlyCache,
     )
@@ -1027,9 +1024,8 @@ struct BridgedGenerationRequestTests {
     )
     #expect(foldedPDFOnly == "T:Contract|PDF:\(pdfA.count)")
 
-    // 2. Mixed prompt + multi-turn exact aggregate byte limit preserves order and caches only the image.
+    // 2. A large document in a later prompt doesn't change which inputs the model accepts.
     let mixedCache = EncodedImageCache(maxBytes: 1_000_000, maxEntries: 8)
-    let exactLimit = pdfA.count + pdfB.count
     let mixedReq = makeRequest(entries: [
       .prompt(
         Transcript.Prompt(segments: [
@@ -1061,7 +1057,6 @@ struct BridgedGenerationRequestTests {
     ])
     let mixedBridged = try BridgedGenerationRequest(
       mixedReq,
-      attachments: .init(pdf: .init(maxTotalBytes: exactLimit)),
       support: vision,
       imageCache: mixedCache,
     )
@@ -1077,84 +1072,30 @@ struct BridgedGenerationRequestTests {
     )
     #expect(mappedMixed == ["T:Compare files", "T:Doc A", "P:\(pdfA.count)", "I:32x24"])
 
-    // 3. One byte over the aggregate limit across prompts is rejected carrying the offending prompt entry.
-    do {
-      _ = try BridgedGenerationRequest(
-        mixedReq,
-        attachments: .init(pdf: .init(maxTotalBytes: exactLimit - 1)),
-        support: vision,
-        imageCache: EncodedImageCache(maxBytes: 1_000_000, maxEntries: 8),
-      )
-      Issue.record("Expected unsupportedTranscriptContent when aggregate PDF bytes exceed limit")
-    } catch LanguageModelError.unsupportedTranscriptContent(let details) {
-      #expect(details.unsupportedContent.count == 1)
-      if case .prompt = details.unsupportedContent.first {
-        // expected
-      } else {
-        Issue.record("Expected prompt entry in unsupportedContent")
-      }
+    guard case .prompt(let last) = mixedBridged.turns.last, case .document(let document, _) = last.parts.first else {
+      Issue.record("Expected the retained document")
+      return
     }
+    #expect(document.data == pdfB)
 
-    // 4. PDF validation applies independently of image support.
+    // 3. PDF validation applies independently of image support.
     func pdfPrompt(_ data: Data) -> Transcript.Entry {
       .prompt(.init(segments: [.attachment(.init(content: .data(.init(contentType: .pdf, content: data))))]))
     }
-    let invalidCases: [(Transcript.Entry, FileAttachmentOptions?)] = [
-      (pdfPrompt(pdfA), nil),
-      (pdfPrompt(pdfA), .init(maxTotalBytes: 0)),
-      (pdfPrompt(pdfA), .init(maxTotalBytes: 4)),
-      (pdfPrompt(Data()), enabledPDF),
-      (pdfPrompt(Data("%PDF".utf8)), enabledPDF),
-      (pdfPrompt(Data(" %PDF-1.4".utf8)), enabledPDF),
-      (
-        .instructions(
-          .init(
-            segments: [.attachment(.init(content: .data(.init(contentType: .pdf, content: pdfA))))],
-            toolDefinitions: [],
-          )),
-        enabledPDF,
-      ),
+    let invalidCases: [Transcript.Entry] = [
+      pdfPrompt(Data()), pdfPrompt(Data("%PDF".utf8)), pdfPrompt(Data(" %PDF-1.4".utf8)),
+      .instructions(
+        .init(
+          segments: [.attachment(.init(content: .data(.init(contentType: .pdf, content: pdfA))))],
+          toolDefinitions: [],
+        )),
     ]
-    for (entry, pdfOpts) in invalidCases {
+    for entry in invalidCases {
       do {
-        _ = try BridgedGenerationRequest(
-          makeRequest(entries: [entry]),
-          attachments: .init(pdf: pdfOpts),
-          support: noVision,
-          imageCache: EncodedImageCache(maxBytes: 1_000_000, maxEntries: 8),
-        )
+        _ = try BridgedGenerationRequest(makeRequest(entries: [entry]), support: noVision)
         Issue.record("Expected unsupportedTranscriptContent for invalid PDF case")
       } catch LanguageModelError.unsupportedTranscriptContent(let details) {
         #expect(details.unsupportedContent.count == 1)
-      }
-    }
-
-    // Paired toolOutput with PDF is rejected carrying the toolOutput entry, even when PDFs are enabled.
-    let callArgs = try GeneratedContent(json: #"{"query":"doc"}"#)
-    let pairedToolPDFReq = makeRequest(entries: [
-      .prompt(.init(segments: [.text(.init(content: "Fetch doc"))])),
-      .toolCalls(.init([.init(id: "call_pdf", toolName: "fetch", arguments: callArgs)])),
-      .toolOutput(
-        .init(
-          id: "call_pdf",
-          toolName: "fetch",
-          segments: [.attachment(.init(content: .data(.init(contentType: .pdf, content: pdfA))))],
-        )),
-    ])
-    do {
-      _ = try BridgedGenerationRequest(
-        pairedToolPDFReq,
-        attachments: attachments,
-        support: vision,
-        imageCache: EncodedImageCache(maxBytes: 1_000_000, maxEntries: 8),
-      )
-      Issue.record("Expected unsupportedTranscriptContent for PDF inside paired toolOutput")
-    } catch LanguageModelError.unsupportedTranscriptContent(let details) {
-      #expect(details.unsupportedContent.count == 1)
-      if case .toolOutput = details.unsupportedContent.first {
-        // expected
-      } else {
-        Issue.record("Expected toolOutput entry in unsupportedContent")
       }
     }
   }

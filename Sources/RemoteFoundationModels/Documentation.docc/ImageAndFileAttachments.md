@@ -1,6 +1,6 @@
 # Image and File Attachments
 
-Normalize images and opt into UTF-8 text files, PDFs, and supported Office and OpenDocument files on Apple OS 27.2+.
+Declare file inputs, choose an image encoding, and send attachments in prompts and tool results.
 
 ## Overview
 
@@ -8,51 +8,52 @@ All three adapters support standard `FoundationModels` image attachments (`Attac
 
 When building a transcript directly, use `Transcript.Attachment.data` with a `Transcript.DataAttachment`. To reuse that value in a `Prompt` without losing its metadata, use `Attachment(PromptFile(attachment))`. Both convenience initializers create a ``PromptFile`` for you. You can also pass your own `DataAttachmentRepresentable` to `Attachment`.
 
-### Control attachment types
+### Choose a file input preset
 
-Use ``AttachmentPolicy/disabled`` to disable all attachments, or set any individual policy to `nil` to disable that category. `supportsDataAttachmentType(_:)` reports local acceptance, not the result of a remote capability probe. Ordinary prompt strings don't require file opt-in.
+Omit `support` to use the adapter's preset, even with a custom endpoint. On OS 27.2+, all three presets include `.utf8Text` and the following inline documents:
+
+| Preset | Document formats |
+| --- | --- |
+| ``ModelSupport/openAIChatCompletions`` | PDF |
+| ``ModelSupport/openAIResponses`` | PDF, DOC, DOCX, XLS, XLSX, PPT, PPTX, ODT |
+| ``ModelSupport/geminiInteractions`` | PDF, DOC, DOCX, DOTX, XLS, XLSX, PPT, PPTX, ODT, ODS, ODP |
+
+These presets are starting points, not server probes or format restrictions. All adapters can encode every ``ModelSupport/DocumentFormat``. For example, to add DOCX on a Chat Completions gateway that accepts it, copy and edit the preset:
 
 ```swift
-let imagesOnly = AttachmentPolicy.default
-let pdfsOnly = AttachmentPolicy(image: nil, pdf: .default)
-let filesOnly = AttachmentPolicy(image: nil, pdf: .default, text: .default, document: .default)
-let neither = AttachmentPolicy.disabled
+var support = ModelSupport.openAIChatCompletions
+support.fileInputs.insert(.document(.docx))
+let chat = OpenAIChatCompletionsModel(id: modelID, endpoint: endpoint, support: support)
 ```
 
-Images require `.vision` in ``ModelSupport/capabilities`` and an enabled image encoder. The adapters apply this rule to native images and image data in retained prompts and paired tool results. Instructions, assistant responses, and reasoning segments can't contain attachments.
-
-Responses messages and Gemini thought summaries can also carry content in replay metadata. The adapters check the records selected for replay before authentication. If replay would resend a disabled image or a file outside a user prompt, the request fails rather than silently changing the history or editing a signed step.
-
-### Restrict data attachments by input type
-
-``ModelSupport/dataAttachmentTypes`` applies to `Transcript.DataAttachment`, including inputs created with `Attachment(data:contentType:)` and `Attachment(fileURL:)`. The default `nil` adds no restriction. An empty set rejects all data attachments without changing `.vision` or blocking native `Attachment(cgImage)` and `Attachment(imageURL:)`.
-
-The set matches the **exact input type**, before any conversion. For example, `[.image]` doesn't admit `.png`, and `[.png]` allows PNG input even when ``ImageEncoding`` produces JPEG. Both `supportsDataAttachmentType(_:)` and request encoding enforce the filter. A listed type must still be supported by the wire protocol and enabled in ``AttachmentPolicy``. Concrete image formats also need a local `ImageIO` decoder.
+Passing `support` **replaces the entire preset**. `ModelSupport()` and ``ModelSupport/default`` have an empty ``ModelSupport/fileInputs`` set. Pass `support: .default` to disable non-image files, or declare just the inputs you need:
 
 ```swift
-import UniformTypeIdentifiers
-
-let support = ModelSupport(dataAttachmentTypes: [.json, .pdf])
-let attachments = AttachmentPolicy(image: nil, pdf: .default, text: .default)
 let model = OpenAIResponsesModel(
-  id: modelID, endpoint: endpoint, support: support,
-  options: .init(attachments: attachments)
+  id: modelID, endpoint: endpoint,
+  support: .init(fileInputs: [.utf8Text, .document(.pdf)]),
+  options: .init(imageEncoding: .losslessPNG)
 )
 ```
 
-This configuration accepts JSON and PDF data attachments but not other text formats, such as CSV.
+`supportsDataAttachmentType(_:)` reports whether the adapter can encode a type in a user prompt given the declared support. It doesn't inspect bytes, contact the endpoint, or guarantee acceptance in other roles. If the server rejects a document, the adapter reports the error rather than dropping the file or converting it to text.
+
+``ModelSupport/capabilities`` includes `.vision` by default. It covers both native images and image data, independently of `fileInputs`. Concrete image formats need a local `ImageIO` decoder. Selecting an image encoding doesn't enable images. Ordinary prompt strings don't require `.utf8Text`.
+
+### Check the message role
+
+User prompts can include images with `.vision` and files declared in ``ModelSupport/fileInputs``. Tool results have a separate role constraint:
+
+- Chat Completions accepts only text in tool results, including files decoded with `.utf8Text`. The adapter rejects tool images and documents rather than moving them to a user prompt.
+- [Responses](https://developers.openai.com/api/docs/guides/function-calling?api-mode=responses) and [Gemini Interactions](https://aistudio.google.com/docs/function-calling) can encode the same attachments as a prompt, preserving the tool result's original call ID.
+
+Instructions, assistant responses, and reasoning segments don't accept attachments. Responses messages and Gemini thought summaries can contain separate replay metadata. The adapter checks selected records for unsupported media without rewriting signed steps. The same checks apply to retained history.
 
 ### Text and document files (OS 27.2+)
 
-``AttachmentPolicy/text``, ``AttachmentPolicy/document``, and ``AttachmentPolicy/pdf`` are independent, disabled by default, and limited to user prompts. They don't require `.vision`.
+`.utf8Text` accepts `.text` and subtypes of `.plainText`, `.delimitedText`, and `.json`, excluding explicit UTF-16 types. This covers Markdown, source code, JSON, CSV, and TSV. The adapter preserves whitespace and order. CSV and TSV become text, not native spreadsheets. A nonblank attachment label precedes its content as a separate text part.
 
-| Policy | Chat Completions | Responses | Gemini Interactions |
-| --- | --- | --- | --- |
-| `text` | UTF-8 text | UTF-8 text | UTF-8 text |
-| `document` | Not supported | DOC, DOCX, XLS, XLSX, PPT, PPTX, ODT | Same as Responses, plus DOTX, ODS, ODP |
-| `pdf` | PDF | PDF | PDF |
-
-Text inputs include plain text, Markdown, JSON, CSV, TSV, and source code identified by `UTType`. The adapters accept subtypes of `.plainText`, `.delimitedText`, and `.json` unless the type specifies UTF-16 or the exact input filter excludes it. Each becomes a text part in its original position, preserving whitespace. A nonblank attachment label precedes its content as a separate text part. CSV and TSV are sent as text, not as native spreadsheets.
+For example, the Responses preset accepts text and a local DOCX without additional configuration:
 
 ```swift
 import Foundation
@@ -60,8 +61,7 @@ import FoundationModels
 import RemoteFoundationModels
 import UniformTypeIdentifiers
 
-let files = AttachmentPolicy(image: nil, text: .init(maxTotalBytes: 64 * 1024), document: .default)
-let model = OpenAIResponsesModel(id: modelID, endpoint: endpoint, options: .init(attachments: files))
+let model = OpenAIResponsesModel(id: modelID, endpoint: endpoint)
 let response = try await LanguageModelSession(model: model).respond {
   "Compare the notes with the report."
   Attachment(data: notesData, contentType: .plainText).label("Notes")
@@ -71,21 +71,23 @@ let response = try await LanguageModelSession(model: model).respond {
 
 `init(fileURL:)` synchronously reads a regular local file, such as `report.docx`, and uses the content type reported by the system. It balances security-scoped access during the read. Remote URLs, unreadable files, and unknown types throw during construction. The transcript retains the bytes, not the URL or original filename. For large files, read off the main actor or load the bytes yourself and use `init(data:contentType:)`.
 
-Each enabled file category has its own aggregate raw byte limit (10 MiB by default), even when you reuse the same ``FileAttachmentOptions`` value. ``FileAttachmentOptions/maxTotalBytes`` counts retained files across the entire request, including history, before decoding or Base64 encoding. An exact fit is allowed. A byte limit isn't a token limit.
+Your app controls file selection and size limits. Check sizes before reading files. When budgeting for a request, include retained history, tool results, and Base64 and JSON overhead. An ``HTTPTransport`` can inspect the encoded request body before sending it, but by then it is already in memory.
 
-Files must be nonempty. Text must be valid UTF-8 without NUL bytes. Office and OpenDocument inputs must have the expected ZIP or legacy Office compound-file header. The adapter checks the container signature, not the contents. Disabled, unsupported, malformed, or oversized inputs fail with `LanguageModelError.unsupportedTranscriptContent` before the affected request is sent.
+Files must be nonempty. Text must be valid UTF-8 without NUL bytes. PDFs must start with `%PDF-`. Office and OpenDocument inputs must have the expected ZIP or legacy Office compound-file header. The adapter checks the container signature, not the contents. Undeclared files, unsupported roles or formats, and invalid text or file headers fail with `LanguageModelError.unsupportedTranscriptContent` before authentication and dispatch.
 
-[Responses](https://developers.openai.com/api/docs/guides/file-inputs) sends documents as `input_file` with a MIME data URI and a generated `document.<extension>` filename. [Gemini Interactions](https://aistudio.google.com/docs/document-processing#office-documents) sends `document` blocks with `mime_type` and raw Base64 `data`. Documents are sent intact, including metadata and embedded objects, and replayed on subsequent turns while retained. Only opt in for trusted files and endpoints that support the format.
+[Chat Completions and Responses](https://developers.openai.com/api/docs/guides/file-inputs) send `file` and `input_file` parts respectively, with a MIME data URI and a generated `document.<extension>` filename. [Gemini Interactions](https://aistudio.google.com/docs/document-processing#office-documents) sends `document` blocks with `mime_type` and raw Base64 `data`. Documents are sent intact, including metadata and embedded objects. Retained attachments are sent again on subsequent turns. The adapters don't upload to a Files API or fetch remote files.
 
-### Image Normalization and Privacy Defaults
+### Image normalization and caching
 
-By default, every model option struct uses ``ImageEncoding/default`` backed by a memory-pressure-aware LRU cache. Every image encoded through ``ImageEncoding`` is normalized:
+All adapters use ``ImageEncoding/default`` unless configured otherwise. A bounded in-memory cache can reuse encodings while preparing one inference turn. It's not shared across turns or sessions. This doesn't remove original attachments from the transcript or prevent later turns from sending them again.
+
+``ImageEncoding`` normalizes the image, but it doesn't obscure sensitive information visible in the pixels. Edit or omit the image in your app before attaching it if necessary. The encoder:
 
 - For multi-image HEIF/HEIC files and data, selects the primary image reported by `ImageIO`, or the first image if the primary index is out of range.
 - Downscales images so the longer visual edge is at most ``ImageEncoding/maxLongEdge`` pixels (`2048` by default; `nil` disables downscaling).
 - Bakes orientation into the rendered pixels. File URL attachments use the orientation supplied by `FoundationModels`, which may default to the first image's orientation rather than the primary image's.
 - Flattens transparent pixels onto opaque sRGB white for ``ImageEncoding/Format/jpeg(quality:)``, or preserves alpha for ``ImageEncoding/Format/png``.
-- Strips 100% of EXIF, GPS, TIFF, IPTC, and container text metadata, and disables embedded thumbnails.
+- Renders a new bitmap without copying source EXIF, GPS, TIFF, IPTC, or container text metadata, and disables embedded thumbnails.
 - Encodes as sRGB JPEG at `quality: 0.85` by default.
 
 ```swift
@@ -98,10 +100,10 @@ let response = try await session.respond(to: prompt)
 
 ### Customizing `ImageEncoding`
 
-Set ``AttachmentPolicy/image`` through `options.attachments` on any adapter for alpha preservation, different JPEG compression quality, or full native resolution:
+Set `options.imageEncoding` on any adapter for alpha preservation, different JPEG compression quality, or full native resolution. This controls the outgoing format, not the input type:
 
 ```swift
-// Lossless alpha-preserving PNG (still downscaled to 2048px and stripped of metadata)
+// Lossless alpha-preserving PNG (still downscaled to 2048px)
 let lossless = ImageEncoding.losslessPNG
 
 // Lossless alpha-preserving PNG at native resolution (no downscaling)
@@ -109,8 +111,7 @@ let fullResolutionPNG = ImageEncoding(format: .png, maxLongEdge: nil)
 
 // Compact JPEG tuned for lower payload size
 let compactJPEG = ImageEncoding(format: .jpeg(quality: 0.75), maxLongEdge: 1536)
-let attachments = AttachmentPolicy(image: compactJPEG)
-let options = GeminiInteractionsModel.Options(attachments: attachments, imageResolution: .high)
+let options = GeminiInteractionsModel.Options(imageEncoding: compactJPEG, imageResolution: .high)
 ```
 
 ### Protocol Wire Representation and Gemini Resolution
@@ -119,31 +120,3 @@ let options = GeminiInteractionsModel.Options(attachments: attachments, imageRes
 - ``GeminiInteractionsModel`` serializes native inline image blocks with raw Base64 (`data`), `mime_type`, and an optional `resolution` controlled by ``GeminiInteractionsModel/Options/imageResolution`` (``GeminiInteractionsModel/ImageResolution``: `.providerDefault`, `.low`, `.medium`, `.high`, `.ultraHigh`).
 
 Decoding or encoding failures surface as ``ImageEncodingError``.
-
-### Opt-In Inline PDF Attachments (OS 27.2+)
-
-Inline PDF prompt attachments (`Attachment(data: pdfData, contentType: .pdf)`) are **disabled by default** and independent of `.vision`. Enable them only if the remote model accepts PDFs. Set ``AttachmentPolicy/pdf`` to a ``FileAttachmentOptions`` value or use `.default` for a 10 MiB PDF budget:
-
-```swift
-let model = OpenAIResponsesModel(
-  id: "gpt-6.2-sol",
-  endpoint: .openAI(authentication: .apiKey(apiKey)),
-  options: .init(attachments: .init(pdf: .default))
-)
-```
-
-#### Validation Rules
-
-Before any HTTP request is dispatched, every inline PDF attachment is validated:
-
-1. **Prompt-only scope**: Accepted only inside user `.prompt` entries; rejected inside system instructions and paired `.toolOutput` entries.
-2. **PDF opt-in and minimum budget**: `supportsDataAttachmentType(.pdf)` requires the input type filter to permit `.pdf` and the configured `attachments.pdf` budget to fit the 5-byte `%PDF-` header.
-3. **Format header**: Each attachment must be non-empty and begin with the 5-byte `%PDF-` header.
-4. **Aggregate byte budget**: The sum of raw bytes across all retained PDFs in the outbound request must not exceed `maxTotalBytes` (measured before Base64 encoding; exact-limit payloads are accepted).
-
-Any violation throws `LanguageModelError.unsupportedTranscriptContent` before touching the network.
-
-#### Wire Format, Privacy, and Observability
-
-- **Inline Base64 only**: Serialized inline as `input_file` (``OpenAIResponsesModel``), `file` (``OpenAIChatCompletionsModel``), or raw-Base64 `document` (``GeminiInteractionsModel``)—no Files API uploads or remote URLs.
-- **Verbatim bytes & stateless replay**: Unlike ``ImageEncoding``, original PDF bytes are sent verbatim without stripping PDF document metadata or embedded objects. PDFs retained in a `LanguageModelSession` transcript are replayed inline on subsequent turns in that session and continue counting toward `maxTotalBytes`.

@@ -1,37 +1,62 @@
 public import FoundationModels
-public import UniformTypeIdentifiers
 
-/// The caller's description of a remote model's capabilities and input types.
+/// The caller's description of a remote model's features and file inputs.
 ///
-/// Model discovery never changes this value. ``AttachmentPolicy`` can restrict support,
-/// but can't enable capabilities the model lacks.
+/// Each adapter uses its protocol preset when you omit `support`, including for custom
+/// endpoints. Passing a value replaces the entire preset. Model discovery never changes it.
 public struct ModelSupport: Sendable, Hashable {
-  /// The complete set of supported features before applying the attachment policy.
-  public var capabilities: Set<LanguageModelCapabilities.Capability>
-
-  /// An optional allowlist of exact input types for `Transcript.DataAttachment`.
-  ///
-  /// `nil` adds no restriction. An empty set rejects all data attachments, but not native
-  /// image attachments. Listing a type doesn't enable it in ``AttachmentPolicy`` or add
-  /// support for formats the adapter can't encode.
-  public var dataAttachmentTypes: Set<UTType>?
-
-  /// Supports vision, guided generation, reasoning, and tool calling without an additional type filter.
-  public static let `default` = ModelSupport()
-
-  /// Describes model support without contacting the remote endpoint.
-  public init(
-    capabilities: Set<LanguageModelCapabilities.Capability> = [.vision, .guidedGeneration, .reasoning, .toolCalling],
-    dataAttachmentTypes: Set<UTType>? = nil,
-  ) {
-    self.capabilities = capabilities
-    self.dataAttachmentTypes = dataAttachmentTypes
+  /// How a non-image file is presented to the model on OS 27.2 or later.
+  public enum FileInput: Sendable, Hashable {
+    /// Decode a supported UTF-8 file into text parts.
+    case utf8Text
+    /// Send a document of the specified format inline, without modifying its contents.
+    case document(DocumentFormat)
   }
 
-  func declaredCapabilities(for attachments: AttachmentPolicy) -> LanguageModelCapabilities {
-    var declared = capabilities
-    if permittedImageEncoding(for: attachments) == nil { declared.remove(.vision) }
-    return LanguageModelCapabilities(Array(declared))
+  /// Features declared to `FoundationModels`, including `.vision` for all image inputs.
+  public var capabilities: Set<LanguageModelCapabilities.Capability>
+
+  /// Non-image file inputs the model accepts.
+  ///
+  /// For example, `[.utf8Text, .document(.pdf)]` declares text files and PDFs.
+  /// All adapters can encode every ``DocumentFormat``. The server may reject a declared
+  /// format. This setting doesn't affect ordinary prompt text or images.
+  public var fileInputs: Set<FileInput>
+
+  /// Protocol-neutral support for vision, guided generation, reasoning, and tool calling without file inputs.
+  public static let `default` = ModelSupport()
+
+  /// Default support for ``OpenAIChatCompletionsModel``, including UTF-8 text files and PDFs.
+  public static let openAIChatCompletions = ModelSupport(fileInputs: [.utf8Text, .document(.pdf)])
+
+  /// Default support for ``OpenAIResponsesModel``, including text, PDFs, Office documents, and ODT.
+  public static let openAIResponses = ModelSupport(
+    fileInputs: [
+      .utf8Text, .document(.pdf), .document(.doc), .document(.docx), .document(.xls),
+      .document(.xlsx), .document(.ppt), .document(.pptx), .document(.odt),
+    ]
+  )
+
+  /// Default support for ``GeminiInteractionsModel``, including text, PDFs, Office and OpenDocument files.
+  public static let geminiInteractions = ModelSupport(
+    fileInputs: [
+      .utf8Text, .document(.pdf), .document(.doc), .document(.docx), .document(.dotx),
+      .document(.xls), .document(.xlsx), .document(.ppt), .document(.pptx),
+      .document(.odt), .document(.ods), .document(.odp),
+    ]
+  )
+
+  /// Describes model support without a protocol preset, with no file inputs unless specified.
+  public init(
+    capabilities: Set<LanguageModelCapabilities.Capability> = [.vision, .guidedGeneration, .reasoning, .toolCalling],
+    fileInputs: Set<FileInput> = [],
+  ) {
+    self.capabilities = capabilities
+    self.fileInputs = fileInputs
+  }
+
+  var declaredCapabilities: LanguageModelCapabilities {
+    LanguageModelCapabilities(Array(capabilities))
   }
 
   func require(_ capability: LanguageModelCapabilities.Capability, for feature: String) throws {
@@ -40,9 +65,5 @@ public struct ModelSupport: Sendable, Hashable {
         .init(capability: capability, debugDescription: "The model doesn't declare support for \(feature).")
       )
     }
-  }
-
-  func permittedImageEncoding(for attachments: AttachmentPolicy) -> ImageEncoding? {
-    capabilities.contains(.vision) ? attachments.image : nil
   }
 }

@@ -49,11 +49,11 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
   public let id: String
   /// Remote endpoint used for inference.
   public let endpoint: OpenAIEndpoint
-  /// Features and input types the model supports before applying the attachment policy.
+  /// Features and file inputs, defaulting to ``ModelSupport/openAIResponses``.
   public let support: ModelSupport
   /// Responses protocol options.
   public let options: Options
-  /// Capabilities declared to `FoundationModels` after applying ``AttachmentPolicy`` to ``ModelSupport``.
+  /// Capabilities declared to `FoundationModels` by ``ModelSupport``.
   public let capabilities: LanguageModelCapabilities
   private let tokenUsageObserver: TokenUsageObserver?
 
@@ -74,7 +74,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
   public init(
     id: String,
     endpoint: OpenAIEndpoint,
-    support: ModelSupport = .default,
+    support: ModelSupport = .openAIResponses,
     options: Options = .default,
     tokenUsageObserver: TokenUsageObserver? = nil,
   ) {
@@ -82,23 +82,17 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     self.endpoint = endpoint
     self.support = support
     self.options = options
-    self.capabilities = support.declaredCapabilities(for: options.attachments)
+    self.capabilities = support.declaredCapabilities
     self.tokenUsageObserver = tokenUsageObserver
   }
 
-  /// Reports whether the model accepts a data attachment with the given input type.
+  /// Reports whether this type can be encoded in a Responses prompt or tool result.
   ///
-  /// ``ModelSupport/dataAttachmentTypes`` can restrict inputs to exact types.
-  /// Images require `.vision` in ``capabilities``. Text, PDF, and document inputs depend on their
-  /// respective ``AttachmentPolicy`` budgets and the file formats supported by Responses.
+  /// Images require `.vision`. Declare UTF-8 text files and documents in ``ModelSupport/fileInputs``.
+  /// This doesn't check server support.
   @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
   public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
-    BridgedGenerationRequest.supportsDataAttachmentType(
-      type,
-      support: support,
-      attachments: options.attachments,
-      documentFormats: Dialect.documentFormats,
-    )
+    BridgedGenerationRequest.supportsDataAttachmentType(type, support: support)
   }
 
   // MARK: - Protocol Dialect & Turn Driver
@@ -113,7 +107,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         endpoint: endpoint,
         support: configuration.support,
         execution: options.execution,
-        attachments: options.attachments,
+        imageEncoding: options.imageEncoding,
         reasoningScope: options.reasoningScope,
         structuredOutput: options.structuredOutput,
         toolSchema: options.tools.schema,
@@ -124,7 +118,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
   }
 
   struct Dialect: OpenAIProtocolDialect {
-    static let documentFormats = InlineDocument.Format.responses
+    static let supportsToolMedia = true
     let configuration: Executor.Configuration
 
     var protocolID: String { "responses" }

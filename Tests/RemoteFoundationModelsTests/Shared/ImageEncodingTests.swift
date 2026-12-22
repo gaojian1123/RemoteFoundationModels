@@ -123,7 +123,7 @@ struct ImageEncodingTests {
       endpoint: .openAI(
         authentication: .apiKey("sk-img-test"), transport: transport,
       ),
-      options: .init(attachments: .init(image: encoding)),
+      options: .init(imageEncoding: encoding),
     )
     let transcript = Transcript(entries: [.prompt(.init(segments: [.attachment(segment)]))])
     let session = LanguageModelSession(model: model, transcript: transcript)
@@ -233,7 +233,7 @@ struct ImageEncodingTests {
   }
 
   @Test(
-    "Downscales to maxLongEdge, bakes EXIF orientation upright, and strips all EXIF, GPS, TIFF, IPTC, and thumbnail metadata"
+    "Downscales to maxLongEdge and bakes orientation into pixels without copying source metadata or thumbnails"
   )
   func downscalesRotatesAndStripsMetadata() async throws {
     // Source is 400x200 with EXIF orientation .right (90 deg CW -> visual 200x400) and an embedded thumbnail.
@@ -578,7 +578,7 @@ struct ImageEncodingTests {
             endpoint: .openAI(
               authentication: .apiKey("sk-test"), transport: transport,
             ),
-            options: .init(attachments: .init(image: encoding)),
+            options: .init(imageEncoding: encoding),
           )
           let session = LanguageModelSession(model: model)
           let badPrompt = Prompt {

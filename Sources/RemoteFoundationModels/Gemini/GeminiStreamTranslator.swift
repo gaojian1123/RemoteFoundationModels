@@ -451,16 +451,6 @@ final class GeminiStreamTranslator {
         signed || rawStep["summary"]?.arrayValue?.isEmpty == false
           || !Self.extractBlocksText(from: rawStep["summary"]).isEmpty
       else { return }
-      if let summary = rawStep["summary"], !summary.isNull {
-        let safe = EndpointURLResolver.redactingReplayURLs(in: summary)
-        guard !signed || safe == summary else {
-          stepValidationError = RemoteModelError.incompatibleEndpoint(
-            statusCode: 200, message: "A signed Gemini thought contains a URL that can't be retained for replay.",
-          )
-          return
-        }
-        rawStep["summary"] = safe
-      }
       if let metadata = makeStepRecordContent(steps: [(at: thought.globalIndex, step: rawStep)]) {
         try await sink.updateReasoningMetadata([GeminiStepMetadata.key: metadata], entryID: thought.entryID)
       }

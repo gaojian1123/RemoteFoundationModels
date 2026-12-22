@@ -28,61 +28,6 @@ public struct ExecutionPolicy: Sendable, Hashable {
   }
 }
 
-/// A per-request byte budget for one file attachment category.
-///
-/// ``AttachmentPolicy/pdf``, ``AttachmentPolicy/text``, and ``AttachmentPolicy/document``
-/// have independent limits that include retained history.
-public struct FileAttachmentOptions: Sendable, Hashable, Codable {
-  /// Maximum aggregate raw size across retained files in this category, clamped to at least one byte.
-  public var maxTotalBytes: Int {
-    didSet { maxTotalBytes = max(1, maxTotalBytes) }
-  }
-
-  /// Allows up to 10 MiB of files in this category per request.
-  public static let `default` = FileAttachmentOptions()
-
-  /// Sets the raw byte limit before decoding or Base64 encoding.
-  public init(maxTotalBytes: Int = 10 * 1024 * 1024) {
-    self.maxTotalBytes = max(1, maxTotalBytes)
-  }
-
-  /// Decodes the budget, clamping the limit to at least one byte.
-  public init(from decoder: any Decoder) throws {
-    let container = try decoder.container(keyedBy: CodingKeys.self)
-    self.init(maxTotalBytes: try container.decode(Int.self, forKey: .maxTotalBytes))
-  }
-}
-
-/// Independent policies for sending images and prompt files.
-public struct AttachmentPolicy: Sendable, Hashable {
-  /// How to encode images, or `nil` to disable image input and remove `.vision` from the model's capabilities.
-  public var image: ImageEncoding?
-  /// Aggregate PDF budget independent of `.vision`, or `nil` to disable PDF input.
-  public var pdf: FileAttachmentOptions?
-  /// Budget for UTF-8 files sent as prompt text, or `nil` to disable text attachments.
-  public var text: FileAttachmentOptions?
-  /// Budget for unmodified Office and OpenDocument files, or `nil` to disable document input.
-  public var document: FileAttachmentOptions?
-
-  /// Uses the default image encoder and disables file attachments.
-  public static let `default` = AttachmentPolicy()
-  /// Disables all attachment input, including images returned by tools.
-  public static let disabled = AttachmentPolicy(image: nil, pdf: nil, text: nil, document: nil)
-
-  /// Configures each attachment type independently, with `nil` disabling that type.
-  public init(
-    image: ImageEncoding? = .default,
-    pdf: FileAttachmentOptions? = nil,
-    text: FileAttachmentOptions? = nil,
-    document: FileAttachmentOptions? = nil,
-  ) {
-    self.image = image
-    self.pdf = pdf
-    self.text = text
-    self.document = document
-  }
-}
-
 /// Which same-origin reasoning entries and tool call signatures to replay.
 public enum ReasoningReplayScope: String, Sendable, Hashable, Codable {
   /// Retain reasoning from the current user prompt through its tool rounds.

@@ -55,8 +55,8 @@ extension GeminiInteractionsModel {
   public struct Options: Sendable, Hashable {
     /// Inference timeouts and retries.
     public var execution: ExecutionPolicy
-    /// Local image encoding and opt-in text, PDF, and document files.
-    public var attachments: AttachmentPolicy
+    /// Local image encoding, independent of the server's ``imageResolution`` setting.
+    public var imageEncoding: ImageEncoding
     /// Whether to request that the service skip new prefix cache writes.
     public var cacheWrites: CacheWrites
     /// Controls `generation_config.thinking_summaries` (default: `.auto`).
@@ -77,7 +77,7 @@ extension GeminiInteractionsModel {
     /// Creates pure-value protocol options for ``GeminiInteractionsModel`` with clamped bounds.
     public init(
       execution: ExecutionPolicy = .default,
-      attachments: AttachmentPolicy = .default,
+      imageEncoding: ImageEncoding = .default,
       cacheWrites: CacheWrites = .providerDefault,
       thinkingSummaries: ThinkingSummaries = .auto,
       imageResolution: ImageResolution = .providerDefault,
@@ -85,7 +85,7 @@ extension GeminiInteractionsModel {
       functionCallArguments: FunctionCallArguments = .providerDefault,
     ) {
       self.execution = execution
-      self.attachments = attachments
+      self.imageEncoding = imageEncoding
       self.cacheWrites = cacheWrites
       self.thinkingSummaries = thinkingSummaries
       self.imageResolution = imageResolution

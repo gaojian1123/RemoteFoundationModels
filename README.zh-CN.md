@@ -76,7 +76,7 @@ let model = GeminiInteractionsModel(
 ```
 
 > [!IMPORTANT]
-> 提示词和附件会发送到指定的服务器。不同账号和租户的对话记录应分开保存。发布应用时，请将长期有效的 API 密钥保留在后端，让客户端[通过短期令牌访问代理](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md#authentication)。
+> 提示词、保留的对话历史、工具结果和附件会发送到指定的服务器。应用决定哪些内容可以发送、保存或写入日志。请按账号和租户隔离对话记录，回放元数据中的完整链接可能包含临时令牌。长期有效的 API 密钥应保留在后端，让客户端[通过短期令牌访问代理](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md#authentication)。
 
 ## DocC 指南
 
@@ -86,7 +86,7 @@ let model = GeminiInteractionsModel(
 
 - [协议与端点](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md)：本地服务、网关、模型能力与模型发现。
 - [结构化输出与工具调用](Sources/RemoteFoundationModels/Documentation.docc/StructuredOutputAndTools.md)：`@Guide` 校验、`Tool` 示例与推理回放。
-- [图像与文件](Sources/RemoteFoundationModels/Documentation.docc/ImageAndFileAttachments.md)：图像编码，以及如何在 OS 27.2+ 上按需启用文本、PDF 和受支持的 Office、OpenDocument 文件。
+- [图像与文件](Sources/RemoteFoundationModels/Documentation.docc/ImageAndFileAttachments.md)：在 OS 27.2+ 上自定义适配器的文件输入预设，或传入 `support: .default` 禁用非图片文件。
 - [认证与传输](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md)：凭据、隐私、Token 用量与自定义网络栈。
 - [错误处理与重试](Sources/RemoteFoundationModels/Documentation.docc/ErrorHandlingAndRetries.md)：限流、配额耗尽、超时与流式响应中断。
 

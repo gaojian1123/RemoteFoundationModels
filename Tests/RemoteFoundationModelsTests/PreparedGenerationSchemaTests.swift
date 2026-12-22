@@ -166,6 +166,8 @@ struct PreparedGenerationSchemaTests {
       } catch {
         #expect(error.rawContent.contains("99"))
         #expect(error.debugDescription.contains("$.score"))
+        #expect(error.debugDescription.contains("maximum"))
+        #expect(!error.debugDescription.contains("99"))
         #expect(!error.debugDescription.contains("$.extra"))
       }
     }
@@ -919,7 +921,10 @@ struct PreparedGenerationSchemaTests {
       #expect(error.debugDescription.contains("$.choice"))
       #expect(error.debugDescription.contains("$.items[0].name"))
       #expect(error.debugDescription.contains("$.items[1]"))
-      #expect(error.debugDescription.contains("$.extra"))
+      #expect(error.debugDescription.contains("additionalProperties"))
+      for literal in ["receipt", "CNY", "0.35", "^[A-Z", "$.extra"] {
+        #expect(!error.debugDescription.contains(literal))
+      }
     }
 
     // allOf & anyOf validation (including failure paths) and required null rejection
@@ -1167,7 +1172,7 @@ struct PreparedGenerationSchemaTests {
       Issue.record("Expected a malformed number")
     } catch {
       #expect(error.rawContent == malformed)
-      #expect(error.debugDescription.contains("leading zero"))
+      #expect(!error.debugDescription.contains("Snippet"))
       #expect(error.debugDescription.contains("byte "))
     }
   }
@@ -1439,21 +1444,19 @@ struct PreparedGenerationSchemaTests {
     }
   }
 
-  @Test("JSON diagnostics retain nested paths and redact private URLs in decoder and parser details")
+  @Test("JSON diagnostics report the byte offset without copying decoder text or payload keys")
   func decodingDiagnostics() {
-    let url = "https://private@example.test/model?key=private#private"
     let cause = NSError(
       domain: NSCocoaErrorDomain, code: 3840,
-      userInfo: [NSDebugDescriptionErrorKey: "Bad escape at \(url)", "input": "private body"],
+      userInfo: [NSDebugDescriptionErrorKey: "Bad escape in private response", "NSJSONSerializationErrorIndex": 32],
     )
     let context = DecodingError.Context(
-      codingPath: ["items".codingKey, 2.codingKey, "name".codingKey],
-      debugDescription: "Invalid string from \(url)",
+      codingPath: ["items".codingKey, 2.codingKey, "private-key".codingKey],
+      debugDescription: "Invalid string from private account",
       underlyingError: cause,
     )
     let diagnostic = JSONParsingError(.dataCorrupted(context)).localizedDescription
-    #expect(diagnostic.contains("$.items[2].name: Invalid string from https://example.test/model"))
-    #expect(diagnostic.contains("Bad escape at https://example.test/model"))
+    #expect(diagnostic.contains("byte 32"))
     #expect(!diagnostic.contains("private"))
   }
 

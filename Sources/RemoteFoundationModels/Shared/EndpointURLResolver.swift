@@ -123,31 +123,6 @@ enum EndpointURLResolver {
     credentialFreeComponents(url)?.string ?? "<invalid URL>"
   }
 
-  /// Sanitize structured references in provider metadata, never the model's text or inline data.
-  static func redactingReplayURLs(in value: JSONValue) -> JSONValue {
-    switch value {
-    case .array(let parts):
-      return .array(parts.map(redactingReplayURLs))
-    case .object(let object):
-      var result = JSONObject()
-      for (key, field) in object {
-        if key == "url" || key == "uri", let address = field.stringValue {
-          guard let url = URL(string: address) else {
-            result[key] = "<invalid URL>"
-            continue
-          }
-          let safe = redactedURLDescription(url)
-          result[key] = safe == url.absoluteString ? field : .string(safe)
-        } else {
-          result[key] = redactingReplayURLs(in: field)
-        }
-      }
-      return .object(result)
-    default:
-      return value
-    }
-  }
-
   static func redactingURLs(in message: String) -> String {
     guard message.contains("://") else { return message }
     return message.replacing(#/(?i:https?)://[^\s<>"`]+/#) { match in

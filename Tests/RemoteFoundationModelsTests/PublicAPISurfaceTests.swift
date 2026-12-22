@@ -75,6 +75,7 @@ struct PublicAPISurfaceTests {
     #expect(a.executorConfiguration != OpenAIResponsesModel(id: "other", endpoint: first).executorConfiguration)
     let variants: [OpenAIResponsesModel.Options] = [
       .default,
+      .init(imageEncoding: .losslessPNG),
       .init(structuredOutput: .jsonSchema(.init(strict: false))),
       .init(structuredOutput: .jsonSchema(.init(constraintEncoding: .descriptionHints))),
       .init(structuredOutput: .jsonSchema(.init(strict: false, constraintEncoding: .descriptionHints))),
@@ -88,47 +89,78 @@ struct PublicAPISurfaceTests {
     #expect(Set(configurations).count == variants.count)
   }
 
-  @Test("Models sharing options keep separate capabilities, input types, and executor identities")
+  @Test("Omitted support selects file inputs by adapter, including on a custom gateway")
+  func adapterFilePresets() async throws {
+    let gateway = try #require(URL(string: "https://gateway.example.test"))
+    let openAI = try RemoteEndpoint.openAI(baseURL: gateway, authentication: .none)
+    let chat = OpenAIChatCompletionsModel(id: "sample", endpoint: openAI)
+    let responses = OpenAIResponsesModel(id: "sample", endpoint: openAI)
+    let gemini = GeminiInteractionsModel(
+      id: "sample", endpoint: try .gemini(baseURL: gateway, authentication: .none),
+    )
+    #expect(chat.support == .openAIChatCompletions)
+    #expect(responses.support == .openAIResponses)
+    #expect(gemini.support == .geminiInteractions)
+    guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+    let models: [any LanguageModel] = [chat, responses, gemini]
+    for model in models {
+      #expect(try await model.supportsDataAttachmentType(.plainText))
+      #expect(try await model.supportsDataAttachmentType(.pdf))
+    }
+    for ext in ["doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "dotx", "ods", "odp"] {
+      let type = try #require(UTType(filenameExtension: ext))
+      #expect(try await chat.supportsDataAttachmentType(type) == false)
+      #expect(try await responses.supportsDataAttachmentType(type) == !["dotx", "ods", "odp"].contains(ext))
+      #expect(try await gemini.supportsDataAttachmentType(type))
+    }
+  }
+
+  @Test("Models sharing options keep separate capabilities, file inputs, and executor identities")
   func sharedOptions() async throws {
     let endpoint = RemoteEndpoint.openAI(authentication: .none)
-    let options = OpenAIResponsesModel.Options(
-      execution: .init(retryPolicy: .disabled), attachments: .init(pdf: .default),
-    )
+    let options = OpenAIResponsesModel.Options(imageEncoding: .losslessPNG)
     func model(_ support: ModelSupport) -> OpenAIResponsesModel {
       OpenAIResponsesModel(id: "sample", endpoint: endpoint, support: support, options: options)
     }
     let standard = OpenAIResponsesModel(id: "sample", endpoint: endpoint, options: options)
     let noFeatures = model(.init(capabilities: []))
-    let noData = model(.init(dataAttachmentTypes: []))
-    let limited = model(.init(dataAttachmentTypes: [.png, .pdf]))
+    let textFiles = model(.init(fileInputs: [.utf8Text]))
+    let files = model(.init(fileInputs: [.utf8Text, .document(.pdf)]))
     let reordered = model(
-      .init(capabilities: [.reasoning, .toolCalling, .vision, .guidedGeneration], dataAttachmentTypes: [.pdf, .png]))
-    let configurations = [standard, noFeatures, noData, limited].map(\.executorConfiguration)
+      .init(
+        capabilities: [.reasoning, .toolCalling, .vision, .guidedGeneration],
+        fileInputs: [.document(.pdf), .utf8Text],
+      ))
+    let configurations = [standard, noFeatures, textFiles, files].map(\.executorConfiguration)
     #expect(Set(configurations).count == configurations.count)
-    #expect(limited.executorConfiguration == reordered.executorConfiguration)
+    #expect(files.executorConfiguration == reordered.executorConfiguration)
     #expect(!noFeatures.capabilities.contains(.vision))
-    #expect(noData.capabilities.contains(.vision))
+    #expect(textFiles.capabilities.contains(.vision))
     if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
-      #expect(try await noData.supportsDataAttachmentType(.pdf) == false)
-      #expect(try await limited.supportsDataAttachmentType(.pdf))
+      #expect(try await standard.supportsDataAttachmentType(.plainText))
+      #expect(try await noFeatures.supportsDataAttachmentType(.plainText) == false)
+      #expect(try await textFiles.supportsDataAttachmentType(.plainText))
+      #expect(try await textFiles.supportsDataAttachmentType(.pdf) == false)
+      #expect(try await files.supportsDataAttachmentType(.pdf))
     }
   }
 
-  @Test("Disabling images removes only vision, with or without PDF input", arguments: [false, true])
+  @Test("Image encoding and PDF support cannot add vision", arguments: [false, true])
   func declaredCapabilities(pdfEnabled: Bool) async throws {
     let openAI = RemoteEndpoint.openAI(authentication: .none)
-    let attachments: AttachmentPolicy = pdfEnabled ? .init(image: nil, pdf: .default) : .disabled
-    let support = ModelSupport(capabilities: [.vision, .toolCalling, .reasoning])
+    let support = ModelSupport(
+      capabilities: [.toolCalling, .reasoning], fileInputs: pdfEnabled ? [.document(.pdf)] : [],
+    )
     let models: [any LanguageModel] = [
       OpenAIChatCompletionsModel(
-        id: "test", endpoint: openAI, support: support, options: .init(attachments: attachments),
+        id: "test", endpoint: openAI, support: support, options: .init(imageEncoding: .losslessPNG),
       ),
       OpenAIResponsesModel(
-        id: "test", endpoint: openAI, support: support, options: .init(attachments: attachments),
+        id: "test", endpoint: openAI, support: support, options: .init(imageEncoding: .losslessPNG),
       ),
       GeminiInteractionsModel(
         id: "test", endpoint: .gemini(authentication: .none), support: support,
-        options: .init(attachments: attachments),
+        options: .init(imageEncoding: .losslessPNG),
       ),
     ]
     for model in models {
@@ -180,13 +212,12 @@ struct PublicAPISurfaceTests {
     let endpoint = RemoteEndpoint.openAI(authentication: .apiKey("test"))
     let support = ModelSupport(
       capabilities: [.vision, .guidedGeneration, .toolCalling],
-      dataAttachmentTypes: [.png, .pdf],
+      fileInputs: [.utf8Text, .document(.pdf)],
     )
     let execution = ExecutionPolicy(requestTimeout: .seconds(90), retryPolicy: .disabled)
-    let attachments = AttachmentPolicy(image: .losslessPNG, pdf: .init(maxTotalBytes: 20 * 1024 * 1024))
     let responses = OpenAIResponsesModel(
       id: "gpt-5", endpoint: endpoint, support: support,
-      options: .init(execution: execution, attachments: attachments),
+      options: .init(execution: execution, imageEncoding: .losslessPNG),
       tokenUsageObserver: { usage in
         _ = (usage.inputTokens, usage.outputTokens, usage.cachedInputTokens, usage.reasoningTokens)
       },
@@ -195,7 +226,7 @@ struct PublicAPISurfaceTests {
     let geminiEndpoint = RemoteEndpoint.gemini(authentication: .apiKey { "test" })
     let gemini = GeminiInteractionsModel(
       id: "gemini-2.5-flash", endpoint: geminiEndpoint,
-      options: GeminiInteractionsModel.Options(attachments: attachments),
+      options: GeminiInteractionsModel.Options(imageEncoding: .losslessPNG),
     )
     let local = OpenAIChatCompletionsModel(
       id: "qwen3:8b",
@@ -208,8 +239,8 @@ struct PublicAPISurfaceTests {
     )
     #expect(gemini.endpointURL.absoluteString == "https://generativelanguage.googleapis.com/v1beta/interactions")
     #expect(local.endpointURL.absoluteString == "http://localhost:11434/v1/chat/completions")
-    #expect(responses.options.attachments.pdf?.maxTotalBytes == 20 * 1024 * 1024)
-    #expect(gemini.options.attachments.image == .losslessPNG)
+    #expect(responses.support.fileInputs.contains(.document(.pdf)))
+    #expect(gemini.options.imageEncoding == .losslessPNG)
     #expect(chat.capabilities.contains(.toolCalling))
 
     let responsesSession = LanguageModelSession(model: responses, instructions: "Answer concisely.")

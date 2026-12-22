@@ -134,12 +134,6 @@ struct AuthenticationTests {
     #expect(request.timeout == .zero)
     request.timeout = .milliseconds(-1)
     #expect(request.timeout == .zero)
-    var file = FileAttachmentOptions(maxTotalBytes: 0)
-    #expect(file.maxTotalBytes == 1)
-    file.maxTotalBytes = -42
-    #expect(file.maxTotalBytes == 1)
-    let decodedFile = try JSONDecoder().decode(FileAttachmentOptions.self, from: Data(#"{"maxTotalBytes":-9}"#.utf8))
-    #expect(decodedFile.maxTotalBytes == 1)
     var usage = RemoteTokenUsage(inputTokens: -1, outputTokens: -2, cachedInputTokens: -3, reasoningTokens: -4)
     #expect(usage.isZero)
     usage.inputTokens = -10
@@ -379,12 +373,12 @@ struct AuthenticationTests {
     }
   }
 
-  @Test("Discovery and inference redact sensitive values in transport and provider errors", arguments: [true, false])
+  @Test("Discovery and inference separate filtered error details from default diagnostics", arguments: [true, false])
   func protectedDiagnostics(discovery: Bool) async throws {
     let marker = UUID().uuidString
     let address = "https://example.test/path?private=\(marker)"
     let body =
-      #"{"error":{"status_code":401,"code":"invalid_\#(marker)","message":"Incorrect API key provided: \#(marker)"}}"#
+      #"{"error":{"status_code":401,"code":"order_471_\#(marker)","message":"Incorrect API key provided: \#(marker)"}}"#
     let network = RemoteModelError.networkUnavailable(message: "Could not reach \(address)")
     let server = RemoteModelError.serverError(
       statusCode: 503, providerCode: address, retryAfter: .seconds(3), message: "Busy",
@@ -414,10 +408,24 @@ struct AuthenticationTests {
         Issue.record("Expected an error")
       } catch let error as RemoteModelError {
         #expect(error.statusCode == status)
-        #expect(error.localizedDescription.contains(detail))
-        #expect(!error.localizedDescription.contains("private="))
-        #expect(!error.localizedDescription.contains(marker))
+        let message: String
+        switch error {
+        case .networkUnavailable(let text), .serverError(_, _, _, let text), .unauthorized(_, _, let text):
+          message = text
+        default:
+          throw error
+        }
+        #expect(message.contains(detail))
+        #expect(!message.contains("private="))
+        #expect(!message.contains(marker))
         #expect(error.providerCode?.contains(marker) != true)
+        for summary in [error.localizedDescription, String(describing: error), String(reflecting: error)] {
+          #expect(!summary.contains(detail))
+          #expect(!summary.contains("order_471"))
+          #expect(!summary.contains("example.test"))
+          #expect(!summary.contains(marker))
+          if let status { #expect(summary.contains("HTTP \(status)")) }
+        }
         if status == 503 { #expect(error.retryAfter == .seconds(3)) }
       }
     }
@@ -475,8 +483,11 @@ struct AuthenticationTests {
         try await session.respond(to: "Hi")
         Issue.record("Expected provider failure")
       } catch let error as RemoteModelError {
+        guard case .streamInterrupted(let detail) = error else { throw error }
+        #expect(!detail.contains(marker))
+        if !malformed { #expect(detail.contains("Gateway error")) }
         #expect(!error.localizedDescription.contains(marker))
-        if !malformed { #expect(error.localizedDescription.contains("Gateway error")) }
+        #expect(!error.localizedDescription.contains("Gateway error"))
       }
     }
   }

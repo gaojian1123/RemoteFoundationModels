@@ -126,8 +126,8 @@ extension OpenAIChatCompletionsModel {
   public struct Options: Sendable, Hashable {
     /// Inference timeouts and retries.
     public var execution: ExecutionPolicy
-    /// Local image encoding and opt-in text and PDF files.
-    public var attachments: AttachmentPolicy
+    /// Local encoding for images when the model supports vision.
+    public var imageEncoding: ImageEncoding
     /// Format and schema constraints for structured answers.
     public var structuredOutput: OpenAIStructuredOutput
     /// Function parameters, strictness, and parallelism.
@@ -143,14 +143,14 @@ extension OpenAIChatCompletionsModel {
     /// Creates options for Chat Completions.
     public init(
       execution: ExecutionPolicy = .default,
-      attachments: AttachmentPolicy = .default,
+      imageEncoding: ImageEncoding = .default,
       structuredOutput: OpenAIStructuredOutput = .default,
       tools: OpenAIToolOptions = .default,
       reasoningReplay: ReasoningReplay = .replay(),
       compatibility: Compatibility = .init(),
     ) {
       self.execution = execution
-      self.attachments = attachments
+      self.imageEncoding = imageEncoding
       self.structuredOutput = structuredOutput
       self.tools = tools
       self.reasoningReplay = reasoningReplay
@@ -164,8 +164,8 @@ extension OpenAIResponsesModel {
   public struct Options: Sendable, Hashable {
     /// Inference timeouts and retries.
     public var execution: ExecutionPolicy
-    /// Local image encoding and opt-in text, PDF, and document files.
-    public var attachments: AttachmentPolicy
+    /// Local encoding for images when the model supports vision.
+    public var imageEncoding: ImageEncoding
     /// Format and schema constraints for structured answers.
     public var structuredOutput: OpenAIStructuredOutput
     /// Function parameters, strictness, and parallelism.
@@ -184,14 +184,14 @@ extension OpenAIResponsesModel {
     /// Creates pure-value configuration options for `OpenAIResponsesModel`.
     public init(
       execution: ExecutionPolicy = .default,
-      attachments: AttachmentPolicy = .default,
+      imageEncoding: ImageEncoding = .default,
       structuredOutput: OpenAIStructuredOutput = .default,
       tools: OpenAIToolOptions = .default,
       reasoningScope: ReasoningReplayScope = .currentTurn,
       requestsEncryptedReasoning: Bool = false,
     ) {
       self.execution = execution
-      self.attachments = attachments
+      self.imageEncoding = imageEncoding
       self.structuredOutput = structuredOutput
       self.tools = tools
       self.reasoningScope = reasoningScope

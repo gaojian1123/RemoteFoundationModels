@@ -86,7 +86,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
           content.append(["type": "output_text", "text": .string(text)])
         }
       }
-      item["content"] = EndpointURLResolver.redactingReplayURLs(in: .array(content))
+      item["content"] = .array(content)
       return item
     }
   }
