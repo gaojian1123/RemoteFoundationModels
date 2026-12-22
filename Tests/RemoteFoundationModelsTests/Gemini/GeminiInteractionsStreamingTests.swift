@@ -120,6 +120,41 @@ struct GeminiInteractionsStreamingTests {
     #expect(parts.map { $0["annotations"]?[0]?["url"]?.stringValue } == [first, streaming ? second : nil])
   }
 
+  @Test("Gemini completion adds metadata only to matching steps", arguments: [true, false])
+  func terminalReplayMetadata(matching: Bool) async throws {
+    let url = "https://example.test/source?part=A%2BB#section"
+    let terminal = matching ? "Answer" : "Different"
+    let events = """
+      data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","text":"Re"}}
+
+      data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","text":"ason"}}
+
+      data: {"event_type":"step.stop","index":0}
+
+      data: {"event_type":"step.delta","index":1,"delta":{"type":"text","text":"Answer"}}
+
+      data: {"event_type":"interaction.completed","interaction":{"status":"completed","steps":[{"type":"thought","signature":"signed","summary":[{"type":"text","text":"Reason"},{"type":"image","uri":"\(url)"}]},{"type":"model_output","content":[{"type":"text","text":"\(terminal)","annotations":[{"type":"url_citation","url":"\(url)"}]}]}]}}
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(events.utf8)]), try .sseFixture(named: "gemini-text-streaming.sse"),
+    ])
+    let model = GeminiInteractionsModel(id: "test", endpoint: .gemini(authentication: .none, transport: transport))
+    let session = LanguageModelSession(model: model)
+    let answer = try await session.respond(to: "Cite")
+    #expect(answer.content == "Answer")
+    try await session.respond(to: "Next")
+    let body = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let steps = try #require(body["input"]?.arrayValue)
+    #expect(steps.compactMap { $0["type"]?.stringValue } == ["user_input", "thought", "model_output", "user_input"])
+    let thought = try #require(steps.first { $0["type"] == .string("thought") })
+    #expect(thought["signature"] == .string("signed"))
+    #expect(thought["summary"]?[1]?["uri"] == .string(url))
+    let output = try #require(steps.first { $0["type"] == .string("model_output") })
+    #expect(output["content"]?[0]?["text"] == .string("Answer"))
+    #expect(output["content"]?[0]?["annotations"]?[0]?["url"]?.stringValue == (matching ? url : nil))
+  }
+
   @Test("Explicit sampling is rejected before authentication, even for older model IDs")
   func rejectsExplicitSampling() async throws {
     let lookups = Mutex(0)

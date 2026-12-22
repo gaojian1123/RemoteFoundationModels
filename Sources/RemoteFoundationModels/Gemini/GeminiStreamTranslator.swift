@@ -43,6 +43,11 @@ final class GeminiStreamTranslator {
     case unknown
   }
 
+  private enum ReplayTarget {
+    case thought(PendingThought)
+    case response(position: Int)
+  }
+
   private let turnID: String
   private let canonicalOrigin: String
   private let schemas: PreparedTurnSchemas
@@ -59,6 +64,7 @@ final class GeminiStreamTranslator {
 
   private var nextGlobalStepIndex = 0
   private var activeSteps: [Int: StepKind] = [:]
+  private var replayTargets: [Int: ReplayTarget] = [:]
   private var recordedResponseSteps: [(at: Int, step: JSONObject)] = []
 
   private(set) var finalStructuredText: String?
@@ -118,6 +124,7 @@ final class GeminiStreamTranslator {
     attempt: RemoteHTTPAttempt,
   ) async throws -> HopOutcome {
     activeSteps.removeAll(keepingCapacity: true)
+    replayTargets.removeAll(keepingCapacity: true)
     stepValidationError = nil
     let previousCalls = pendingToolCalls.count
     let previousSteps = recordedResponseSteps.count
@@ -452,14 +459,14 @@ final class GeminiStreamTranslator {
         blocks.append(contentsOf: thought.summaryDeltas)
         rawStep["summary"] = .array(blocks)
       }
+      thought.rawStep = rawStep
+      replayTargets[index] = .thought(thought)
       let signed = rawStep["signature"]?.stringValue?.isEmpty == false
       guard
         signed || rawStep["summary"]?.arrayValue?.isEmpty == false
           || !Self.extractBlocksText(from: rawStep["summary"]).isEmpty
       else { return }
-      if let metadata = makeStepRecordContent(steps: [(at: thought.globalIndex, step: rawStep)]) {
-        try await sink.updateReasoningMetadata([GeminiStepMetadata.key: metadata], entryID: thought.entryID)
-      }
+      try await publishThoughtMetadata(thought)
 
     case .modelOutput(let entryID, let globalIndex, let rawStep, let text, let annotations, let suppressIncremental):
       if isStructuredOutput, !suppressIncremental || !Self.isEmptyStructuredStep(text) {
@@ -476,12 +483,11 @@ final class GeminiStreamTranslator {
       var verbatim = rawStep
       verbatim["type"] = .string("model_output")
       verbatim["content"] = Self.replayText(rawStep["content"], text: text, annotations: annotations)
+      replayTargets[index] = .response(position: recordedResponseSteps.count)
       recordedResponseSteps.append((at: globalIndex, step: verbatim))
 
       if sink.didEmitResponseText || !text.isEmpty {
-        if let metadata = makeStepRecordContent(steps: recordedResponseSteps) {
-          try await sink.updateResponseMetadata([GeminiStepMetadata.key: metadata], entryID: entryID)
-        }
+        try await publishResponseMetadata(entryID: entryID)
       }
 
     case .functionCall(let globalIndex, let rawStep, let callID, let name, let initialObj, let buffer):
@@ -571,6 +577,9 @@ final class GeminiStreamTranslator {
     for index in openIndices {
       try await handleStepStop(index: index)
     }
+    if !isUnary, stepValidationError == nil, let steps = interaction["steps"]?.arrayValue {
+      try await mergeReplayMetadata(from: steps)
+    }
 
     if statuses.isEmpty, !pendingToolCalls.isEmpty {
       throw RemoteModelError.streamInterrupted(message: "Gemini omitted the interaction status for pending tool calls.")
@@ -594,11 +603,73 @@ final class GeminiStreamTranslator {
 
   // MARK: - Helpers
 
+  private func publishThoughtMetadata(_ thought: PendingThought) async throws {
+    if let metadata = makeStepRecordContent(steps: [(at: thought.globalIndex, step: thought.rawStep)]) {
+      try await sink.updateReasoningMetadata([GeminiStepMetadata.key: metadata], entryID: thought.entryID)
+    }
+  }
+
+  private func publishResponseMetadata(entryID: String) async throws {
+    if let metadata = makeStepRecordContent(steps: recordedResponseSteps) {
+      try await sink.updateResponseMetadata([GeminiStepMetadata.key: metadata], entryID: entryID)
+    }
+  }
+
+  // Completion can include metadata omitted by the deltas. Never re-emit text or tool calls.
+  private func mergeReplayMetadata(from steps: [JSONValue]) async throws {
+    var changedResponse = false
+    for (index, step) in steps.enumerated() {
+      guard let target = replayTargets[index] else { continue }
+      switch target {
+      case .thought(let thought):
+        guard step["type"] == "thought" else { continue }
+        if let previous = thought.rawStep["signature"]?.stringValue, !previous.isEmpty { continue }
+        var updated = thought.rawStep
+        let signature = step["signature"]?.stringValue
+        if let summary = step["summary"]?.arrayValue, !summary.isEmpty {
+          let text = Self.extractBlocksText(from: updated["summary"])
+          guard text.isEmpty || text.utf8.elementsEqual(Self.extractBlocksText(from: .array(summary)).utf8) else {
+            continue
+          }
+          // A late signature belongs to the provider's original blocks, not the stream's chunk boundaries.
+          if signature?.isEmpty == false || summary.starts(with: updated["summary"]?.arrayValue ?? []) {
+            updated["summary"] = .array(summary)
+          }
+        }
+        if let signature, !signature.isEmpty {
+          updated["signature"] = .string(signature)
+          try await sink.updateReasoningSignature(Data(signature.utf8), entryID: thought.entryID)
+        }
+        if updated != thought.rawStep {
+          thought.rawStep = updated
+          try await publishThoughtMetadata(thought)
+        }
+      case .response(let position):
+        guard step["type"] == "model_output", var parts = step["content"]?.arrayValue,
+          parts.allSatisfy({ $0["type"] == "text" && $0["text"]?.stringValue != nil }),
+          parts.contains(where: { $0["annotations"]?.arrayValue?.isEmpty == false })
+        else { continue }
+        let original = recordedResponseSteps[position].step["content"]
+        let text = Self.extractBlocksText(from: original)
+        guard text.utf8.elementsEqual(Self.extractBlocksText(from: .array(parts)).utf8) else { continue }
+        for i in parts.indices where parts[i]["annotations"]?.arrayValue == nil {
+          if let block = original?[i], block["text"] == parts[i]["text"] { parts[i] = block }
+        }
+        recordedResponseSteps[position].step["content"] = .array(parts)
+        changedResponse = true
+      }
+    }
+    if changedResponse, let entryID = sink.lastResponseEntryID {
+      try await publishResponseMetadata(entryID: entryID)
+    }
+  }
+
   private static func replayText(_ content: JSONValue?, text: String, annotations: [JSONValue]) -> JSONValue {
     // Citation offsets are relative to each text block. Deltas extend the last block.
     let seed = content?.arrayValue ?? content.map { [$0] } ?? []
     var blocks: [JSONValue] = seed.compactMap { block in
       guard let value = block["text"]?.stringValue ?? block.stringValue else { return nil }
+      if block["type"] == "text" { return block }
       var part: JSONObject = ["type": "text", "text": .string(value)]
       if let citations = block["annotations"]?.arrayValue { part["annotations"] = .array(citations) }
       return .object(part)

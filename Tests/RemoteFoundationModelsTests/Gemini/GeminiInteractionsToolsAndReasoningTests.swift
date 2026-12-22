@@ -294,6 +294,8 @@ struct GeminiInteractionsToolsAndReasoningTests {
     let events = """
       data: {"event_type":"step.start","index":0,"step":{"type":"thought"}}
 
+      data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","text":"Reason"}}
+
       data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","content":{"type":"image","uri":"\(uri)"}}}
 
       data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":\(signature)}}
@@ -302,7 +304,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
 
       data: {"event_type":"step.start","index":1,"step":{"type":"model_output","content":[{"type":"text","text":"OK"}]}}
 
-      data: {"event_type":"interaction.completed","interaction":{"status":"completed","usage":{"total_input_tokens":7}}}
+      data: {"event_type":"interaction.completed","interaction":{"status":"completed","steps":[{"type":"thought","signature":\(signature),"summary":[{"type":"text","text":"Reason"}]}],"usage":{"total_input_tokens":7}}}
 
       """
     let transport = StubHTTPTransport([
@@ -320,7 +322,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     try await session.respond(to: "Next")
     let next = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
     let thought = try #require(next["input"]?.arrayValue?.first { $0["type"] == .string("thought") })
-    #expect(thought["summary"]?[0]?["uri"] == .string(uri))
+    #expect(thought["summary"]?[1]?["uri"] == .string(uri))
     #expect(thought["signature"]?.stringValue == (signed ? "signed" : nil))
   }
 

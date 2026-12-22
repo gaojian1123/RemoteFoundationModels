@@ -874,18 +874,68 @@ struct OpenAIResponsesTests {
     #expect(parts.map { $0["annotations"]?[0]?["url"]?.stringValue } == [note, nil, answer])
   }
 
-  @Test("Streamed citation indices preserve multipart replay without a terminal message snapshot")
-  func citationOnlyDeltas() async throws {
+  @Test("A gateway can omit the part index on a delta or a whole-message completion", arguments: [true, false])
+  func mixedTextIndices(indexedDelta: Bool) async throws {
+    let second = indexedDelta ? #""content_index":1,"# : ""
+    let done = indexedDelta ? #""text":"12""# : #""content_index":1,"text":"2""#
+    let events = """
+      data: {"type":"response.output_text.delta","item_id":"m","content_index":0,"delta":"1"}
+
+      data: {"type":"response.content_part.added","item_id":"m","content_index":1,"part":{"type":"output_text","text":""}}
+
+      data: {"type":"response.output_text.delta","item_id":"m",\(second)"delta":"2"}
+
+      data: {"type":"response.output_text.done","item_id":"m",\(done)}
+
+      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"m","content":[{"type":"output_text","text":"1"},{"type":"output_text","text":"2"}]}]}}
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(events.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let model = OpenAIResponsesModel(
+      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
+      options: .init(structuredOutput: .jsonObject),
+    )
+    let session = LanguageModelSession(model: model)
+    let answer = try await session.respond(to: "Number", generating: Double.self)
+    #expect(answer.content == 12)
+    try await session.respond(to: "Continue")
+    let replay = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let message = try #require(replay["input"]?.arrayValue?.first { $0["id"] == .string("m") })
+    #expect(message["content"]?.arrayValue?.compactMap { $0["text"]?.stringValue } == ["1", "2"])
+  }
+
+  @Test(
+    "Streamed citations survive missing and partial message snapshots",
+    arguments: ["none", "part", "prefix", "shorter"],
+  )
+  func citationOnlyDeltas(_ snapshot: String) async throws {
+    let second = snapshot == "part" ? "he" : "here"
+    let completion =
+      snapshot == "part"
+      ? #"data: {"type":"response.content_part.done","item_id":"m","content_index":1,"part":{"type":"output_text","text":"here"}}"#
+      : ""
+    let output =
+      switch snapshot {
+      case "prefix":
+        #","output":[{"type":"message","id":"m","content":[{"type":"output_text","text":"See "}]}]"#
+      case "shorter":
+        #","output":[{"type":"message","id":"m","content":[{"type":"output_text","text":"See "},{"type":"output_text","text":"he"}]}]"#
+      default: ""
+      }
     let events = """
       data: {"type":"response.output_text.delta","item_id":"m","output_index":0,"content_index":0,"delta":"See "}
 
-      data: {"type":"response.output_text.delta","item_id":"m","output_index":0,"content_index":1,"delta":"here"}
+      data: {"type":"response.output_text.delta","item_id":"m","output_index":0,"content_index":1,"delta":"\(second)"}
 
       data: {"type":"response.output_text.annotation.added","item_id":"m","content_index":1,"annotation_index":1,"annotation":{"type":"url_citation","url":"https://example.test/b#2"}}
 
       data: {"type":"response.output_text.annotation.added","item_id":"m","content_index":1,"annotation_index":0,"annotation":{"type":"url_citation","url":"https://example.test/a?x=1"}}
 
-      data: {"type":"response.completed","response":{"status":"completed"}}
+      \(completion)
+
+      data: {"type":"response.completed","response":{"status":"completed"\(output)}}
 
       """
     let transport = StubHTTPTransport([
@@ -903,6 +953,32 @@ struct OpenAIResponsesTests {
     let annotations = try #require(parts.last?["annotations"]?.arrayValue)
     #expect(
       annotations.compactMap { $0["url"]?.stringValue } == ["https://example.test/a?x=1", "https://example.test/b#2"])
+  }
+
+  @Test("Refusal snapshots complete the explanation without quoting it in a diagnostic", arguments: [true, false])
+  func refusalSnapshot(item: Bool) async throws {
+    let explanation = "Declined: https://example.test/notice?page=2#fees"
+    let snapshot =
+      item
+      ? #"{"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[{"type":"refusal","refusal":"\#(explanation)"}]}}"#
+      : #"{"type":"response.refusal.done","output_index":0,"refusal":"\#(explanation)"}"#
+    let events = """
+      data: {"type":"response.refusal.delta","output_index":0,"delta":"Declined: "}
+
+      data: \(snapshot)
+
+      data: {"type":"response.completed","response":{"status":"completed"}}
+
+      """
+    let transport = StubHTTPTransport([.stream(chunks: [Data(events.utf8)])])
+    let model = OpenAIResponsesModel(id: "test", endpoint: .openAI(authentication: .none, transport: transport))
+    do {
+      try await LanguageModelSession(model: model).respond(to: "Hello")
+      Issue.record("Expected a refusal")
+    } catch LanguageModelError.refusal(let details) {
+      #expect(try await details.explanation.content == explanation)
+      #expect(!details.debugDescription.contains("example.test"))
+    }
   }
 
   @Test("Null argument deltas never allocate a phantom function")
