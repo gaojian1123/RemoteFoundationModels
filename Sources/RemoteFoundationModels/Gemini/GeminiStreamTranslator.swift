@@ -29,6 +29,7 @@ final class GeminiStreamTranslator {
       globalIndex: Int,
       rawStep: JSONObject,
       text: String,
+      annotations: [JSONValue] = [],
       suppressIncrementalStreaming: Bool,
     )
     case functionCall(
@@ -373,8 +374,14 @@ final class GeminiStreamTranslator {
       try await sink.updateReasoningSignature(Data(signature.utf8), entryID: thought.entryID)
       thought.rawStep["signature"] = .string(signature)
 
-    case (.modelOutput(let entryID, let globalIndex, let rawStep, var text, let suppressIncremental), "text"):
-      let chunk = delta["text"]?.stringValue ?? ""
+    case (
+      .modelOutput(let entryID, let globalIndex, let rawStep, var text, var annotations, let suppressIncremental), _,
+    )
+    where deltaType == "text" || deltaType == "text_annotation_delta":
+      if deltaType == "text_annotation_delta", let added = delta["annotations"]?.arrayValue {
+        annotations.append(contentsOf: added)
+      }
+      let chunk = deltaType == "text" ? delta["text"]?.stringValue ?? "" : ""
       if !chunk.isEmpty {
         text.append(chunk)
         if isStructuredOutput {
@@ -394,6 +401,7 @@ final class GeminiStreamTranslator {
         globalIndex: globalIndex,
         rawStep: rawStep,
         text: text,
+        annotations: annotations,
         suppressIncrementalStreaming: suppressIncremental,
       )
 
@@ -451,21 +459,11 @@ final class GeminiStreamTranslator {
         signed || rawStep["summary"]?.arrayValue?.isEmpty == false
           || !Self.extractBlocksText(from: rawStep["summary"]).isEmpty
       else { return }
-      if let summary = rawStep["summary"], !summary.isNull {
-        let safe = EndpointURLResolver.redactingReplayURLs(in: summary)
-        guard !signed || safe == summary else {
-          stepValidationError = RemoteModelError.incompatibleEndpoint(
-            statusCode: 200, message: "A signed Gemini thought contains a URL that can't be retained for replay.",
-          )
-          return
-        }
-        rawStep["summary"] = safe
-      }
       if let metadata = makeStepRecordContent(steps: [(at: thought.globalIndex, step: rawStep)]) {
         try await sink.updateReasoningMetadata([GeminiStepMetadata.key: metadata], entryID: thought.entryID)
       }
 
-    case .modelOutput(let entryID, let globalIndex, let rawStep, let text, let suppressIncremental):
+    case .modelOutput(let entryID, let globalIndex, let rawStep, let text, let annotations, let suppressIncremental):
       if isStructuredOutput, !suppressIncremental || !Self.isEmptyStructuredStep(text) {
         let combined = pendingStructuredPrefix + text
         finalStructuredText = combined
@@ -479,13 +477,17 @@ final class GeminiStreamTranslator {
 
       var verbatim = rawStep
       verbatim["type"] = .string("model_output")
-      verbatim["content"] = .array([
-        .object(
-          JSONObject([
-            ("type", .string("text")),
-            ("text", .string(text)),
-          ]))
-      ])
+      var blocks = rawStep["content"]?.arrayValue ?? []
+      if !blocks.allSatisfy({ $0["type"] == "text" && $0["text"]?.stringValue != nil }) { blocks = [] }
+      // Keep seeded text blocks intact; the accumulated text already includes their prefix.
+      var last = blocks.popLast()?.objectValue ?? ["type": "text"]
+      let prefixBytes = blocks.reduce(0) { $0 + ($1["text"]?.stringValue?.utf8.count ?? 0) }
+      last["text"] = .string(String(decoding: text.utf8.dropFirst(prefixBytes), as: UTF8.self))
+      if !annotations.isEmpty {
+        last["annotations"] = .array((last["annotations"]?.arrayValue ?? []) + annotations)
+      }
+      blocks.append(.object(last))
+      verbatim["content"] = .array(blocks)
       recordedResponseSteps.append((at: globalIndex, step: verbatim))
 
       if sink.didEmitResponseText || !text.isEmpty {

@@ -311,11 +311,10 @@ struct BridgedGenerationRequest: Sendable {
 
   init(
     _ request: LanguageModelExecutorGenerationRequest,
-    attachments: AttachmentPolicy = .default,
-    documentFormats: Set<InlineDocument.Format> = [.pdf],
+    imageEncoding: ImageEncoding = .default,
+    supportsToolMedia: Bool = false,
     support: ModelSupport = .default,
     reasoningScope: ReasoningReplayScope? = .currentTurn,
-    imageCache: EncodedImageCache = .shared,
   ) throws {
     self.options = try Options(request: request)
     if options.hasActiveTools { try support.require(.toolCalling, for: "tool calling") }
@@ -329,16 +328,15 @@ struct BridgedGenerationRequest: Sendable {
     var instructionParts: [String] = []
     var turns: [Turn] = []
     var pendingAssistantItems: [AssistantTurn.Item] = []
-    let allowsImageReplay = support.permittedImageEncoding(for: attachments) != nil
-    var attachmentEncoder = AttachmentEncoder(
-      policy: attachments, documentFormats: documentFormats, support: support, imageCache: imageCache,
+    let attachmentEncoder = AttachmentEncoder(
+      imageEncoding: imageEncoding, supportsToolMedia: supportsToolMedia, support: support,
     )
 
     func flushPendingAssistant() {
       guard !pendingAssistantItems.isEmpty else { return }
       let assistant = AssistantTurn(
         items: pendingAssistantItems, allowsReasoningReplay: allowsReasoningReplay,
-        allowsImageReplay: allowsImageReplay,
+        allowsImageReplay: support.capabilities.contains(.vision),
       )
       turns.append(.assistant(assistant))
       pendingAssistantItems.removeAll(keepingCapacity: true)
@@ -410,36 +408,25 @@ struct BridgedGenerationRequest: Sendable {
     return "\(instructions)\n\n\(extra)"
   }
 
-  /// Reports whether the model's capabilities and attachment policy allow data attachments of `type`.
+  /// Whether the declared model support allows this prompt input, before inspecting bytes.
   @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
-  static func supportsDataAttachmentType(
-    _ type: UTType,
-    support: ModelSupport,
-    attachments: AttachmentPolicy = .default,
-    documentFormats: Set<InlineDocument.Format> = [.pdf],
-  ) -> Bool {
-    DataInput(type, support: support, policy: attachments, documentFormats: documentFormats) != nil
+  static func supportsDataAttachmentType(_ type: UTType, support: ModelSupport) -> Bool {
+    AttachmentKind(type, support: support) != nil
   }
 
-  private enum DataInput {
-    case image(ImageEncoding)
-    case document(InlineDocument.Format)
+  private enum AttachmentKind: Equatable {
+    case image
+    case document(ModelSupport.DocumentFormat)
     case text
 
-    init?(
-      _ type: UTType, support: ModelSupport, policy: AttachmentPolicy,
-      documentFormats: Set<InlineDocument.Format>,
-    ) {
-      if let types = support.dataAttachmentTypes, !types.contains(type) { return nil }
+    init?(_ type: UTType, support: ModelSupport) {
       if type.conforms(to: .image) {
-        guard let encoding = support.permittedImageEncoding(for: policy), ImageEncoding.supportsInputType(type)
-        else { return nil }
-        self = .image(encoding)
-      } else if let format = InlineDocument.Format.resolve(type, supported: documentFormats) {
-        let limit = format == .pdf ? policy.pdf?.maxTotalBytes : policy.document?.maxTotalBytes
-        guard let limit, limit >= format.header.count else { return nil }
+        guard support.capabilities.contains(.vision), ImageEncoding.supportsInputType(type) else { return nil }
+        self = .image
+      } else if let format = ModelSupport.DocumentFormat.resolve(type) {
+        guard support.fileInputs.contains(.document(format)) else { return nil }
         self = .document(format)
-      } else if policy.text != nil, isTextFile(type) {
+      } else if support.fileInputs.contains(.utf8Text), isTextFile(type) {
         self = .text
       } else {
         return nil
@@ -513,29 +500,11 @@ struct BridgedGenerationRequest: Sendable {
   }
 
   private struct AttachmentEncoder {
-    let policy: AttachmentPolicy
-    let documentFormats: Set<InlineDocument.Format>
+    let imageEncoding: ImageEncoding
+    let supportsToolMedia: Bool
     let support: ModelSupport
-    let imageCache: EncodedImageCache
-    private enum FileKind: String { case text, pdf, document }
-    private var remainingBytes: [FileKind: Int] = [:]
 
-    init(
-      policy: AttachmentPolicy,
-      documentFormats: Set<InlineDocument.Format>,
-      support: ModelSupport,
-      imageCache: EncodedImageCache,
-    ) {
-      self.policy = policy
-      self.documentFormats = documentFormats
-      self.support = support
-      self.imageCache = imageCache
-      remainingBytes[.pdf] = policy.pdf?.maxTotalBytes
-      remainingBytes[.text] = policy.text?.maxTotalBytes
-      remainingBytes[.document] = policy.document?.maxTotalBytes
-    }
-
-    mutating func encodeContent(
+    func encodeContent(
       from segments: [Transcript.Segment],
       sourceEntry: Transcript.Entry,
     ) throws -> Content {
@@ -569,60 +538,58 @@ struct BridgedGenerationRequest: Sendable {
       return Content(parts: parts)
     }
 
-    private mutating func encodeAttachment(
+    private func resolve(_ type: UTType, in entry: Transcript.Entry) throws -> AttachmentKind {
+      guard let kind = AttachmentKind(type, support: support) else {
+        throw LanguageModelError.unsupportedTranscriptContent(
+          .init(unsupportedContent: [entry], debugDescription: "Unsupported or undeclared attachment type.")
+        )
+      }
+      if case .toolOutput = entry, !supportsToolMedia, kind != .text {
+        throw LanguageModelError.unsupportedTranscriptContent(
+          .init(unsupportedContent: [entry], debugDescription: "This protocol only accepts text in tool results.")
+        )
+      }
+      return kind
+    }
+
+    private func encodeAttachment(
       _ attachmentSegment: Transcript.AttachmentSegment,
       sourceEntry: Transcript.Entry,
     ) throws -> Content.Part {
       let label = BridgedGenerationRequest.trimmedNonEmpty(attachmentSegment.label)
       switch attachmentSegment.content {
       case .image(let imageAttachment):
-        let encoding = try requireImageEncoding(for: sourceEntry)
+        _ = try resolve(.image, in: sourceEntry)
         let encoded: EncodedImage
         if let fileURL = imageAttachment.url, fileURL.isFileURL {
           do {
-            encoded = try imageCache.encodedImage(
-              forFileURL: fileURL,
+            encoded = try imageEncoding.encode(
+              fileURL: fileURL,
               orientation: imageAttachment.orientation,
-              encoding: encoding,
             )
           } catch {
-            encoded = try imageCache.encodedImage(
-              forCGImage: imageAttachment.cgImage,
+            encoded = try imageEncoding.encode(
+              cgImage: imageAttachment.cgImage,
               orientation: imageAttachment.orientation,
-              encoding: encoding,
             )
           }
         } else {
-          encoded = try imageCache.encodedImage(
-            forCGImage: imageAttachment.cgImage,
+          encoded = try imageEncoding.encode(
+            cgImage: imageAttachment.cgImage,
             orientation: imageAttachment.orientation,
-            encoding: encoding,
           )
         }
         return .image(encoded, label: label)
 
       case .data(let dataAttachment):
         if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
-          guard
-            let input = DataInput(
-              dataAttachment.contentType, support: support, policy: policy, documentFormats: documentFormats,
-            )
-          else {
-            throw LanguageModelError.unsupportedTranscriptContent(
-              .init(
-                unsupportedContent: [sourceEntry],
-                debugDescription:
-                  "Unsupported or disabled data attachment type '\(dataAttachment.contentType.identifier)'.",
-              )
-            )
-          }
+          let kind = try resolve(dataAttachment.contentType, in: sourceEntry)
           let data = dataAttachment.content
-          switch input {
-          case .image(let encoding):
-            let encoded = try imageCache.encodedImage(forData: data, orientation: nil, encoding: encoding)
+          switch kind {
+          case .image:
+            let encoded = try imageEncoding.encode(imageData: data)
             return .image(encoded, label: label)
           case .document(let format):
-            try consume(data, as: format == .pdf ? .pdf : .document, sourceEntry: sourceEntry)
             guard data.starts(with: format.header) else {
               throw LanguageModelError.unsupportedTranscriptContent(
                 .init(
@@ -633,12 +600,11 @@ struct BridgedGenerationRequest: Sendable {
             }
             return .document(InlineDocument(format: format, data: data), label: label)
           case .text:
-            try consume(data, as: .text, sourceEntry: sourceEntry)
-            guard !data.contains(0), let value = String(validating: data, as: UTF8.self) else {
+            guard !data.isEmpty, !data.contains(0), let value = String(validating: data, as: UTF8.self) else {
               throw LanguageModelError.unsupportedTranscriptContent(
                 .init(
                   unsupportedContent: [sourceEntry],
-                  debugDescription: "Text attachments require valid UTF-8 without NULs.",
+                  debugDescription: "Text attachments require nonempty UTF-8 without NULs.",
                 )
               )
             }
@@ -660,42 +626,6 @@ struct BridgedGenerationRequest: Sendable {
           )
         )
       }
-    }
-
-    // FoundationModels can forward tool output images even when it rejects them in prompts.
-    private func requireImageEncoding(for sourceEntry: Transcript.Entry) throws -> ImageEncoding {
-      guard let encoding = support.permittedImageEncoding(for: policy) else {
-        throw LanguageModelError.unsupportedTranscriptContent(
-          .init(
-            unsupportedContent: [sourceEntry],
-            debugDescription:
-              "Image attachments require .vision in support.capabilities and a non-nil attachments.image.",
-          )
-        )
-      }
-      return encoding
-    }
-
-    private mutating func consume(_ data: Data, as kind: FileKind, sourceEntry: Transcript.Entry) throws {
-      guard case .prompt = sourceEntry else {
-        throw LanguageModelError.unsupportedTranscriptContent(
-          .init(unsupportedContent: [sourceEntry], debugDescription: "Files are only supported in user prompts.")
-        )
-      }
-      guard !data.isEmpty else {
-        throw LanguageModelError.unsupportedTranscriptContent(
-          .init(unsupportedContent: [sourceEntry], debugDescription: "File attachment data must not be empty.")
-        )
-      }
-      guard let remaining = remainingBytes[kind], data.count <= remaining else {
-        throw LanguageModelError.unsupportedTranscriptContent(
-          .init(
-            unsupportedContent: [sourceEntry],
-            debugDescription: "Aggregate file size exceeds attachments.\(kind.rawValue).maxTotalBytes.",
-          )
-        )
-      }
-      remainingBytes[kind] = remaining - data.count
     }
   }
 }

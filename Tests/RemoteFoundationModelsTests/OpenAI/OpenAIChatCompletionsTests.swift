@@ -18,7 +18,7 @@ struct OpenAIChatCompletionsTests {
     #expect(defaultOptions.compatibility.includesStreamUsage)
     #expect(!defaultOptions.compatibility.extractsTaggedReasoning)
     #expect(defaultOptions.reasoningReplay == .replay(scope: .currentTurn, dialect: .auto))
-    #expect(defaultOptions.attachments.pdf == nil)
+    #expect(defaultOptions.imageEncoding == .default)
 
     let modelA = OpenAIChatCompletionsModel(
       id: "gpt-5.2",

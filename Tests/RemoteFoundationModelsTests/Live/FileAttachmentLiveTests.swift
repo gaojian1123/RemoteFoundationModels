@@ -8,13 +8,12 @@ import UniformTypeIdentifiers
 @Suite("Live prompt file inputs", .tags(.liveNetwork), .serialized)
 struct FileAttachmentLiveTests {
   private let execution = ExecutionPolicy(retryPolicy: .disabled)
-  private let files = AttachmentPolicy(image: nil, text: .default, document: .default)
 
   @Test("Chat Completions reads a text file", .enabled(if: OpenAILiveSmokeEnvironment.isEnabled))
   func chatText() async throws {
     let model = OpenAIChatCompletionsModel(
       id: OpenAILiveSmokeEnvironment.modelID, endpoint: try OpenAILiveSmokeEnvironment.endpoint,
-      options: .init(execution: execution, attachments: .init(image: nil, text: .default)),
+      options: .init(execution: execution),
     )
     try await readReferences(model: model, includeDocument: false)
   }
@@ -23,7 +22,7 @@ struct FileAttachmentLiveTests {
   func responsesFiles() async throws {
     let model = OpenAIResponsesModel(
       id: OpenAILiveSmokeEnvironment.modelID, endpoint: try OpenAILiveSmokeEnvironment.endpoint,
-      options: .init(execution: execution, attachments: files),
+      options: .init(execution: execution),
     )
     try await readReferences(model: model, includeDocument: true)
   }
@@ -36,7 +35,7 @@ struct FileAttachmentLiveTests {
         baseURL: GeminiLiveSmokeEnv.baseURL, authentication: .apiKey(GeminiLiveSmokeEnv.apiKey),
         transport: StatelessLiveTransport(),
       ),
-      options: .init(execution: execution, attachments: files, thinkingSummaries: .none, maxContinuations: 0),
+      options: .init(execution: execution, thinkingSummaries: .none, maxContinuations: 0),
     )
     try await readReferences(model: model, includeDocument: true)
   }

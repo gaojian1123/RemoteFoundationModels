@@ -314,7 +314,7 @@ struct RemoteHTTPClient: Sendable {
       } catch {
         try attempt.checkCancellation()
         if let remote = error as? RemoteModelError {
-          throw remote.redactingDiagnostics(attempt.redact)
+          throw remote.redactingDetails(attempt.redact)
         }
         throw error
       }

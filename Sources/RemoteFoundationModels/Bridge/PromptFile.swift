@@ -2,10 +2,10 @@ public import Foundation
 public import FoundationModels
 public import UniformTypeIdentifiers
 
-/// In-memory file content for a data attachment in a user prompt.
+/// In-memory file content for a data attachment in a prompt or tool result.
 ///
 /// `Attachment(data:contentType:)` and `Attachment(fileURL:)` create this value for you.
-/// The model checks the type and ``AttachmentPolicy`` before sending the file.
+/// The adapter checks ``ModelSupport`` and the message role before sending the file.
 @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
 public struct PromptFile: DataAttachmentRepresentable {
   /// The file as represented in the session transcript.
@@ -27,8 +27,8 @@ extension Attachment where Content == PromptFile {
 
   /// Reads a local file synchronously and infers its content type from the file's resource values.
   ///
-  /// The attachment retains the bytes, not the URL or filename. For large files, read off the
-  /// main actor; the model's byte budget applies when sending, not when reading the file.
+  /// The attachment retains the bytes, not the URL or filename. Check your app's size
+  /// limits before reading, and read large files off the main actor.
   public init(fileURL: URL) throws {
     let host = fileURL.host(percentEncoded: false) ?? ""
     guard fileURL.isFileURL, host.isEmpty || host.lowercased() == "localhost",

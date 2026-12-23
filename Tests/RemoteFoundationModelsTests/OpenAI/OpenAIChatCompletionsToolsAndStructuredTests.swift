@@ -452,7 +452,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
       endpoint: .openAI(authentication: .apiKey("sk-img"), transport: transport),
-      options: .init(attachments: .init(image: .init(format: .jpeg(quality: 0.8), maxLongEdge: 16))),
+      options: .init(imageEncoding: .init(format: .jpeg(quality: 0.8), maxLongEdge: 16)),
     )
 
     let cgImage = try makeSampleCGImage(width: 64, height: 32)
@@ -484,7 +484,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
         authentication: .apiKey("sk-img"),
         transport: pngTransport,
       ),
-      options: .init(attachments: .init(image: .losslessPNG)),
+      options: .init(imageEncoding: .losslessPNG),
     )
     try await LanguageModelSession(model: pngModel).respond(to: prompt)
     let pngReqBody = try TestJSON.parse(try #require(pngTransport.recordedRequests[0].body))
@@ -521,21 +521,18 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
 
     if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
       #expect(try await model.supportsDataAttachmentType(.jpeg) == true)
-      #expect(try await model.supportsDataAttachmentType(.pdf) == false)
+      #expect(try await model.supportsDataAttachmentType(.pdf))
     }
   }
 
-  @Test(
-    "Encodes opt-in OS 27.2 PDF prompts as Chat Completions file parts, keeps PDF-only multimodal, and rejects invalid cases"
-  )
-  func supportsOptInPDFAttachments() async throws {
+  @Test("Encodes declared PDFs as Chat Completions file parts with or without vision")
+  func supportsPDFAttachments() async throws {
     guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
       return
     }
 
     let baseURL = RemoteEndpoint.openAIBaseURL
     let pdfBytes = Data("%PDF-1.7\nchat-doc-body\n%%EOF".utf8)
-    let pdfBytesB = Data("%PDF-1.4\nsecond-chat-doc".utf8)
     let replySSE = """
       data: {"choices":[{"index":0,"delta":{"content":"Read the PDF."},"finish_reason":"stop"}]}
 
@@ -549,15 +546,13 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
       endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-chat"), transport: transport),
-      options: .init(attachments: .init(pdf: .init(maxTotalBytes: pdfBytes.count))),
     )
     #expect(try await model.supportsDataAttachmentType(.pdf) == true)
 
     let noVisionModel = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
       endpoint: model.endpoint,
-      support: .init(capabilities: [.toolCalling]),
-      options: .init(attachments: .init(pdf: .default)),
+      support: .init(capabilities: [.toolCalling], fileInputs: [.document(.pdf)]),
     )
     #expect(try await noVisionModel.supportsDataAttachmentType(.pdf) == true)
     #expect(try await noVisionModel.supportsDataAttachmentType(.png) == false)
@@ -602,14 +597,6 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     #expect(mixedParts[2]["type"] == .string("file"))
     #expect(mixedParts[3] == .object(["type": .string("text"), "text": .string("Chart")]))
     #expect(mixedParts[4]["type"] == .string("image_url"))
-
-    try await assertPDFRejectionsDispatchZeroRequests(pdfA: pdfBytes, pdfB: pdfBytesB) { pdfOptions, transport in
-      OpenAIChatCompletionsModel(
-        id: "gpt-5.2",
-        endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-chat"), transport: transport),
-        options: .init(attachments: .init(pdf: pdfOptions)),
-      )
-    }
   }
 
   @Test(
@@ -634,7 +621,8 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       try await LanguageModelSession(model: refusalModel).respond(to: "Blocked")
       Issue.record("Expected LanguageModelError.refusal")
     } catch LanguageModelError.refusal(let details) {
-      #expect(details.debugDescription.contains("Cannot assist with that."))
+      #expect(try await details.explanation.content == "Cannot assist with that.")
+      #expect(!details.debugDescription.contains("Cannot assist with that."))
     }
 
     // 2. content_filter -> LanguageModelError.guardrailViolation

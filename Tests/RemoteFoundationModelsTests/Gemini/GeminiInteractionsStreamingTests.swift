@@ -85,6 +85,39 @@ struct GeminiInteractionsStreamingTests {
     #expect(genConfig["tool_choice"] == nil)
   }
 
+  @Test("Gemini replays provider citation URLs without editing them", arguments: [true, false])
+  func answerAnnotations(streaming: Bool) async throws {
+    let citation =
+      #"{"type":"url_citation","url":"https://example.test/a?part=A%2BB#section","start_index":0,"end_index":3}"#
+    let events = """
+      data: {"event_type":"step.start","index":0,"step":{"type":"model_output"}}
+
+      data: {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"One"}}
+
+      data: {"event_type":"step.delta","index":0,"delta":{"type":"text_annotation_delta","annotations":[\(citation)]}}
+
+      data: {"event_type":"step.stop","index":0}
+
+      data: {"event_type":"interaction.completed","interaction":{"id":"example","status":"completed"}}
+
+      """
+    let unary =
+      #"{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"One","annotations":[\#(citation)]},{"type":"text","text":"Two"}]}]}"#
+    let reply: StubHTTPResponse = streaming ? .stream(chunks: [Data(events.utf8)]) : .json(body: unary)
+    let transport = StubHTTPTransport([reply, try .sseFixture(named: "gemini-text-streaming.sse")])
+    let model = GeminiInteractionsModel(id: "test", endpoint: .gemini(authentication: .none, transport: transport))
+    let session = LanguageModelSession(model: model)
+    let answer = try await session.respond(to: "Cite sources")
+    #expect(answer.content == (streaming ? "One" : "OneTwo"))
+    try await session.respond(to: "Continue")
+    let body = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let steps = try #require(body["input"]?.arrayValue?.filter { $0["type"] == .string("model_output") })
+    try #require(steps.count == 1)
+    let parts = try #require(steps[0]["content"]?.arrayValue)
+    #expect(parts.compactMap { $0["text"]?.stringValue } == (streaming ? ["One"] : ["One", "Two"]))
+    #expect(try parts.first?["annotations"]?[0] == TestJSON.parse(Data(citation.utf8)))
+  }
+
   @Test("Explicit sampling is rejected before authentication, even for older model IDs")
   func rejectsExplicitSampling() async throws {
     let lookups = Mutex(0)

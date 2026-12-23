@@ -321,7 +321,8 @@ struct RemoteHTTPClientTests {
       _ = try await endpoint.listModels(retryPolicy: .disabled)
       Issue.record("Expected the HTTP failure")
     } catch let error as RemoteModelError {
-      #expect(error.statusCode == 422)
+      guard case .httpError(422, _, _, let detail) = error else { throw error }
+      #expect(!detail.contains(marker))
       #expect(!error.localizedDescription.contains(marker))
     }
     var parts = try #require(URLComponents(string: "https://example.test/models"))
@@ -378,13 +379,18 @@ struct RemoteHTTPClientTests {
     #expect((failure.toRemoteError() as? RemoteModelError)?.statusCode == 503)
   }
 
-  @Test("Custom transport diagnostics do not embed private URL data")
+  @Test("Discovery preserves a custom transport error; inference does not copy its description")
   func customErrorURL() {
-    let message = "Request to https://example.test/path?private-query failed."
+    let message = "Order ABC-42 at https://example.test/path?private-query failed."
     let error = NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     let failure = RemoteHTTPClient.classifyTransportFailure(error, hadCommittedOutput: false)
-    #expect(!failure.message.contains("private-query"))
-    #expect(!failure.toRemoteError().localizedDescription.contains("private-query"))
+    #expect(failure.toRemoteError() as NSError === error)
+    guard case RemoteModelError.networkUnavailable(let detail) = failure.toFoundationModelsError() else {
+      Issue.record("Expected a network error for inference")
+      return
+    }
+    #expect(!detail.contains("ABC-42"))
+    #expect(!detail.contains("example.test"))
   }
 
   @Test("HTTP retry budgets survive interrupted error bodies and explicit server overrides")
@@ -540,7 +546,8 @@ struct RemoteHTTPClientTests {
       Issue.record("A depleted quota must not retry")
     } catch let failure as RemoteHTTPFailure {
       let error = try #require(failure.toRemoteError() as? RemoteModelError)
-      #expect(error.isQuotaExhausted)
+      guard case .quotaExceeded(_, _, let detail) = error else { throw error }
+      #expect(!detail.contains("private-body"))
       #expect(!error.localizedDescription.contains("private-body"))
     }
     #expect(transport.recordedRequests.count == 1)
@@ -959,6 +966,7 @@ struct RemoteHTTPClientTests {
     )
     if case LanguageModelError.rateLimited(let details) = rateFailure.toFoundationModelsError() {
       #expect(details.resetDate == resetDate)
+      #expect(!details.debugDescription.contains("Too fast"))
     } else {
       Issue.record("Expected LanguageModelError.rateLimited")
     }
@@ -972,8 +980,8 @@ struct RemoteHTTPClientTests {
 
     // timeout
     let timeoutFailure = RemoteHTTPFailure(classification: .timeout(message: "Idle"), message: "Idle")
-    if case LanguageModelError.timeout = timeoutFailure.toFoundationModelsError() {
-      // expected
+    if case LanguageModelError.timeout(let details) = timeoutFailure.toFoundationModelsError() {
+      #expect(!details.debugDescription.contains("Idle"))
     } else {
       Issue.record("Expected LanguageModelError.timeout")
     }
@@ -1010,6 +1018,7 @@ struct RemoteHTTPClientTests {
     if case LanguageModelError.contextSizeExceeded(let details) = ctxFailure.toFoundationModelsError() {
       #expect(details.contextSize == 8192)
       #expect(details.tokenCount == 9000)
+      #expect(!details.debugDescription.contains("Too long"))
     } else {
       Issue.record("Expected LanguageModelError.contextSizeExceeded")
     }
@@ -1026,8 +1035,8 @@ struct RemoteHTTPClientTests {
       providerCode: "safety",
       message: "Blocked",
     )
-    if case LanguageModelError.guardrailViolation = guardrailFailure.toFoundationModelsError() {
-      // expected
+    if case LanguageModelError.guardrailViolation(let details) = guardrailFailure.toFoundationModelsError() {
+      #expect(!details.debugDescription.contains("Blocked"))
     } else {
       Issue.record("Expected LanguageModelError.guardrailViolation")
     }
@@ -2245,7 +2254,9 @@ struct RemoteHTTPClientTests {
       _ = try await endpoint.listModels(retryPolicy: .disabled)
       Issue.record("Expected a root-level Pydantic error during discovery")
     } catch let error as RemoteModelError {
-      #expect(error.errorDescription?.contains("Invalid input") == true)
+      guard case .streamInterrupted(let detail) = error else { throw error }
+      #expect(detail.contains("Invalid input"))
+      #expect(!error.localizedDescription.contains("Invalid input"))
     }
   }
 }

@@ -64,7 +64,7 @@ protocol OpenAITurnDecoder: Sendable {
 protocol OpenAIProtocolDialect: Sendable {
   associatedtype Decoder: OpenAITurnDecoder
 
-  static var documentFormats: Set<InlineDocument.Format> { get }
+  static var supportsToolMedia: Bool { get }
   var protocolID: String { get }
   var roundPrefixTag: String { get }
 
@@ -80,7 +80,7 @@ struct OpenAITurnDriverConfiguration: Sendable {
   var endpoint: OpenAIEndpoint
   var support: ModelSupport
   var execution: ExecutionPolicy
-  var attachments: AttachmentPolicy
+  var imageEncoding: ImageEncoding
   var reasoningScope: ReasoningReplayScope?
   var structuredOutput: OpenAIStructuredOutput
   var toolSchema: OpenAIJSONSchemaOptions
@@ -112,8 +112,8 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     // 2. Normalize transcript, tool pairing, attachments, and options once per turn.
     let bridged = try BridgedGenerationRequest(
       request,
-      attachments: configuration.attachments,
-      documentFormats: Dialect.documentFormats,
+      imageEncoding: configuration.imageEncoding,
+      supportsToolMedia: Dialect.supportsToolMedia,
       support: configuration.support,
       reasoningScope: configuration.reasoningScope,
     )
@@ -226,11 +226,9 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       try await dispatchDeltas(deltas, state: &emission)
     }
 
-    var turn = decoder.finalize(
+    let turn = decoder.finalize(
       isStreaming: isStreaming, origin: origin, didEmitResponseText: sink.didEmitResponseText,
     )
-    turn.refusalText = turn.refusalText.map(attempt.redact)
-    turn.incompleteReason = turn.incompleteReason.map(attempt.redact)
     try await finalizeTurn(
       turn,
       isStreaming: isStreaming,
@@ -295,21 +293,18 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     }
     if let refusal = turn.refusalText, !refusal.isEmpty, !hasAnswer || !turn.toolCalls.isEmpty {
       throw LanguageModelError.refusal(
-        .init(
-          explanation: refusal,
-          debugDescription: "Model refused to respond: \(refusal)",
-        )
+        .init(explanation: refusal, debugDescription: "The model refused to respond.")
       )
     }
-    if let incompleteReason = turn.incompleteReason {
+    if let reason = turn.incompleteReason {
       if preparedSchemas.output != nil {
         throw GeneratedContent.ParsingError(
           rawContent: rawText,
-          debugDescription: "Structured output was incomplete (reason: \(incompleteReason)).",
+          debugDescription: "Structured output was incomplete.",
         )
       }
       if !turn.toolCalls.isEmpty || (!hasAnswer && !sink.didEmitResponseText) {
-        throw RemoteModelError.streamInterrupted(message: "Response output incomplete (reason: \(incompleteReason)).")
+        throw RemoteModelError.streamInterrupted(message: "Response output was incomplete (reason: \(reason)).")
       }
     }
 
@@ -324,9 +319,9 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
           && (try? GeneratedContent(json: call.arguments)) != nil
         guard isValid else {
           let detail = call.corruptionDetail.map { " (\($0))" } ?? ""
-          let reason =
-            "Tool call '\(call.name)' (call_id='\(call.callID)') has invalid JSON object arguments\(detail)."
-          throw RemoteModelError.incompatibleEndpoint(statusCode: 200, message: reason)
+          throw RemoteModelError.incompatibleEndpoint(
+            statusCode: 200, message: "Invalid tool call identifier, name, or JSON object arguments\(detail).",
+          )
         }
         try preparedSchemas.validateToolArguments(call.arguments, forToolNamed: call.name)
       }

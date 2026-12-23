@@ -26,7 +26,9 @@ let session = LanguageModelSession(model: model)
 
 不知道模型 ID 时，可用 `try await endpoint.listModels()` 查询，选用结果的 `id` 而非显示名称。查询结果不会自动配置模型。用 ``ModelSupport`` 声明模型支持的能力，下面的示例分别需要 `.guidedGeneration` 和 `.toolCalling`。详见[协议选择与模型发现](doc:ChoosingAProtocol)。
 
-发布应用时，长期密钥应留在后端。上例的闭包只返回令牌，适配器会添加 `Bearer` 前缀。每轮推理或每次模型查询都会获取一次令牌，同一次操作的重试会复用它。不同账号和租户应分别保存对话记录。详见[认证、隐私与传输](doc:AuthenticationAndTransport)。
+发布应用时，长期密钥应留在后端。上例的闭包只返回令牌，适配器会添加 `Bearer` 前缀。每轮推理或每次模型查询都会获取一次令牌，同一次操作的重试会复用它。获取令牌失败时，模型查询会抛出原始错误；推理则会抛出 `RemoteModelError.missingCredentials`，不会引用闭包的错误描述。取消操作仍会抛出 `CancellationError`。
+
+应用负责取得用户授权，并决定发送、保存、导出和记录哪些数据。请按账号和租户隔离对话，切换令牌不会清除历史。模型返回的引用链接和签名推理步骤会保留完整 URL，可能含临时访问令牌。详见[认证、隐私与传输](doc:AuthenticationAndTransport)。
 
 ## 从文本中提取订单明细
 
@@ -75,14 +77,12 @@ let answer = try await toolSession.respond(to: "请查一下库存，A-42 够买
 
 ## 从 PDF 提取相同字段（OS 27.2+）
 
-默认只启用图像附件。若服务支持 PDF，可以用 ``AttachmentPolicy`` 只允许 PDF，继续使用 `OrderLine`。这里的 `pdfData` 是用户选取的 PDF 文件内容，类型为 `Data`。
+省略 `support` 时，三个适配器分别使用 ``ModelSupport/openAIChatCompletions``、``ModelSupport/openAIResponses`` 和 ``ModelSupport/geminiInteractions``。这些预设都包含 UTF-8 文本文件和 PDF。下面复用开头的 Responses 模型，为用户选取的 PDF 内容 `pdfData`（`Data`）新建会话：
 
 ```swift
 import UniformTypeIdentifiers
 
-let files = AttachmentPolicy(image: nil, pdf: .default)
-let pdfModel = OpenAIResponsesModel(id: modelID, endpoint: endpoint, options: .init(attachments: files))
-let pdfSession = LanguageModelSession(model: pdfModel)
+let pdfSession = LanguageModelSession(model: model)
 let prompt = Prompt {
   "提取订单中的商品编号和订购数量。"
   Attachment(data: pdfData, contentType: .pdf)
@@ -90,9 +90,23 @@ let prompt = Prompt {
 let pdfOrder = try await pdfSession.respond(to: prompt, generating: OrderLine.self)
 ```
 
-PDF 会连同元数据原样发送。只要文件还在会话历史中，后续请求就会再次发送该文件，并计入每次请求的 PDF 总量上限（默认 10 MiB）。处理无关订单时，新建会话可以避免重发前一份文件。详见[图像与文件附件](doc:ImageAndFileAttachments)。
+应用应在读取文件前检查大小。PDF 会连同元数据原样发送。只要文件还在会话历史中，后续请求就会再次发送该文件。处理无关订单时，新建会话可以避免重发前一份文件。
+
+显式传入的 `support` 会完整替换预设。`ModelSupport()` 和 `support: .default` 都不启用非图片文件。要保留预设并增加格式，可以复制后修改。例如，兼容 Chat Completions 的网关如果接受 DOCX：
+
+```swift
+var support = ModelSupport.openAIChatCompletions
+support.fileInputs.insert(.document(.docx))
+let chat = OpenAIChatCompletionsModel(id: modelID, endpoint: endpoint, support: support)
+```
+
+`supportsDataAttachmentType(_:)` 只根据本地声明和编码能力判断，不探测服务器。图像由 ``ModelSupport/capabilities`` 中的 `.vision` 控制，`options.imageEncoding` 只决定如何编码。
+
+工具返回的附件也要符合消息角色的要求。Chat Completions 的工具结果只能包含文本（包括用 `.utf8Text` 声明的文本文件）。Responses 和 Gemini Interactions 还可以接收模型支持的图像及已声明的文档。详见[图像与文件附件](doc:ImageAndFileAttachments)。
 
 ## 判断失败后是否重试
+
+`RemoteModelError` 的默认描述只包含错误类别和可用的 HTTP 状态码。关联的服务端消息和错误码、模型拒答解释、`rawContent` 和 `unsupportedContent` 都可能含有敏感数据。应用应选择需要记录的字段，不要直接上报整个错误对象。
 
 - **返回值或工具参数不符合约束**：遇到 `GeneratedContent.ParsingError` 时，先检查输入和 `@Guide`，例如订单数量是否超出允许范围。
 - **收到 HTTP 429**：推理时，临时限流和配额耗尽都可能返回这个状态码。临时限流可以按策略退避重试；遇到 `RemoteModelError.quotaExceeded` 则需要先处理额度问题。

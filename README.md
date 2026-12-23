@@ -76,13 +76,13 @@ let model = GeminiInteractionsModel(
 ```
 
 > [!IMPORTANT]
-> Prompts and attachments go to the configured server. Keep transcripts separate by account and tenant. When shipping an app, keep long-lived API keys on your backend and [use short-lived proxy tokens](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md#authentication).
+> The configured server receives prompts, retained history, tool results, and attachments. Your app decides what to send, save, and log. Keep transcripts separate by account and tenant; replay metadata can contain full URLs with temporary tokens. Keep long-lived API keys on your backend and [use short-lived proxy tokens](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md#authentication).
 
 ## DocC Guides
 
 - [Protocols and endpoints](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md): local servers, gateways, model capabilities, and discovery.
 - [Structured output and tools](Sources/RemoteFoundationModels/Documentation.docc/StructuredOutputAndTools.md): `@Guide` validation, `Tool` examples, and reasoning replay.
-- [Images and files](Sources/RemoteFoundationModels/Documentation.docc/ImageAndFileAttachments.md): encode images and, on OS 27.2+, opt into text, PDFs, and supported Office and OpenDocument files.
+- [Images and files](Sources/RemoteFoundationModels/Documentation.docc/ImageAndFileAttachments.md): customize the adapter's file input preset on OS 27.2+, or pass `support: .default` to disable non-image files.
 - [Authentication and transport](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md): credentials, privacy, token usage, and custom networking.
 - [Errors and retries](Sources/RemoteFoundationModels/Documentation.docc/ErrorHandlingAndRetries.md): rate limits, quota exhaustion, timeouts, and interrupted streams.
 

@@ -562,8 +562,10 @@ struct OpenAIStaticOptionsTests {
       try await session.respond(to: "Probe")
       Issue.record("Expected the nested provider failure")
     } catch let error as RemoteModelError {
+      guard case .serverError(_, _, _, let message) = error else { throw error }
       #expect(error.statusCode == 503)
-      #expect(error.localizedDescription.contains("Busy"))
+      #expect(message == "Busy")
+      #expect(!error.localizedDescription.contains(message))
     }
     #expect(tool.calls.withLock { $0 } == 0)
     #expect(transport.recordedRequests.count == 1)
@@ -961,8 +963,11 @@ struct OpenAIStaticOptionsTests {
       try await LanguageModelSession(model: chatModel, tools: [StaticProbeTool()]).respond(to: "Ping mars")
       Issue.record("Expected RemoteModelError.incompatibleEndpoint(200)")
     } catch let error as RemoteModelError {
-      if case .incompatibleEndpoint(let status, _, _) = error {
+      if case .incompatibleEndpoint(let status, _, let message) = error {
         #expect(status == 200)
+        #expect(!message.contains("ping_tool"))
+        #expect(!message.contains("call_bad"))
+        #expect(!message.contains("unterminated"))
       } else {
         Issue.record("Expected incompatibleEndpoint, got \(error)")
       }

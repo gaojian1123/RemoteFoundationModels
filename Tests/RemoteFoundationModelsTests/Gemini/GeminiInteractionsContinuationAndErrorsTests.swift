@@ -131,9 +131,11 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       try await LanguageModelSession(model: model).respond(to: "Hi")
       Issue.record("Expected a server error")
     } catch let error as RemoteModelError {
+      guard case .serverError(_, _, _, let message) = error else { throw error }
       #expect(error.statusCode == 503)
       #expect(error.isRetryable)
-      #expect(error.localizedDescription.contains("Busy"))
+      #expect(message == "Busy")
+      #expect(!error.localizedDescription.contains(message))
     }
   }
 

@@ -124,7 +124,7 @@ struct HTTPTransportsTests {
     #expect(received.withLock { $0.allSatisfy { $0.header("Cookie") == nil } })
   }
 
-  @Test("Redirect errors omit private URL components in ordinary and debug descriptions")
+  @Test("Redirect error descriptions include the status but not the destination or source")
   func safeRedirectDescriptions() throws {
     let original = try #require(URL(string: "https://example.test/start?flag=private-query#private-fragment"))
     var target = try #require(URLComponents(string: "https://other.test/next"))
@@ -135,8 +135,9 @@ struct HTTPTransportsTests {
     )
     for text in [error.localizedDescription, String(describing: error), String(reflecting: error)] {
       #expect(!text.contains("private-"))
-      #expect(text.contains("example.test/start"))
-      #expect(text.contains("other.test/next"))
+      #expect(!text.contains("example.test"))
+      #expect(!text.contains("other.test"))
+      #expect(text.contains("HTTP 307"))
     }
   }
 

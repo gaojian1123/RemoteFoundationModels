@@ -1,16 +1,19 @@
 public import Foundation
 internal import FoundationModels
 
-/// Structured English developer diagnostics for remote HTTP and provider failures.
+/// Structured errors for remote HTTP and provider failures.
+///
+/// Default descriptions report the category and HTTP status. Associated values, including
+/// provider messages and codes, can contain sensitive data. Inspect them separately from logs.
 ///
 /// Inference adapters map semantic failures (`rateLimited`, `timeout`, `contextSizeExceeded`,
 /// `guardrailViolation`, `refusal`, `unsupportedTranscriptContent`) to Apple `LanguageModelError`
 /// and surface all other remote or transport failures as `RemoteModelError`. Model discovery
 /// stays independent of `FoundationModels` and throws `RemoteModelError`, transport errors (such as
-/// `URLError`), or `CancellationError` directly. Both operations propagate errors thrown
-/// by credential providers unchanged.
+/// `URLError`), or `CancellationError` directly. Model discovery also propagates credential
+/// provider errors, which inference maps to `missingCredentials` unless cancelled.
 public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Sendable, Hashable {
-  /// Authentication credentials were missing or empty when constructing the request.
+  /// Authentication credentials were unavailable, empty, or conflicting.
   case missingCredentials(message: String)
   /// The remote server rejected authentication credentials (typically HTTP 401).
   case unauthorized(statusCode: Int = 401, providerCode: String? = nil, message: String)
@@ -113,46 +116,24 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
   /// Localized English diagnostic summary describing the remote failure.
   public var errorDescription: String? { description }
 
-  /// Diagnostic summary with user information, query, and fragment removed from redirect URLs.
+  /// A diagnostic summary that doesn't interpolate provider or transport details.
   public var description: String {
-    switch self {
-    case .missingCredentials(let message):
-      return "Missing credentials: \(message)"
-    case .unauthorized(let status, let code, let message):
-      return formatError("Unauthorized", status: status, code: code, message: message)
-    case .forbidden(let status, let code, let message):
-      return formatError("Forbidden", status: status, code: code, message: message)
-    case .quotaExceeded(let status, let code, let message):
-      return formatError("Quota exceeded", status: status, code: code, message: message)
-    case .incompatibleEndpoint(let status, let code, let message):
-      return formatError("Incompatible endpoint", status: status, code: code, message: message)
-    case .streamInterrupted(let message):
-      return "Stream interrupted: \(message)"
-    case .redirectRefused(let originalURL, let redirectedURL, let status):
-      let redactedOriginal = EndpointURLResolver.redactedURLDescription(originalURL)
-      let redactedRedirected = EndpointURLResolver.redactedURLDescription(redirectedURL)
-      return "Refused HTTP redirect (HTTP \(status)) from \(redactedOriginal) to \(redactedRedirected)."
-    case .authenticationChallengeCancelled(let authenticationMethod, let host):
-      return "Authentication challenge (\(authenticationMethod)) cancelled for host \(host)."
-    case .networkUnavailable(let message):
-      return "Network unavailable: \(message)"
-    case .serverError(let status, let code, _, let message):
-      return formatError("Remote server error", status: status, code: code, message: message)
-    case .httpError(let status, let code, _, let message):
-      return formatError("HTTP error", status: status, code: code, message: message)
-    }
-  }
-
-  private func formatError(_ prefix: String, status: Int?, code: String?, message: String) -> String {
-    var parts = [prefix]
-    if let status {
-      parts.append("(HTTP \(status))")
-    }
-    if let code, !code.isEmpty {
-      parts.append("[\(code)]")
-    }
-    let header = parts.joined(separator: " ")
-    return message.isEmpty ? header : "\(header): \(message)"
+    let summary =
+      switch self {
+      case .missingCredentials: "Missing credentials"
+      case .unauthorized: "Unauthorized"
+      case .forbidden: "Forbidden"
+      case .quotaExceeded: "Quota exceeded"
+      case .incompatibleEndpoint: "Incompatible endpoint"
+      case .streamInterrupted: "Stream interrupted"
+      case .redirectRefused: "Refused HTTP redirect"
+      case .authenticationChallengeCancelled: "Authentication challenge cancelled"
+      case .networkUnavailable: "Network unavailable"
+      case .serverError: "Remote server error"
+      case .httpError: "HTTP error"
+      }
+    if let statusCode { return "\(summary) (HTTP \(statusCode))" }
+    return summary
   }
 
   static func redactedRedirect(from source: URL, to target: URL, statusCode: Int) -> Self {
@@ -164,7 +145,7 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
     return .redirectRefused(originalURL: original, redirectedURL: destination, statusCode: statusCode)
   }
 
-  func redactingDiagnostics(_ redact: (String) -> String) -> Self {
+  func redactingDetails(_ redact: (String) -> String) -> Self {
     switch self {
     case .missingCredentials(let message):
       .missingCredentials(message: redact(message))
@@ -235,22 +216,21 @@ extension WireErrorClassification {
     switch self {
     case .remote(let error):
       return error
-    case .rateLimited(let resetDate, _, _, let message):
+    case .rateLimited(let resetDate, _, _, _):
       return LanguageModelError.rateLimited(
-        .init(resetDate: resetDate, debugDescription: message)
+        .init(resetDate: resetDate, debugDescription: "The request exceeded the provider's rate limit.")
       )
-    case .timeout(_, let message):
-      return LanguageModelError.timeout(
-        .init(debugDescription: message)
-      )
-    case .contextSizeExceeded(let contextSize, let tokenCount, let message):
+    case .timeout:
+      return LanguageModelError.timeout(.init(debugDescription: "The remote request timed out."))
+    case .contextSizeExceeded(let contextSize, let tokenCount, _):
       return LanguageModelError.contextSizeExceeded(
-        .init(contextSize: contextSize, tokenCount: tokenCount, debugDescription: message)
+        .init(
+          contextSize: contextSize, tokenCount: tokenCount,
+          debugDescription: "The request exceeded the model's context window.",
+        )
       )
-    case .guardrailViolation(_, let message):
-      return LanguageModelError.guardrailViolation(
-        .init(debugDescription: message)
-      )
+    case .guardrailViolation:
+      return LanguageModelError.guardrailViolation(.init(debugDescription: "The provider blocked the request."))
     case .cancelled:
       return CancellationError()
     }

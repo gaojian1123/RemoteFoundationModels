@@ -12,10 +12,11 @@ Judgment-based review standards for `RemoteFoundationModels` covering defects me
 - Check `if let value = obj["key"], !value.isNull` (or extract via typed accessors such as `.stringValue` / `.objectValue`) when testing optional or error fields.
 - Treat explicit JSON `null` as absent rather than present (`obj["key"] != nil` matches `.null` and misclassifies `"error": null` as an error payload).
 
-## 3. URL Credential Redaction
+## 3. Diagnostics and Replay Metadata
 
-- Redact URLs by stripping `user`, `password`, `query`, and `fragment` via `URLComponents` before embedding them in error diagnostics or persisted `Transcript` metadata, instead of interpolating raw `URL.absoluteString`.
-- Treat the URL, headers, and body passed to `HTTPTransport.send(_:)` as unredacted. Keep authentication and request content out of diagnostics.
+- Keep logs and default error descriptions independent of request and response content. Use the error category, HTTP status, declared field path, byte offset, or violated rule, not provider text, tool identifiers, generated values, or an app error's description.
+- Strip `user`, `password`, `query`, and `fragment` via `URLComponents` from library-generated origin tags, executor addresses, and diagnostic URLs. Keep authentication values out of provider error details.
+- Treat requests, transcripts (including provider URLs and signed steps), and structured error details as sensitive data, not log messages. Preserve replay fields without applying diagnostic redaction. Never reconstruct an app-defined error to edit its description.
 
 ## 4. Usage Reporting & Pre-Commit Retry Isolation
 

@@ -252,7 +252,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     try await session.respond(to: "Turn 2")
     let stable = GeminiInteractionsModel(
       id: model.id, endpoint: .gemini(apiVersion: .v1, authentication: .none, transport: transport),
-      options: .init(attachments: .disabled),
+      support: .init(capabilities: [.reasoning]),
     )
     try await LanguageModelSession(model: stable, transcript: history).respond(to: "Turn 2")
 
@@ -263,18 +263,14 @@ struct GeminiInteractionsToolsAndReasoningTests {
       },
       transport: transport,
     )
-    for blocked in [
-      GeminiInteractionsModel(id: model.id, endpoint: restricted, options: .init(attachments: .disabled)),
-      GeminiInteractionsModel(id: model.id, endpoint: restricted, support: .init(capabilities: [.reasoning])),
-    ] {
-      do {
-        try await LanguageModelSession(model: blocked, transcript: history).respond(to: "Turn 2")
-        Issue.record("Expected the thought image to prevent replay")
-      } catch LanguageModelError.unsupportedTranscriptContent(let details) {
-        guard case .reasoning = details.unsupportedContent.first else {
-          Issue.record("Expected the thought containing the disallowed image")
-          return
-        }
+    let blocked = GeminiInteractionsModel(id: model.id, endpoint: restricted, support: stable.support)
+    do {
+      try await LanguageModelSession(model: blocked, transcript: history).respond(to: "Turn 2")
+      Issue.record("Expected the thought image to prevent replay")
+    } catch LanguageModelError.unsupportedTranscriptContent(let details) {
+      guard case .reasoning = details.unsupportedContent.first else {
+        Issue.record("Expected the thought containing the disallowed image")
+        return
       }
     }
 
@@ -291,13 +287,14 @@ struct GeminiInteractionsToolsAndReasoningTests {
     #expect(otherSteps.compactMap { $0["type"]?.stringValue } == ["user_input", "model_output", "user_input"])
   }
 
-  @Test("Private thought URLs are redacted unless that would change a signed step", arguments: [true, false])
-  func privateThoughtURL(signed: Bool) async throws {
+  @Test("Signed and unsigned Gemini thoughts replay their original URIs", arguments: [true, false])
+  func replayThoughtURI(signed: Bool) async throws {
+    let uri = "https://cdn.example.test/image?part=A%2BB#figure"
     let signature = signed ? #""signed""# : "null"
     let events = """
       data: {"event_type":"step.start","index":0,"step":{"type":"thought"}}
 
-      data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","content":{"type":"image","uri":"https://cdn.example.test/image?private-query"}}}
+      data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","content":{"type":"image","uri":"\(uri)"}}}
 
       data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":\(signature)}}
 
@@ -317,26 +314,14 @@ struct GeminiInteractionsToolsAndReasoningTests {
       tokenUsageObserver: { value in usage.withLock { $0.append(value.inputTokens) } },
     )
     let session = LanguageModelSession(model: model)
-    do {
-      try await session.respond(to: "First")
-      #expect(!signed)
-    } catch let error as RemoteModelError {
-      guard signed, case .incompatibleEndpoint(200, _, let message) = error else { throw error }
-      #expect(message.contains("signed"))
-      #expect(!error.description.contains("private-"))
-      #expect(!error.isRetryable)
-    }
+    let answer = try await session.respond(to: "First")
+    #expect(answer.content == "OK")
     #expect(usage.withLock { $0 } == [7])
-    for case .reasoning(let step) in session.transcript {
-      #expect(!step.metadata.values.contains { $0.jsonString.contains("private-") })
-    }
-    #expect(transport.recordedRequests.count == 1)
-    if !signed {
-      try await session.respond(to: "Next")
-      let next = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
-      let thought = try #require(next["input"]?.arrayValue?.first { $0["type"] == .string("thought") })
-      #expect(thought["summary"]?[0]?["uri"] == .string("https://cdn.example.test/image"))
-    }
+    try await session.respond(to: "Next")
+    let next = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+    let thought = try #require(next["input"]?.arrayValue?.first { $0["type"] == .string("thought") })
+    #expect(thought["summary"]?[0]?["uri"] == .string(uri))
+    #expect(thought["signature"]?.stringValue == (signed ? "signed" : nil))
   }
 
   @Test("Only requests preview argument fragments when functions are active for this turn")

@@ -12,4 +12,4 @@ After merging `RemoteFoundationModelsWire` into the single OS 27+ `RemoteFoundat
 
 - `InternalImportsByDefault` ensures any `import FoundationModels` added inside `Shared/` (for example, folding `toFoundationModelsError()` into `Shared/RemoteModelError.swift`) remains strictly internal and never leaks into the public interface or DocC output.
 - Runtime error isolation for `ModelDiscoveryClient` continues to be enforced by `WireErrorClassification` and verified by `ModelDiscoveryClientTests`.
-- `scripts/check.sh` enforces the strict 4-file `@testable` allowlist (`RemoteHTTPClientTests`, `EncodedImageCacheTests`, `BridgedGenerationRequestTests`, `PreparedGenerationSchemaTests`) and zero `package` declarations under `Sources/RemoteFoundationModels/`.
+- `scripts/check.sh` enforces the strict 3-file `@testable` allowlist (`RemoteHTTPClientTests`, `BridgedGenerationRequestTests`, `PreparedGenerationSchemaTests`) and zero `package` declarations under `Sources/RemoteFoundationModels/`.

@@ -24,7 +24,7 @@ struct PreparedRequestHeaders: Sendable {
     style: ProtocolAuthHeaderStyle,
     extraHeaders: [String: String],
   ) async throws {
-    let credentials = try await authentication.resolvedHeaders(style: style)
+    let credentials = try await authentication.resolvedHeaders(style: style, for: purpose)
     var merged = try normalizedHeaders(extraHeaders, sourceDescription: "extraHeaders")
 
     // Accept is a default; inference requires JSON. Credentials take precedence over both.
@@ -62,7 +62,7 @@ private func normalizedHeaders(
     let lowered = trimmedName.lowercased()
     if let existing = normalized[lowered] {
       guard existing.value == rawValue else {
-        throw errorFactory("Conflicting values in \(sourceDescription) for header '\(trimmedName)'.")
+        throw errorFactory("Conflicting header values in \(sourceDescription).")
       }
       continue
     }
@@ -75,6 +75,8 @@ private func normalizedHeaders(
 ///
 /// All authentication headers are marked sensitive. Blank credentials and conflicting
 /// values for case-insensitively identical names throw ``RemoteModelError/missingCredentials(message:)``.
+/// Discovery propagates credential provider errors. Inference reports missing credentials
+/// without quoting the provider error. Cancellation still cancels the operation.
 public struct RemoteAuthentication: Sendable {
   private enum Storage: Sendable {
     case none
@@ -111,13 +113,26 @@ public struct RemoteAuthentication: Sendable {
     RemoteAuthentication(storage: .headers(provider))
   }
 
-  fileprivate func resolvedHeaders(style: ProtocolAuthHeaderStyle) async throws -> NormalizedHeaders {
+  fileprivate func resolvedHeaders(
+    style: ProtocolAuthHeaderStyle, for purpose: PreparedRequestHeaders.Purpose,
+  ) async throws -> NormalizedHeaders {
+    func resolve<Value: Sendable>(_ provider: @Sendable () async throws -> Value) async throws -> Value {
+      do {
+        return try await provider()
+      } catch let error where purpose == .inference {
+        if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+          throw CancellationError()
+        }
+        throw RemoteModelError.missingCredentials(message: "The credential provider failed.")
+      }
+    }
+
     switch storage {
     case .none:
       return [:]
 
     case .apiKey(let provider):
-      let key = try await provider().trimmingCharacters(in: .whitespacesAndNewlines)
+      let key = try await resolve(provider).trimmingCharacters(in: .whitespacesAndNewlines)
       guard !key.isEmpty else {
         throw RemoteModelError.missingCredentials(message: "API key is empty.")
       }
@@ -129,7 +144,7 @@ public struct RemoteAuthentication: Sendable {
       return [field.name.lowercased(): field]
 
     case .headers(let provider):
-      let resolved = try await provider()
+      let resolved = try await resolve(provider)
       guard !resolved.isEmpty,
         resolved.keys.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
       else {
@@ -143,7 +158,7 @@ public struct RemoteAuthentication: Sendable {
       return try normalized.mapValues { entry in
         let value = entry.value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else {
-          throw RemoteModelError.missingCredentials(message: "Authentication header '\(entry.name)' value is empty.")
+          throw RemoteModelError.missingCredentials(message: "Authentication header value is empty.")
         }
         return (entry.name, value)
       }

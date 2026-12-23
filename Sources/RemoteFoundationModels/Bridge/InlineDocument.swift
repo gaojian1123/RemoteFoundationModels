@@ -1,18 +1,36 @@
 import Foundation
 import UniformTypeIdentifiers
 
-/// A prompt document with a protocol-approved format, not a caller-provided filename or MIME string.
-struct InlineDocument: Sendable, Equatable {
-  enum Format: String, Sendable {
-    case pdf, doc, docx, dotx, xls, xlsx, ppt, pptx, odt, ods, odp
+extension ModelSupport {
+  /// A document format the adapter can send without converting the file to text.
+  public enum DocumentFormat: String, Sendable, Hashable {
+    /// Portable Document Format.
+    case pdf
+    /// Word document.
+    case doc
+    /// Office Open XML word processing document.
+    case docx
+    /// Office Open XML word processing template.
+    case dotx
+    /// Excel workbook.
+    case xls
+    /// Office Open XML spreadsheet.
+    case xlsx
+    /// PowerPoint presentation.
+    case ppt
+    /// Office Open XML presentation.
+    case pptx
+    /// OpenDocument text.
+    case odt
+    /// OpenDocument spreadsheet.
+    case ods
+    /// OpenDocument presentation.
+    case odp
 
-    static let responses: Set<Self> = [.pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt]
-    static let interactions: Set<Self> = [.pdf, .doc, .docx, .dotx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp]
-
-    static func resolve(_ type: UTType, supported: Set<Self>) -> Self? {
-      if type.conforms(to: .pdf) { return supported.contains(.pdf) ? .pdf : nil }
+    static func resolve(_ type: UTType) -> Self? {
+      if type.conforms(to: .pdf) { return .pdf }
       guard let ext = type.preferredFilenameExtension, let format = Self(rawValue: ext),
-        format != .pdf, supported.contains(format), UTType(filenameExtension: ext) == type
+        format != .pdf, UTType(filenameExtension: ext) == type
       else { return nil }
       return format
     }
@@ -42,8 +60,11 @@ struct InlineDocument: Sendable, Equatable {
       }
     }
   }
+}
 
-  let format: Format
+/// An inline document with a generated filename and a format-specific MIME type.
+struct InlineDocument: Sendable, Equatable {
+  let format: ModelSupport.DocumentFormat
   let data: Data
 
   var filename: String { "document.\(format.rawValue)" }

@@ -1,6 +1,6 @@
 # Remote Foundation Models
 
-The domain of bridging Apple's local language-model session abstraction to stateless remote inference services across multiple provider protocols while preserving privacy, structured constraints, and multi-round tool execution.
+The domain of bridging Apple's language-model sessions to stateless remote inference protocols while preserving structured constraints and multi-round tool execution.
 
 ## Language
 
@@ -37,20 +37,24 @@ An indication from **Model Discovery** that a model supports or lacks a feature.
 _Avoid_: Verified capability, detected capability
 
 **Model Support**:
-The caller's description of the features and input data types a model can accept. It does not grant permission to send attachments or verify support at the **Remote Endpoint**.
+A description of a model's features and **File Inputs**, supplied by the caller or taken from the **Wire Protocol Dialect**'s preset. It does not grant permission to send attachments or verify support at the **Remote Endpoint**.
 _Avoid_: Detected support, attachment permissions
 
-**Attachment Policy**:
-The application's rules for which attachments may be sent during an **Inference Turn**, how to encode them, and how much data to include. These rules can narrow **Model Support**, never expand it.
-_Avoid_: Model capabilities, file support
+**File Input**:
+A non-image attachment represented as UTF-8 text or an inline document in a specific format. **Model Support** declares accepted formats; the **Wire Protocol Dialect** determines how they are encoded and which message roles can carry them.
+_Avoid_: File permission, source type filter
 
 **Declared Capability**:
-A feature a configured model presents to a session after applying the **Attachment Policy** to **Model Support**, independently of any **Advertised Capability**.
+A feature a configured model presents to a session from its **Model Support**, independently of any **Advertised Capability**. Vision covers both native images and image data.
 _Avoid_: Discovered capability, probed capability
 
 **Canonical Origin**:
-The normalized, credential-free identity combining a resolved endpoint address, **Wire Protocol Dialect**, and **Model Identifier**, used to validate whether opaque reasoning state may be safely replayed.
+The normalized, credential-free identity combining a resolved endpoint address, **Wire Protocol Dialect**, and **Model Identifier** that determines eligibility for replay. It does not identify an account or tenant.
 _Avoid_: Base URL, endpoint string, provider tag
+
+**Replay Metadata**:
+Provider data attached to a conversation entry to reconstruct it for a later **Inference Turn** at the same **Canonical Origin**. It can include complete URLs, reasoning signatures, and tool arguments.
+_Avoid_: Diagnostics, log data
 
 **Committed Output Barrier**:
 The irreversible point in an **Inference Turn** at which visible assistant output, reasoning, or tool calls have been emitted to the caller, ending eligibility for automatic transient retries.

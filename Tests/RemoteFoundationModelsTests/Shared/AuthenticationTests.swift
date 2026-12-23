@@ -57,6 +57,68 @@ struct AuthenticationTests {
     #expect(transport.recordedRequests.isEmpty)
   }
 
+  @Test("Only discovery exposes credential provider errors; inference preserves cancellation")
+  func credentialProviderFailures() async throws {
+    struct LookupError: LocalizedError, Equatable {
+      let errorDescription: String?
+    }
+    let failure = LookupError(errorDescription: "Failed to load private-account")
+    let transport = StubHTTPTransport()
+    let openAI = RemoteEndpoint.openAI(authentication: .apiKey { throw failure }, transport: transport)
+    let gemini = RemoteEndpoint.gemini(authentication: .headers { throw failure }, transport: transport)
+    await #expect(throws: failure) { try await openAI.listModels() }
+    await #expect(throws: failure) { try await gemini.listModels() }
+
+    let sessions = [
+      LanguageModelSession(model: OpenAIChatCompletionsModel(id: "test", endpoint: openAI)),
+      LanguageModelSession(model: OpenAIResponsesModel(id: "test", endpoint: openAI)),
+      LanguageModelSession(model: GeminiInteractionsModel(id: "test", endpoint: gemini)),
+    ]
+    for session in sessions {
+      do {
+        try await session.respond(to: "Hi")
+        Issue.record("Expected missing credentials")
+      } catch let error as RemoteModelError {
+        guard case .missingCredentials(let message) = error else { throw error }
+        #expect(!message.contains("private-account"))
+        #expect(!error.localizedDescription.contains("private-account"))
+      }
+    }
+    let cancelled = RemoteEndpoint.openAI(authentication: .apiKey { throw CancellationError() }, transport: transport)
+    let model = OpenAIResponsesModel(id: "test", endpoint: cancelled)
+    await #expect(throws: CancellationError.self) { try await LanguageModelSession(model: model).respond(to: "Hi") }
+    #expect(transport.recordedRequests.isEmpty)
+  }
+
+  @Test("Credential provider or task cancellation stops inference before dispatch", arguments: [true, false])
+  func credentialProviderCancellation(cancelTask: Bool) async throws {
+    struct LookupFailure: Error {}
+    let transport = StubHTTPTransport()
+    let lookups = Mutex(0)
+    let auth = RemoteAuthentication.apiKey {
+      lookups.withLock { $0 += 1 }
+      if cancelTask {
+        withUnsafeCurrentTask { $0?.cancel() }
+        throw LookupFailure()
+      }
+      throw URLError(.cancelled)
+    }
+    let model = OpenAIResponsesModel(id: "test", endpoint: .openAI(authentication: auth, transport: transport))
+    let executor = try OpenAIResponsesModel.Executor(configuration: model.executorConfiguration)
+    let request = LanguageModelExecutorGenerationRequest(
+      id: UUID(), transcript: Transcript(entries: [.prompt(.init(segments: [.text(.init(content: "Hi"))]))]),
+      enabledTools: [], schema: nil, generationOptions: .init(), contextOptions: .init(), metadata: [:],
+    )
+    // Cancel only the inference task, after it has entered the credential provider.
+    let inference = Task {
+      try await executor.respond(to: request, model: model, streamingInto: .init())
+    }
+    await #expect(throws: CancellationError.self) { try await inference.value }
+    #expect(inference.isCancelled == cancelTask)
+    #expect(lookups.withLock { $0 } == 1)
+    #expect(transport.recordedRequests.isEmpty)
+  }
+
   @Test("Discovery and inference share authentication, nonsecret headers, and transport but not timeouts")
   func sharedEndpoint() async throws {
     let transport = StubHTTPTransport([
@@ -134,12 +196,6 @@ struct AuthenticationTests {
     #expect(request.timeout == .zero)
     request.timeout = .milliseconds(-1)
     #expect(request.timeout == .zero)
-    var file = FileAttachmentOptions(maxTotalBytes: 0)
-    #expect(file.maxTotalBytes == 1)
-    file.maxTotalBytes = -42
-    #expect(file.maxTotalBytes == 1)
-    let decodedFile = try JSONDecoder().decode(FileAttachmentOptions.self, from: Data(#"{"maxTotalBytes":-9}"#.utf8))
-    #expect(decodedFile.maxTotalBytes == 1)
     var usage = RemoteTokenUsage(inputTokens: -1, outputTokens: -2, cachedInputTokens: -3, reasoningTokens: -4)
     #expect(usage.isZero)
     usage.inputTokens = -10
@@ -379,12 +435,12 @@ struct AuthenticationTests {
     }
   }
 
-  @Test("Discovery and inference redact sensitive values in transport and provider errors", arguments: [true, false])
+  @Test("Discovery and inference separate filtered error details from default diagnostics", arguments: [true, false])
   func protectedDiagnostics(discovery: Bool) async throws {
     let marker = UUID().uuidString
     let address = "https://example.test/path?private=\(marker)"
     let body =
-      #"{"error":{"status_code":401,"code":"invalid_\#(marker)","message":"Incorrect API key provided: \#(marker)"}}"#
+      #"{"error":{"status_code":401,"code":"order_471_\#(marker)","message":"Incorrect API key provided: \#(marker)"}}"#
     let network = RemoteModelError.networkUnavailable(message: "Could not reach \(address)")
     let server = RemoteModelError.serverError(
       statusCode: 503, providerCode: address, retryAfter: .seconds(3), message: "Busy",
@@ -414,10 +470,24 @@ struct AuthenticationTests {
         Issue.record("Expected an error")
       } catch let error as RemoteModelError {
         #expect(error.statusCode == status)
-        #expect(error.localizedDescription.contains(detail))
-        #expect(!error.localizedDescription.contains("private="))
-        #expect(!error.localizedDescription.contains(marker))
+        let message: String
+        switch error {
+        case .networkUnavailable(let text), .serverError(_, _, _, let text), .unauthorized(_, _, let text):
+          message = text
+        default:
+          throw error
+        }
+        #expect(message.contains(detail))
+        #expect(!message.contains("private="))
+        #expect(!message.contains(marker))
         #expect(error.providerCode?.contains(marker) != true)
+        for summary in [error.localizedDescription, String(describing: error), String(reflecting: error)] {
+          #expect(!summary.contains(detail))
+          #expect(!summary.contains("order_471"))
+          #expect(!summary.contains("example.test"))
+          #expect(!summary.contains(marker))
+          if let status { #expect(summary.contains("HTTP \(status)")) }
+        }
         if status == 503 { #expect(error.retryAfter == .seconds(3)) }
       }
     }
@@ -475,8 +545,11 @@ struct AuthenticationTests {
         try await session.respond(to: "Hi")
         Issue.record("Expected provider failure")
       } catch let error as RemoteModelError {
+        guard case .streamInterrupted(let detail) = error else { throw error }
+        #expect(!detail.contains(marker))
+        if !malformed { #expect(detail.contains("Gateway error")) }
         #expect(!error.localizedDescription.contains(marker))
-        if !malformed { #expect(error.localizedDescription.contains("Gateway error")) }
+        #expect(!error.localizedDescription.contains("Gateway error"))
       }
     }
   }

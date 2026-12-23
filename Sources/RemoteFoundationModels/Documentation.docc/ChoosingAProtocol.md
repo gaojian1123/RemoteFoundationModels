@@ -25,7 +25,7 @@ let interactions = GeminiInteractionsModel(id: geminiID, endpoint: gemini)
 
 ### Declare model capabilities
 
-Pass ``ModelSupport`` directly to any model initializer as `support`. Its ``ModelSupport/capabilities`` set defaults to `[.vision, .guidedGeneration, .reasoning, .toolCalling]`. Supply a replacement set to describe a particular model. For example, a text model that supports only tool calling can use:
+Each model initializer defaults to its own ``ModelSupport`` preset: ``ModelSupport/openAIChatCompletions``, ``ModelSupport/openAIResponses``, or ``ModelSupport/geminiInteractions``. All three declare `[.vision, .guidedGeneration, .reasoning, .toolCalling]` but use different file inputs. Passing `support` replaces the preset, including both sets. For example, a text model that supports only tool calling and no files can use:
 
 ```swift
 let textModel = OpenAIResponsesModel(
@@ -34,20 +34,17 @@ let textModel = OpenAIResponsesModel(
 )
 ```
 
-The model's read-only `capabilities` reflects ``AttachmentPolicy`` as well. Disabling images removes `.vision`, but enabling images cannot add a capability the model lacks. Text files, PDFs, and other documents are independent of `.vision`. To restrict individual input types, use ``ModelSupport/dataAttachmentTypes``; see <doc:ImageAndFileAttachments>.
+`.vision` covers native images and image data. To change capabilities while retaining the preset's ``ModelSupport/fileInputs``, copy the preset and edit its ``ModelSupport/capabilities``. See <doc:ImageAndFileAttachments> for file defaults and tool result restrictions.
 
-Models using the same adapter can share `options` for retries, attachment permissions, and protocol settings without sharing `support`. For example, this model omits reasoning and accepts only PNG and PDF data attachments on OS 27.2+. The app allows up to 20 MiB of PDFs per request and disables automatic retries:
+Models using the same adapter can share options without sharing `support`. This model omits reasoning, accepts UTF-8 files and PDFs on OS 27.2+, encodes images as PNG, and disables automatic retries:
 
 ```swift
-import UniformTypeIdentifiers
-
 let support = ModelSupport(
   capabilities: [.vision, .guidedGeneration, .toolCalling],
-  dataAttachmentTypes: [.png, .pdf]
+  fileInputs: [.utf8Text, .document(.pdf)]
 )
 let execution = ExecutionPolicy(requestTimeout: .seconds(90), retryPolicy: .disabled)
-let attachments = AttachmentPolicy(image: .losslessPNG, pdf: .init(maxTotalBytes: 20 * 1024 * 1024))
-let options = OpenAIResponsesModel.Options(execution: execution, attachments: attachments)
+let options = OpenAIResponsesModel.Options(execution: execution, imageEncoding: .losslessPNG)
 let model = OpenAIResponsesModel(id: responsesID, endpoint: openAI, support: support, options: options)
 ```
 

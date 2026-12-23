@@ -188,17 +188,33 @@ struct OpenAIStructuredOutputEnvelopeTests {
 
   @Test("An envelope prefix is not an answer and cannot mask a refusal", arguments: [true, false])
   func refusedAfterPrefix(chat: Bool) async throws {
+    let explanation = "Declined https://example.test/notice?page=2#fees"
     let refusal =
       chat
-      ? #"{"choices":[{"delta":{"refusal":"Declined"},"finish_reason":"stop"}]}"#
-      : #"{"type":"response.refusal.delta","output_index":0,"delta":"Declined"}"#
+      ? #"{"choices":[{"delta":{"refusal":"\#(explanation)"},"finish_reason":"stop"}]}"#
+      : #"{"type":"response.refusal.delta","output_index":0,"delta":"\#(explanation)"}"#
     let events = try delta(#"{"value":"#, chat: chat) + "data: \(refusal)\n\n" + completion(chat: chat)
     let transport = StubHTTPTransport([.stream(chunks: [Data(events.utf8)])])
     do {
       try await session(chat: chat, transport: transport).respond(to: "Number", generating: Double.self)
       Issue.record("Expected a refusal")
     } catch LanguageModelError.refusal(let details) {
-      #expect(details.debugDescription.contains("Declined"))
+      #expect(try await details.explanation.content == explanation)
+      #expect(!details.debugDescription.contains("Declined"))
+      #expect(!details.debugDescription.contains("example.test"))
+    }
+  }
+
+  @Test("An incomplete response does not copy the provider's reason into the parsing diagnostic")
+  func incompleteDiagnostic() async throws {
+    let body = #"{"status":"incomplete","incomplete_details":{"reason":"order-471"},"output_text":"{\"value\":4"}"#
+    let transport = StubHTTPTransport([.json(body: body)])
+    do {
+      try await session(chat: false, transport: transport).respond(to: "Number", generating: Double.self)
+      Issue.record("Expected an incomplete response")
+    } catch let error as GeneratedContent.ParsingError {
+      #expect(error.rawContent.contains("4"))
+      #expect(!error.debugDescription.contains("order-471"))
     }
   }
 

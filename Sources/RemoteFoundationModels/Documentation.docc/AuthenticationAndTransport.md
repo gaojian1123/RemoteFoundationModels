@@ -24,7 +24,9 @@ Use ``RemoteAuthentication/apiKey(_:)`` for the protocol's standard header: `Aut
 
 When distributing an app, keep long-lived provider keys on your backend. Point `baseURL` at your proxy and have it issue short-lived tokens for each user. Use `.apiKey { ... }` if the proxy accepts the standard header, or `.headers { ... }` for custom headers.
 
-``RemoteAuthentication/apiKey(provider:)`` and ``RemoteAuthentication/headers(provider:)`` call the provider once when preparing a catalog lookup or inference turn. If the provider throws, its error propagates unchanged before any request is sent. All pages, retries, and Gemini continuation hops in that operation reuse the same credentials. The next lookup or turn calls the provider again.
+``RemoteAuthentication/apiKey(provider:)`` and ``RemoteAuthentication/headers(provider:)`` call the provider once when preparing a catalog lookup or inference turn. All pages, retries, and Gemini continuation hops in that operation reuse the same credentials. The next lookup or turn calls the provider again.
+
+If the provider throws, no request is sent. Model discovery propagates the original error. Inference reports ``RemoteModelError/missingCredentials(message:)`` without including the provider's description, or `CancellationError` for cancellation.
 
 ```swift
 let standard = RemoteAuthentication.apiKey(key)
@@ -38,6 +40,10 @@ let local = RemoteAuthentication.none
 The endpoint marks authentication headers as sensitive. Use `extraHeaders` only for nonsecret metadata. Header names are case-insensitive: authentication takes precedence over required protocol headers, then extra headers, then defaults. Blank credentials and conflicting authentication header values fail before dispatch.
 
 ### Usage and privacy
+
+Your app chooses the endpoint, obtains consent, and decides what to send, save, export, or log. Requests can include earlier conversation turns, tool results, and attachments. Retries and continuation hops can send the same content again.
+
+Keep transcripts separate by account and tenant. Their [replay metadata](doc:StructuredOutputAndTools#Reasoning-Continuity-Pruning-and-Origin-Isolation) can contain complete URLs with temporary credentials. Treat [structured error details](doc:ErrorHandlingAndRetries) as sensitive too. The library doesn't save transcripts to disk or send usage reports to an analytics service.
 
 Pass a ``TokenUsageObserver`` to a model to receive ``RemoteTokenUsage`` for completed attempts, including output that subsequently fails client-side validation. Failed or cancelled attempts do not contribute usage. If a Gemini continuation fails, the observer still receives the total from previously completed hops once.
 

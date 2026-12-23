@@ -45,11 +45,11 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   public let id: String
   /// Remote endpoint used for inference.
   public let endpoint: OpenAIEndpoint
-  /// Features and input types the model supports before applying the attachment policy.
+  /// Features and file inputs, defaulting to ``ModelSupport/openAIChatCompletions``.
   public let support: ModelSupport
   /// Chat Completions protocol options.
   public let options: Options
-  /// Capabilities declared to `FoundationModels` after applying ``AttachmentPolicy`` to ``ModelSupport``.
+  /// Capabilities declared to `FoundationModels` by ``ModelSupport``.
   public let capabilities: LanguageModelCapabilities
   private let tokenUsageObserver: TokenUsageObserver?
 
@@ -70,7 +70,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   public init(
     id: String,
     endpoint: OpenAIEndpoint,
-    support: ModelSupport = .default,
+    support: ModelSupport = .openAIChatCompletions,
     options: Options = .default,
     tokenUsageObserver: TokenUsageObserver? = nil,
   ) {
@@ -78,23 +78,17 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     self.endpoint = endpoint
     self.support = support
     self.options = options
-    self.capabilities = support.declaredCapabilities(for: options.attachments)
+    self.capabilities = support.declaredCapabilities
     self.tokenUsageObserver = tokenUsageObserver
   }
 
-  /// Reports whether the model accepts a data attachment with the given input type.
+  /// Reports whether this type can be encoded in a Chat Completions prompt.
   ///
-  /// ``ModelSupport/dataAttachmentTypes`` can restrict inputs to exact types.
-  /// Images require `.vision` in ``capabilities``. UTF-8 files and PDFs use ``AttachmentPolicy/text``
-  /// and ``AttachmentPolicy/pdf`` independently. Chat Completions doesn't accept Office or OpenDocument files.
+  /// Images require `.vision`. Declare UTF-8 text files and documents in ``ModelSupport/fileInputs``.
+  /// This doesn't check server support. Tool results can contain text only.
   @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
   public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
-    BridgedGenerationRequest.supportsDataAttachmentType(
-      type,
-      support: support,
-      attachments: options.attachments,
-      documentFormats: Dialect.documentFormats,
-    )
+    BridgedGenerationRequest.supportsDataAttachmentType(type, support: support)
   }
 
   // MARK: - Protocol Dialect & Turn Driver
@@ -109,7 +103,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
         endpoint: endpoint,
         support: configuration.support,
         execution: options.execution,
-        attachments: options.attachments,
+        imageEncoding: options.imageEncoding,
         reasoningScope: options.reasoningReplay.scope,
         structuredOutput: options.structuredOutput,
         toolSchema: options.tools.schema,
@@ -120,7 +114,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   }
 
   struct Dialect: OpenAIProtocolDialect {
-    static let documentFormats: Set<InlineDocument.Format> = [.pdf]
+    static let supportsToolMedia = false
     let configuration: Executor.Configuration
 
     var protocolID: String { "chat_completions" }

@@ -49,9 +49,9 @@ struct EncodedImage: Sendable, Hashable {
 
 /// Cross-platform (`CoreGraphics`/`ImageIO`, zero UIKit/AppKit) image encoding policy.
 ///
-/// Always normalizes image attachments by baking EXIF orientation upright, optionally downscaling
-/// to `maxLongEdge`, stripping 100% of EXIF, GPS, TIFF, IPTC, and container text metadata, and
-/// disabling embedded thumbnails. By default (``ImageEncoding/default``), images are downscaled to
+/// Renders oriented pixels into a new bitmap without copying source metadata or embedding
+/// thumbnails. The app is responsible for sensitive content visible in the image.
+/// By default (``ImageEncoding/default``), images are downscaled to
 /// `maxLongEdge: 2048`, flattened onto opaque sRGB white, and encoded as sRGB JPEG (`quality: 0.85`).
 /// Use ``ImageEncoding/losslessPNG`` (or `format: .png`) for alpha-preserving lossless sRGB PNG,
 /// and `maxLongEdge: nil` to disable downscaling.
@@ -144,11 +144,10 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     didSet { maxLongEdge = maxLongEdge.map { max(1, $0) } }
   }
 
-  /// Default privacy-first image encoding policy (sRGB JPEG at quality `0.85` flattened onto
-  /// opaque white, `maxLongEdge: 2048`, all metadata stripped).
+  /// Default sRGB JPEG at quality `0.85`, flattened onto opaque white with `maxLongEdge: 2048`.
   public static let `default` = ImageEncoding()
 
-  /// Lossless alpha-preserving sRGB PNG policy (`maxLongEdge: 2048`, all metadata stripped).
+  /// Lossless alpha-preserving sRGB PNG policy (`maxLongEdge: 2048`).
   public static let losslessPNG = ImageEncoding(format: .png)
 
   private static let sourceTypeIdentifiers = Set(
@@ -179,7 +178,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     )
   }
 
-  /// Decodes, normalizes, strips metadata from, and encodes raw image bytes.
+  /// Decodes, normalizes, and re-encodes raw image bytes.
   func encode(
     imageData: Data,
     orientation: CGImagePropertyOrientation? = nil,
@@ -190,7 +189,7 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     return try encode(source: source, orientationOverride: orientation)
   }
 
-  /// Loads an image from disk, normalizes it, strips metadata, and encodes it.
+  /// Loads an image from disk, normalizes it, and re-encodes it.
   func encode(
     fileURL: URL,
     orientation: CGImagePropertyOrientation? = nil,

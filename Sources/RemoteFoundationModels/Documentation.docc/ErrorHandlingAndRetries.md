@@ -19,9 +19,9 @@ If the adapter can't represent a schema, it throws `LanguageModelError.unsupport
 
 Malformed tool argument JSON throws `RemoteModelError.incompatibleEndpoint` on Chat Completions and Responses, but `GeneratedContent.ParsingError` on Gemini Interactions. Missing required arguments, incorrect types, and `@Guide` violations throw `GeneratedContent.ParsingError` on all three adapters. Extra fields alone don't cause an error.
 
-`FoundationModels` can reject a native prompt image with `LanguageModelError.unsupportedCapability` when `.vision` is absent. The executor also throws this error for active tools, an output schema, or an explicit reasoning effort that the configured model doesn't support. Disallowed attachments that reach the adapter, including images in tool results, throw `LanguageModelError.unsupportedTranscriptContent` before dispatch. Inference can also propagate an error thrown by a credential provider or an ``ImageEncodingError`` from preparing an allowed attachment.
+`FoundationModels` can reject a native prompt image with `LanguageModelError.unsupportedCapability` when `.vision` is absent. The executor also throws this error for active tools, an output schema, or an explicit reasoning effort that the configured model doesn't support. Disallowed attachments that reach the adapter, including images in tool results, throw `LanguageModelError.unsupportedTranscriptContent` before dispatch. Encoding an allowed image can throw ``ImageEncodingError``. If a credential provider fails, inference throws ``RemoteModelError/missingCredentials(message:)`` unless cancelled.
 
-Inspect ``RemoteModelError/statusCode``, ``RemoteModelError/providerCode``, ``RemoteModelError/retryAfter``, ``RemoteModelError/isRetryable``, and ``RemoteModelError/isQuotaExhausted`` for structured telemetry and user-facing recovery logic.
+Inspect ``RemoteModelError/statusCode``, ``RemoteModelError/providerCode``, ``RemoteModelError/retryAfter``, ``RemoteModelError/isRetryable``, and ``RemoteModelError/isQuotaExhausted`` to decide how to recover. Inference maps an app-defined transport failure to ``RemoteModelError/networkUnavailable(message:)`` without copying its description.
 
 ### Model Discovery Error Contract
 
@@ -31,10 +31,16 @@ The official endpoint factories don't throw. When you pass `baseURL`, both facto
 
 - the original error thrown by a credential provider,
 - ``RemoteModelError`` (for example `.unauthorized`, `.quotaExceeded`, `.incompatibleEndpoint`, `.serverError`, or `.httpError`),
-- the transport error (such as `URLError(.timedOut)` or a custom ``HTTPTransport`` error), or
+- a `URLError` or the original app-defined ``HTTPTransport`` error, or
 - `CancellationError`.
 
-When the transport throws a `URLError`, the client retains its error code and a redacted failing URL when available, not arbitrary diagnostic metadata. A refused redirect from a built-in transport carries only the sanitized source and destination URLs. The client removes private URL components and exact echoes of resolved authentication values (including the token without its `Bearer` prefix) from provider messages and error codes. An unparseable HTTP error body produces a status-based message instead of a snippet that may echo input. Treat diagnostics as sensitive: a provider can still quote parts of a prompt or credential.
+When the transport throws a `URLError`, the client retains its error code and a redacted failing URL when available, not arbitrary diagnostic metadata. A refused redirect from a built-in transport carries only the sanitized source and destination URLs.
+
+### Diagnostic text and error data
+
+The default description of a ``RemoteModelError`` reports its category and HTTP status, when available. To inspect a specific failure, pattern-match its associated values. Provider messages and codes are **not log-safe**. The client removes private HTTP(S) URL components and exact echoes of resolved authentication values, but the provider can still quote prompts or other private content.
+
+Validation diagnostics identify the declared field and violated rule or a JSON byte offset without quoting the value. `GeneratedContent.ParsingError.rawContent`, `unsupportedContent`, and a refusal's `explanation` are content, not diagnostic summaries. Your app decides whether to retain or disclose these fields and any errors thrown by its own credential providers or transports.
 
 ### Quota Exhaustion Precedence
 
