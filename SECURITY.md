@@ -31,7 +31,7 @@ Security reports are particularly relevant for issues affecting `RemoteFoundatio
 - Credentials, prompts, provider text, or generated values appearing in library logs or default error descriptions.
 - Cross-origin redirect handling or authentication header leakage in the built-in transports.
 - Unintended persistence of credentials, cookies, or response caches in default ephemeral `URLSession` pools.
-- Encoded image caches shared across inference turns, or source image metadata (`EXIF`, `GPS`, `TIFF`, `IPTC`) copied by `ImageEncoding`.
+- Encoded images retained in library caches, or source image metadata (`EXIF`, `GPS`, `TIFF`, `IPTC`) copied by `ImageEncoding`.
 - Denial-of-service or unbounded memory growth in SSE framing, HTTP error-body reads, or JSON/schema parsing.
 
 Apps control consent, account isolation, transcript retention, custom transports, and logging of structured error details. [ADR 0007](docs/adr/0007-separate-replay-data-from-diagnostics.md) explains the division of responsibility. Vulnerabilities in third-party inference providers, gateways, or caller-managed infrastructure should be reported directly to those providers.

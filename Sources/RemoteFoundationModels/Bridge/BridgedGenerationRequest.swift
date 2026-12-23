@@ -315,7 +315,6 @@ struct BridgedGenerationRequest: Sendable {
     supportsToolMedia: Bool = false,
     support: ModelSupport = .default,
     reasoningScope: ReasoningReplayScope? = .currentTurn,
-    imageCache: EncodedImageCache? = nil,
   ) throws {
     self.options = try Options(request: request)
     if options.hasActiveTools { try support.require(.toolCalling, for: "tool calling") }
@@ -329,8 +328,8 @@ struct BridgedGenerationRequest: Sendable {
     var instructionParts: [String] = []
     var turns: [Turn] = []
     var pendingAssistantItems: [AssistantTurn.Item] = []
-    var attachmentEncoder = AttachmentEncoder(
-      imageEncoding: imageEncoding, supportsToolMedia: supportsToolMedia, support: support, imageCache: imageCache,
+    let attachmentEncoder = AttachmentEncoder(
+      imageEncoding: imageEncoding, supportsToolMedia: supportsToolMedia, support: support,
     )
 
     func flushPendingAssistant() {
@@ -504,21 +503,8 @@ struct BridgedGenerationRequest: Sendable {
     let imageEncoding: ImageEncoding
     let supportsToolMedia: Bool
     let support: ModelSupport
-    private lazy var imageCache = EncodedImageCache()
 
-    init(
-      imageEncoding: ImageEncoding,
-      supportsToolMedia: Bool,
-      support: ModelSupport,
-      imageCache: EncodedImageCache?,
-    ) {
-      self.imageEncoding = imageEncoding
-      self.supportsToolMedia = supportsToolMedia
-      self.support = support
-      if let imageCache { self.imageCache = imageCache }
-    }
-
-    mutating func encodeContent(
+    func encodeContent(
       from segments: [Transcript.Segment],
       sourceEntry: Transcript.Entry,
     ) throws -> Content {
@@ -566,7 +552,7 @@ struct BridgedGenerationRequest: Sendable {
       return kind
     }
 
-    private mutating func encodeAttachment(
+    private func encodeAttachment(
       _ attachmentSegment: Transcript.AttachmentSegment,
       sourceEntry: Transcript.Entry,
     ) throws -> Content.Part {
@@ -577,23 +563,20 @@ struct BridgedGenerationRequest: Sendable {
         let encoded: EncodedImage
         if let fileURL = imageAttachment.url, fileURL.isFileURL {
           do {
-            encoded = try imageCache.encodedImage(
-              forFileURL: fileURL,
+            encoded = try imageEncoding.encode(
+              fileURL: fileURL,
               orientation: imageAttachment.orientation,
-              encoding: imageEncoding,
             )
           } catch {
-            encoded = try imageCache.encodedImage(
-              forCGImage: imageAttachment.cgImage,
+            encoded = try imageEncoding.encode(
+              cgImage: imageAttachment.cgImage,
               orientation: imageAttachment.orientation,
-              encoding: imageEncoding,
             )
           }
         } else {
-          encoded = try imageCache.encodedImage(
-            forCGImage: imageAttachment.cgImage,
+          encoded = try imageEncoding.encode(
+            cgImage: imageAttachment.cgImage,
             orientation: imageAttachment.orientation,
-            encoding: imageEncoding,
           )
         }
         return .image(encoded, label: label)
@@ -604,7 +587,7 @@ struct BridgedGenerationRequest: Sendable {
           let data = dataAttachment.content
           switch kind {
           case .image:
-            let encoded = try imageCache.encodedImage(forData: data, orientation: nil, encoding: imageEncoding)
+            let encoded = try imageEncoding.encode(imageData: data)
             return .image(encoded, label: label)
           case .document(let format):
             guard data.starts(with: format.header) else {

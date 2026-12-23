@@ -1,6 +1,6 @@
 # Separate replay data from diagnostics
 
-Apps decide which content to send, retain, share, and log. The adapters preserve provider data needed for replay, keep their own diagnostics independent of that content, and cache encoded images only while preparing one inference turn.
+Apps decide which content to send, retain, share, and log. The adapters preserve provider data needed for replay, keep their own diagnostics independent of that content, and encode images per turn without keeping an in-memory image cache.
 
 ## Considered Options
 
@@ -11,4 +11,4 @@ Apps decide which content to send, retain, share, and log. The adapters preserve
 
 - Transcripts can contain URLs with temporary credentials. The credential-free canonical origin still limits replay, but only the app knows which account owns a transcript.
 - Error descriptions omit provider text and codes. Structured details and refusal explanations remain sensitive, as do raw generated content and unsupported transcript entries.
-- Repeated images can reuse an encoding within a turn. Later turns re-encode retained attachments rather than sharing a process-wide copy.
+- Each inference turn encodes retained image attachments directly without keeping a process-wide or turn-local image cache.

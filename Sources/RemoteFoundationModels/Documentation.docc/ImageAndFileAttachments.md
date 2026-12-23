@@ -77,9 +77,9 @@ Files must be nonempty. Text must be valid UTF-8 without NUL bytes. PDFs must st
 
 [Chat Completions and Responses](https://developers.openai.com/api/docs/guides/file-inputs) send `file` and `input_file` parts respectively, with a MIME data URI and a generated `document.<extension>` filename. [Gemini Interactions](https://aistudio.google.com/docs/document-processing#office-documents) sends `document` blocks with `mime_type` and raw Base64 `data`. Documents are sent intact, including metadata and embedded objects. Retained attachments are sent again on subsequent turns. The adapters don't upload to a Files API or fetch remote files.
 
-### Image normalization and caching
+### Image normalization
 
-All adapters use ``ImageEncoding/default`` unless configured otherwise. A bounded in-memory cache can reuse encodings while preparing one inference turn. It's not shared across turns or sessions. This doesn't remove original attachments from the transcript or prevent later turns from sending them again.
+All adapters use ``ImageEncoding/default`` unless configured otherwise. Images are encoded when preparing each inference turn without an in-memory cache. This doesn't remove original attachments from the transcript or prevent later turns from sending them again.
 
 ``ImageEncoding`` normalizes the image, but it doesn't obscure sensitive information visible in the pixels. Edit or omit the image in your app before attaching it if necessary. The encoder:
 

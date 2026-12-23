@@ -314,7 +314,6 @@ FORBIDDEN_CANIMPORT_RE = re.compile(r'canImport\(\s*(?:UIKit|AppKit)\b')
 TESTABLE_ALLOWLIST = {
     "Tests/RemoteFoundationModelsTests/BridgedGenerationRequestTests.swift",
     "Tests/RemoteFoundationModelsTests/PreparedGenerationSchemaTests.swift",
-    "Tests/RemoteFoundationModelsTests/Shared/EncodedImageCacheTests.swift",
     "Tests/RemoteFoundationModelsTests/Shared/RemoteHTTPClientTests.swift",
 }
 
