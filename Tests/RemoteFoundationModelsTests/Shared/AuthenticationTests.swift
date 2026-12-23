@@ -90,6 +90,35 @@ struct AuthenticationTests {
     #expect(transport.recordedRequests.isEmpty)
   }
 
+  @Test("Credential provider or task cancellation stops inference before dispatch", arguments: [true, false])
+  func credentialProviderCancellation(cancelTask: Bool) async throws {
+    struct LookupFailure: Error {}
+    let transport = StubHTTPTransport()
+    let lookups = Mutex(0)
+    let auth = RemoteAuthentication.apiKey {
+      lookups.withLock { $0 += 1 }
+      if cancelTask {
+        withUnsafeCurrentTask { $0?.cancel() }
+        throw LookupFailure()
+      }
+      throw URLError(.cancelled)
+    }
+    let model = OpenAIResponsesModel(id: "test", endpoint: .openAI(authentication: auth, transport: transport))
+    let executor = try OpenAIResponsesModel.Executor(configuration: model.executorConfiguration)
+    let request = LanguageModelExecutorGenerationRequest(
+      id: UUID(), transcript: Transcript(entries: [.prompt(.init(segments: [.text(.init(content: "Hi"))]))]),
+      enabledTools: [], schema: nil, generationOptions: .init(), contextOptions: .init(), metadata: [:],
+    )
+    // Cancel only the inference task, after it has entered the credential provider.
+    let inference = Task {
+      try await executor.respond(to: request, model: model, streamingInto: .init())
+    }
+    await #expect(throws: CancellationError.self) { try await inference.value }
+    #expect(inference.isCancelled == cancelTask)
+    #expect(lookups.withLock { $0 } == 1)
+    #expect(transport.recordedRequests.isEmpty)
+  }
+
   @Test("Discovery and inference share authentication, nonsecret headers, and transport but not timeouts")
   func sharedEndpoint() async throws {
     let transport = StubHTTPTransport([
