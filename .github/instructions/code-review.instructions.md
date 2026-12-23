@@ -22,7 +22,7 @@ Before recommending design changes or new public API, verify the suggestion pres
 - **Explicit `Wire Variation`, zero automatic fallbacks** (ADR 0003): Gateway differences are configured explicitly up front. Do not propose automatic HTTP 400 option-stripping, schema-downgrade retries, or runtime capability probing.
 - **Transport & endpoint seams** (ADR 0002, ADR 0004, ADR 0005): Keep `HTTPTransport` byte-oriented (`RemoteHTTPClient` owns SSE framing, idle timeouts, and pre-commit retries), keep custom credential headers on `RemoteAuthentication` rather than adding duplicate transport switches, treat configured endpoint prefixes as opaque, and preserve unreserved percent-escape and hex-case equivalence on origin comparison rather than requesting bytewise comparison.
 - **Schema-driven `Structured Output Envelope`** (ADR 0006): Unwrapping is determined by the requested schema, never by inspecting response JSON shape.
-- **Replay data vs. library diagnostics**: Keep library error descriptions free of credentials and raw request/response content while preserving provider-required replay fields intact.
+- **Diagnostics & replay boundaries** (`CODING_STANDARDS.md` §3, `docs/adr/`): Enforce the documented boundary between credential- and content-free library diagnostics and persisted transcript replay metadata (including signed-thought handling) rather than proposing ad-hoc redaction or retention rules.
 
 ## Pre-`1.0` (`0.x`) Policy & Review Scope
 
