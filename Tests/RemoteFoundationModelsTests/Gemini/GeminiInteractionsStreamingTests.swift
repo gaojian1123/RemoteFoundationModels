@@ -85,91 +85,37 @@ struct GeminiInteractionsStreamingTests {
     #expect(genConfig["tool_choice"] == nil)
   }
 
-  @Test("Gemini keeps citations on their original answer blocks", arguments: [true, false])
+  @Test("Gemini replays provider citation URLs without editing them", arguments: [true, false])
   func answerAnnotations(streaming: Bool) async throws {
-    let first = "https://example.test/a?part=A%2BB#section"
-    let second = "https://example.test/b?page=2"
-    let blocks = """
-      [{"type":"text","text":"One","annotations":[{"type":"url_citation","url":"\(first)"}]},{"type":"text","text":"Two"}]
-      """
+    let citation =
+      #"{"type":"url_citation","url":"https://example.test/a?part=A%2BB#section","start_index":0,"end_index":3}"#
     let events = """
-      data: {"event_type":"step.start","index":0,"step":{"type":"model_output","content":\(blocks)}}
+      data: {"event_type":"step.start","index":0,"step":{"type":"model_output"}}
 
-      data: {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"!"}}
+      data: {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"One"}}
 
-      data: {"event_type":"step.delta","index":0,"delta":{"type":"text_annotation_delta","annotations":[{"type":"url_citation","url":"\(second)"}]}}
+      data: {"event_type":"step.delta","index":0,"delta":{"type":"text_annotation_delta","annotations":[\(citation)]}}
 
       data: {"event_type":"step.stop","index":0}
 
-      data: {"event_type":"interaction.completed","interaction":{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"OneTwo!","annotations":[{"type":"url_citation","url":"\(second)"}]}]}]}}
+      data: {"event_type":"interaction.completed","interaction":{"id":"example","status":"completed"}}
 
       """
-    let unary = #"{"status":"completed","steps":[{"type":"model_output","content":\#(blocks)}]}"#
+    let unary =
+      #"{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"One","annotations":[\#(citation)]},{"type":"text","text":"Two"}]}]}"#
     let reply: StubHTTPResponse = streaming ? .stream(chunks: [Data(events.utf8)]) : .json(body: unary)
     let transport = StubHTTPTransport([reply, try .sseFixture(named: "gemini-text-streaming.sse")])
     let model = GeminiInteractionsModel(id: "test", endpoint: .gemini(authentication: .none, transport: transport))
     let session = LanguageModelSession(model: model)
     let answer = try await session.respond(to: "Cite sources")
-    #expect(answer.content == (streaming ? "OneTwo!" : "OneTwo"))
+    #expect(answer.content == (streaming ? "One" : "OneTwo"))
     try await session.respond(to: "Continue")
     let body = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
     let steps = try #require(body["input"]?.arrayValue?.filter { $0["type"] == .string("model_output") })
     try #require(steps.count == 1)
     let parts = try #require(steps[0]["content"]?.arrayValue)
-    #expect(parts.compactMap { $0["text"]?.stringValue } == ["One", streaming ? "Two!" : "Two"])
-    #expect(parts.map { $0["annotations"]?[0]?["url"]?.stringValue } == [first, streaming ? second : nil])
-  }
-
-  @Test("Gemini completion adds metadata only to matching steps", arguments: [true, false], [true, false])
-  func terminalReplayMetadata(matching: Bool, signed: Bool) async throws {
-    let url = "https://example.test/source?part=A%2BB#section"
-    let streamed = "https://example.test/first?page=1"
-    let repeated = "https://example.test/second#fees"
-    let terminal = matching ? "Answer" : "Different"
-    let signature = signed && !matching ? "other" : "signed"
-    let thought =
-      signed
-      ? #"""
-      data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","text":"Reason"}}
-
-      data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"\#(signature)"}}
-      """#
-      : """
-      data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","text":"Re"}}
-
-      data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","text":"ason"}}
-      """
-    let events = """
-      \(thought)
-
-      data: {"event_type":"step.stop","index":0}
-
-      data: {"event_type":"step.delta","index":1,"delta":{"type":"text","text":"Answer"}}
-
-      data: {"event_type":"step.delta","index":1,"delta":{"type":"text_annotation_delta","annotations":[{"type":"url_citation","url":"\(streamed)"},{"type":"url_citation","url":"\(repeated)"}]}}
-
-      data: {"event_type":"interaction.completed","interaction":{"status":"completed","steps":[{"type":"thought","signature":"signed","summary":[{"type":"text","text":"Reason"},{"type":"image","uri":"\(url)"}]},{"type":"model_output","content":[{"type":"text","text":"\(terminal)","annotations":[{"type":"url_citation","url":"\(repeated)"},{"type":"url_citation","url":"\(url)"}]}]}]}}
-
-      """
-    let transport = StubHTTPTransport([
-      .stream(chunks: [Data(events.utf8)]), try .sseFixture(named: "gemini-text-streaming.sse"),
-    ])
-    let model = GeminiInteractionsModel(id: "test", endpoint: .gemini(authentication: .none, transport: transport))
-    let session = LanguageModelSession(model: model)
-    let answer = try await session.respond(to: "Cite")
-    #expect(answer.content == "Answer")
-    try await session.respond(to: "Next")
-    let body = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
-    let steps = try #require(body["input"]?.arrayValue)
-    #expect(steps.compactMap { $0["type"]?.stringValue } == ["user_input", "thought", "model_output", "user_input"])
-    let replayed = try #require(steps.first { $0["type"] == .string("thought") })
-    #expect(replayed["signature"] == .string(signature))
-    #expect(replayed["summary"]?[1]?["uri"]?.stringValue == (signed && !matching ? nil : url))
-    let output = try #require(steps.first { $0["type"] == .string("model_output") })
-    #expect(output["content"]?[0]?["text"] == .string("Answer"))
-    let citations = try #require(output["content"]?[0]?["annotations"]?.arrayValue)
-    #expect(
-      citations.compactMap { $0["url"]?.stringValue } == (matching ? [streamed, repeated, url] : [streamed, repeated]))
+    #expect(parts.compactMap { $0["text"]?.stringValue } == (streaming ? ["One"] : ["One", "Two"]))
+    #expect(try parts.first?["annotations"]?[0] == TestJSON.parse(Data(citation.utf8)))
   }
 
   @Test("Explicit sampling is rejected before authentication, even for older model IDs")

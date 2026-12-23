@@ -818,17 +818,25 @@ struct OpenAIResponsesTests {
     #expect(transport.recordedRequests.count == 1)
   }
 
-  @Test("Held and visible Responses citations replay the complete provider URL")
-  func replayCitationURLs() async throws {
+  @Test("Held and visible Responses citations replay the complete provider URL", arguments: [true, false])
+  func replayCitationURLs(streaming: Bool) async throws {
     let url = "https://reader@docs.example.test/guide?page=2&part=A%2BB#fees"
-    let citation = #"{"type":"url_citation","url":"\#(url)"}"#
-    let first = """
-      {"status":"completed","output":[
-        {"type":"message","id":"m1","phase":"commentary","content":[{"type":"output_text","text":"Note","annotations":[\(citation)]}]},
-        {"type":"message","id":"m2","content":[{"type":"output_text","text":"12","annotations":[\(citation)]}]}
-      ]}
+    let citation = #"{"type":"url_citation","url":"\#(url)","title":"Guide","start_index":0,"end_index":2}"#
+    let note =
+      #"{"type":"message","id":"m1","phase":"commentary","content":[{"type":"output_text","text":"Note","annotations":[\#(citation)]}]}"#
+    let answer =
+      #"{"type":"message","id":"m2","phase":"final_answer","content":[{"type":"output_text","text":"12","annotations":[\#(citation)]}]}"#
+    let completed = #"{"status":"completed","output":[\#(note),\#(answer)]}"#
+    let events = """
+      data: {"type":"response.output_item.done","output_index":0,"item":\(note)}
+
+      data: {"type":"response.output_item.done","output_index":1,"item":\(answer)}
+
+      data: {"type":"response.completed","response":\(completed)}
+
       """
-    let transport = StubHTTPTransport([.json(body: first), try .sseFixture(named: "openai-responses-basic-stream.sse")])
+    let first: StubHTTPResponse = streaming ? .stream(chunks: [Data(events.utf8)]) : .json(body: completed)
+    let transport = StubHTTPTransport([first, try .sseFixture(named: "openai-responses-basic-stream.sse")])
     let model = OpenAIResponsesModel(
       id: "test", endpoint: .openAI(authentication: .none, transport: transport),
       options: .init(structuredOutput: .jsonObject),
@@ -839,285 +847,6 @@ struct OpenAIResponsesTests {
     let replay = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
     let urls = replay["input"]?.arrayValue?.compactMap { $0["content"]?[0]?["annotations"]?[0]?["url"]?.stringValue }
     #expect(urls == [url, url])
-  }
-
-  @Test("Responses replays streamed citations by message and part when the final snapshot omits annotations")
-  func streamedCitations() async throws {
-    let note = "https://example.test/notes?page=2#fees"
-    let answer = "https://example.test/data?part=A%2BB"
-    let events = """
-      data: {"type":"response.output_text.delta","item_id":"n","output_index":0,"phase":"commentary","delta":"Note"}
-
-      data: {"type":"response.output_text.annotation.added","output_index":0,"item_id":"n","content_index":0,"annotation_index":0,"annotation":{"type":"url_citation","url":"\(note)"}}
-
-      data: {"type":"response.content_part.done","output_index":1,"item_id":"a","content_index":0,"part":{"type":"output_text","text":"0","annotations":[{"type":"url_citation","url":"https://example.test/obsolete"}]}}
-
-      data: {"type":"response.output_item.done","output_index":1,"item":{"type":"message","id":"a","phase":"final_answer","content":[{"type":"output_text","text":"1"},{"type":"output_text","text":"2","annotations":[{"type":"url_citation","url":"\(answer)"}]}]}}
-
-      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"n","phase":"commentary","content":[{"type":"output_text","text":"Note","annotations":null}]},{"type":"message","id":"a","phase":"final_answer","content":[{"type":"output_text","text":"1"},{"type":"output_text","text":"2"}]}]}}
-
-      """
-    let transport = StubHTTPTransport([
-      .stream(chunks: [Data(events.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
-    ])
-    let model = OpenAIResponsesModel(
-      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
-      options: .init(structuredOutput: .jsonObject),
-    )
-    let session = LanguageModelSession(model: model)
-    let response = try await session.respond(to: "Number", generating: Double.self)
-    #expect(response.content == 12)
-    try await session.respond(to: "Next")
-    let replay = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
-    let messages = try #require(replay["input"]?.arrayValue?.filter { $0["role"] == .string("assistant") })
-    let parts = messages.flatMap { $0["content"]?.arrayValue ?? [] }
-    #expect(parts.map { $0["annotations"]?[0]?["url"]?.stringValue } == [note, nil, answer])
-  }
-
-  @Test(
-    "Mixed text indices do not duplicate a completed part",
-    arguments: ["aggregate", "start", "stop", "empty", "implicit"],
-  )
-  func mixedTextIndices(_ variant: String) async throws {
-    let first = variant == "empty" ? "" : "1"
-    let boundary =
-      switch variant {
-      case "implicit": ""
-      case "empty": #"{"type":"response.output_text.done","item_id":"m","content_index":0,"text":""}"#
-      case "stop":
-        #"{"type":"response.content_part.done","item_id":"m","content_index":0,"part":{"type":"output_text","text":"1"}}"#
-      default:
-        #"{"type":"response.content_part.added","item_id":"m","content_index":1,"part":{"type":"output_text","text":""}}"#
-      }
-    let second = variant == "aggregate" ? #""content_index":1,"# : ""
-    let done =
-      switch variant {
-      case "aggregate": #"{"type":"response.output_text.done","item_id":"m","text":"12"}"#
-      case "start", "empty", "implicit":
-        #"{"type":"response.output_text.done","item_id":"m","content_index":1,"text":"2"}"#
-      default:
-        #"{"type":"response.content_part.done","item_id":"m","content_index":1,"part":{"type":"output_text","text":"2"}}"#
-      }
-    let events = """
-      data: {"type":"response.output_text.delta","item_id":"m","content_index":0,"delta":"\(first)"}
-
-      \(boundary.isEmpty ? "" : "data: \(boundary)")
-
-      data: {"type":"response.output_text.delta","item_id":"m",\(second)"delta":"2"}
-
-      data: \(done)
-
-      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"m","content":[{"type":"output_text","text":"\(first)"},{"type":"output_text","text":"2"}]}]}}
-
-      """
-    let transport = StubHTTPTransport([
-      .stream(chunks: [Data(events.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
-    ])
-    let model = OpenAIResponsesModel(
-      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
-      options: .init(structuredOutput: .jsonObject),
-    )
-    let session = LanguageModelSession(model: model)
-    let answer = try await session.respond(to: "Number", generating: Double.self)
-    #expect(answer.content == (variant == "empty" ? 2 : 12))
-    try await session.respond(to: "Continue")
-    let replay = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
-    let message = try #require(replay["input"]?.arrayValue?.first { $0["id"] == .string("m") })
-    #expect(message["content"]?.arrayValue?.compactMap { $0["text"]?.stringValue } == [first, "2"])
-  }
-
-  @Test("Completed parts disambiguate anonymous prefixes before terminal matching", arguments: [true, false])
-  func completedPartIdentity(shifted: Bool) async throws {
-    let terminal =
-      shifted
-      ? #"""
-      data: {"type":"response.completed","response":{"status":"completed","output_text":"12","output":[{"type":"reasoning","id":"r"},{"type":"message","id":"m","content":[{"type":"output_text","text":"1"}]}]}}
-      """#
-      : #"""
-      data: {"type":"response.output_text.delta","output_index":1,"delta":"13"}
-
-      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"second","content":[{"type":"output_text","text":"13"}]}]}}
-      """#
-    let events = """
-      data: {"type":"response.output_text.delta","output_index":0,"delta":"1"}
-
-      data: {"type":"response.content_part.done","output_index":0,"content_index":0,"part":{"type":"output_text","text":"12"}}
-
-      \(terminal)
-
-      """
-    let transport = StubHTTPTransport([.stream(chunks: [Data(events.utf8)])])
-    let model = OpenAIResponsesModel(
-      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
-      options: .init(structuredOutput: .jsonObject),
-    )
-    let answer = try await LanguageModelSession(model: model).respond(to: "Number", generating: Double.self)
-    #expect(answer.content == (shifted ? 12 : 1213))
-  }
-
-  @Test("An aggregate repeating commentary is not an answer", arguments: ["Check", "Checking"])
-  func completedCommentaryBeforeTool(aggregate: String) async throws {
-    let events = #"""
-      data: {"type":"response.output_text.delta","output_index":0,"item_id":"n","phase":"commentary","delta":"Check"}
-
-      data: {"type":"response.content_part.done","output_index":0,"item_id":"n","content_index":0,"part":{"type":"output_text","text":"Checking"}}
-
-      data: {"type":"response.completed","response":{"status":"completed","output_text":"\#(aggregate)","output":[{"type":"message","id":"n","phase":"commentary","content":[{"type":"output_text","text":"Check"}]},{"type":"function_call","id":"f","call_id":"c","name":"lookup_stock","arguments":"{\"sku\":\"TEA\"}"}]}}
-
-      """#
-    let transport = StubHTTPTransport([
-      .stream(chunks: [Data(events.utf8)]),
-      .json(body: #"{"status":"completed","output_text":"{\"value\":42}"}"#),
-    ])
-    let model = OpenAIResponsesModel(id: "test", endpoint: .openAI(authentication: .none, transport: transport))
-    let session = LanguageModelSession(model: model, tools: [StockLookupTool()])
-    let answer = try await session.respond(to: "Stock", generating: Double.self)
-    #expect(answer.content == 42)
-    let replay = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
-    let note = try #require(replay["input"]?.arrayValue?.first { $0["id"] == .string("n") })
-    #expect(note["content"]?[0]?["text"] == .string("Checking"))
-  }
-
-  @Test(
-    "Streamed citations survive missing and partial message snapshots",
-    arguments: [
-      "none", "part", "prefix", "shorter", "partialCitation", "repeatedCitation", "earlyCitation", "layout",
-      "implicitPart",
-    ],
-  )
-  func citationOnlyDeltas(_ snapshot: String) async throws {
-    let second = snapshot == "part" || snapshot == "implicitPart" ? "he" : "here"
-    let index = snapshot == "layout" || snapshot == "implicitPart" ? "" : #""content_index":1,"#
-    let early = snapshot == "earlyCitation"
-    let secondCitation =
-      early
-      ? #"{"type":"response.content_part.added","item_id":"m","content_index":1,"part":{"type":"output_text","text":"","annotations":[{"type":"url_citation","url":"https://example.test/b#2"}]}}"#
-      : #"{"type":"response.output_text.annotation.added","item_id":"m","content_index":1,"annotation_index":1,"annotation":{"type":"url_citation","url":"https://example.test/b#2"}}"#
-    let completion =
-      switch snapshot {
-      case "part", "implicitPart":
-        #"data: {"type":"response.content_part.done","item_id":"m","content_index":1,"part":{"type":"output_text","text":"here"}}"#
-      case "partialCitation":
-        #"data: {"type":"response.content_part.done","item_id":"m","content_index":1,"part":{"type":"output_text","text":"he","annotations":[{"type":"url_citation","url":"https://example.test/a?x=1"}]}}"#
-      case "repeatedCitation":
-        #"data: {"type":"response.content_part.done","item_id":"m","content_index":1,"part":{"type":"output_text","text":"here","annotations":[{"type":"url_citation","url":"https://example.test/b#2"}]}}"#
-      default: ""
-      }
-    let firstCitation =
-      snapshot == "partialCitation"
-      ? ""
-      : #"data: {"type":"response.output_text.annotation.added","item_id":"m","content_index":1,"annotation_index":0,"annotation":{"type":"url_citation","url":"https://example.test/a?x=1"}}"#
-    let output =
-      switch snapshot {
-      case "prefix":
-        #","output":[{"type":"message","id":"m","content":[{"type":"output_text","text":"Se"}]}]"#
-      case "shorter":
-        #","output":[{"type":"message","id":"m","content":[{"type":"output_text","text":"See "},{"type":"output_text","text":"he"}]}]"#
-      case "layout":
-        #","output":[{"type":"message","id":"m","content":[{"type":"output_text","text":"See "},{"type":"output_text","text":"here"}]}]"#
-      default: ""
-      }
-    let events = """
-      data: {"type":"response.output_text.delta","item_id":"m","output_index":0,"content_index":0,"delta":"See "}
-
-      \(early ? "data: \(secondCitation)" : "")
-
-      data: {"type":"response.output_text.delta","item_id":"m","output_index":0,\(index)"delta":"\(second)"}
-
-      \(early ? "" : "data: \(secondCitation)")
-
-      \(firstCitation)
-
-      \(completion)
-
-      data: {"type":"response.completed","response":{"status":"completed"\(output)}}
-
-      """
-    let transport = StubHTTPTransport([
-      .stream(chunks: [Data(events.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
-    ])
-    let model = OpenAIResponsesModel(id: "test", endpoint: .openAI(authentication: .none, transport: transport))
-    let session = LanguageModelSession(model: model)
-    let answer = try await session.respond(to: "Cite")
-    #expect(answer.content == "See here")
-    try await session.respond(to: "Continue")
-    let replay = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
-    let message = try #require(replay["input"]?.arrayValue?.first { $0["id"] == .string("m") })
-    let parts = try #require(message["content"]?.arrayValue)
-    #expect(parts.compactMap { $0["text"]?.stringValue } == ["See ", "here"])
-    let annotations = try #require(parts.last?["annotations"]?.arrayValue)
-    #expect(
-      annotations.compactMap { $0["url"]?.stringValue } == ["https://example.test/a?x=1", "https://example.test/b#2"])
-  }
-
-  @Test(
-    "Responses keeps citation offsets when terminal parts split or join",
-    arguments: [true, false], ["here", "here!", "h"],
-  )
-  func repartitionedCitations(split: Bool, last: String) async throws {
-    let deltas =
-      split
-      ? """
-      data: {"type":"response.output_text.delta","item_id":"m","content_index":0,"delta":"See "}
-
-      data: {"type":"response.output_text.delta","item_id":"m","content_index":1,"delta":"here"}
-      """
-      : #"data: {"type":"response.output_text.delta","item_id":"m","delta":"See here"}"#
-    let terminal =
-      split
-      ? #"[{"type":"output_text","text":"See \#(last)"}]"#
-      : #"[{"type":"output_text","text":"See "},{"type":"output_text","text":"\#(last)"}]"#
-    let start = split ? 0 : 4
-    let citation =
-      #"{"type":"url_citation","url":"https://example.test/a?x=1#fees","start_index":\#(start),"end_index":\#(start + 4)}"#
-    let events = """
-      \(deltas)
-
-      data: {"type":"response.output_text.annotation.added","item_id":"m","content_index":\(split ? 1 : 0),"annotation_index":0,"annotation":\(citation)}
-
-      data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"m","content":\(terminal)}]}}
-
-      """
-    let transport = StubHTTPTransport([
-      .stream(chunks: [Data(events.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
-    ])
-    let model = OpenAIResponsesModel(id: "test", endpoint: .openAI(authentication: .none, transport: transport))
-    let session = LanguageModelSession(model: model)
-    let answer = try await session.respond(to: "Cite")
-    let expected = last == "here!" ? "here!" : "here"
-    #expect(answer.content == "See \(expected)")
-    try await session.respond(to: "Next")
-    let request = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
-    let message = try #require(request["input"]?.arrayValue?.first { $0["id"] == .string("m") })
-    let parts = try #require(message["content"]?.arrayValue)
-    #expect(parts.compactMap { $0["text"]?.stringValue } == (split ? ["See ", expected] : ["See \(expected)"]))
-    #expect(try parts.last?["annotations"]?[0] == TestJSON.parse(Data(citation.utf8)))
-  }
-
-  @Test("Refusal snapshots complete the explanation without quoting it in a diagnostic", arguments: [true, false])
-  func refusalSnapshot(item: Bool) async throws {
-    let explanation = "Declined: https://example.test/notice?page=2#fees"
-    let snapshot =
-      item
-      ? #"{"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[{"type":"refusal","refusal":"\#(explanation)"}]}}"#
-      : #"{"type":"response.refusal.done","output_index":0,"refusal":"\#(explanation)"}"#
-    let events = """
-      data: {"type":"response.refusal.delta","output_index":0,"delta":"Declined: "}
-
-      data: \(snapshot)
-
-      data: {"type":"response.completed","response":{"status":"completed"}}
-
-      """
-    let transport = StubHTTPTransport([.stream(chunks: [Data(events.utf8)])])
-    let model = OpenAIResponsesModel(id: "test", endpoint: .openAI(authentication: .none, transport: transport))
-    do {
-      try await LanguageModelSession(model: model).respond(to: "Hello")
-      Issue.record("Expected a refusal")
-    } catch LanguageModelError.refusal(let details) {
-      #expect(try await details.explanation.content == explanation)
-      #expect(!details.debugDescription.contains("example.test"))
-    }
   }
 
   @Test("Null argument deltas never allocate a phantom function")

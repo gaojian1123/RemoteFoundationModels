@@ -43,11 +43,6 @@ final class GeminiStreamTranslator {
     case unknown
   }
 
-  private enum ReplayTarget {
-    case thought(PendingThought)
-    case response(position: Int)
-  }
-
   private let turnID: String
   private let canonicalOrigin: String
   private let schemas: PreparedTurnSchemas
@@ -64,7 +59,6 @@ final class GeminiStreamTranslator {
 
   private var nextGlobalStepIndex = 0
   private var activeSteps: [Int: StepKind] = [:]
-  private var replayTargets: [Int: ReplayTarget] = [:]
   private var recordedResponseSteps: [(at: Int, step: JSONObject)] = []
 
   private(set) var finalStructuredText: String?
@@ -124,7 +118,6 @@ final class GeminiStreamTranslator {
     attempt: RemoteHTTPAttempt,
   ) async throws -> HopOutcome {
     activeSteps.removeAll(keepingCapacity: true)
-    replayTargets.removeAll(keepingCapacity: true)
     stepValidationError = nil
     let previousCalls = pendingToolCalls.count
     let previousSteps = recordedResponseSteps.count
@@ -351,7 +344,7 @@ final class GeminiStreamTranslator {
       switch deltaType {
       case "thought_summary", "thought_signature":
         try await handleStepStart(index: index, step: JSONObject([("type", .string("thought"))]))
-      case "text", "text_annotation_delta":
+      case "text":
         try await handleStepStart(index: index, step: JSONObject([("type", .string("model_output"))]))
       case "arguments_delta":
         try await handleStepStart(index: index, step: JSONObject([("type", .string("function_call"))]))
@@ -385,7 +378,9 @@ final class GeminiStreamTranslator {
       .modelOutput(let entryID, let globalIndex, let rawStep, var text, var annotations, let suppressIncremental), _,
     )
     where deltaType == "text" || deltaType == "text_annotation_delta":
-      if let added = delta["annotations"]?.arrayValue { annotations.append(contentsOf: added) }
+      if deltaType == "text_annotation_delta", let added = delta["annotations"]?.arrayValue {
+        annotations.append(contentsOf: added)
+      }
       let chunk = deltaType == "text" ? delta["text"]?.stringValue ?? "" : ""
       if !chunk.isEmpty {
         text.append(chunk)
@@ -459,14 +454,14 @@ final class GeminiStreamTranslator {
         blocks.append(contentsOf: thought.summaryDeltas)
         rawStep["summary"] = .array(blocks)
       }
-      thought.rawStep = rawStep
-      replayTargets[index] = .thought(thought)
       let signed = rawStep["signature"]?.stringValue?.isEmpty == false
       guard
         signed || rawStep["summary"]?.arrayValue?.isEmpty == false
           || !Self.extractBlocksText(from: rawStep["summary"]).isEmpty
       else { return }
-      try await publishThoughtMetadata(thought)
+      if let metadata = makeStepRecordContent(steps: [(at: thought.globalIndex, step: rawStep)]) {
+        try await sink.updateReasoningMetadata([GeminiStepMetadata.key: metadata], entryID: thought.entryID)
+      }
 
     case .modelOutput(let entryID, let globalIndex, let rawStep, let text, let annotations, let suppressIncremental):
       if isStructuredOutput, !suppressIncremental || !Self.isEmptyStructuredStep(text) {
@@ -482,12 +477,23 @@ final class GeminiStreamTranslator {
 
       var verbatim = rawStep
       verbatim["type"] = .string("model_output")
-      verbatim["content"] = Self.replayText(rawStep["content"], text: text, annotations: annotations)
-      replayTargets[index] = .response(position: recordedResponseSteps.count)
+      var blocks = rawStep["content"]?.arrayValue ?? []
+      if !blocks.allSatisfy({ $0["type"] == "text" && $0["text"]?.stringValue != nil }) { blocks = [] }
+      // Keep seeded text blocks intact; the accumulated text already includes their prefix.
+      var last = blocks.popLast()?.objectValue ?? ["type": "text"]
+      let prefixBytes = blocks.reduce(0) { $0 + ($1["text"]?.stringValue?.utf8.count ?? 0) }
+      last["text"] = .string(String(decoding: text.utf8.dropFirst(prefixBytes), as: UTF8.self))
+      if !annotations.isEmpty {
+        last["annotations"] = .array((last["annotations"]?.arrayValue ?? []) + annotations)
+      }
+      blocks.append(.object(last))
+      verbatim["content"] = .array(blocks)
       recordedResponseSteps.append((at: globalIndex, step: verbatim))
 
       if sink.didEmitResponseText || !text.isEmpty {
-        try await publishResponseMetadata(entryID: entryID)
+        if let metadata = makeStepRecordContent(steps: recordedResponseSteps) {
+          try await sink.updateResponseMetadata([GeminiStepMetadata.key: metadata], entryID: entryID)
+        }
       }
 
     case .functionCall(let globalIndex, let rawStep, let callID, let name, let initialObj, let buffer):
@@ -577,9 +583,6 @@ final class GeminiStreamTranslator {
     for index in openIndices {
       try await handleStepStop(index: index)
     }
-    if !isUnary, stepValidationError == nil, let steps = interaction["steps"]?.arrayValue {
-      try await mergeReplayMetadata(from: steps)
-    }
 
     if statuses.isEmpty, !pendingToolCalls.isEmpty {
       throw RemoteModelError.streamInterrupted(message: "Gemini omitted the interaction status for pending tool calls.")
@@ -602,109 +605,6 @@ final class GeminiStreamTranslator {
   }
 
   // MARK: - Helpers
-
-  private func publishThoughtMetadata(_ thought: PendingThought) async throws {
-    if let metadata = makeStepRecordContent(steps: [(at: thought.globalIndex, step: thought.rawStep)]) {
-      try await sink.updateReasoningMetadata([GeminiStepMetadata.key: metadata], entryID: thought.entryID)
-    }
-  }
-
-  private func publishResponseMetadata(entryID: String) async throws {
-    if let metadata = makeStepRecordContent(steps: recordedResponseSteps) {
-      try await sink.updateResponseMetadata([GeminiStepMetadata.key: metadata], entryID: entryID)
-    }
-  }
-
-  // Completion can include metadata omitted by the deltas. Never re-emit text or tool calls.
-  private func mergeReplayMetadata(from steps: [JSONValue]) async throws {
-    var changedResponse = false
-    for (index, step) in steps.enumerated() {
-      guard let target = replayTargets[index] else { continue }
-      switch target {
-      case .thought(let thought):
-        guard step["type"] == "thought" else { continue }
-        var updated = thought.rawStep
-        let previous = updated["signature"]?.stringValue
-        let signature = step["signature"]?.stringValue
-        if let previous, !previous.isEmpty, signature != previous { continue }
-        if let summary = step["summary"]?.arrayValue, !summary.isEmpty {
-          guard Self.preservesSummary(updated["summary"], in: summary) else { continue }
-          updated["summary"] = .array(summary)
-        }
-        if let signature, !signature.isEmpty, signature != previous {
-          updated["signature"] = .string(signature)
-          try await sink.updateReasoningSignature(Data(signature.utf8), entryID: thought.entryID)
-        }
-        if updated != thought.rawStep {
-          thought.rawStep = updated
-          try await publishThoughtMetadata(thought)
-        }
-      case .response(let position):
-        guard step["type"] == "model_output", var parts = step["content"]?.arrayValue,
-          parts.allSatisfy({ $0["type"] == "text" && $0["text"]?.stringValue != nil }),
-          parts.contains(where: { $0["annotations"]?.arrayValue?.isEmpty == false })
-        else { continue }
-        let original = recordedResponseSteps[position].step["content"]
-        let text = Self.extractBlocksText(from: original)
-        guard text.utf8.elementsEqual(Self.extractBlocksText(from: .array(parts)).utf8) else { continue }
-        if let streamed = original?.arrayValue,
-          streamed.contains(where: { $0["annotations"]?.arrayValue?.isEmpty == false }),
-          streamed.map({ $0["text"] }) != parts.map({ $0["text"] })
-        {
-          // Keep the cited blocks rather than guessing offsets in a different partition.
-          continue
-        }
-        for i in parts.indices {
-          guard var block = original?[i]?.objectValue, block["text"] == parts[i]["text"] else { continue }
-          Self.addAnnotations(parts[i]["annotations"]?.arrayValue ?? [], to: &block)
-          parts[i] = .object(block)
-        }
-        recordedResponseSteps[position].step["content"] = .array(parts)
-        changedResponse = true
-      }
-    }
-    if changedResponse, let entryID = sink.lastResponseEntryID {
-      try await publishResponseMetadata(entryID: entryID)
-    }
-  }
-
-  // Take a provider-supplied summary intact. Only plain text can be rechunked without losing metadata.
-  private static func preservesSummary(_ existing: JSONValue?, in summary: [JSONValue]) -> Bool {
-    guard let existing, !existing.isNull else { return true }
-    let blocks = existing.arrayValue ?? [existing]
-    if summary.starts(with: blocks, by: { $0.isJSONSchemaEqual(to: $1) }) { return true }
-    for block in blocks where block.stringValue == nil {
-      guard block["type"] == "text", block["text"]?.stringValue != nil, block.objectValue?.count == 2 else {
-        return false
-      }
-    }
-    return extractBlocksText(from: .array(summary)).utf8.starts(with: extractBlocksText(from: existing).utf8)
-  }
-
-  private static func addAnnotations(_ values: [JSONValue], to block: inout JSONObject) {
-    guard !values.isEmpty else { return }
-    let existing = block["annotations"]?.arrayValue ?? []
-    var seen = Set(existing)
-    block["annotations"] = .array(existing + values.filter { seen.insert($0).inserted })
-  }
-
-  private static func replayText(_ content: JSONValue?, text: String, annotations: [JSONValue]) -> JSONValue {
-    // Citation offsets are relative to each text block. Deltas extend the last block.
-    let seed = content?.arrayValue ?? content.map { [$0] } ?? []
-    var blocks: [JSONValue] = seed.compactMap { block in
-      guard let value = block["text"]?.stringValue ?? block.stringValue else { return nil }
-      if block["type"] == "text" { return block }
-      var part: JSONObject = ["type": "text", "text": .string(value)]
-      if let citations = block["annotations"]?.arrayValue { part["annotations"] = .array(citations) }
-      return .object(part)
-    }
-    var last = blocks.popLast()?.objectValue ?? ["type": "text"]
-    let prefixBytes = blocks.reduce(0) { $0 + ($1["text"]?.stringValue?.utf8.count ?? 0) }
-    last["text"] = .string(String(decoding: text.utf8.dropFirst(prefixBytes), as: UTF8.self))
-    addAnnotations(annotations, to: &last)
-    blocks.append(.object(last))
-    return .array(blocks)
-  }
 
   private static func isEmptyStructuredStep(_ text: String) -> Bool {
     text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (try? JSONObject.parse(text))?.isEmpty == true

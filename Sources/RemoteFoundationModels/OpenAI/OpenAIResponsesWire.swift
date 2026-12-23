@@ -40,10 +40,6 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     var arguments = OpenAIToolArguments()
     var phase: String?
     var text: String = ""
-    var textParts: [Int: TextPart] = [:]
-    var activePart = 0
-    var completedPartText: String?
-    var keepsCitedLayout = false
     var reasoningText: String = ""
     var refusal: String = ""
     var encryptedContent: String?
@@ -55,52 +51,6 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
     mutating func mergeText(_ snapshot: String) {
       if snapshot.utf8.starts(with: text.utf8) { text = snapshot }
-    }
-
-    var orderedParts: [(key: Int, value: TextPart)] {
-      textParts.sorted { $0.key < $1.key }
-    }
-
-    mutating func mergeRefusal(_ value: String) {
-      if value.utf8.starts(with: refusal.utf8) { refusal = value }
-    }
-
-    mutating func flushCompletedParts() {
-      if let completedPartText {
-        mergeText(completedPartText)
-        self.completedPartText = nil
-      }
-    }
-
-    mutating func appendText(_ delta: String, at index: Int?) {
-      flushCompletedParts()
-      if let index { activePart = index }
-      text += delta
-      textParts[activePart, default: TextPart()].append(delta, indexed: index != nil)
-    }
-
-    mutating func completePart(_ value: String, at index: Int, annotations: [JSONValue]? = nil) {
-      var completed = value
-      if index > activePart {
-        textParts[activePart]?.reconcileBoundary(with: &completed)
-      }
-      textParts[index, default: TextPart()].merge(completed, annotations: annotations)
-      if index >= activePart, index < Int.max { activePart = index + 1 }
-      // A part can supply a suffix, but a later item snapshot can still disagree before publication.
-      let candidate = orderedParts.map(\.value.text).joined()
-      completedPartText =
-        candidate.utf8.count > text.utf8.count && candidate.utf8.starts(with: text.utf8) ? candidate : nil
-    }
-
-    mutating func mergeContent(_ content: [JSONValue]) {
-      keepsCitedLayout =
-        textParts.values.contains { !$0.text.isEmpty && $0.hasAnnotations }
-        && TextPart.keepsLayout(of: orderedParts.map(\.value.text), over: content)
-      guard !keepsCitedLayout else { return }
-      for (index, part) in content.enumerated() {
-        guard let text = TextPart.text(in: part) else { continue }
-        textParts[index, default: TextPart()].merge(text, annotations: part["annotations"]?.arrayValue)
-      }
     }
 
     // Some streams never repeat an added item's ID in a final snapshot.
@@ -117,29 +67,10 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       item["role"] = "assistant"
       if let itemID { item["id"] = .string(itemID) }
       if let phase { item["phase"] = .string(phase) }
-      // Restore part boundaries before adding any aggregate suffix. Offsets are part-local.
-      let snapshot = keepsCitedLayout ? [] : item["content"]?.arrayValue ?? []
-      var content = snapshot
-      for (index, part) in orderedParts {
-        if snapshot.indices.contains(index) {
-          guard TextPart.text(in: snapshot[index]) != nil, var block = snapshot[index].objectValue
-          else { continue }
-          block["text"] = .string(part.text)
-          content[index] = .object(block)
-        } else {
-          content.append(part.replayBlock)
-        }
-      }
-      if !text.utf8.starts(with: OpenAIResponsesSSEAccumulator.messageText(content).utf8) { content = snapshot }
-      // An unindexed delta can span parts. Restore citations only after choosing the text layout.
-      let indices = content.indices.filter { TextPart.text(in: content[$0]) != nil }
-      for index in indices where index < snapshot.count {
-        guard let part = textParts[index], let annotations = part.replayAnnotations,
-          var block = content[index].objectValue, let value = block["text"]?.stringValue,
-          value.utf8.elementsEqual(part.text.utf8)
-        else { continue }
-        block["annotations"] = annotations
-        content[index] = .object(block)
+      var content = item["content"]?.arrayValue ?? []
+      let indices = content.indices.filter { index in
+        let type = content[index]["type"]?.stringValue
+        return type == "output_text" || type == "text"
       }
       let stored = indices.compactMap { content[$0]["text"]?.stringValue }.joined()
       let matches = text.utf8.starts(with: stored.utf8)
@@ -256,62 +187,38 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
     case "response.output_text.delta", "response.output_text.done":
       let isDelta = eventType == "response.output_text.delta"
-      let contentIndex = obj["content_index"]?.intValue
-      guard (contentIndex ?? 0) >= 0, let text = obj[isDelta ? "delta" : "text"]?.stringValue,
-        !text.isEmpty || (!isDelta && contentIndex != nil)
-      else { return [] }
-      let outputIndex = prepareMessage(from: obj)
+      guard let text = obj[isDelta ? "delta" : "text"]?.stringValue, !text.isEmpty else { return [] }
+      let outputIndex = resolveOutputIndex(from: obj)
+      var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "message")
+      if slot.type.isEmpty { slot.type = "message" }
+      if let itemID = obj["item_id"]?.stringValue, !itemID.isEmpty {
+        slot.itemID = itemID
+        indexByItemID[itemID] = outputIndex
+      }
+      if let phase = obj["phase"]?.stringValue, !phase.isEmpty { slot.phase = phase }
       if isDelta {
-        itemsByIndex[outputIndex]?.appendText(text, at: contentIndex)
+        slot.text += text
       } else {
-        if let contentIndex {
-          itemsByIndex[outputIndex]?.completePart(text, at: contentIndex)
-        } else {
-          // An unindexed completion describes the whole message, not part zero.
-          itemsByIndex[outputIndex]?.mergeText(text)
-        }
-        itemsByIndex[outputIndex]?.flushCompletedParts()
+        slot.mergeText(text)
       }
+      itemsByIndex[outputIndex] = slot
       return publishText(at: outputIndex)
-
-    case "response.output_text.annotation.added":
-      guard let annotation = obj["annotation"]?.objectValue,
-        let index = obj["annotation_index"]?.intValue, index >= 0,
-        let part = obj["content_index"]?.intValue, part >= 0
-      else { return [] }
-      let outputIndex = prepareMessage(from: obj)
-      itemsByIndex[outputIndex]?.textParts[part, default: TextPart()].indexedAnnotations[index] = .object(annotation)
-      return []
-
-    case "response.content_part.added", "response.content_part.done":
-      guard let part = obj["part"], let index = obj["content_index"]?.intValue, index >= 0 else { return [] }
-      let completed = eventType == "response.content_part.done"
-      if let text = TextPart.text(in: part) {
-        let outputIndex = prepareMessage(from: obj)
-        let annotations = part["annotations"]?.arrayValue
-        if completed {
-          itemsByIndex[outputIndex]?.completePart(text, at: index, annotations: annotations)
-        } else {
-          itemsByIndex[outputIndex]?.activePart = index
-          itemsByIndex[outputIndex]?.textParts[index, default: TextPart()].merge(text, annotations: annotations)
-        }
-      } else if completed, part["type"] == "refusal", let refusal = part["refusal"]?.stringValue, !refusal.isEmpty {
-        let outputIndex = prepareMessage(from: obj)
-        itemsByIndex[outputIndex]?.mergeRefusal(refusal)
-      }
-      return []
 
     case "response.refusal.delta":
       if let delta = obj["delta"]?.stringValue, !delta.isEmpty {
-        let outputIndex = prepareMessage(from: obj)
-        itemsByIndex[outputIndex]?.refusal += delta
+        let outputIndex = resolveOutputIndex(from: obj)
+        var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "message")
+        slot.refusal += delta
+        itemsByIndex[outputIndex] = slot
       }
       return []
 
     case "response.refusal.done":
       if let refusal = obj["refusal"]?.stringValue, !refusal.isEmpty {
-        let outputIndex = prepareMessage(from: obj)
-        itemsByIndex[outputIndex]?.mergeRefusal(refusal)
+        let outputIndex = resolveOutputIndex(from: obj)
+        var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "message")
+        if slot.refusal.isEmpty { slot.refusal = refusal }
+        itemsByIndex[outputIndex] = slot
       }
       return []
 
@@ -556,19 +463,6 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     return itemsByIndex.keys.max() ?? 0
   }
 
-  private mutating func prepareMessage(from obj: JSONObject) -> Int {
-    let index = resolveOutputIndex(from: obj)
-    if itemsByIndex[index]?.type.isEmpty ?? true {
-      itemsByIndex[index, default: ItemSlot(outputIndex: index)].type = "message"
-    }
-    if let id = obj["item_id"]?.stringValue, !id.isEmpty {
-      itemsByIndex[index]?.itemID = id
-      indexByItemID[id] = index
-    }
-    if let phase = obj["phase"]?.stringValue, !phase.isEmpty { itemsByIndex[index]?.phase = phase }
-    return index
-  }
-
   private mutating func applyAddedItem(_ item: JSONObject, to slot: inout ItemSlot) {
     if let type = item["type"]?.stringValue, !type.isEmpty {
       slot.type = type
@@ -597,9 +491,6 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     }
     if let enc = item["encrypted_content"]?.stringValue, !enc.isEmpty {
       slot.encryptedContent = enc
-    }
-    if slot.type == "message", let content = item["content"]?.arrayValue {
-      slot.mergeContent(content)
     }
   }
 
@@ -630,12 +521,11 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
     case "message":
       if let content = item["content"]?.arrayValue {
-        for part in content where part["type"] == "refusal" {
-          if let refusal = part["refusal"]?.stringValue { slot.mergeRefusal(refusal) }
+        for part in content where part["type"]?.stringValue == "refusal" && slot.refusal.isEmpty {
+          slot.refusal = part["refusal"]?.stringValue ?? ""
         }
         slot.mergeText(Self.messageText(content))
       }
-      slot.flushCompletedParts()
     default:
       break
     }
@@ -644,7 +534,10 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   }
 
   private static func messageText(_ content: [JSONValue]) -> String {
-    content.compactMap(TextPart.text(in:)).joined()
+    content.compactMap { part in
+      let type = part["type"]?.stringValue
+      return type == "output_text" || type == "text" ? part["text"]?.stringValue : nil
+    }.joined()
   }
 
   private func knownIndex(for item: JSONObject) -> Int? {
@@ -658,18 +551,10 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     let phase: String?
     let text: String
 
-    private func canMatch(_ slot: ItemSlot) -> Bool {
+    func completes(_ slot: ItemSlot) -> Bool {
       if id != nil && slot.itemID != nil { return false }
       if let phase, let previous = slot.phase, phase != previous { return false }
-      return true
-    }
-
-    func completes(_ slot: ItemSlot) -> Bool {
-      canMatch(slot) && text.utf8.starts(with: (slot.completedPartText ?? slot.text).utf8)
-    }
-
-    func shortens(_ slot: ItemSlot) -> Bool {
-      !text.isEmpty && canMatch(slot) && (slot.completedPartText ?? slot.text).utf8.starts(with: text.utf8)
+      return text.utf8.starts(with: slot.text.utf8)
     }
   }
 
@@ -729,15 +614,6 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       if let index = candidates.firstIndex(where: message.completes) {
         matches[message.position] = candidates.remove(at: index).outputIndex
       }
-    }
-    // A gateway can return a shorter prefix under a late ID. Never displace a fuller match.
-    let unmatched = messages.filter { matches[$0.position] == nil }
-    for message in unmatched {
-      let compatible = candidates.filter(message.shortens)
-      guard compatible.count == 1, let slot = compatible.first,
-        unmatched.count(where: { $0.shortens(slot) }) == 1
-      else { continue }
-      matches[message.position] = slot.outputIndex
     }
     return matches
   }
@@ -840,19 +716,15 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       }
     }
     mergeReplayOrder(streamed: streamed, terminal: terminal)
-    for index in streamed where !seen.contains(index) { itemsByIndex[index]?.flushCompletedParts() }
     if !fallbackOutputText.isEmpty {
       let slots = orderedIndices.compactMap { itemsByIndex[$0] }
       let messages = slots.filter { $0.type == "message" }
       let visible = messages.filter { !shouldSuppressText(for: $0) }
-      let commentary = messages.filter { shouldSuppressText(for: $0) }
       // A gateway may concatenate just the commentary or include blank message slots too.
       if usesEnvelope, slots.contains(where: { $0.type == "function_call" }),
         visible.allSatisfy({ $0.text.allSatisfy(\.isWhitespace) }),
         messages.map(\.text).joined() == fallbackOutputText
-          || commentary.map(\.text).joined() == fallbackOutputText
-          || commentary.compactMap({ $0.doneItem?["content"]?.arrayValue.map(Self.messageText) }).joined()
-            == fallbackOutputText
+          || messages.filter({ shouldSuppressText(for: $0) }).map(\.text).joined() == fallbackOutputText
       {
         fallbackOutputText = ""
       } else if visible.count == 1, var slot = visible.first {
@@ -860,7 +732,11 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
         itemsByIndex[slot.outputIndex] = slot
       }
     }
-    for index in orderedIndices { emissions.append(contentsOf: emitText(at: index)) }
+    if suppressesCommentaryForStructuredOutput || !fallbackOutputText.isEmpty {
+      for index in orderedIndices {
+        emissions.append(contentsOf: emitText(at: index))
+      }
+    }
     return emissions
   }
 }
