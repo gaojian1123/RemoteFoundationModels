@@ -351,29 +351,23 @@ struct OpenAIHostedToolsAndMediaTests {
       try await LanguageModelSession(model: noOutputModel).respond(to: "Draw")
     }
 
-    // OS 27.3 DynamicProfile.onDataEntry observes finalized DataEntry outputs from the adapter.
-    if #available(iOS 27.3, macOS 27.3, visionOS 27.3, watchOS 27.3, *) {
-      let profileTransport = StubHTTPTransport([.json(statusCode: 200, body: pureImgJSON)])
-      let profileModel = OpenAIResponsesModel(
-        id: "gpt-5.4",
-        endpoint: .openAI(authentication: .none, transport: profileTransport),
-        options: .init(hostedTools: [.imageGeneration()]),
-      )
-      actor Collector {
-        var ids: [String] = []
-        func record(_ id: String) { ids.append(id) }
-      }
-      let collector = Collector()
-      let profile = LanguageModelSession.Profile {}
-        .model(profileModel)
-        .onDataEntry { entry in
-          await collector.record(entry.id)
-        }
-      let profileSession = LanguageModelSession(profile: profile)
-      let resp = try await profileSession.respond(to: "Draw")
-      #expect(resp.content == "")
-      #expect(await collector.ids.count == 1)
+    // DynamicProfile sessions receive finalized DataEntry outputs from the adapter on OS 27.2+.
+    let profileTransport = StubHTTPTransport([.json(statusCode: 200, body: pureImgJSON)])
+    let profileModel = OpenAIResponsesModel(
+      id: "gpt-5.4",
+      endpoint: .openAI(authentication: .none, transport: profileTransport),
+      options: .init(hostedTools: [.imageGeneration()]),
+    )
+    let profile = LanguageModelSession.Profile {}
+      .model(profileModel)
+    let profileSession = LanguageModelSession(profile: profile)
+    let resp = try await profileSession.respond(to: "Draw")
+    #expect(resp.content == "")
+    let profileImages = resp.transcriptEntries.compactMap { entry -> GeneratedImage? in
+      guard case .data(let d) = entry, d.contentType.conforms(to: .image) else { return nil }
+      return try? GeneratedImage(d)
     }
+    #expect(profileImages.count == 1)
   }
 
   // MARK: - OpenAI Chat Completions
