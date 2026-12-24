@@ -29,22 +29,22 @@ On OS 27.2 and later, `FoundationModels` delivers non-text model outputs as top-
 
 ### Authorize hosted tools and control each turn
 
-Authorize server-executed **Hosted Tools** and **Native Output Modalities** in each dialect's
-`Options` (keeping `LanguageModelSession(tools:)` strictly for local Swift `Tool` types). Then pass
-dialect-specific `TurnControls` through native `session.respond(..., metadata:)` or
-`streamResponse(..., metadata:)` to narrow or direct tool selection within the authorized set:
+Authorize server-executed **Hosted Tools** directly on ``OpenAIResponsesModel/hostedTools`` and
+``GeminiInteractionsModel/hostedTools`` (keeping `LanguageModelSession(tools:)` strictly for local
+Swift `Tool` types), and configure **Native Output Modalities** (such as Gemini `responseFormats`
+or Chat Completions `audio`) in each dialect's `Options`. Then pass dialect-specific `TurnControls`
+through native `session.respond(..., metadata:)` or `streamResponse(..., metadata:)` to narrow or
+direct tool selection within the authorized set:
 
 ```swift
 let model = OpenAIResponsesModel(
   id: "gpt-6.2-sol",
   endpoint: endpoint,
-  options: .init(
-    imageEncoding: .losslessPNG,
-    hostedTools: [
-      .webSearch(.init(allowedDomains: ["apple.com"])),
-      .imageGeneration(.init(quality: .high, background: .transparent, partialImages: 2)),
-    ]
-  )
+  hostedTools: [
+    .webSearch(.init(allowedDomains: ["apple.com"])),
+    .imageGeneration(.init(quality: .high, background: .transparent, partialImages: 2)),
+  ],
+  options: .init(imageEncoding: .losslessPNG)
 )
 
 let session = LanguageModelSession(model: model, tools: [WeatherTool()])

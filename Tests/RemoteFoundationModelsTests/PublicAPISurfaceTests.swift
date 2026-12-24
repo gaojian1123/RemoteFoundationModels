@@ -82,13 +82,36 @@ struct PublicAPISurfaceTests {
       .init(structuredOutput: .jsonObject),
       .init(tools: .init(schema: .init(strict: false))),
       .init(tools: .init(schema: .init(constraintEncoding: .descriptionHints))),
-      .init(hostedTools: [.webSearch()]),
-      .init(hostedTools: [.imageGeneration(.init(partialImages: 2))]),
     ]
-    let configurations = variants.map {
+    let optionConfigurations = variants.map {
       OpenAIResponsesModel(id: "sample", endpoint: first, options: $0).executorConfiguration
     }
-    #expect(Set(configurations).count == variants.count)
+    let responsesWithSearch = OpenAIResponsesModel(id: "sample", endpoint: first, hostedTools: [.webSearch()])
+    #expect(a.hostedTools.isEmpty)
+    #expect(responsesWithSearch.hostedTools == [.webSearch()])
+    let hostedToolConfigurations = [
+      responsesWithSearch.executorConfiguration,
+      OpenAIResponsesModel(
+        id: "sample", endpoint: first, hostedTools: [.imageGeneration(.init(partialImages: 2))],
+      ).executorConfiguration,
+    ]
+    #expect(
+      Set(optionConfigurations + hostedToolConfigurations).count == variants.count + hostedToolConfigurations.count)
+
+    let geminiEndpoint = RemoteEndpoint.gemini(authentication: .none)
+    let geminiDefault = GeminiInteractionsModel(id: "sample", endpoint: geminiEndpoint)
+    let geminiWithSearch = GeminiInteractionsModel(
+      id: "sample", endpoint: geminiEndpoint, hostedTools: [.googleSearch()],
+    )
+    #expect(geminiDefault.hostedTools.isEmpty)
+    #expect(geminiWithSearch.hostedTools == [.googleSearch()])
+    let geminiConfigs = [
+      geminiDefault.executorConfiguration,
+      geminiWithSearch.executorConfiguration,
+      GeminiInteractionsModel(id: "sample", endpoint: geminiEndpoint, hostedTools: [.codeExecution])
+        .executorConfiguration,
+    ]
+    #expect(Set(geminiConfigs).count == geminiConfigs.count)
   }
 
   @Test("Omitted support selects file inputs by adapter, including on a custom gateway")

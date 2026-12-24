@@ -16,7 +16,7 @@ extension OpenAIResponsesModel {
 
   /// A server-executed built-in tool authorized for an ``OpenAIResponsesModel``.
   ///
-  /// Hosted tools are configured in ``OpenAIResponsesModel/Options/hostedTools`` rather than
+  /// Hosted tools are configured in ``OpenAIResponsesModel/hostedTools`` rather than
   /// `LanguageModelSession(tools:)`, keeping `Transcript.Instructions.toolDefinitions` reserved
   /// for local Swift `Tool` implementations.
   public enum HostedTool: Sendable, Hashable {
@@ -439,7 +439,7 @@ extension OpenAIResponsesModel {
   /// `streamResponse(..., metadata:)` for ``OpenAIResponsesModel``.
   ///
   /// `TurnControls` narrows or selects among capabilities already authorized in
-  /// ``OpenAIResponsesModel/Options/hostedTools`` and local `Tool` definitions; referencing an
+  /// ``OpenAIResponsesModel/hostedTools`` and local `Tool` definitions; referencing an
   /// unauthorized tool or contradicting an explicit `GenerationOptions.toolCallingMode` throws
   /// before network dispatch.
   public struct TurnControls: Sendable, Hashable, Codable, TurnControlsCoding {

@@ -12,6 +12,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       let executorURL: URL
       let id: String
       let support: ModelSupport
+      let hostedTools: [HostedTool]
       let options: Options
     }
 
@@ -51,6 +52,8 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
   public let endpoint: OpenAIEndpoint
   /// Features and file inputs, defaulting to ``ModelSupport/openAIResponses``.
   public let support: ModelSupport
+  /// Server-executed hosted tools authorized for this model.
+  public let hostedTools: [HostedTool]
   /// Responses protocol options.
   public let options: Options
   /// Capabilities declared to `FoundationModels` by ``ModelSupport``.
@@ -61,7 +64,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
   public var executorConfiguration: Executor.Configuration {
     Executor.Configuration(
       executorURL: endpoint.api.responses.executorURL, id: id,
-      support: support, options: options,
+      support: support, hostedTools: hostedTools, options: options,
     )
   }
 
@@ -75,12 +78,14 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     id: String,
     endpoint: OpenAIEndpoint,
     support: ModelSupport = .openAIResponses,
+    hostedTools: [HostedTool] = [],
     options: Options = .default,
     tokenUsageObserver: TokenUsageObserver? = nil,
   ) {
     self.id = id
     self.endpoint = endpoint
     self.support = support
+    self.hostedTools = hostedTools
     self.options = options
     self.capabilities = support.declaredCapabilities
     self.tokenUsageObserver = tokenUsageObserver
@@ -139,7 +144,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
     func makeTurnDecoder(output: PreparedGenerationSchema?) -> TurnDecoder {
       let configuredFormat =
-        configuration.options.hostedTools.compactMap { tool -> ModelSupport.ImageOutputFormat? in
+        configuration.hostedTools.compactMap { tool -> ModelSupport.ImageOutputFormat? in
           if case .imageGeneration(let config) = tool { return config.outputFormat }
           return nil
         }.first ?? .png

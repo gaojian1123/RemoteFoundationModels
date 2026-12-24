@@ -207,10 +207,8 @@ struct GeminiHostedToolsAndMediaTests {
     let model = GeminiInteractionsModel(
       id: "gemini-3-pro",
       endpoint: .gemini(authentication: .none, transport: transport),
-      options: .init(
-        hostedTools: [.googleSearch(), .codeExecution, .urlContext],
-        responseFormats: [.text, .image()],
-      ),
+      hostedTools: [.googleSearch(), .codeExecution, .urlContext],
+      options: .init(responseFormats: [.text, .image()]),
     )
 
     // Combined local Tool + hosted tools omits `tool_choice` (letting server use `"validated"`).
@@ -284,7 +282,7 @@ struct GeminiHostedToolsAndMediaTests {
     let sseCodeModel = GeminiInteractionsModel(
       id: "gemini-3.1-flash-lite",
       endpoint: .gemini(authentication: .none, transport: sseCodeTransport),
-      options: .init(hostedTools: [.codeExecution]),
+      hostedTools: [.codeExecution],
     )
     let sseCodeResp = try await LanguageModelSession(model: sseCodeModel).respond(to: "6*7")
     let sseExec = try #require(
@@ -309,7 +307,8 @@ struct GeminiHostedToolsAndMediaTests {
     let conflictStream = GeminiInteractionsModel(
       id: "gemini-3-pro",
       endpoint: .gemini(authentication: failAuth, transport: StubHTTPTransport()),
-      options: .init(functionCallArguments: .streamingPreview, hostedTools: [.googleSearch()]),
+      hostedTools: [.googleSearch()],
+      options: .init(functionCallArguments: .streamingPreview),
     )
     await #expect(throws: RemoteModelError.self) {
       try await LanguageModelSession(model: conflictStream).respond(to: "Hi")
@@ -388,7 +387,7 @@ struct GeminiHostedToolsAndMediaTests {
     let model = GeminiInteractionsModel(
       id: "gemini-3.5-flash",
       endpoint: endpoint,
-      options: .init(hostedTools: [.googleMaps(), .codeExecution]),
+      hostedTools: [.googleMaps(), .codeExecution],
     )
     let session = LanguageModelSession(model: model)
     let r1 = try await session.respond(to: "Plot coffee")
@@ -457,7 +456,8 @@ struct GeminiHostedToolsAndMediaTests {
     let restricted = GeminiInteractionsModel(
       id: "gemini-3.5-flash",
       endpoint: .gemini(authentication: failAuth, transport: StubHTTPTransport()),
-      options: .init(hostedTools: [.googleSearch()], responseFormats: [.text]),
+      hostedTools: [.googleSearch()],
+      options: .init(responseFormats: [.text]),
     )
     // Unauthorized responseFormats modality rejected before auth.
     await #expect(throws: RemoteModelError.self) {
@@ -484,7 +484,7 @@ struct GeminiHostedToolsAndMediaTests {
     let model = GeminiInteractionsModel(
       id: "gemini-3.5-flash",
       endpoint: .gemini(authentication: .none, transport: cleanTransport),
-      options: .init(hostedTools: [.googleSearch()]),
+      hostedTools: [.googleSearch()],
     )
     let session = LanguageModelSession(model: model, tools: [GeminiCalendarTool()])
     try await session.respond(
@@ -560,7 +560,8 @@ struct GeminiHostedToolsAndMediaTests {
       let retryModel = GeminiInteractionsModel(
         id: "gemini-3.5-flash",
         endpoint: .gemini(authentication: .none, transport: retryTransport),
-        options: .init(execution: .init(retryPolicy: .init(maxRetries: 1)), hostedTools: [.googleSearch()]),
+        hostedTools: [.googleSearch()],
+        options: .init(execution: .init(retryPolicy: .init(maxRetries: 1))),
       )
       let resp = try await LanguageModelSession(model: retryModel).respond(to: "Go")
       #expect(resp.content == "First Second")
@@ -632,7 +633,7 @@ struct GeminiHostedToolsAndMediaTests {
       let forbidGeminiModel = GeminiInteractionsModel(
         id: "gemini-3.5-flash",
         endpoint: .gemini(authentication: .none, transport: StubHTTPTransport([.json(body: forbiddenGeminiJSON)])),
-        options: .init(hostedTools: [.googleSearch()]),
+        hostedTools: [.googleSearch()],
       )
       await #expect(throws: GeneratedContent.ParsingError.self) {
         try await LanguageModelSession(model: forbidGeminiModel, tools: [GeminiCalendarTool()]).respond(

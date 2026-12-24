@@ -189,8 +189,6 @@ extension OpenAIResponsesModel {
     /// Defaults to `false` (omit `include`). Enable for servers that require the selector.
     /// This doesn't change which returned reasoning items are replayed; see ``reasoningScope``.
     public var requestsEncryptedReasoning: Bool
-    /// Server-executed hosted tools authorized for this model.
-    public var hostedTools: [HostedTool]
 
     /// Default Responses API options.
     public static let `default` = Options()
@@ -203,7 +201,6 @@ extension OpenAIResponsesModel {
       tools: OpenAIToolOptions = .default,
       reasoningScope: ReasoningReplayScope = .currentTurn,
       requestsEncryptedReasoning: Bool = false,
-      hostedTools: [HostedTool] = [],
     ) {
       self.execution = execution
       self.imageEncoding = imageEncoding
@@ -211,7 +208,6 @@ extension OpenAIResponsesModel {
       self.tools = tools
       self.reasoningScope = reasoningScope
       self.requestsEncryptedReasoning = requestsEncryptedReasoning
-      self.hostedTools = hostedTools
     }
   }
 }
