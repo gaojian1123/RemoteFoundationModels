@@ -82,7 +82,8 @@ let model = GeminiInteractionsModel(
 
 - [Protocols and endpoints](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md): local servers, gateways, model capabilities, and discovery.
 - [Structured output and tools](Sources/RemoteFoundationModels/Documentation.docc/StructuredOutputAndTools.md): `@Guide` validation, `Tool` examples, and reasoning replay.
-- [Images and files](Sources/RemoteFoundationModels/Documentation.docc/ImageAndFileAttachments.md): customize the adapter's file input preset on OS 27.2+, or pass `support: .default` to disable non-image files.
+- [Data entries and hosted tools](Sources/RemoteFoundationModels/Documentation.docc/DataEntriesAndHostedTools.md): generated images, audio, citations, hosted built-in tools, and per-turn `TurnControls` on OS 27.2+.
+- [Images and files](Sources/RemoteFoundationModels/Documentation.docc/ImageAndFileAttachments.md): customize the adapter's file and audio input presets on OS 27.2+, or pass `support: .default` to disable non-image files.
 - [Authentication and transport](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md): credentials, privacy, token usage, and custom networking.
 - [Errors and retries](Sources/RemoteFoundationModels/Documentation.docc/ErrorHandlingAndRetries.md): rate limits, quota exhaustion, timeouts, and interrupted streams.
 

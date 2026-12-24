@@ -510,8 +510,8 @@ struct BridgedGenerationRequestTests {
 
   // MARK: - Assistant Turn Coalescing & OS 27.2 .data Entry
 
-  @Test("Silently skips OS 27.2 .data entries without breaking consecutive assistant turns")
-  func skipsDataEntryWithoutBreakingAssistantTurn() throws {
+  @Test("Retains OS 27.2 .data entries in order without breaking consecutive assistant turns")
+  func retainsDataEntryWithoutBreakingAssistantTurn() throws {
     guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
       return
     }
@@ -531,13 +531,17 @@ struct BridgedGenerationRequestTests {
       Issue.record("Expected coalesced assistant turn")
       return
     }
-    #expect(assistant.items.count == 4)
+    #expect(assistant.items.count == 5)
     #expect(assistant.reasonings.count == 1)
+    #expect(assistant.dataEntries.count == 1)
     #expect(assistant.joinedResponseText == "Part 1\nPart 2")
     if case .reasoning(_, _, let reasoningIdx) = assistant.items[0],
-      case .response(_, _, let responseIdx) = assistant.items[1]
+      case .data(let captured, let dataIdx) = assistant.items[1],
+      case .response(_, _, let responseIdx) = assistant.items[2]
     {
       #expect(reasoningIdx == 1)
+      #expect(dataIdx == 2)
+      #expect(captured.content == Data("generated".utf8))
       #expect(responseIdx == 3)
     } else {
       Issue.record("Unexpected item order inside coalesced assistant turn")
@@ -715,6 +719,7 @@ struct BridgedGenerationRequestTests {
       text: { "T:\($0)" },
       image: { "I:\($0.pixelWidth)x\($0.pixelHeight)" },
       document: { "P:\($0.data.count)" },
+      audio: { "A:\($0.data.count)" },
     )
     #expect(mapped == ["T:Describe these", "T:Receipt photo", "I:120x60", "I:100x100"])
 
@@ -725,6 +730,7 @@ struct BridgedGenerationRequestTests {
       textPart: { "t(\($0))" },
       imagePart: { "img(\($0.pixelWidth))" },
       documentPart: { "pdf(\($0.data.count))" },
+      audioPart: { "aud(\($0.data.count))" },
     )
     #expect(foldedMulti == "MULTI:t(Describe these),t(Receipt photo),img(120),img(100)")
 
@@ -741,6 +747,7 @@ struct BridgedGenerationRequestTests {
       textPart: { $0 },
       imagePart: { $0.mimeType },
       documentPart: { "pdf:\($0.data.count)" },
+      audioPart: { "aud:\($0.data.count)" },
     )
     #expect(foldedText == "PLAIN:Line 1\nLine 2")
 
@@ -756,6 +763,7 @@ struct BridgedGenerationRequestTests {
         text: { $0 },
         image: { $0.mimeType },
         document: { "\($0.data.count)" },
+        audio: { "\($0.data.count)" },
       ).isEmpty)
     #expect(
       emptyContent.mapParts(
@@ -763,6 +771,7 @@ struct BridgedGenerationRequestTests {
         text: { $0 },
         image: { $0.mimeType },
         document: { "\($0.data.count)" },
+        audio: { "\($0.data.count)" },
       ) == [""])
   }
 
@@ -993,6 +1002,7 @@ struct BridgedGenerationRequestTests {
       textPart: { "T:\($0)" },
       imagePart: { _ in "IMG" },
       documentPart: { "PDF:\($0.data.count)" },
+      audioPart: { "AUD:\($0.data.count)" },
     )
     #expect(foldedPDFOnly == "T:Contract|PDF:\(pdfA.count)")
 
@@ -1038,6 +1048,7 @@ struct BridgedGenerationRequestTests {
       text: { "T:\($0)" },
       image: { "I:\($0.pixelWidth)x\($0.pixelHeight)" },
       document: { "P:\($0.data.count)" },
+      audio: { "A:\($0.data.count)" },
     )
     #expect(mappedMixed == ["T:Compare files", "T:Doc A", "P:\(pdfA.count)", "I:32x24"])
 

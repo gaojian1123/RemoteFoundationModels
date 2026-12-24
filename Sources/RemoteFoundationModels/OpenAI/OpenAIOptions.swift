@@ -136,6 +136,12 @@ extension OpenAIChatCompletionsModel {
     public var reasoningReplay: ReasoningReplay
     /// Explicit Chat Completions wire variations.
     public var compatibility: Compatibility
+    /// Native audio output configuration (`modalities: ["text", "audio"]` + `audio`), or `nil` for text only.
+    public var audio: AudioOutput?
+    /// Replay policy for historical assistant audio entries (default `.transcriptOnly`).
+    public var audioReplay: AudioReplay
+    /// Chat Completions `web_search_options` for search-capable models, or `nil` to omit.
+    public var webSearch: WebSearchOptions?
 
     /// Default Chat Completions options.
     public static let `default` = Options()
@@ -148,6 +154,9 @@ extension OpenAIChatCompletionsModel {
       tools: OpenAIToolOptions = .default,
       reasoningReplay: ReasoningReplay = .replay(),
       compatibility: Compatibility = .init(),
+      audio: AudioOutput? = nil,
+      audioReplay: AudioReplay = .default,
+      webSearch: WebSearchOptions? = nil,
     ) {
       self.execution = execution
       self.imageEncoding = imageEncoding
@@ -155,6 +164,9 @@ extension OpenAIChatCompletionsModel {
       self.tools = tools
       self.reasoningReplay = reasoningReplay
       self.compatibility = compatibility
+      self.audio = audio
+      self.audioReplay = audioReplay
+      self.webSearch = webSearch
     }
   }
 }
@@ -177,6 +189,8 @@ extension OpenAIResponsesModel {
     /// Defaults to `false` (omit `include`). Enable for servers that require the selector.
     /// This doesn't change which returned reasoning items are replayed; see ``reasoningScope``.
     public var requestsEncryptedReasoning: Bool
+    /// Server-executed hosted tools authorized for this model.
+    public var hostedTools: [HostedTool]
 
     /// Default Responses API options.
     public static let `default` = Options()
@@ -189,6 +203,7 @@ extension OpenAIResponsesModel {
       tools: OpenAIToolOptions = .default,
       reasoningScope: ReasoningReplayScope = .currentTurn,
       requestsEncryptedReasoning: Bool = false,
+      hostedTools: [HostedTool] = [],
     ) {
       self.execution = execution
       self.imageEncoding = imageEncoding
@@ -196,6 +211,7 @@ extension OpenAIResponsesModel {
       self.tools = tools
       self.reasoningScope = reasoningScope
       self.requestsEncryptedReasoning = requestsEncryptedReasoning
+      self.hostedTools = hostedTools
     }
   }
 }

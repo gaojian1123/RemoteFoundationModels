@@ -82,6 +82,8 @@ struct PublicAPISurfaceTests {
       .init(structuredOutput: .jsonObject),
       .init(tools: .init(schema: .init(strict: false))),
       .init(tools: .init(schema: .init(constraintEncoding: .descriptionHints))),
+      .init(hostedTools: [.webSearch()]),
+      .init(hostedTools: [.imageGeneration(.init(partialImages: 2))]),
     ]
     let configurations = variants.map {
       OpenAIResponsesModel(id: "sample", endpoint: first, options: $0).executorConfiguration

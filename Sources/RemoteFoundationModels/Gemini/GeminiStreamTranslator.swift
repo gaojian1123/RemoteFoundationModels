@@ -24,14 +24,7 @@ final class GeminiStreamTranslator {
 
   private enum StepKind {
     case thought(PendingThought)
-    case modelOutput(
-      entryID: String,
-      globalIndex: Int,
-      rawStep: JSONObject,
-      text: String,
-      annotations: [JSONValue] = [],
-      suppressIncrementalStreaming: Bool,
-    )
+    case modelOutput(GeminiPendingModelOutput)
     case functionCall(
       globalIndex: Int,
       rawStep: JSONObject,
@@ -40,6 +33,8 @@ final class GeminiStreamTranslator {
       initialArgumentsObject: JSONObject?,
       argumentsBuffer: String,
     )
+    case hostedToolCall(globalIndex: Int, toolKind: GeminiInteractionsModel.HostedToolKind, rawStep: JSONObject)
+    case hostedToolResult(globalIndex: Int, toolKind: GeminiInteractionsModel.HostedToolKind, rawStep: JSONObject)
     case unknown
   }
 
@@ -60,6 +55,12 @@ final class GeminiStreamTranslator {
   private var nextGlobalStepIndex = 0
   private var activeSteps: [Int: StepKind] = [:]
   private var recordedResponseSteps: [(at: Int, step: JSONObject)] = []
+  private var accumulatedResponseText = ""
+  private var accumulatedAnnotations: [JSONValue] = []
+  private var pendingHostedCalls:
+    [String: (toolKind: GeminiInteractionsModel.HostedToolKind, at: Int, step: JSONObject)] = [:]
+  private var pendingHostedCallOrder: [String] = []
+  private var didEmitFinalMedia = false
 
   private(set) var finalStructuredText: String?
   private var pendingStructuredPrefix = ""
@@ -121,6 +122,11 @@ final class GeminiStreamTranslator {
     stepValidationError = nil
     let previousCalls = pendingToolCalls.count
     let previousSteps = recordedResponseSteps.count
+    let previousResponseText = accumulatedResponseText
+    let previousAnnotations = accumulatedAnnotations
+    let previousHostedCalls = pendingHostedCalls
+    let previousHostedOrder = pendingHostedCallOrder
+    let previousFinalMedia = didEmitFinalMedia
     let firstIndex = nextGlobalStepIndex
     sink.bind(to: attempt)
     do {
@@ -134,6 +140,11 @@ final class GeminiStreamTranslator {
       // Only successful continuation hops may contribute to a retry's transcript.
       pendingToolCalls.removeSubrange(previousCalls...)
       recordedResponseSteps.removeSubrange(previousSteps...)
+      accumulatedResponseText = previousResponseText
+      accumulatedAnnotations = previousAnnotations
+      pendingHostedCalls = previousHostedCalls
+      pendingHostedCallOrder = previousHostedOrder
+      didEmitFinalMedia = previousFinalMedia
       nextGlobalStepIndex = firstIndex
       throw error
     }
@@ -197,6 +208,35 @@ final class GeminiStreamTranslator {
     if finalStatus == "incomplete", sink.didEmitResponseText {
       pendingToolCalls.removeAll()
     }
+    // Flush any hosted tool calls that didn't emit a paired result step.
+    for key in pendingHostedCallOrder {
+      guard let call = pendingHostedCalls.removeValue(forKey: key) else { continue }
+      let entryID = "\(turnID)_hosted_\(call.at)"
+      if let built = GeminiDataEntryBuilder.makeHostedToolOutput(
+        entryID: entryID,
+        toolKind: call.toolKind,
+        callStep: (at: call.at, step: call.step),
+        resultStep: nil,
+        canonicalOrigin: canonicalOrigin,
+        turnID: turnID,
+      ) {
+        try await sink.updateDataEntry(built.entry, entryID: entryID)
+      }
+    }
+    pendingHostedCallOrder.removeAll()
+
+    if !accumulatedAnnotations.isEmpty {
+      let responseID =
+        sink.lastResponseEntryID ?? (isStructuredOutput ? structuredResponseEntryID : freeTextResponseEntryID)
+      if let citations = GeminiDataEntryBuilder.makeCitations(
+        from: accumulatedAnnotations,
+        responseText: accumulatedResponseText,
+        responseEntryID: responseID,
+      ) {
+        try await sink.updateDataEntry(citations, entryID: citations.id)
+      }
+    }
+
     if !pendingToolCalls.isEmpty {
       guard finalStatus == "requires_action" || finalStatus == "completed" else {
         throw RemoteModelError.streamInterrupted(message: "Gemini interaction ended before completing its tool calls.")
@@ -208,6 +248,12 @@ final class GeminiStreamTranslator {
         )
       }
     }
+
+    // Pure-media free-text turns require an empty response entry so FoundationModels succeeds and records usage.
+    if !isStructuredOutput, pendingToolCalls.isEmpty, !sink.didEmitResponseText, didEmitFinalMedia {
+      try await sink.emitEmptyResponseText(entryID: freeTextResponseEntryID)
+    }
+
     guard let usage = accumulatedRemoteTokenUsage else { return }
     let isPureToolTurn =
       finalStatus == "requires_action"
@@ -299,13 +345,15 @@ final class GeminiStreamTranslator {
         }
       }
 
-      activeSteps[index] = .modelOutput(
+      let pending = GeminiPendingModelOutput(
         entryID: entryID,
         globalIndex: globalIndex,
         rawStep: step,
         text: seededText,
         suppressIncrementalStreaming: suppressIncremental,
       )
+      pending.ingestSeededBlocks(from: step["content"])
+      activeSteps[index] = .modelOutput(pending)
 
     case "function_call":
       let rawID = step["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -330,6 +378,21 @@ final class GeminiStreamTranslator {
         argumentsBuffer: initialArgsStr ?? "",
       )
 
+    case "google_search_call", "url_context_call", "code_execution_call", "file_search_call", "google_maps_call":
+      if let toolKind = GeminiInteractionsModel.HostedToolKind(rawValue: String(stepType.dropLast("_call".count))) {
+        activeSteps[index] = .hostedToolCall(globalIndex: globalIndex, toolKind: toolKind, rawStep: step)
+      } else {
+        activeSteps[index] = .unknown
+      }
+
+    case "google_search_result", "url_context_result", "code_execution_result", "file_search_result",
+      "google_maps_result":
+      if let toolKind = GeminiInteractionsModel.HostedToolKind(rawValue: String(stepType.dropLast("_result".count))) {
+        activeSteps[index] = .hostedToolResult(globalIndex: globalIndex, toolKind: toolKind, rawStep: step)
+      } else {
+        activeSteps[index] = .unknown
+      }
+
     default:
       activeSteps[index] = .unknown
     }
@@ -344,10 +407,14 @@ final class GeminiStreamTranslator {
       switch deltaType {
       case "thought_summary", "thought_signature":
         try await handleStepStart(index: index, step: JSONObject([("type", .string("thought"))]))
-      case "text":
+      case "text", "text_annotation_delta", "image", "audio":
         try await handleStepStart(index: index, step: JSONObject([("type", .string("model_output"))]))
       case "arguments_delta":
         try await handleStepStart(index: index, step: JSONObject([("type", .string("function_call"))]))
+      case "google_search_call", "url_context_call", "code_execution_call", "file_search_call", "google_maps_call",
+        "google_search_result", "url_context_result", "code_execution_result", "file_search_result",
+        "google_maps_result":
+        try await handleStepStart(index: index, step: JSONObject([("type", .string(deltaType))]))
       default:
         return
       }
@@ -374,36 +441,31 @@ final class GeminiStreamTranslator {
       try await sink.updateReasoningSignature(Data(signature.utf8), entryID: thought.entryID)
       thought.rawStep["signature"] = .string(signature)
 
-    case (
-      .modelOutput(let entryID, let globalIndex, let rawStep, var text, var annotations, let suppressIncremental), _,
-    )
-    where deltaType == "text" || deltaType == "text_annotation_delta":
+    case (.modelOutput(let output), "text"), (.modelOutput(let output), "text_annotation_delta"):
       if deltaType == "text_annotation_delta", let added = delta["annotations"]?.arrayValue {
-        annotations.append(contentsOf: added)
+        output.deltaAnnotations.append(contentsOf: added)
       }
       let chunk = deltaType == "text" ? delta["text"]?.stringValue ?? "" : ""
       if !chunk.isEmpty {
-        text.append(chunk)
+        output.text.append(chunk)
         if isStructuredOutput {
-          if !suppressIncremental {
+          if !output.suppressIncrementalStreaming {
             try await sink.replaceResponseText(
-              pendingStructuredPrefix + text,
-              entryID: entryID,
+              pendingStructuredPrefix + output.text,
+              entryID: output.entryID,
               segmentID: structuredSegmentID,
             )
           }
         } else {
-          try await sink.appendResponseText(chunk, entryID: entryID)
+          try await sink.appendResponseText(chunk, entryID: output.entryID)
         }
       }
-      activeSteps[index] = .modelOutput(
-        entryID: entryID,
-        globalIndex: globalIndex,
-        rawStep: rawStep,
-        text: text,
-        annotations: annotations,
-        suppressIncrementalStreaming: suppressIncremental,
-      )
+
+    case (.modelOutput(let output), "image"):
+      output.ingestImageBlock(delta)
+
+    case (.modelOutput(let output), "audio"):
+      output.ingestAudioBlock(delta)
 
     case (
       .functionCall(let globalIndex, let rawStep, let callID, var name, let initialObj, var buffer),
@@ -431,6 +493,16 @@ final class GeminiStreamTranslator {
         initialArgumentsObject: initialObj,
         argumentsBuffer: buffer,
       )
+
+    case (.hostedToolCall(let globalIndex, let toolKind, var rawStep), _):
+      GeminiDataEntryBuilder.mergeHostedStepDelta(delta, into: &rawStep)
+      rawStep["type"] = .string("\(toolKind.rawValue)_call")
+      activeSteps[index] = .hostedToolCall(globalIndex: globalIndex, toolKind: toolKind, rawStep: rawStep)
+
+    case (.hostedToolResult(let globalIndex, let toolKind, var rawStep), _):
+      GeminiDataEntryBuilder.mergeHostedStepDelta(delta, into: &rawStep)
+      rawStep["type"] = .string("\(toolKind.rawValue)_result")
+      activeSteps[index] = .hostedToolResult(globalIndex: globalIndex, toolKind: toolKind, rawStep: rawStep)
 
     default:
       // Forward-compatible: unknown delta types are silently ignored.
@@ -463,36 +535,92 @@ final class GeminiStreamTranslator {
         try await sink.updateReasoningMetadata([GeminiStepMetadata.key: metadata], entryID: thought.entryID)
       }
 
-    case .modelOutput(let entryID, let globalIndex, let rawStep, let text, let annotations, let suppressIncremental):
-      if isStructuredOutput, !suppressIncremental || !Self.isEmptyStructuredStep(text) {
+    case .modelOutput(let output):
+      let entryID = output.entryID
+      let globalIndex = output.globalIndex
+      let text = output.text
+      let annotations = output.allAnnotations
+      let deltaAnnotations = output.deltaAnnotations
+
+      let replacedStructuredResponse =
+        isStructuredOutput && output.suppressIncrementalStreaming && !Self.isEmptyStructuredStep(text)
+      if isStructuredOutput, !output.suppressIncrementalStreaming || !Self.isEmptyStructuredStep(text) {
         let combined = pendingStructuredPrefix + text
         finalStructuredText = combined
         let value = try? JSONValue.parse(combined)
         hasCompleteStructuredValue = value != nil && value?.objectValue?.isEmpty != true
         pendingStructuredPrefix = value == nil ? combined : ""
-        if suppressIncremental {
+        if output.suppressIncrementalStreaming {
           try await sink.replaceResponseText(combined, entryID: entryID, segmentID: structuredSegmentID)
         }
       }
 
-      var verbatim = rawStep
-      verbatim["type"] = .string("model_output")
-      var blocks = rawStep["content"]?.arrayValue ?? []
-      if !blocks.allSatisfy({ $0["type"] == "text" && $0["text"]?.stringValue != nil }) { blocks = [] }
-      // Keep seeded text blocks intact; the accumulated text already includes their prefix.
-      var last = blocks.popLast()?.objectValue ?? ["type": "text"]
-      let prefixBytes = blocks.reduce(0) { $0 + ($1["text"]?.stringValue?.utf8.count ?? 0) }
-      last["text"] = .string(String(decoding: text.utf8.dropFirst(prefixBytes), as: UTF8.self))
-      if !annotations.isEmpty {
-        last["annotations"] = .array((last["annotations"]?.arrayValue ?? []) + annotations)
-      }
-      blocks.append(.object(last))
-      verbatim["content"] = .array(blocks)
-      recordedResponseSteps.append((at: globalIndex, step: verbatim))
+      if !text.isEmpty || !annotations.isEmpty {
+        if replacedStructuredResponse {
+          accumulatedResponseText = ""
+          accumulatedAnnotations.removeAll(keepingCapacity: true)
+        }
+        let baseByteOffset = accumulatedResponseText.utf8.count
+        accumulatedResponseText.append(text)
+        if !annotations.isEmpty {
+          accumulatedAnnotations.append(
+            contentsOf: GeminiDataEntryBuilder.shiftedAnnotations(annotations, byByteOffset: baseByteOffset)
+          )
+        }
 
-      if sink.didEmitResponseText || !text.isEmpty {
-        if let metadata = makeStepRecordContent(steps: recordedResponseSteps) {
-          try await sink.updateResponseMetadata([GeminiStepMetadata.key: metadata], entryID: entryID)
+        // Persist only text blocks in Response metadata; inline media bytes live solely in DataEntry.content.
+        var verbatim = output.rawStep
+        verbatim["type"] = .string("model_output")
+        var blocks = (output.rawStep["content"]?.arrayValue ?? []).filter {
+          $0["type"] == "text" && $0["text"]?.stringValue != nil
+        }
+        var last = blocks.popLast()?.objectValue ?? ["type": "text"]
+        let prefixBytes = blocks.reduce(0) { $0 + ($1["text"]?.stringValue?.utf8.count ?? 0) }
+        last["text"] = .string(String(decoding: text.utf8.dropFirst(prefixBytes), as: UTF8.self))
+        // Only append delta annotations; seeded annotations are already present on `last`.
+        if !deltaAnnotations.isEmpty {
+          last["annotations"] = .array((last["annotations"]?.arrayValue ?? []) + deltaAnnotations)
+        }
+        blocks.append(.object(last))
+        verbatim["content"] = .array(blocks)
+        recordedResponseSteps.append((at: globalIndex, step: verbatim))
+
+        if sink.didEmitResponseText || !text.isEmpty {
+          if let metadata = makeStepRecordContent(steps: recordedResponseSteps) {
+            try await sink.updateResponseMetadata([GeminiStepMetadata.key: metadata], entryID: entryID)
+          }
+        }
+      }
+
+      for (imgIdx, image) in output.images.enumerated() {
+        let imgEntryID = "\(turnID)_image_\(globalIndex)_\(imgIdx)"
+        if let entry = GeminiDataEntryBuilder.makeImageEntry(
+          id: imgEntryID,
+          data: image.data,
+          mimeType: image.mimeType,
+          source: "model_output",
+          extraBlockFields: image.extra,
+          replayContext: (canonicalOrigin, turnID, globalIndex),
+        ) {
+          try await sink.updateDataEntry(entry, entryID: imgEntryID)
+          didEmitFinalMedia = true
+        }
+      }
+
+      let finalizedAudio = output.finalizedAudioBytes()
+      if !finalizedAudio.isEmpty {
+        let audioEntryID = "\(turnID)_audio_\(globalIndex)"
+        if let entry = GeminiDataEntryBuilder.makeAudioEntry(
+          id: audioEntryID,
+          data: finalizedAudio,
+          mimeType: output.audioMimeType ?? "audio/pcm",
+          sampleRate: output.audioSampleRate,
+          channels: output.audioChannels,
+          extraBlockFields: output.audioExtra,
+          replayContext: (canonicalOrigin, turnID, globalIndex),
+        ) {
+          try await sink.updateDataEntry(entry, entryID: audioEntryID)
+          didEmitFinalMedia = true
         }
       }
 
@@ -532,6 +660,30 @@ final class GeminiStreamTranslator {
           id: callID, name: name, arguments: argsString,
           metadata: makeStepRecordContent(steps: [(at: globalIndex, step: verbatim)]),
         ))
+
+    case .hostedToolCall(let globalIndex, let toolKind, let rawStep):
+      let callID = rawStep["id"]?.stringValue ?? "\(toolKind.rawValue)_\(globalIndex)"
+      pendingHostedCalls[callID] = (toolKind: toolKind, at: globalIndex, step: rawStep)
+      pendingHostedCallOrder.append(callID)
+
+    case .hostedToolResult(let globalIndex, let toolKind, let rawStep):
+      let callID = rawStep["call_id"]?.stringValue
+      let matchedCall = callID.flatMap { pendingHostedCalls.removeValue(forKey: $0) }
+      let entryID = "\(turnID)_hosted_\(globalIndex)"
+      if let built = GeminiDataEntryBuilder.makeHostedToolOutput(
+        entryID: entryID,
+        toolKind: toolKind,
+        callStep: matchedCall.map { (at: $0.at, step: $0.step) },
+        resultStep: (at: globalIndex, step: rawStep),
+        canonicalOrigin: canonicalOrigin,
+        turnID: turnID,
+      ) {
+        try await sink.updateDataEntry(built.entry, entryID: entryID)
+        for inlineImage in built.inlineImages {
+          try await sink.updateDataEntry(inlineImage, entryID: inlineImage.id)
+          didEmitFinalMedia = true
+        }
+      }
 
     case .unknown:
       break

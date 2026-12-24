@@ -16,6 +16,27 @@ struct BridgedGenerationRequest: Sendable {
     case toolOutput(id: String, toolName: String, content: Content)
   }
 
+  /// Dialect-specific wire constraints for inline audio input attachments.
+  struct AudioInputPolicy: Sendable {
+    let supportedWireFormats: Set<ModelSupport.AudioInputFormat>
+    let requiresPCMSampleRate: Bool
+
+    static let openAIChat = AudioInputPolicy(
+      supportedWireFormats: [.wav, .mp3],
+      requiresPCMSampleRate: false,
+    )
+
+    static let openAIResponses = AudioInputPolicy(
+      supportedWireFormats: Set(ModelSupport.AudioInputFormat.allCases),
+      requiresPCMSampleRate: true,
+    )
+
+    static let geminiInteractions = AudioInputPolicy(
+      supportedWireFormats: Set(ModelSupport.AudioInputFormat.allCases),
+      requiresPCMSampleRate: false,
+    )
+  }
+
   /// Normalized multimodal content extracted from a `.prompt` or `.toolOutput` entry.
   struct Content: Sendable, Equatable {
     /// Single ordered part within a normalized content payload.
@@ -24,6 +45,7 @@ struct BridgedGenerationRequest: Sendable {
       case textAttachment(String, label: String?)
       case image(EncodedImage, label: String?)
       case document(InlineDocument, label: String?)
+      case audio(InlineAudio, label: String?)
     }
 
     let parts: [Part]
@@ -44,7 +66,7 @@ struct BridgedGenerationRequest: Sendable {
           if !value.isEmpty {
             textParts.append(value)
           }
-        case .textAttachment, .image, .document:
+        case .textAttachment, .image, .document, .audio:
           hasAttachments = true
         }
       }
@@ -59,6 +81,7 @@ struct BridgedGenerationRequest: Sendable {
       text: (String) -> Encoded,
       image: (EncodedImage) -> Encoded,
       document: (InlineDocument) -> Encoded,
+      audio: (InlineAudio) -> Encoded,
     ) -> [Encoded] {
       var encoded: [Encoded] = []
       encoded.reserveCapacity(parts.count)
@@ -81,6 +104,11 @@ struct BridgedGenerationRequest: Sendable {
             encoded.append(text(label))
           }
           encoded.append(document(file))
+        case .audio(let inlineAudio, let label):
+          if let label = BridgedGenerationRequest.trimmedNonEmpty(label) {
+            encoded.append(text(label))
+          }
+          encoded.append(audio(inlineAudio))
         }
       }
       if encoded.isEmpty && emptyTextFallback {
@@ -96,11 +124,12 @@ struct BridgedGenerationRequest: Sendable {
       textPart: (String) -> Encoded,
       imagePart: (EncodedImage) -> Encoded,
       documentPart: (InlineDocument) -> Encoded,
+      audioPart: (InlineAudio) -> Encoded,
     ) -> Result {
       guard hasAttachments else {
         return plainText(self.plainText)
       }
-      return multimodal(mapParts(text: textPart, image: imagePart, document: documentPart))
+      return multimodal(mapParts(text: textPart, image: imagePart, document: documentPart, audio: audioPart))
     }
   }
 
@@ -111,6 +140,7 @@ struct BridgedGenerationRequest: Sendable {
       case reasoning(Transcript.Reasoning, plainText: String, transcriptIndex: Int)
       case response(Transcript.Response, plainText: String, transcriptIndex: Int)
       case toolCall(Transcript.ToolCall, transcriptIndex: Int, roundMetadata: [String: GeneratedContent]?)
+      case data(CapturedDataEntry, transcriptIndex: Int)
     }
 
     let items: [Item]
@@ -126,16 +156,27 @@ struct BridgedGenerationRequest: Sendable {
         guard let type = value?["type"]?.stringValue else { return false }
         return type == fileType || (type == imageType && !allowsImageReplay)
       }
-      guard disallowed(record["content"]) || disallowed(record["summary"]) else { return }
-      let entry: Transcript.Entry
+      guard disallowed(record["content"]) || disallowed(record["summary"]) || disallowed(record["result"]) else {
+        return
+      }
+      var unsupported: [Transcript.Entry] = []
       switch source {
-      case .reasoning(let reasoning, _, _): entry = .reasoning(reasoning)
-      case .response(let response, _, _): entry = .response(response)
-      case .toolCall(let call, _, _): entry = .toolCalls(.init([call]))
+      case .reasoning(let reasoning, _, _): unsupported = [.reasoning(reasoning)]
+      case .response(let response, _, _): unsupported = [.response(response)]
+      case .toolCall(let call, _, _): unsupported = [.toolCalls(.init([call]))]
+      case .data(let captured, _):
+        if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *),
+          let type = captured.resolvedContentType
+        {
+          let meta = (try? GeneratedContent(json: captured.metadataJSON)) ?? GeneratedContent(properties: [:])
+          unsupported = [
+            .data(Transcript.DataEntry(id: captured.id, contentType: type, content: captured.content, metadata: meta))
+          ]
+        }
       }
       throw LanguageModelError.unsupportedTranscriptContent(
         .init(
-          unsupportedContent: [entry],
+          unsupportedContent: unsupported,
           debugDescription: "The replayed assistant content includes a disallowed attachment.",
         )
       )
@@ -161,6 +202,13 @@ struct BridgedGenerationRequest: Sendable {
       items.compactMap { item -> Transcript.ToolCall? in
         guard case .toolCall(let call, _, _) = item else { return nil }
         return call
+      }
+    }
+
+    var dataEntries: [CapturedDataEntry] {
+      items.compactMap { item -> CapturedDataEntry? in
+        guard case .data(let entry, _) = item else { return nil }
+        return entry
       }
     }
   }
@@ -194,6 +242,7 @@ struct BridgedGenerationRequest: Sendable {
 
     let effectiveTools: [Transcript.ToolDefinition]
     let toolChoice: ToolChoice
+    let explicitToolCallingMode: GenerationOptions.ToolCallingMode.Kind?
     let reasoningEffort: String?
     let sampling: Sampling
     let maximumResponseTokens: Int?
@@ -216,6 +265,7 @@ struct BridgedGenerationRequest: Sendable {
 
     init(request: LanguageModelExecutorGenerationRequest) throws {
       let mode = request.generationOptions.toolCallingMode
+      self.explicitToolCallingMode = mode?.kind
       if request.enabledToolDefinitions.isEmpty || mode?.kind == .disallowed {
         self.effectiveTools = []
         self.toolChoice = .none
@@ -308,6 +358,7 @@ struct BridgedGenerationRequest: Sendable {
   let turns: [Turn]
   let schema: GenerationSchema?
   let options: Options
+  let requestMetadata: [String: GeneratedContent]
 
   init(
     _ request: LanguageModelExecutorGenerationRequest,
@@ -315,8 +366,10 @@ struct BridgedGenerationRequest: Sendable {
     supportsToolMedia: Bool = false,
     support: ModelSupport = .default,
     reasoningScope: ReasoningReplayScope? = .currentTurn,
+    audioPolicy: AudioInputPolicy = .openAIResponses,
   ) throws {
     self.options = try Options(request: request)
+    self.requestMetadata = request.metadata
     if options.hasActiveTools { try support.require(.toolCalling, for: "tool calling") }
     if request.schema != nil { try support.require(.guidedGeneration, for: "guided generation") }
     if options.reasoningEffort != nil { try support.require(.reasoning, for: "reasoning") }
@@ -330,6 +383,7 @@ struct BridgedGenerationRequest: Sendable {
     var pendingAssistantItems: [AssistantTurn.Item] = []
     let attachmentEncoder = AttachmentEncoder(
       imageEncoding: imageEncoding, supportsToolMedia: supportsToolMedia, support: support,
+      audioPolicy: audioPolicy,
     )
 
     func flushPendingAssistant() {
@@ -382,8 +436,10 @@ struct BridgedGenerationRequest: Sendable {
         let content = try attachmentEncoder.encodeContent(from: output.segments, sourceEntry: entry)
         turns.append(.toolOutput(id: output.id, toolName: output.toolName, content: content))
 
-      case .data:
-        continue
+      case .data(let dataEntry):
+        if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+          pendingAssistantItems.append(.data(CapturedDataEntry(dataEntry), transcriptIndex: index))
+        }
 
       @unknown default:
         continue
@@ -410,19 +466,28 @@ struct BridgedGenerationRequest: Sendable {
 
   /// Whether the declared model support allows this prompt input, before inspecting bytes.
   @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
-  static func supportsDataAttachmentType(_ type: UTType, support: ModelSupport) -> Bool {
-    AttachmentKind(type, support: support) != nil
+  static func supportsDataAttachmentType(
+    _ type: UTType,
+    support: ModelSupport,
+    audioPolicy: AudioInputPolicy = .openAIResponses,
+  ) -> Bool {
+    AttachmentKind(type, support: support, audioPolicy: audioPolicy) != nil
   }
 
   private enum AttachmentKind: Equatable {
     case image
+    case audio(ModelSupport.AudioInputFormat)
     case document(ModelSupport.DocumentFormat)
     case text
 
-    init?(_ type: UTType, support: ModelSupport) {
+    init?(_ type: UTType, support: ModelSupport, audioPolicy: AudioInputPolicy) {
       if type.conforms(to: .image) {
         guard support.capabilities.contains(.vision), ImageEncoding.supportsInputType(type) else { return nil }
         self = .image
+      } else if let audioFormat = ModelSupport.AudioInputFormat.resolve(type, declaredIn: support.fileInputs),
+        audioPolicy.supportedWireFormats.contains(audioFormat)
+      {
+        self = .audio(audioFormat)
       } else if let format = ModelSupport.DocumentFormat.resolve(type) {
         guard support.fileInputs.contains(.document(format)) else { return nil }
         self = .document(format)
@@ -503,6 +568,7 @@ struct BridgedGenerationRequest: Sendable {
     let imageEncoding: ImageEncoding
     let supportsToolMedia: Bool
     let support: ModelSupport
+    let audioPolicy: AudioInputPolicy
 
     func encodeContent(
       from segments: [Transcript.Segment],
@@ -539,7 +605,7 @@ struct BridgedGenerationRequest: Sendable {
     }
 
     private func resolve(_ type: UTType, in entry: Transcript.Entry) throws -> AttachmentKind {
-      guard let kind = AttachmentKind(type, support: support) else {
+      guard let kind = AttachmentKind(type, support: support, audioPolicy: audioPolicy) else {
         throw LanguageModelError.unsupportedTranscriptContent(
           .init(unsupportedContent: [entry], debugDescription: "Unsupported or undeclared attachment type.")
         )
@@ -589,6 +655,35 @@ struct BridgedGenerationRequest: Sendable {
           case .image:
             let encoded = try imageEncoding.encode(imageData: data)
             return .image(encoded, label: label)
+          case .audio(let format):
+            guard format.hasValidHeader(data) else {
+              throw LanguageModelError.unsupportedTranscriptContent(
+                .init(
+                  unsupportedContent: [sourceEntry],
+                  debugDescription: "Invalid \(format.rawValue) audio attachment header or alignment.",
+                )
+              )
+            }
+            let sampleRate = (try? JSONObject.parse(dataAttachment.metadata.jsonString))?["sampleRate"]?.intValue
+            if let sampleRate, sampleRate <= 0 {
+              throw LanguageModelError.unsupportedTranscriptContent(
+                .init(
+                  unsupportedContent: [sourceEntry],
+                  debugDescription: "Audio sampleRate must be positive.",
+                )
+              )
+            }
+            if format == .linearPCM, audioPolicy.requiresPCMSampleRate {
+              guard let sampleRate, (8_000...48_000).contains(sampleRate) else {
+                throw LanguageModelError.unsupportedTranscriptContent(
+                  .init(
+                    unsupportedContent: [sourceEntry],
+                    debugDescription: "Linear PCM audio input requires a sampleRate between 8000 and 48000 Hz.",
+                  )
+                )
+              }
+            }
+            return .audio(InlineAudio(format: format, data: data, sampleRate: sampleRate), label: label)
           case .document(let format):
             guard data.starts(with: format.header) else {
               throw LanguageModelError.unsupportedTranscriptContent(

@@ -25,6 +25,38 @@ extension Attachment where Content == PromptFile {
     self.init(PromptFile(attachment))
   }
 
+  /// Creates an image attachment from a previously generated image, stripping internal replay metadata.
+  public init(_ image: GeneratedImage) {
+    let attachment = Transcript.DataAttachment(contentType: image.contentType, content: image.data)
+    self.init(PromptFile(attachment))
+  }
+
+  /// Creates an audio attachment from a previously generated audio entry, stripping internal replay
+  /// metadata and preserving `sampleRate` for uncontainerized linear PCM.
+  public init(_ audio: GeneratedAudio) {
+    var meta = JSONObject()
+    if audio.contentType == .remoteLinearPCM, let sampleRate = audio.sampleRate {
+      meta["sampleRate"] = .integer(Int64(sampleRate))
+    }
+    let attachment = Transcript.DataAttachment(
+      contentType: audio.contentType,
+      content: audio.data,
+      metadata: DataEntryMetadataCodec.generatedContent(from: meta),
+    )
+    self.init(PromptFile(attachment))
+  }
+
+  /// Creates an uncontainerized mono 16-bit little-endian linear PCM audio attachment with its sample rate.
+  public init(linearPCMData: Data, sampleRate: Int) {
+    let metadata = DataEntryMetadataCodec.generatedContent(from: ["sampleRate": .integer(Int64(sampleRate))])
+    let attachment = Transcript.DataAttachment(
+      contentType: .remoteLinearPCM,
+      content: linearPCMData,
+      metadata: metadata,
+    )
+    self.init(PromptFile(attachment))
+  }
+
   /// Reads a local file synchronously and infers its content type from the file's resource values.
   ///
   /// The attachment retains the bytes, not the URL or filename. Check your app's size
