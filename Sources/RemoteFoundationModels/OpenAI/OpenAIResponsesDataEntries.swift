@@ -66,12 +66,142 @@ enum OpenAIResponsesDataEntryBuilder {
     )
   }
 
+  static func makeHostedToolEntries(
+    from hostedItems: [OpenAIResponsesSSEAccumulator.DecodedHostedToolItem],
+    defaultImageFormat: ModelSupport.ImageOutputFormat,
+  ) -> [OpenAINormalizedDataEntry] {
+    var outputQueuesByCallID: [String: [Int]] = [:]
+    for (index, hosted) in hostedItems.enumerated() where hosted.type == "shell_call_output" {
+      if let callID = nonEmptyString(hosted.item["call_id"]) {
+        outputQueuesByCallID[callID, default: []].append(index)
+      }
+    }
+
+    var pairedOutputForCall: [Int: Int] = [:]
+    var consumedOutputs: Set<Int> = []
+    for (index, hosted) in hostedItems.enumerated() where hosted.type == "shell_call" {
+      if let callID = nonEmptyString(hosted.item["call_id"]),
+        var queue = outputQueuesByCallID[callID], !queue.isEmpty
+      {
+        let matchedOutputIndex = queue.removeFirst()
+        outputQueuesByCallID[callID] = queue
+        pairedOutputForCall[index] = matchedOutputIndex
+        consumedOutputs.insert(matchedOutputIndex)
+      }
+    }
+
+    var entries: [OpenAINormalizedDataEntry] = []
+    for (index, hosted) in hostedItems.enumerated() {
+      if consumedOutputs.contains(index) { continue }
+      switch hosted.type {
+      case "image_generation_call":
+        if let imageEntry = makeCompletedImage(
+          outputIndex: hosted.outputIndex,
+          item: hosted.item,
+          fallbackFormat: defaultImageFormat,
+        ) {
+          entries.append(.init(entryKey: "img_\(hosted.outputIndex)", entry: imageEntry, isFinalMedia: true))
+        }
+      case "shell_call":
+        let pairedOutput = pairedOutputForCall[index].map { hostedItems[$0].item }
+        if let shellEntry = makeShellOutput(
+          outputIndex: hosted.outputIndex,
+          callItem: hosted.item,
+          outputItem: pairedOutput,
+        ) {
+          entries.append(.init(entryKey: "hosted_\(hosted.outputIndex)", entry: shellEntry))
+        }
+      case "shell_call_output":
+        if let shellEntry = makeShellOutput(
+          outputIndex: hosted.outputIndex,
+          callItem: nil,
+          outputItem: hosted.item,
+        ) {
+          entries.append(.init(entryKey: "hosted_\(hosted.outputIndex)", entry: shellEntry))
+        }
+      default:
+        if let toolEntry = makeHostedToolOutput(outputIndex: hosted.outputIndex, item: hosted.item) {
+          entries.append(.init(entryKey: "hosted_\(hosted.outputIndex)", entry: toolEntry))
+        }
+      }
+    }
+    return entries
+  }
+
+  static func makeShellOutput(
+    outputIndex: Int,
+    callItem: JSONObject?,
+    outputItem: JSONObject?,
+  ) -> CapturedDataEntry? {
+    guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return nil }
+
+    let callID = nonEmptyString(callItem?["call_id"]) ?? nonEmptyString(outputItem?["call_id"])
+    let itemID = nonEmptyString(callItem?["id"]) ?? nonEmptyString(outputItem?["id"])
+    let entryID = itemID ?? callID ?? "tool_\(outputIndex)"
+
+    let callStatus = nonEmptyString(callItem?["status"])
+    let outputStatus = nonEmptyString(outputItem?["status"])
+    let status: String?
+    if callStatus?.lowercased() == "failed" || outputStatus?.lowercased() == "failed" {
+      status = "failed"
+    } else {
+      status = outputStatus ?? callStatus
+    }
+    let isError =
+      status?.lowercased() == "failed"
+      || hasNonNullField("error", in: callItem)
+      || hasNonNullField("error", in: outputItem)
+
+    let actionObj = callItem?["action"]?.objectValue
+    let commands = (actionObj?["commands"]?.arrayValue ?? []).compactMap(\.stringValue)
+    let timeoutMs = actionObj?["timeout_ms"]?.intValue
+    let containerID = nonEmptyString(callItem?["environment"]?["container_id"])
+    let maxOutputLength = outputItem?["max_output_length"]?.intValue ?? actionObj?["max_output_length"]?.intValue
+
+    var outputs: [HostedToolOutput.Shell.CommandOutput] = []
+    for rawChunk in outputItem?["output"]?.arrayValue ?? [] {
+      guard let chunkObj = rawChunk.objectValue else { continue }
+      let stdout = chunkObj["stdout"]?.stringValue ?? ""
+      let stderr = chunkObj["stderr"]?.stringValue ?? ""
+      let outcome: HostedToolOutput.Shell.Outcome?
+      if let outcomeObj = chunkObj["outcome"]?.objectValue {
+        switch outcomeObj["type"]?.stringValue?.lowercased() {
+        case "exit":
+          outcome = outcomeObj["exit_code"]?.intValue.map(HostedToolOutput.Shell.Outcome.exit)
+        case "timeout":
+          outcome = .timeout
+        default:
+          outcome = nil
+        }
+      } else {
+        outcome = nil
+      }
+      outputs.append(.init(stdout: stdout, stderr: stderr, outcome: outcome))
+    }
+
+    let output = HostedToolOutput(
+      id: entryID,
+      callID: callID ?? itemID,
+      status: status,
+      isError: isError,
+      kind: .shell(
+        .init(
+          commands: commands,
+          containerID: containerID,
+          timeoutMs: timeoutMs,
+          maxOutputLength: maxOutputLength,
+          outputs: outputs,
+        )),
+    )
+    return CapturedDataEntry(output.transcriptRepresentation)
+  }
+
   static func makeHostedToolOutput(outputIndex: Int, item: JSONObject) -> CapturedDataEntry? {
     guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return nil }
     let type = item["type"]?.stringValue?.lowercased() ?? ""
     let callID = item["id"]?.stringValue
     let status = item["status"]?.stringValue
-    let isError = status?.lowercased() == "failed" || (item["error"] != nil && item["error"]?.isNull == false)
+    let isError = status?.lowercased() == "failed" || hasNonNullField("error", in: item)
 
     let kind: HostedToolOutput.Kind
     switch type {
@@ -89,6 +219,38 @@ enum OpenAIResponsesDataEntryBuilder {
         guard let url = raw["url"]?.stringValue, !url.isEmpty else { return nil }
         return .init(url: url, title: raw["title"]?.stringValue, type: raw["type"]?.stringValue)
       }
+      var results: [HostedToolOutput.WebSearch.Result] = []
+      if let rawResults = item["results"]?.arrayValue {
+        results.reserveCapacity(rawResults.count)
+        for raw in rawResults {
+          guard let obj = raw.objectValue else { continue }
+          switch obj["type"]?.stringValue?.lowercased() ?? "" {
+          case "text_result":
+            let url = nonEmptyString(obj["url"])
+            let title = nonEmptyString(obj["title"])
+            let snippet = nonEmptyString(obj["snippet"])
+            if url != nil || title != nil || snippet != nil {
+              results.append(.text(.init(url: url, title: title, snippet: snippet)))
+            }
+          case "image_result":
+            guard let imageURL = nonEmptyString(obj["image_url"]) else { continue }
+            results.append(
+              .image(
+                .init(
+                  imageURL: imageURL,
+                  sourceWebsiteURL: nonEmptyString(obj["source_website_url"]),
+                  thumbnailURL: nonEmptyString(obj["thumbnail_url"]),
+                  caption: nonEmptyString(obj["caption"]),
+                  imageWidth: obj["image_width"]?.intValue,
+                  imageHeight: obj["image_height"]?.intValue,
+                  thumbnailWidth: obj["thumbnail_width"]?.intValue,
+                  thumbnailHeight: obj["thumbnail_height"]?.intValue,
+                )))
+          default:
+            continue
+          }
+        }
+      }
       kind = .webSearch(
         .init(
           action: actionType,
@@ -96,6 +258,7 @@ enum OpenAIResponsesDataEntryBuilder {
           url: actionObj?["url"]?.stringValue,
           pattern: actionObj?["pattern"]?.stringValue,
           sources: sources,
+          results: results,
         ))
 
     case "code_interpreter_call":
@@ -121,11 +284,20 @@ enum OpenAIResponsesDataEntryBuilder {
     case "file_search_call":
       let queries = (item["queries"]?.arrayValue ?? []).compactMap(\.stringValue).filter { !$0.isEmpty }
       let results: [HostedToolOutput.FileSearch.Result] = (item["results"]?.arrayValue ?? []).map { raw in
-        .init(
+        var attributes: [String: HostedToolOutput.FileSearch.AttributeValue] = [:]
+        if let rawAttrs = raw["attributes"]?.objectValue {
+          for (key, value) in rawAttrs where !value.isNull {
+            if let parsed = parseFileSearchAttribute(value) {
+              attributes[key] = parsed
+            }
+          }
+        }
+        return .init(
           fileID: raw["file_id"]?.stringValue,
           filename: raw["filename"]?.stringValue,
           text: raw["text"]?.stringValue,
           score: raw["score"]?.doubleValue,
+          attributes: attributes,
         )
       }
       kind = .fileSearch(.init(queries: queries, results: results))
@@ -142,6 +314,29 @@ enum OpenAIResponsesDataEntryBuilder {
       kind: kind,
     )
     return CapturedDataEntry(output.transcriptRepresentation)
+  }
+
+  private static func nonEmptyString(_ value: JSONValue?) -> String? {
+    guard let value, !value.isNull, let string = value.stringValue, !string.isEmpty else {
+      return nil
+    }
+    return string
+  }
+
+  private static func hasNonNullField(_ key: String, in object: JSONObject?) -> Bool {
+    guard let value = object?[key], !value.isNull else { return false }
+    return true
+  }
+
+  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  private static func parseFileSearchAttribute(_ value: JSONValue) -> HostedToolOutput.FileSearch.AttributeValue? {
+    switch value {
+    case .string(let v): .string(v)
+    case .integer(let v): .integer(v)
+    case .double(let v, _): v.isFinite ? .double(v) : nil
+    case .bool(let v): .bool(v)
+    default: nil
+    }
   }
 
   static func makeCitations(

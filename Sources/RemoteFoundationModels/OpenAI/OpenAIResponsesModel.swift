@@ -280,23 +280,10 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         }
       }
 
-      var dataEntries: [OpenAINormalizedDataEntry] = []
-      for hosted in accumulator.extractHostedToolItems() {
-        if hosted.type == "image_generation_call" {
-          if let imageEntry = OpenAIResponsesDataEntryBuilder.makeCompletedImage(
-            outputIndex: hosted.outputIndex,
-            item: hosted.item,
-            fallbackFormat: defaultImageFormat,
-          ) {
-            dataEntries.append(.init(entryKey: "img_\(hosted.outputIndex)", entry: imageEntry, isFinalMedia: true))
-          }
-        } else if let toolEntry = OpenAIResponsesDataEntryBuilder.makeHostedToolOutput(
-          outputIndex: hosted.outputIndex,
-          item: hosted.item,
-        ) {
-          dataEntries.append(.init(entryKey: "hosted_\(hosted.outputIndex)", entry: toolEntry))
-        }
-      }
+      var dataEntries = OpenAIResponsesDataEntryBuilder.makeHostedToolEntries(
+        from: accumulator.extractHostedToolItems(),
+        defaultImageFormat: defaultImageFormat,
+      )
 
       if let structuredEntryKey {
         let combinedAnnotations = records.flatMap(\.annotations)

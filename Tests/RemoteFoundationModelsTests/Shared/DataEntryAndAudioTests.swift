@@ -99,7 +99,61 @@ struct DataEntryAndAudioTests {
       callID: "ws_1",
       status: "completed",
       kind: .webSearch(
-        .init(action: "search", queries: ["swift 6.4"], sources: [.init(url: "https://swift.org", title: "Swift")])),
+        .init(
+          action: "search",
+          queries: ["swift 6.4"],
+          sources: [.init(url: "https://swift.org", title: "Swift")],
+          results: [
+            .text(.init(url: "https://swift.org", title: "Swift", snippet: "Swift 6.4 release")),
+            .image(
+              .init(
+                imageURL: "https://swift.org/logo.png",
+                sourceWebsiteURL: "https://swift.org",
+                caption: "Swift logo",
+                imageWidth: 512,
+                imageHeight: 512,
+              )),
+          ],
+        )),
+    )
+    let shellTool = HostedToolOutput(
+      id: "tool-shell",
+      callID: "call_sh_1",
+      status: "completed",
+      kind: .shell(
+        .init(
+          commands: ["ls -la"],
+          containerID: "cntr_1",
+          timeoutMs: 10_000,
+          maxOutputLength: 4096,
+          outputs: [
+            .init(stdout: "README.md\n", stderr: "", outcome: .exit(0)),
+            .init(stdout: "", stderr: "timeout", outcome: .timeout),
+          ],
+        )),
+    )
+    let fileSearchTool = HostedToolOutput(
+      id: "tool-fs",
+      callID: "fs_1",
+      status: "completed",
+      kind: .fileSearch(
+        .init(
+          queries: ["policy"],
+          results: [
+            .init(
+              fileID: "f1",
+              filename: "policy.pdf",
+              text: "Allowed",
+              score: 0.9,
+              attributes: [
+                "category": .string("legal"),
+                "year": .integer(2026),
+                "weight": .double(0.75),
+                "active": .bool(true),
+              ],
+            )
+          ],
+        )),
     )
 
     let transcript = Transcript(entries: [
@@ -107,23 +161,53 @@ struct DataEntryAndAudioTests {
       .data(audio.transcriptRepresentation),
       .data(citations.transcriptRepresentation),
       .data(tool.transcriptRepresentation),
+      .data(shellTool.transcriptRepresentation),
+      .data(fileSearchTool.transcriptRepresentation),
     ])
     let encoded = try JSONEncoder().encode(transcript)
     let decoded = try JSONDecoder().decode(Transcript.self, from: encoded)
-    try #require(decoded.count == 4)
+    try #require(decoded.count == 6)
 
     guard case .data(let d0) = decoded[0],
       case .data(let d1) = decoded[1],
       case .data(let d2) = decoded[2],
-      case .data(let d3) = decoded[3]
+      case .data(let d3) = decoded[3],
+      case .data(let d4) = decoded[4],
+      case .data(let d5) = decoded[5]
     else {
-      Issue.record("Expected four .data transcript entries")
+      Issue.record("Expected six .data transcript entries")
       return
     }
     #expect(try GeneratedImage(d0) == image)
     #expect(try GeneratedAudio(d1) == audio)
     #expect(try ResponseCitations(d2) == citations)
     #expect(try HostedToolOutput(d3) == tool)
+    #expect(try HostedToolOutput(d4) == shellTool)
+    #expect(try HostedToolOutput(d5) == fileSearchTool)
+
+    // Older persisted HostedToolOutput payloads lacking WebSearch.results / FileSearch.Result.attributes still decode.
+    let legacyWebSearchEntry = Transcript.DataEntry(
+      id: "legacy-ws",
+      contentType: .remoteHostedToolOutput,
+      content: Data(
+        #"{"isError":false,"kind":{"webSearch":{"_0":{"queries":["swift"],"sources":[]}}}}"#.utf8
+      ),
+      metadata: GeneratedContent(properties: [:]),
+    )
+    let decodedLegacyWS = try HostedToolOutput(legacyWebSearchEntry)
+    #expect(decodedLegacyWS.kind == .webSearch(.init(queries: ["swift"], results: [])))
+
+    let legacyFileSearchEntry = Transcript.DataEntry(
+      id: "legacy-fs",
+      contentType: .remoteHostedToolOutput,
+      content: Data(
+        #"{"isError":false,"kind":{"fileSearch":{"_0":{"queries":["q"],"results":[{"fileID":"f1"}]}}}}"#.utf8
+      ),
+      metadata: GeneratedContent(properties: [:]),
+    )
+    let decodedLegacyFS = try HostedToolOutput(legacyFileSearchEntry)
+    #expect(
+      decodedLegacyFS.kind == .fileSearch(.init(queries: ["q"], results: [.init(fileID: "f1", attributes: [:])])))
 
     // Wrong UTType fails decoding cleanly with content-free default description.
     do {

@@ -12,6 +12,8 @@ extension OpenAIResponsesModel {
     case codeInterpreter = "code_interpreter"
     /// Hosted vector-store file search tool (`file_search`).
     case fileSearch = "file_search"
+    /// Hosted container shell tool (`shell`).
+    case shell = "shell"
   }
 
   /// A server-executed built-in tool authorized for an ``OpenAIResponsesModel``.
@@ -20,6 +22,51 @@ extension OpenAIResponsesModel {
   /// `LanguageModelSession(tools:)`, keeping `Transcript.Instructions.toolDefinitions` reserved
   /// for local Swift `Tool` implementations.
   public enum HostedTool: Sendable, Hashable {
+    /// Memory tier for an auto-provisioned hosted container (`code_interpreter` or `shell`).
+    public enum ContainerMemoryLimit: String, Sendable, Hashable, Codable {
+      /// 1 GiB container memory.
+      case oneGB = "1g"
+      /// 4 GiB container memory.
+      case fourGB = "4g"
+      /// 16 GiB container memory.
+      case sixteenGB = "16g"
+      /// 64 GiB container memory.
+      case sixtyFourGB = "64g"
+    }
+
+    /// Keyless outbound network policy for an auto-provisioned hosted container (`code_interpreter` or `shell`).
+    ///
+    /// Secret-bearing `domain_secrets` are intentionally excluded to preserve keyless `Executor.Configuration`.
+    public enum ContainerNetworkPolicy: Sendable, Hashable {
+      /// Explicitly disable outbound network access (`{"type": "disabled"}`).
+      case disabled
+      /// Allow outbound network access only to the specified domains (`{"type": "allowlist", ...}`).
+      case allowlist(allowedDomains: [String])
+
+      func validate() throws {
+        if case .allowlist(let domains) = self {
+          guard !domains.isEmpty,
+            domains.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+          else {
+            throw RemoteModelError.incompatibleEndpoint(
+              message: "ContainerNetworkPolicy.allowlist requires at least one non-empty domain."
+            )
+          }
+        }
+      }
+
+      func encodeWire() -> JSONObject {
+        switch self {
+        case .disabled:
+          return JSONObject([("type", .string("disabled"))])
+        case .allowlist(let domains):
+          return JSONObject([
+            ("type", .string("allowlist")),
+            ("allowed_domains", .array(domains.map(JSONValue.string))),
+          ])
+        }
+      }
+    }
     /// Hosted image generation (`type: "image_generation"`).
     public struct ImageGeneration: Sendable, Hashable {
       /// Generation mode (`generate`, `edit`, or `auto`).
@@ -208,6 +255,43 @@ extension OpenAIResponsesModel {
         case image
       }
 
+      /// Returned-token budget policy for Responses `web_search` on supported reasoning models.
+      public enum ReturnTokenBudget: String, Sendable, Hashable, Codable {
+        /// Standard returned-token budget (`"default"`).
+        case `default`
+        /// Remove the default returned-token cap for extended research runs (`"unlimited"`).
+        case unlimited
+      }
+
+      /// Image-specific search settings (`image_settings`).
+      public struct ImageSettings: Sendable, Hashable, Codable {
+        /// Maximum number of image results to return (must be at least `1`).
+        public var maxResults: Int?
+        /// Whether to request short image captions when available.
+        public var caption: Bool?
+
+        /// Creates web-search image settings.
+        public init(maxResults: Int? = nil, caption: Bool? = nil) {
+          self.maxResults = maxResults
+          self.caption = caption
+        }
+
+        func validate() throws {
+          if let maxResults, maxResults < 1 {
+            throw RemoteModelError.incompatibleEndpoint(
+              message: "WebSearch.ImageSettings.maxResults must be at least 1."
+            )
+          }
+        }
+
+        func encodeWire() -> JSONObject? {
+          var obj = JSONObject()
+          if let maxResults { obj["max_results"] = .integer(Int64(maxResults)) }
+          if let caption { obj["caption"] = .bool(caption) }
+          return obj.isEmpty ? nil : obj
+        }
+      }
+
       /// Approximate user location hint for localized search results.
       public struct UserLocation: Sendable, Hashable, Codable {
         /// City name (for example `"Tokyo"`).
@@ -256,8 +340,18 @@ extension OpenAIResponsesModel {
       public var userLocation: UserLocation?
       /// Requested search result content types.
       public var searchContentTypes: [SearchContentType]?
+      /// Image-specific search settings (`image_settings`).
+      public var imageSettings: ImageSettings?
+      /// Returned-token budget policy (`return_token_budget`).
+      public var returnTokenBudget: ReturnTokenBudget?
       /// Automatically add `"web_search_call.action.sources"` to `include` (default `true`).
       public var includesSources: Bool
+      /// Controls adding `"web_search_call.results"` to `include`.
+      ///
+      /// When `nil` (default), automatically enables `"web_search_call.results"` if
+      /// ``searchContentTypes`` contains `.image` or ``imageSettings`` specifies a setting, and
+      /// omits it for plain text search. Set explicitly to `true` or `false` to override.
+      public var includesResults: Bool?
 
       /// Creates an OpenAI Responses `web_search` hosted tool configuration.
       public init(
@@ -268,7 +362,10 @@ extension OpenAIResponsesModel {
         searchContextSize: SearchContextSize? = nil,
         userLocation: UserLocation? = nil,
         searchContentTypes: [SearchContentType]? = nil,
+        imageSettings: ImageSettings? = nil,
+        returnTokenBudget: ReturnTokenBudget? = nil,
         includesSources: Bool = true,
+        includesResults: Bool? = nil,
       ) {
         self.wireType = wireType
         self.externalWebAccess = externalWebAccess
@@ -277,7 +374,18 @@ extension OpenAIResponsesModel {
         self.searchContextSize = searchContextSize
         self.userLocation = userLocation
         self.searchContentTypes = searchContentTypes
+        self.imageSettings = imageSettings
+        self.returnTokenBudget = returnTokenBudget
         self.includesSources = includesSources
+        self.includesResults = includesResults
+      }
+
+      var effectiveIncludesResults: Bool {
+        includesResults ?? (searchContentTypes?.contains(.image) == true || imageSettings?.encodeWire() != nil)
+      }
+
+      func validate() throws {
+        try imageSettings?.validate()
       }
 
       func encodeWire() -> JSONObject {
@@ -296,28 +404,26 @@ extension OpenAIResponsesModel {
         if let searchContentTypes, !searchContentTypes.isEmpty {
           obj["search_content_types"] = .array(searchContentTypes.map { .string($0.rawValue) })
         }
+        if let imageSettingsObj = imageSettings?.encodeWire() {
+          obj["image_settings"] = .object(imageSettingsObj)
+        }
+        if let returnTokenBudget {
+          obj["return_token_budget"] = .string(returnTokenBudget.rawValue)
+        }
         return obj
       }
     }
 
     /// Hosted code interpreter (`type: "code_interpreter"`).
     public struct CodeInterpreter: Sendable, Hashable {
-      /// Memory tier for an auto-provisioned container.
-      public enum MemoryLimit: String, Sendable, Hashable, Codable {
-        /// 1 GiB container memory.
-        case oneGB = "1g"
-        /// 4 GiB container memory.
-        case fourGB = "4g"
-        /// 16 GiB container memory.
-        case sixteenGB = "16g"
-        /// 64 GiB container memory.
-        case sixtyFourGB = "64g"
-      }
-
       /// Container selection for code execution.
       public enum Container: Sendable, Hashable {
-        /// Provision an automatic container with optional preloaded file IDs and memory tier.
-        case auto(fileIDs: [String] = [], memoryLimit: MemoryLimit? = nil)
+        /// Provision an automatic container with optional preloaded files, memory tier, and network policy.
+        case auto(
+          fileIDs: [String] = [],
+          memoryLimit: ContainerMemoryLimit? = nil,
+          networkPolicy: ContainerNetworkPolicy? = nil,
+        )
         /// Reuse an existing hosted container by identifier.
         case existing(String)
       }
@@ -333,18 +439,30 @@ extension OpenAIResponsesModel {
         self.includesOutputs = includesOutputs
       }
 
+      func validate() throws {
+        switch container {
+        case .auto(let fileIDs, _, let networkPolicy):
+          try OpenAIResponsesModel.HostedTool.validateAutoContainer(
+            fileIDs: fileIDs,
+            networkPolicy: networkPolicy,
+            toolLabel: "CodeInterpreter",
+          )
+        case .existing(let id):
+          try OpenAIResponsesModel.HostedTool.validateContainerID(id, toolLabel: "CodeInterpreter")
+        }
+      }
+
       func encodeWire() -> JSONObject {
         var obj = JSONObject([("type", .string("code_interpreter"))])
         switch container {
-        case .auto(let fileIDs, let memoryLimit):
-          var containerObj = JSONObject([("type", .string("auto"))])
-          if !fileIDs.isEmpty {
-            containerObj["file_ids"] = .array(fileIDs.map(JSONValue.string))
-          }
-          if let memoryLimit {
-            containerObj["memory_limit"] = .string(memoryLimit.rawValue)
-          }
-          obj["container"] = .object(containerObj)
+        case .auto(let fileIDs, let memoryLimit, let networkPolicy):
+          obj["container"] = .object(
+            OpenAIResponsesModel.HostedTool.encodeAutoContainer(
+              type: "auto",
+              fileIDs: fileIDs,
+              memoryLimit: memoryLimit,
+              networkPolicy: networkPolicy,
+            ))
         case .existing(let id):
           obj["container"] = .string(id)
         }
@@ -352,44 +470,108 @@ extension OpenAIResponsesModel {
       }
     }
 
-    /// Hosted vector-store file search (`type: "file_search"`).
-    public struct FileSearch: Sendable, Hashable {
-      /// Vector store identifiers to search.
-      public var vectorStoreIDs: [String]
-      /// Maximum number of results to retrieve (`1...50`), if specified.
-      public var maxNumResults: Int? {
-        didSet { maxNumResults = maxNumResults.map { min(max($0, 1), 50) } }
-      }
-      /// Minimum ranking score threshold (`0.0...1.0`), if specified.
-      public var scoreThreshold: Double? {
-        didSet { scoreThreshold = scoreThreshold.map { $0.clampedUnitInterval(default: 0.0) } }
-      }
-      /// Automatically add `"file_search_call.results"` to `include` (default `true`).
-      public var includesResults: Bool
+    /// Hosted Linux container shell (`type: "shell"`).
+    ///
+    /// Configures OpenAI-hosted container execution (`container_auto` or `container_reference`).
+    /// Client-executed local shell loops (`environment: { type: "local" }`) are not hosted tools.
+    public struct Shell: Sendable, Hashable {
+      /// Skill bundle mounted in an auto-provisioned hosted shell container.
+      public enum Skill: Sendable, Hashable {
+        /// Reference a versioned skill created via `/v1/skills` (`type: "skill_reference"`).
+        case reference(skillID: String, version: String? = nil)
 
-      /// Creates an OpenAI Responses `file_search` hosted tool configuration.
-      public init(
-        vectorStoreIDs: [String],
-        maxNumResults: Int? = nil,
-        scoreThreshold: Double? = nil,
-        includesResults: Bool = true,
-      ) {
-        self.vectorStoreIDs = vectorStoreIDs
-        self.maxNumResults = maxNumResults.map { min(max($0, 1), 50) }
-        self.scoreThreshold = scoreThreshold.map { $0.clampedUnitInterval(default: 0.0) }
-        self.includesResults = includesResults
+        func validate() throws {
+          switch self {
+          case .reference(let skillID, let version):
+            guard !skillID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+              throw RemoteModelError.incompatibleEndpoint(
+                message: "Shell skill reference requires a non-empty skillID."
+              )
+            }
+            if let version, version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+              throw RemoteModelError.incompatibleEndpoint(
+                message: "Shell skill reference version must not be empty."
+              )
+            }
+          }
+        }
+
+        func encodeWire() -> JSONObject {
+          switch self {
+          case .reference(let skillID, let version):
+            var obj = JSONObject([
+              ("type", .string("skill_reference")),
+              ("skill_id", .string(skillID)),
+            ])
+            if let version, !version.isEmpty {
+              obj["version"] = .string(version)
+            }
+            return obj
+          }
+        }
+      }
+
+      /// Hosted container environment for shell execution.
+      public enum Environment: Sendable, Hashable {
+        /// Provision an automatic container (`type: "container_auto"`).
+        case auto(
+          fileIDs: [String] = [],
+          memoryLimit: ContainerMemoryLimit? = nil,
+          networkPolicy: ContainerNetworkPolicy? = nil,
+          skills: [Skill] = [],
+        )
+        /// Reuse an existing container created via `/v1/containers` (`type: "container_reference"`).
+        case existing(String)
+      }
+
+      /// Hosted execution environment (default `.auto()`).
+      public var environment: Environment
+
+      /// Creates an OpenAI Responses hosted `shell` tool configuration.
+      public init(environment: Environment = .auto()) {
+        self.environment = environment
+      }
+
+      func validate() throws {
+        switch environment {
+        case .auto(let fileIDs, _, let networkPolicy, let skills):
+          try OpenAIResponsesModel.HostedTool.validateAutoContainer(
+            fileIDs: fileIDs,
+            networkPolicy: networkPolicy,
+            toolLabel: "Shell",
+          )
+          for skill in skills {
+            try skill.validate()
+          }
+        case .existing(let id):
+          try OpenAIResponsesModel.HostedTool.validateContainerID(id, toolLabel: "Shell")
+        }
       }
 
       func encodeWire() -> JSONObject {
-        var obj = JSONObject([
-          ("type", .string("file_search")),
-          ("vector_store_ids", .array(vectorStoreIDs.map(JSONValue.string))),
-        ])
-        if let maxNumResults { obj["max_num_results"] = .integer(Int64(maxNumResults)) }
-        if let scoreThreshold {
-          obj["ranking_options"] = .object(["score_threshold": .double(scoreThreshold)])
+        let envObj: JSONObject
+        switch environment {
+        case .auto(let fileIDs, let memoryLimit, let networkPolicy, let skills):
+          var obj = OpenAIResponsesModel.HostedTool.encodeAutoContainer(
+            type: "container_auto",
+            fileIDs: fileIDs,
+            memoryLimit: memoryLimit,
+            networkPolicy: networkPolicy,
+          )
+          if !skills.isEmpty {
+            obj["skills"] = .array(skills.map { .object($0.encodeWire()) })
+          }
+          envObj = obj
+        case .existing(let id):
+          envObj = JSONObject([
+            ("type", .string("container_reference")),
+            ("container_id", .string(id)),
+          ])
         }
-        return obj
+        return JSONObject([
+          ("type", .string("shell")),
+          ("environment", .object(envObj)),
+        ])
       }
     }
 
@@ -401,6 +583,8 @@ extension OpenAIResponsesModel {
     case codeInterpreter(CodeInterpreter = .init())
     /// Authorize hosted vector-store file search.
     case fileSearch(FileSearch)
+    /// Authorize hosted container shell execution.
+    case shell(Shell = .init())
 
     /// Category identifier of this hosted tool.
     public var kind: HostedToolKind {
@@ -409,6 +593,7 @@ extension OpenAIResponsesModel {
       case .webSearch: .webSearch
       case .codeInterpreter: .codeInterpreter
       case .fileSearch: .fileSearch
+      case .shell: .shell
       }
     }
 
@@ -418,20 +603,94 @@ extension OpenAIResponsesModel {
       case .webSearch(let config): config.wireType.rawValue
       case .codeInterpreter: "code_interpreter"
       case .fileSearch: "file_search"
+      case .shell: "shell"
       }
     }
 
-    var autoIncludeSelector: String? {
+    var autoIncludeSelectors: [String] {
+      switch self {
+      case .imageGeneration, .shell:
+        return []
+      case .webSearch(let config):
+        var selectors: [String] = []
+        if config.includesSources { selectors.append("web_search_call.action.sources") }
+        if config.effectiveIncludesResults { selectors.append("web_search_call.results") }
+        return selectors
+      case .codeInterpreter(let config):
+        return config.includesOutputs ? ["code_interpreter_call.outputs"] : []
+      case .fileSearch(let config):
+        return config.includesResults ? ["file_search_call.results"] : []
+      }
+    }
+
+    func validate() throws {
       switch self {
       case .imageGeneration:
-        nil
+        break
       case .webSearch(let config):
-        config.includesSources ? "web_search_call.action.sources" : nil
+        try config.validate()
       case .codeInterpreter(let config):
-        config.includesOutputs ? "code_interpreter_call.outputs" : nil
+        try config.validate()
       case .fileSearch(let config):
-        config.includesResults ? "file_search_call.results" : nil
+        try config.validate()
+      case .shell(let config):
+        try config.validate()
       }
+    }
+
+    func encodeWire(imageGenerationMask: TurnControls.ImageMask?) -> JSONObject {
+      switch self {
+      case .imageGeneration(let config):
+        config.encodeWire(mask: imageGenerationMask)
+      case .webSearch(let config):
+        config.encodeWire()
+      case .codeInterpreter(let config):
+        config.encodeWire()
+      case .fileSearch(let config):
+        config.encodeWire()
+      case .shell(let config):
+        config.encodeWire()
+      }
+    }
+
+    static func validateAutoContainer(
+      fileIDs: [String],
+      networkPolicy: ContainerNetworkPolicy?,
+      toolLabel: String,
+    ) throws {
+      guard fileIDs.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+        throw RemoteModelError.incompatibleEndpoint(
+          message: "\(toolLabel) container fileIDs must not contain empty values."
+        )
+      }
+      try networkPolicy?.validate()
+    }
+
+    static func validateContainerID(_ id: String, toolLabel: String) throws {
+      guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        throw RemoteModelError.incompatibleEndpoint(
+          message: "\(toolLabel) container ID must not be empty."
+        )
+      }
+    }
+
+    static func encodeAutoContainer(
+      type: String,
+      fileIDs: [String],
+      memoryLimit: ContainerMemoryLimit?,
+      networkPolicy: ContainerNetworkPolicy?,
+    ) -> JSONObject {
+      var obj = JSONObject([("type", .string(type))])
+      if !fileIDs.isEmpty {
+        obj["file_ids"] = .array(fileIDs.map(JSONValue.string))
+      }
+      if let memoryLimit {
+        obj["memory_limit"] = .string(memoryLimit.rawValue)
+      }
+      if let networkPolicy {
+        obj["network_policy"] = .object(networkPolicy.encodeWire())
+      }
+      return obj
     }
   }
 

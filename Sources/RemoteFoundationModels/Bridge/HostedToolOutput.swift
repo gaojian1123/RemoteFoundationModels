@@ -27,6 +27,74 @@ public struct HostedToolOutput: DataEntryRepresentable, Equatable {
       }
     }
 
+    /// A raw webpage text result returned inside `web_search_call.results[]`.
+    public struct TextResult: Sendable, Hashable, Codable {
+      /// Webpage URL, if present.
+      public var url: String?
+      /// Webpage title, if present.
+      public var title: String?
+      /// Webpage text snippet, if present.
+      public var snippet: String?
+
+      /// Creates a web search text result record.
+      public init(url: String? = nil, title: String? = nil, snippet: String? = nil) {
+        self.url = url
+        self.title = title
+        self.snippet = snippet
+      }
+    }
+
+    /// A raw image search result returned inside `web_search_call.results[]`.
+    ///
+    /// URL-only image results stay as references here without performing hidden downloads.
+    public struct ImageResult: Sendable, Hashable, Codable {
+      /// Canonical image URL for the result.
+      public var imageURL: String
+      /// Source page URL where the image was found, if present.
+      public var sourceWebsiteURL: String?
+      /// Thumbnail image URL, if present.
+      public var thumbnailURL: String?
+      /// Short image description or caption, if present.
+      public var caption: String?
+      /// Indexed original image width in pixels, if present.
+      public var imageWidth: Int?
+      /// Indexed original image height in pixels, if present.
+      public var imageHeight: Int?
+      /// Indexed thumbnail width in pixels, if present.
+      public var thumbnailWidth: Int?
+      /// Indexed thumbnail height in pixels, if present.
+      public var thumbnailHeight: Int?
+
+      /// Creates a web search image result record.
+      public init(
+        imageURL: String,
+        sourceWebsiteURL: String? = nil,
+        thumbnailURL: String? = nil,
+        caption: String? = nil,
+        imageWidth: Int? = nil,
+        imageHeight: Int? = nil,
+        thumbnailWidth: Int? = nil,
+        thumbnailHeight: Int? = nil,
+      ) {
+        self.imageURL = imageURL
+        self.sourceWebsiteURL = sourceWebsiteURL
+        self.thumbnailURL = thumbnailURL
+        self.caption = caption
+        self.imageWidth = imageWidth
+        self.imageHeight = imageHeight
+        self.thumbnailWidth = thumbnailWidth
+        self.thumbnailHeight = thumbnailHeight
+      }
+    }
+
+    /// A raw text or image result returned when `"web_search_call.results"` is included.
+    public enum Result: Sendable, Hashable, Codable {
+      /// Webpage text search result (`type: "text_result"`).
+      case text(TextResult)
+      /// Web image search result (`type: "image_result"`).
+      case image(ImageResult)
+    }
+
     /// Action performed by the search tool (for example `"search"`, `"open_page"`, `"find_in_page"`).
     public var action: String?
     /// Search queries executed during the call.
@@ -37,6 +105,8 @@ public struct HostedToolOutput: DataEntryRepresentable, Equatable {
     public var pattern: String?
     /// Sources returned when requested via `include` or provider grounding results.
     public var sources: [Source]
+    /// Raw text and image results returned when `"web_search_call.results"` is included.
+    public var results: [Result]
     /// Optional rendered search-suggestion markup (for example Google Search grounding widgets).
     public var searchSuggestions: String?
 
@@ -47,6 +117,7 @@ public struct HostedToolOutput: DataEntryRepresentable, Equatable {
       url: String? = nil,
       pattern: String? = nil,
       sources: [Source] = [],
+      results: [Result] = [],
       searchSuggestions: String? = nil,
     ) {
       self.action = action
@@ -54,7 +125,24 @@ public struct HostedToolOutput: DataEntryRepresentable, Equatable {
       self.url = url
       self.pattern = pattern
       self.sources = sources
+      self.results = results
       self.searchSuggestions = searchSuggestions
+    }
+
+    private enum CodingKeys: String, CodingKey {
+      case action, queries, url, pattern, sources, results, searchSuggestions
+    }
+
+    /// Decodes a web search output record, defaulting absent `results` to an empty array.
+    public init(from decoder: any Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      self.action = try container.decodeIfPresent(String.self, forKey: .action)
+      self.queries = try container.decodeIfPresent([String].self, forKey: .queries) ?? []
+      self.url = try container.decodeIfPresent(String.self, forKey: .url)
+      self.pattern = try container.decodeIfPresent(String.self, forKey: .pattern)
+      self.sources = try container.decodeIfPresent([Source].self, forKey: .sources) ?? []
+      self.results = try container.decodeIfPresent([Result].self, forKey: .results) ?? []
+      self.searchSuggestions = try container.decodeIfPresent(String.self, forKey: .searchSuggestions)
     }
   }
 
@@ -120,6 +208,18 @@ public struct HostedToolOutput: DataEntryRepresentable, Equatable {
 
   /// Hosted vector-store / file-search queries and matched passages.
   public struct FileSearch: Sendable, Hashable, Codable {
+    /// Typed attribute value attached to a vector-store file result.
+    public enum AttributeValue: Sendable, Hashable, Codable {
+      /// String attribute value.
+      case string(String)
+      /// Exact 64-bit integer attribute value.
+      case integer(Int64)
+      /// Floating-point attribute value.
+      case double(Double)
+      /// Boolean attribute value.
+      case bool(Bool)
+    }
+
     /// A single matched document passage from file search.
     public struct Result: Sendable, Hashable, Codable {
       /// Provider file identifier, if present.
@@ -130,13 +230,36 @@ public struct HostedToolOutput: DataEntryRepresentable, Equatable {
       public var text: String?
       /// Provider relevance score, if present.
       public var score: Double?
+      /// File metadata attributes returned alongside the passage.
+      public var attributes: [String: AttributeValue]
 
       /// Creates a file-search result record.
-      public init(fileID: String? = nil, filename: String? = nil, text: String? = nil, score: Double? = nil) {
+      public init(
+        fileID: String? = nil,
+        filename: String? = nil,
+        text: String? = nil,
+        score: Double? = nil,
+        attributes: [String: AttributeValue] = [:],
+      ) {
         self.fileID = fileID
         self.filename = filename
         self.text = text
         self.score = score
+        self.attributes = attributes
+      }
+
+      private enum CodingKeys: String, CodingKey {
+        case fileID, filename, text, score, attributes
+      }
+
+      /// Decodes a file-search result record, defaulting absent `attributes` to empty.
+      public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.fileID = try container.decodeIfPresent(String.self, forKey: .fileID)
+        self.filename = try container.decodeIfPresent(String.self, forKey: .filename)
+        self.text = try container.decodeIfPresent(String.self, forKey: .text)
+        self.score = try container.decodeIfPresent(Double.self, forKey: .score)
+        self.attributes = try container.decodeIfPresent([String: AttributeValue].self, forKey: .attributes) ?? [:]
       }
     }
 
@@ -149,6 +272,60 @@ public struct HostedToolOutput: DataEntryRepresentable, Equatable {
     public init(queries: [String] = [], results: [Result] = []) {
       self.queries = queries
       self.results = results
+    }
+  }
+
+  /// Hosted container shell commands and captured execution outputs.
+  public struct Shell: Sendable, Hashable, Codable {
+    /// Termination outcome reported for a shell command output chunk.
+    public enum Outcome: Sendable, Hashable, Codable {
+      /// Command process exited with the given status code.
+      case exit(Int)
+      /// Command execution exceeded its configured timeout.
+      case timeout
+    }
+
+    /// Captured stdout, stderr, and termination outcome for one shell command execution.
+    public struct CommandOutput: Sendable, Hashable, Codable {
+      /// Captured standard output text.
+      public var stdout: String
+      /// Captured standard error text.
+      public var stderr: String
+      /// Process exit or timeout outcome, if reported.
+      public var outcome: Outcome?
+
+      /// Creates a shell command output record.
+      public init(stdout: String = "", stderr: String = "", outcome: Outcome? = nil) {
+        self.stdout = stdout
+        self.stderr = stderr
+        self.outcome = outcome
+      }
+    }
+
+    /// Ordered shell commands executed in the container.
+    public var commands: [String]
+    /// Hosted container identifier reported by the server, if present.
+    public var containerID: String?
+    /// Requested wall-clock timeout in milliseconds, if reported.
+    public var timeoutMs: Int?
+    /// Maximum captured UTF-8 output character limit, if reported.
+    public var maxOutputLength: Int?
+    /// Captured command outputs in execution order.
+    public var outputs: [CommandOutput]
+
+    /// Creates a hosted shell output record.
+    public init(
+      commands: [String] = [],
+      containerID: String? = nil,
+      timeoutMs: Int? = nil,
+      maxOutputLength: Int? = nil,
+      outputs: [CommandOutput] = [],
+    ) {
+      self.commands = commands
+      self.containerID = containerID
+      self.timeoutMs = timeoutMs
+      self.maxOutputLength = maxOutputLength
+      self.outputs = outputs
     }
   }
 
@@ -196,6 +373,8 @@ public struct HostedToolOutput: DataEntryRepresentable, Equatable {
     case codeExecution(CodeExecution)
     /// Hosted file or vector-store search (OpenAI `file_search` or Gemini `file_search`).
     case fileSearch(FileSearch)
+    /// Hosted container shell execution (OpenAI `shell`).
+    case shell(Shell)
     /// Hosted Google Maps grounding (Gemini `google_maps`).
     case googleMaps(GoogleMaps)
 
@@ -205,6 +384,7 @@ public struct HostedToolOutput: DataEntryRepresentable, Equatable {
       case .urlContext: "url_context"
       case .codeExecution: "code_execution"
       case .fileSearch: "file_search"
+      case .shell: "shell"
       case .googleMaps: "google_maps"
       }
     }

@@ -89,6 +89,38 @@ struct DataEntryLiveTests {
   }
 
   @Test(
+    "Live Responses hosted shell delivers paired HostedToolOutput(.shell)",
+    .enabled(if: OpenAILiveSmokeEnvironment.isEnabled),
+  )
+  func liveResponsesHostedShell() async throws {
+    guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+
+    let model = OpenAIResponsesModel(
+      id: OpenAILiveSmokeEnvironment.modelID,
+      endpoint: try OpenAILiveSmokeEnvironment.endpoint,
+      hostedTools: [.shell(.init(environment: .auto(memoryLimit: .oneGB)))],
+      options: .init(execution: execution),
+    )
+    let response = try await LanguageModelSession(model: model).respond(
+      to: "Run `echo rfm-shell-ok` in the shell and reply with the exact output.",
+      options: GenerationOptions(maximumResponseTokens: 1024),
+      metadata: OpenAIResponsesModel.TurnControls(toolChoice: .hostedTool(.shell)).requestMetadata,
+    )
+    let shellOutputs = try response.transcriptEntries.compactMap { entry -> HostedToolOutput.Shell? in
+      guard case .data(let d) = entry, d.contentType == .remoteHostedToolOutput else { return nil }
+      let output = try HostedToolOutput(d)
+      if case .shell(let shell) = output.kind { return shell }
+      return nil
+    }
+    #expect(!shellOutputs.isEmpty)
+    let hasMarker =
+      response.content.contains("rfm-shell-ok")
+      || shellOutputs.contains(where: { shell in shell.outputs.contains(where: { $0.stdout.contains("rfm-shell-ok") }) }
+      )
+    #expect(hasMarker)
+  }
+
+  @Test(
     "Live Responses progressive image_generation and stateless follow-up via Attachment(generatedImage)",
     .enabled(if: OpenAILiveSmokeEnvironment.isEnabled),
   )
