@@ -47,6 +47,7 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 
 - <doc:ChoosingAProtocol>
 - <doc:StructuredOutputAndTools>
+- <doc:DataEntriesAndHostedTools>
 - <doc:ImageAndFileAttachments>
 - <doc:AuthenticationAndTransport>
 - <doc:ErrorHandlingAndRetries>
@@ -84,7 +85,14 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 ### OpenAI Options
 
 - ``OpenAIChatCompletionsModel/Options``
+- ``OpenAIChatCompletionsModel/AudioOutput``
+- ``OpenAIChatCompletionsModel/AudioReplay``
+- ``OpenAIChatCompletionsModel/WebSearchOptions``
+- ``OpenAIChatCompletionsModel/TurnControls``
 - ``OpenAIResponsesModel/Options``
+- ``OpenAIResponsesModel/HostedTool``
+- ``OpenAIResponsesModel/HostedToolKind``
+- ``OpenAIResponsesModel/TurnControls``
 - ``OpenAIStructuredOutput``
 - ``OpenAIJSONSchemaOptions``
 - ``OpenAIConstraintEncoding``
@@ -96,12 +104,29 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 ### Gemini Options
 
 - ``GeminiInteractionsModel/Options``
+- ``GeminiInteractionsModel/HostedTool``
+- ``GeminiInteractionsModel/HostedToolKind``
+- ``GeminiInteractionsModel/ResponseFormat``
+- ``GeminiInteractionsModel/SpeechConfig``
+- ``GeminiInteractionsModel/MediaReplay``
+- ``GeminiInteractionsModel/TurnControls``
 - ``GeminiInteractionsModel/ThinkingSummaries``
 - ``GeminiInteractionsModel/ImageResolution``
 - ``GeminiInteractionsModel/CacheWrites``
 - ``GeminiInteractionsModel/FunctionCallArguments``
 
-### Image and File Attachments
+### Data Entries and Outputs (OS 27.2+)
+
+- ``GeneratedImage``
+- ``GeneratedAudio``
+- ``ResponseCitations``
+- ``HostedToolOutput``
+- ``DataEntryDecodingError``
+- ``ModelSupport/DataOutput``
+- ``ModelSupport/ImageOutputFormat``
+- ``ModelSupport/AudioOutputFormat``
+
+### Image, Audio, and File Attachments
 
 - ``ImageEncoding``
 - ``ImageEncoding/Format``
@@ -109,6 +134,7 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 - ``PromptFile``
 - ``ModelSupport/FileInput``
 - ``ModelSupport/DocumentFormat``
+- ``ModelSupport/AudioInputFormat``
 
 ### HTTP Transport
 

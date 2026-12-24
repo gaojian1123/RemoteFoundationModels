@@ -88,11 +88,19 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
   /// Reports whether this type can be encoded in a Responses prompt or tool result.
   ///
-  /// Images require `.vision`. Declare UTF-8 text files and documents in ``ModelSupport/fileInputs``.
+  /// Images require `.vision`. Declare UTF-8 text files, documents, and audio in ``ModelSupport/fileInputs``.
   /// This doesn't check server support.
   @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
   public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
-    BridgedGenerationRequest.supportsDataAttachmentType(type, support: support)
+    BridgedGenerationRequest.supportsDataAttachmentType(
+      type, support: support, audioPolicy: .openAIResponses,
+    )
+  }
+
+  /// Reports whether this model accepts emitting a `Transcript.DataEntry` of `type`.
+  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  public nonisolated(nonsending) func supportsDataEntryType(_ type: UTType) async throws -> Bool {
+    support.supportsDataEntryType(type)
   }
 
   // MARK: - Protocol Dialect & Turn Driver
@@ -119,33 +127,53 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
   struct Dialect: OpenAIProtocolDialect {
     static let supportsToolMedia = true
+    static let audioInputPolicy = BridgedGenerationRequest.AudioInputPolicy.openAIResponses
     let configuration: Executor.Configuration
 
     var protocolID: String { "responses" }
     var roundPrefixTag: String { "r" }
 
-    func buildRequestBody(context: OpenAIRequestBuildContext) throws -> JSONObject {
-      try OpenAIResponsesModel.buildRequestBody(context: context, configuration: configuration)
+    func buildRequest(context: OpenAIRequestBuildContext) throws -> OpenAIBuiltRequest {
+      try OpenAIResponsesModel.buildRequest(context: context, configuration: configuration)
     }
 
     func makeTurnDecoder(output: PreparedGenerationSchema?) -> TurnDecoder {
-      TurnDecoder(output: output)
+      let configuredFormat =
+        configuration.options.hostedTools.compactMap { tool -> ModelSupport.ImageOutputFormat? in
+          if case .imageGeneration(let config) = tool { return config.outputFormat }
+          return nil
+        }.first ?? .png
+      return TurnDecoder(
+        output: output,
+        defaultImageFormat: configuredFormat,
+        suppressesCitationOffsets: output != nil,
+      )
     }
   }
 
   struct TurnDecoder: OpenAITurnDecoder {
     private var accumulator: OpenAIResponsesSSEAccumulator
     private let structuredEntryKey: String?
+    private let defaultImageFormat: ModelSupport.ImageOutputFormat
+    private let suppressesCitationOffsets: Bool
 
     var isTerminal: Bool {
       accumulator.seenCompleted || accumulator.incompleteReason != nil || accumulator.seenDoneSentinel
     }
 
-    init(output: PreparedGenerationSchema?) {
+    init(
+      output: PreparedGenerationSchema?,
+      defaultImageFormat: ModelSupport.ImageOutputFormat = .png,
+      suppressesCitationOffsets: Bool = false,
+    ) {
       accumulator = OpenAIResponsesSSEAccumulator(
-        suppressesCommentaryForStructuredOutput: output != nil, usesEnvelope: output?.usesEnvelope == true,
+        suppressesCommentaryForStructuredOutput: output != nil,
+        usesEnvelope: output?.usesEnvelope == true,
+        defaultImageFormat: defaultImageFormat,
       )
       structuredEntryKey = output == nil ? nil : "resp_structured"
+      self.defaultImageFormat = defaultImageFormat
+      self.suppressesCitationOffsets = suppressesCitationOffsets || output?.usesEnvelope == true
     }
 
     mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
@@ -168,7 +196,12 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       return mapEmissions(emissions)
     }
 
-    func finalize(isStreaming: Bool, origin: String, didEmitResponseText: Bool) -> OpenAINormalizedTurn {
+    func finalize(
+      isStreaming: Bool,
+      origin: String,
+      roundPrefix: String,
+      didEmitResponseText: Bool,
+    ) -> OpenAINormalizedTurn {
       let prematureEOFMessage: String?
       if isStreaming && !accumulator.seenCompleted && accumulator.incompleteReason == nil {
         prematureEOFMessage =
@@ -241,6 +274,50 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
           toolCalls[first].metadata[OpenAIReplayMetadata.heldMessagesJSON] = encoded
         }
       }
+
+      var dataEntries: [OpenAINormalizedDataEntry] = []
+      for hosted in accumulator.extractHostedToolItems() {
+        if hosted.type == "image_generation_call" {
+          if let imageEntry = OpenAIResponsesDataEntryBuilder.makeCompletedImage(
+            outputIndex: hosted.outputIndex,
+            item: hosted.item,
+            fallbackFormat: defaultImageFormat,
+          ) {
+            dataEntries.append(.init(entryKey: "img_\(hosted.outputIndex)", entry: imageEntry, isFinalMedia: true))
+          }
+        } else if let toolEntry = OpenAIResponsesDataEntryBuilder.makeHostedToolOutput(
+          outputIndex: hosted.outputIndex,
+          item: hosted.item,
+        ) {
+          dataEntries.append(.init(entryKey: "hosted_\(hosted.outputIndex)", entry: toolEntry))
+        }
+      }
+
+      if let structuredEntryKey {
+        let combinedAnnotations = records.flatMap(\.annotations)
+        let responseText = messages.last?.text ?? ""
+        if let citations = OpenAIResponsesDataEntryBuilder.makeCitations(
+          from: combinedAnnotations,
+          responseText: responseText,
+          responseEntryID: "\(roundPrefix)_\(structuredEntryKey)",
+          suppressesOffsets: suppressesCitationOffsets,
+        ) {
+          dataEntries.append(.init(entryKey: "citations_\(structuredEntryKey)", entry: citations))
+        }
+      } else {
+        for record in records where !record.annotations.isEmpty {
+          if let text = record.visibleText,
+            let citations = OpenAIResponsesDataEntryBuilder.makeCitations(
+              from: record.annotations,
+              responseText: text,
+              responseEntryID: "\(roundPrefix)_\(record.entryKey)",
+            )
+          {
+            dataEntries.append(.init(entryKey: "citations_\(record.entryKey)", entry: citations))
+          }
+        }
+      }
+
       let refusals = accumulator.extractRefusals()
       return OpenAINormalizedTurn(
         prematureEOFMessage: prematureEOFMessage,
@@ -248,6 +325,8 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         reasoningItems: reasoningItems,
         toolCalls: toolCalls,
         messages: messages,
+        dataEntries: dataEntries,
+        hasUnfinishedMedia: accumulator.hasUnfinishedImageGeneration,
         refusalText: refusals.isEmpty ? nil : refusals.joined(separator: " "),
         isContentFiltered: accumulator.incompleteReason == "content_filter",
         incompleteReason: accumulator.incompleteReason,
@@ -261,6 +340,8 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
           .reasoning(entryKey: "reasoning_\(outputIndex)", text: text)
         case .textDelta(let entryID, let text):
           .text(entryKey: structuredEntryKey ?? entryID, text: text)
+        case .partialImage(let entryKey, let entry):
+          .dataEntry(entryKey: entryKey, entry: entry)
         }
       }
     }

@@ -4,18 +4,80 @@ import FoundationModels
 extension OpenAIResponsesModel {
   // MARK: - Request Builder
 
-  static func buildRequestBody(
+  static func buildRequest(
     context: OpenAIRequestBuildContext,
     configuration: Executor.Configuration,
-  ) throws -> JSONObject {
+  ) throws -> OpenAIBuiltRequest {
     let options = configuration.options
     let bridged = context.bridged
+    let turnControls = try TurnControls.decode(from: bridged.requestMetadata)
+
+    var authorizedHosted: [HostedToolKind: HostedTool] = [:]
+    var orderedAuthorizedKinds: [HostedToolKind] = []
+    for tool in options.hostedTools {
+      guard authorizedHosted[tool.kind] == nil else {
+        throw RemoteModelError.incompatibleEndpoint(
+          message: "Duplicate hosted tool kind '\(tool.kind.rawValue)' in OpenAI Responses options."
+        )
+      }
+      authorizedHosted[tool.kind] = tool
+      orderedAuthorizedKinds.append(tool.kind)
+    }
+
+    if let turnControls {
+      for disabled in turnControls.disabledHostedTools where authorizedHosted[disabled] == nil {
+        throw RemoteModelError.incompatibleEndpoint(
+          message: "TurnControls disabled unauthorized hosted tool '\(disabled.rawValue)'."
+        )
+      }
+    }
+
+    let explicitMode = bridged.options.explicitToolCallingMode
+    let effectiveChoice = try resolveToolChoice(
+      explicitMode: explicitMode,
+      turnChoice: turnControls?.toolChoice,
+      enabledFunctions: Set(context.preparedSchemas.tools.map(\.name)),
+      authorizedHosted: authorizedHosted,
+      disabledHosted: turnControls?.disabledHostedTools ?? [],
+    )
+
+    let activeHostedTools: [HostedTool]
+    if explicitMode == .disallowed {
+      activeHostedTools = []
+    } else {
+      let disabled = turnControls?.disabledHostedTools ?? []
+      activeHostedTools = orderedAuthorizedKinds.compactMap { kind in
+        disabled.contains(kind) ? nil : authorizedHosted[kind]
+      }
+    }
+
+    if turnControls?.imageGenerationMask != nil {
+      guard activeHostedTools.contains(where: { $0.kind == .imageGeneration }),
+        effectiveChoice != .disallowed
+      else {
+        throw RemoteModelError.incompatibleEndpoint(
+          message: "imageGenerationMask requires an authorized, active imageGeneration hosted tool."
+        )
+      }
+    }
 
     var body = JSONObject()
     body["model"] = .string(configuration.id)
     body["store"] = .bool(false)
+
+    var includeSelectors: [String] = []
     if options.requestsEncryptedReasoning {
-      body["include"] = .array([.string("reasoning.encrypted_content")])
+      includeSelectors.append("reasoning.encrypted_content")
+    }
+    if effectiveChoice != .disallowed {
+      for tool in activeHostedTools {
+        if let selector = tool.autoIncludeSelector, !includeSelectors.contains(selector) {
+          includeSelectors.append(selector)
+        }
+      }
+    }
+    if !includeSelectors.isEmpty {
+      body["include"] = .array(includeSelectors.map(JSONValue.string))
     }
 
     // Structured output wire format (reusing pre-encoded `PreparedGenerationSchema`).
@@ -64,9 +126,9 @@ extension OpenAIResponsesModel {
       body["reasoning"] = .object(["effort": .string(effort)])
     }
 
-    if let activeTools = bridged.options.activeTools {
+    if explicitMode != .disallowed {
       var wireTools: [JSONValue] = []
-      wireTools.reserveCapacity(context.preparedSchemas.tools.count)
+      wireTools.reserveCapacity(context.preparedSchemas.tools.count + activeHostedTools.count)
       for tool in context.preparedSchemas.tools {
         var toolObj = JSONObject()
         toolObj["type"] = .string("function")
@@ -77,21 +139,186 @@ extension OpenAIResponsesModel {
         toolObj["strict"] = .bool(options.tools.schema.strict)
         wireTools.append(.object(toolObj))
       }
-      body["tools"] = .array(wireTools)
-
-      switch activeTools.choice {
-      case .required:
-        body["tool_choice"] = .string("required")
-      case .allowed:
-        body["tool_choice"] = .string("auto")
+      for hosted in activeHostedTools {
+        switch hosted {
+        case .imageGeneration(let config):
+          wireTools.append(.object(config.encodeWire(mask: turnControls?.imageGenerationMask)))
+        case .webSearch(let config):
+          wireTools.append(.object(config.encodeWire()))
+        case .codeInterpreter(let config):
+          wireTools.append(.object(config.encodeWire()))
+        case .fileSearch(let config):
+          wireTools.append(.object(config.encodeWire()))
+        }
       }
 
-      if let parallel = options.tools.parallelToolCalls {
-        body["parallel_tool_calls"] = .bool(parallel)
+      if !wireTools.isEmpty {
+        body["tools"] = .array(wireTools)
+        body["tool_choice"] = encodeToolChoice(effectiveChoice, authorizedHosted: authorizedHosted)
+        if let parallel = options.tools.parallelToolCalls {
+          body["parallel_tool_calls"] = .bool(parallel)
+        }
       }
     }
 
-    return body
+    return OpenAIBuiltRequest(
+      body: body,
+      allowedFunctionNames: allowedFunctionNames(for: effectiveChoice),
+    )
+  }
+
+  private static func allowedFunctionNames(for choice: TurnControls.ToolChoice) -> Set<String>? {
+    switch choice {
+    case .auto, .required:
+      nil
+    case .disallowed, .hostedTool:
+      []
+    case .function(let name):
+      [name]
+    case .allowedTools(_, let references):
+      Set(
+        references.compactMap { ref -> String? in
+          if case .function(let name) = ref { return name }
+          return nil
+        })
+    }
+  }
+
+  private static func resolveToolChoice(
+    explicitMode: GenerationOptions.ToolCallingMode.Kind?,
+    turnChoice: TurnControls.ToolChoice?,
+    enabledFunctions: Set<String>,
+    authorizedHosted: [HostedToolKind: HostedTool],
+    disabledHosted: Set<HostedToolKind>,
+  ) throws -> TurnControls.ToolChoice {
+    if let turnChoice {
+      // Enforce strict consistency with any explicit GenerationOptions.toolCallingMode.
+      switch (explicitMode, turnChoice) {
+      case (nil, _):
+        break
+      case (.disallowed, .disallowed):
+        break
+      case (.disallowed, _):
+        throw RemoteModelError.incompatibleEndpoint(
+          message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (.disallowed)."
+        )
+      case (.required, .required), (.required, .function), (.required, .hostedTool),
+        (.required, .allowedTools(mode: .required, _)):
+        break
+      case (.required, _):
+        throw RemoteModelError.incompatibleEndpoint(
+          message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (.required)."
+        )
+      case (.allowed, .auto), (.allowed, .allowedTools(mode: .auto, _)):
+        break
+      case (.allowed, _):
+        throw RemoteModelError.incompatibleEndpoint(
+          message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (.allowed)."
+        )
+      @unknown default:
+        break
+      }
+
+      let activeHostedCount = authorizedHosted.keys.count(where: { !disabledHosted.contains($0) })
+      let totalActiveTools = enabledFunctions.count + activeHostedCount
+
+      switch turnChoice {
+      case .auto, .disallowed:
+        break
+      case .required:
+        guard totalActiveTools > 0 else {
+          throw RemoteModelError.incompatibleEndpoint(
+            message: "TurnControls.toolChoice (.required) requires at least one enabled local or hosted tool."
+          )
+        }
+      case .function(let name):
+        guard enabledFunctions.contains(name) else {
+          throw RemoteModelError.incompatibleEndpoint(
+            message: "TurnControls.toolChoice references an unenabled local function tool."
+          )
+        }
+      case .hostedTool(let kind):
+        guard authorizedHosted[kind] != nil, !disabledHosted.contains(kind) else {
+          throw RemoteModelError.incompatibleEndpoint(
+            message: "TurnControls.toolChoice references an unauthorized or disabled hosted tool."
+          )
+        }
+      case .allowedTools(_, let references):
+        guard !references.isEmpty else {
+          throw RemoteModelError.incompatibleEndpoint(
+            message: "TurnControls.toolChoice (.allowedTools) requires at least one tool reference."
+          )
+        }
+        for ref in references {
+          switch ref {
+          case .function(let name):
+            guard enabledFunctions.contains(name) else {
+              throw RemoteModelError.incompatibleEndpoint(
+                message: "TurnControls.toolChoice (.allowedTools) references an unenabled local function tool."
+              )
+            }
+          case .hostedTool(let kind):
+            guard authorizedHosted[kind] != nil, !disabledHosted.contains(kind) else {
+              throw RemoteModelError.incompatibleEndpoint(
+                message: "TurnControls.toolChoice (.allowedTools) references an unauthorized or disabled hosted tool."
+              )
+            }
+          }
+        }
+      }
+      return turnChoice
+    }
+
+    switch explicitMode {
+    case .disallowed:
+      return .disallowed
+    case .required:
+      let activeHostedCount = authorizedHosted.keys.count(where: { !disabledHosted.contains($0) })
+      if !disabledHosted.isEmpty && enabledFunctions.isEmpty && activeHostedCount == 0 {
+        throw RemoteModelError.incompatibleEndpoint(
+          message:
+            "TurnControls.disabledHostedTools leaves no active tools for GenerationOptions.toolCallingMode (.required)."
+        )
+      }
+      return .required
+    case .allowed, nil:
+      return .auto
+    @unknown default:
+      return .auto
+    }
+  }
+
+  private static func encodeToolChoice(
+    _ choice: TurnControls.ToolChoice,
+    authorizedHosted: [HostedToolKind: HostedTool],
+  ) -> JSONValue {
+    switch choice {
+    case .auto:
+      return .string("auto")
+    case .required:
+      return .string("required")
+    case .disallowed:
+      return .string("none")
+    case .function(let name):
+      return .object(["type": .string("function"), "name": .string(name)])
+    case .hostedTool(let kind):
+      let wireType = authorizedHosted[kind]?.forcedWireType ?? kind.rawValue
+      return .object(["type": .string(wireType)])
+    case .allowedTools(let mode, let references):
+      let encodedRefs: [JSONValue] = references.map { ref in
+        switch ref {
+        case .function(let name):
+          .object(["type": .string("function"), "name": .string(name)])
+        case .hostedTool(let kind):
+          .object(["type": .string(authorizedHosted[kind]?.forcedWireType ?? kind.rawValue)])
+        }
+      }
+      return .object([
+        "type": .string("allowed_tools"),
+        "mode": .string(mode.rawValue),
+        "tools": .array(encodedRefs),
+      ])
+    }
   }
 
   // MARK: - Transcript Encoding & Ordered Replay
@@ -134,6 +361,7 @@ extension OpenAIResponsesModel {
           textPart: { .object(["type": .string("input_text"), "text": .string($0)]) },
           imagePart: { .object(["type": .string("input_image"), "image_url": .string($0.dataURI)]) },
           documentPart: encodeDocument,
+          audioPart: encodeAudio,
         )
         inputItems.append(
           .object([
@@ -153,6 +381,7 @@ extension OpenAIResponsesModel {
       text: { .object(["type": .string("input_text"), "text": .string($0)]) },
       image: { .object(["type": .string("input_image"), "image_url": .string($0.dataURI)]) },
       document: encodeDocument,
+      audio: encodeAudio,
     )
   }
 
@@ -162,6 +391,20 @@ extension OpenAIResponsesModel {
       "filename": .string(document.filename),
       "file_data": .string(document.dataURI),
     ])
+  }
+
+  private static func encodeAudio(_ audio: InlineAudio) -> JSONValue {
+    var obj = JSONObject([
+      ("type", .string("input_audio")),
+      ("audio_url", .string(audio.dataURI)),
+    ])
+    if audio.format == .linearPCM, let sampleRate = audio.sampleRate {
+      obj["format"] = .object([
+        "type": .string("audio/pcm"),
+        "sample_rate": .integer(Int64(sampleRate)),
+      ])
+    }
+    return .object(obj)
   }
 
   private static func encodeAssistantTurn(
@@ -296,6 +539,10 @@ extension OpenAIResponsesModel {
             item: itemObj,
             source: item,
           ))
+
+      case .data:
+        // Responses (`store: false`) doesn't replay assistant media items; apps reuse media via Attachment.
+        continue
       }
     }
 

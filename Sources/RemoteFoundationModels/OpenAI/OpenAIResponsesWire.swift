@@ -22,12 +22,20 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     var entryKey: String
     var phase: String?
     var visibleText: String?
+    var annotations: [JSONValue] = []
     var snapshot: JSONObject
+  }
+
+  struct DecodedHostedToolItem: Sendable, Equatable {
+    var outputIndex: Int
+    var type: String
+    var item: JSONObject
   }
 
   enum Emission: Sendable, Equatable {
     case reasoningDelta(outputIndex: Int, text: String)
     case textDelta(entryID: String, text: String)
+    case partialImage(entryKey: String, entry: CapturedDataEntry)
   }
 
   private struct ItemSlot: Sendable {
@@ -43,11 +51,15 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     var reasoningText: String = ""
     var refusal: String = ""
     var encryptedContent: String?
+    var codeText: String = ""
+    var emittedPartialImage = false
+    var streamedAnnotations: [JSONValue] = []
     var doneItem: JSONObject?
     var emittedTextBytes = 0
 
     // Wire IDs can arrive late. A slot keeps its channel key even if replay order changes.
     var textEntryID: String { "resp_msg_\(outputIndex)" }
+    var imageEntryKey: String { "img_\(outputIndex)" }
 
     mutating func mergeText(_ snapshot: String) {
       if snapshot.utf8.starts(with: text.utf8) { text = snapshot }
@@ -93,6 +105,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
   private let suppressesCommentaryForStructuredOutput: Bool
   let usesEnvelope: Bool
+  private let defaultImageFormat: ModelSupport.ImageOutputFormat
   private var pendingEnvelopeIndices: Set<Int> = []
   private var itemsByIndex: [Int: ItemSlot] = [:]
   private var indexByItemID: [String: Int] = [:]
@@ -114,9 +127,14 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   private(set) var incompleteReason: String?
   private(set) var wireErrorPayload: JSONObject?
 
-  init(suppressesCommentaryForStructuredOutput: Bool, usesEnvelope: Bool) {
+  init(
+    suppressesCommentaryForStructuredOutput: Bool,
+    usesEnvelope: Bool,
+    defaultImageFormat: ModelSupport.ImageOutputFormat = .png,
+  ) {
     self.suppressesCommentaryForStructuredOutput = suppressesCommentaryForStructuredOutput
     self.usesEnvelope = usesEnvelope
+    self.defaultImageFormat = defaultImageFormat
   }
 
   private static let cancelledErrorPayload = JSONObject([
@@ -267,6 +285,82 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       itemsByIndex[outputIndex] = slot
       return []
 
+    case "response.output_text.annotation.added":
+      if let annotation = obj["annotation"], !annotation.isNull {
+        let outputIndex = resolveOutputIndex(from: obj)
+        var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "message")
+        if slot.type.isEmpty { slot.type = "message" }
+        if let itemID = obj["item_id"]?.stringValue, !itemID.isEmpty {
+          slot.itemID = itemID
+          indexByItemID[itemID] = outputIndex
+        }
+        slot.streamedAnnotations.append(annotation)
+        itemsByIndex[outputIndex] = slot
+      }
+      return []
+
+    case "response.image_generation_call.partial_image":
+      let outputIndex = resolveOutputIndex(from: obj)
+      var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "image_generation_call")
+      if slot.type.isEmpty { slot.type = "image_generation_call" }
+      if slot.status == nil { slot.status = "generating" }
+      slot.emittedPartialImage = true
+      if let itemID = obj["item_id"]?.stringValue, !itemID.isEmpty {
+        slot.itemID = itemID
+        indexByItemID[itemID] = outputIndex
+      }
+      itemsByIndex[outputIndex] = slot
+      guard let b64 = obj["partial_image_b64"]?.stringValue, !b64.isEmpty else { return [] }
+      let partialIndex = obj["partial_image_index"]?.intValue ?? 0
+      if let entry = OpenAIResponsesDataEntryBuilder.makePartialImage(
+        outputIndex: outputIndex,
+        itemID: slot.itemID,
+        partialIndex: partialIndex,
+        base64: b64,
+        outputFormat: obj["output_format"]?.stringValue,
+        fallbackFormat: defaultImageFormat,
+        size: obj["size"]?.stringValue,
+        quality: obj["quality"]?.stringValue,
+        background: obj["background"]?.stringValue,
+      ) {
+        return [.partialImage(entryKey: slot.imageEntryKey, entry: entry)]
+      }
+      return []
+
+    case "response.image_generation_call.in_progress",
+      "response.image_generation_call.generating",
+      "response.image_generation_call.completed":
+      let outputIndex = resolveOutputIndex(from: obj)
+      var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "image_generation_call")
+      if slot.type.isEmpty { slot.type = "image_generation_call" }
+      if eventType.hasSuffix(".in_progress"), slot.status == nil {
+        slot.status = "in_progress"
+      } else if eventType.hasSuffix(".generating"), slot.status != "completed" {
+        slot.status = "generating"
+      }
+      if let itemID = obj["item_id"]?.stringValue, !itemID.isEmpty {
+        slot.itemID = itemID
+        indexByItemID[itemID] = outputIndex
+      }
+      itemsByIndex[outputIndex] = slot
+      return []
+
+    case "response.code_interpreter_call_code.delta", "response.code_interpreter_call_code.done":
+      let outputIndex = resolveOutputIndex(from: obj)
+      var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "code_interpreter_call")
+      if slot.type.isEmpty { slot.type = "code_interpreter_call" }
+      if let itemID = obj["item_id"]?.stringValue, !itemID.isEmpty {
+        slot.itemID = itemID
+        indexByItemID[itemID] = outputIndex
+      }
+      if eventType.hasSuffix(".delta"), let delta = obj["delta"]?.stringValue {
+        slot.codeText += delta
+      } else if let code = obj["code"]?.stringValue, !code.isEmpty {
+        slot.codeText = code
+      }
+      itemsByIndex[outputIndex] = slot
+      return []
+
     case "response.output_item.done":
       let outputIndex = obj["output_index"]?.intValue ?? resolveOutputIndex(from: obj)
       guard let item = obj["item"]?.objectValue else { return [] }
@@ -334,9 +428,10 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
         response["incomplete_details"]?["reason"]?.stringValue
         ?? root["incomplete_details"]?["reason"]?.stringValue ?? "unknown"
     } else if itemsByIndex.values.contains(where: { slot in
-      slot.type == "function_call" && slot.status != nil && slot.status != "completed"
+      (slot.type == "function_call" || slot.type == "image_generation_call")
+        && slot.status != nil && slot.status != "completed"
     }) {
-      incompleteReason = "unfinished function call"
+      incompleteReason = "unfinished tool call"
     } else {
       seenCompleted = true
     }
@@ -383,6 +478,33 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       let visible = !slot.text.isEmpty && !shouldSuppressText(for: slot)
       let unwrap = usesEnvelope && visible
       guard var item = slot.messageSnapshot(forEnvelope: unwrap) else { return nil }
+      var doneAnnotations: [JSONValue] = []
+      var partScalarOffset = 0
+      for part in item["content"]?.arrayValue ?? [] {
+        let partType = part["type"]?.stringValue
+        guard partType == "output_text" || partType == "text" else { continue }
+        for rawAnnotation in part["annotations"]?.arrayValue ?? [] {
+          if partScalarOffset > 0, var annObj = rawAnnotation.objectValue {
+            if let s = annObj["start_index"]?.intValue {
+              let shifted = s.addingReportingOverflow(partScalarOffset)
+              annObj["start_index"] = shifted.overflow ? nil : .integer(Int64(shifted.partialValue))
+            }
+            if let e = annObj["end_index"]?.intValue {
+              let shifted = e.addingReportingOverflow(partScalarOffset)
+              annObj["end_index"] = shifted.overflow ? nil : .integer(Int64(shifted.partialValue))
+            }
+            if let idx = annObj["index"]?.intValue {
+              let shifted = idx.addingReportingOverflow(partScalarOffset)
+              annObj["index"] = shifted.overflow ? nil : .integer(Int64(shifted.partialValue))
+            }
+            doneAnnotations.append(.object(annObj))
+          } else {
+            doneAnnotations.append(rawAnnotation)
+          }
+        }
+        partScalarOffset += part["text"]?.stringValue?.unicodeScalars.count ?? 0
+      }
+      let itemAnnotations = doneAnnotations.isEmpty ? slot.streamedAnnotations : doneAnnotations
       if unwrap, var content = item["content"]?.arrayValue {
         for index in content.indices {
           guard var part = content[index].objectValue, part["type"] == "output_text" || part["type"] == "text",
@@ -402,8 +524,39 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
         entryKey: slot.textEntryID,
         phase: slot.phase,
         visibleText: visible ? slot.text : nil,
+        annotations: visible ? itemAnnotations : [],
         snapshot: item,
       )
+    }
+  }
+
+  func extractHostedToolItems() -> [DecodedHostedToolItem] {
+    orderedIndices.compactMap { idx in
+      guard let slot = itemsByIndex[idx] else { return nil }
+      switch slot.type {
+      case "image_generation_call", "web_search_call", "code_interpreter_call", "file_search_call":
+        var item = slot.doneItem ?? JSONObject()
+        item["type"] = .string(slot.type)
+        if let id = slot.itemID, !id.isEmpty { item["id"] = .string(id) }
+        if let status = slot.status, !status.isEmpty { item["status"] = .string(status) }
+        if slot.type == "code_interpreter_call", item["code"]?.stringValue?.isEmpty != false,
+          !slot.codeText.isEmpty
+        {
+          item["code"] = .string(slot.codeText)
+        }
+        return DecodedHostedToolItem(outputIndex: slot.outputIndex, type: slot.type, item: item)
+      default:
+        return nil
+      }
+    }
+  }
+
+  var hasUnfinishedImageGeneration: Bool {
+    itemsByIndex.values.contains { slot in
+      guard slot.type == "image_generation_call" else { return false }
+      let hasFinalResult = slot.doneItem?["result"]?.stringValue?.isEmpty == false
+      if slot.status != nil && slot.status != "completed" { return true }
+      return slot.emittedPartialImage && !hasFinalResult
     }
   }
 
@@ -473,7 +626,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     if let status = item["status"]?.stringValue {
       slot.status = status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
-    if slot.type == "function_call",
+    if slot.type == "function_call" || slot.type == "image_generation_call",
       RemoteHTTPClient.hasCancellationStatus(in: item) || RemoteHTTPClient.hasFailureStatus(in: item)
         || RemoteHTTPClient.hasExplicitEmbeddedError(in: item)
     {

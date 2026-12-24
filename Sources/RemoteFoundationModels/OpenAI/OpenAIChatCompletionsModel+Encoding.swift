@@ -4,15 +4,36 @@ import FoundationModels
 extension OpenAIChatCompletionsModel {
   // MARK: - Request Builder
 
-  static func buildRequestBody(
+  static func buildRequest(
     context: OpenAIRequestBuildContext,
     configuration: Executor.Configuration,
-  ) -> JSONObject {
+  ) throws -> OpenAIBuiltRequest {
     let options = configuration.options
     let bridged = context.bridged
+    let turnControls = try TurnControls.decode(from: bridged.requestMetadata)
+
+    let explicitMode = bridged.options.explicitToolCallingMode
+    let effectiveChoice = try resolveToolChoice(
+      explicitMode: explicitMode,
+      turnChoice: turnControls?.toolChoice,
+      enabledFunctions: Set(context.preparedSchemas.tools.map(\.name)),
+    )
 
     var body = JSONObject()
     body["model"] = .string(configuration.id)
+
+    let activeAudio = turnControls?.disablesAudio == true ? nil : options.audio
+    if let audio = activeAudio {
+      body["modalities"] = .array([.string("text"), .string("audio")])
+      body["audio"] = .object([
+        "voice": .string(audio.voice),
+        "format": .string(audio.format.rawValue),
+      ])
+    }
+
+    if let webSearch = options.webSearch, turnControls?.disablesWebSearch != true {
+      body["web_search_options"] = .object(webSearch.encodeWire())
+    }
 
     // Structured output wire format (reusing pre-encoded `PreparedGenerationSchema`).
     var jsonObjectInstruction: String?
@@ -39,12 +60,16 @@ extension OpenAIChatCompletionsModel {
       from: bridged,
       origin: context.origin,
       reasoningDialect: options.reasoningReplay.dialect,
+      audioReplay: options.audioReplay,
       jsonObjectInstruction: jsonObjectInstruction,
     )
     body["messages"] = .array(messages)
-    body["stream"] = .bool(true)
 
-    if options.compatibility.includesStreamUsage {
+    // Chat Completions streaming audio supports only `pcm16`; container formats require unary delivery.
+    let streamsResponse = activeAudio == nil || activeAudio?.format == .pcm16
+    body["stream"] = .bool(streamsResponse)
+
+    if streamsResponse, options.compatibility.includesStreamUsage {
       body["stream_options"] = .object(["include_usage": .bool(true)])
     }
 
@@ -74,7 +99,7 @@ extension OpenAIChatCompletionsModel {
     }
 
     // Tools (reusing pre-encoded `PreparedTurnSchemas.tools`)
-    if let activeTools = bridged.options.activeTools {
+    if explicitMode != .disallowed, !context.preparedSchemas.tools.isEmpty {
       var wireTools: [JSONValue] = []
       wireTools.reserveCapacity(context.preparedSchemas.tools.count)
       for tool in context.preparedSchemas.tools {
@@ -92,20 +117,130 @@ extension OpenAIChatCompletionsModel {
           ]))
       }
       body["tools"] = .array(wireTools)
-
-      switch activeTools.choice {
-      case .required:
-        body["tool_choice"] = .string("required")
-      case .allowed:
-        body["tool_choice"] = .string("auto")
-      }
+      body["tool_choice"] = encodeToolChoice(effectiveChoice)
 
       if let parallel = options.tools.parallelToolCalls {
         body["parallel_tool_calls"] = .bool(parallel)
       }
     }
 
-    return body
+    return OpenAIBuiltRequest(
+      body: body,
+      allowedFunctionNames: allowedFunctionNames(for: effectiveChoice),
+    )
+  }
+
+  private static func allowedFunctionNames(for choice: TurnControls.ToolChoice) -> Set<String>? {
+    switch choice {
+    case .auto, .required:
+      nil
+    case .disallowed:
+      []
+    case .function(let name):
+      [name]
+    case .allowedTools(_, let functions):
+      Set(functions)
+    }
+  }
+
+  private static func resolveToolChoice(
+    explicitMode: GenerationOptions.ToolCallingMode.Kind?,
+    turnChoice: TurnControls.ToolChoice?,
+    enabledFunctions: Set<String>,
+  ) throws -> TurnControls.ToolChoice {
+    if let turnChoice {
+      switch (explicitMode, turnChoice) {
+      case (nil, _):
+        break
+      case (.disallowed, .disallowed):
+        break
+      case (.disallowed, _):
+        throw RemoteModelError.incompatibleEndpoint(
+          message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (.disallowed)."
+        )
+      case (.required, .required), (.required, .function), (.required, .allowedTools(mode: .required, _)):
+        break
+      case (.required, _):
+        throw RemoteModelError.incompatibleEndpoint(
+          message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (.required)."
+        )
+      case (.allowed, .auto), (.allowed, .allowedTools(mode: .auto, _)):
+        break
+      case (.allowed, _):
+        throw RemoteModelError.incompatibleEndpoint(
+          message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (.allowed)."
+        )
+      @unknown default:
+        break
+      }
+
+      switch turnChoice {
+      case .auto, .disallowed:
+        break
+      case .required:
+        guard !enabledFunctions.isEmpty else {
+          throw RemoteModelError.incompatibleEndpoint(
+            message: "TurnControls.toolChoice (.required) requires at least one enabled function tool."
+          )
+        }
+      case .function(let name):
+        guard enabledFunctions.contains(name) else {
+          throw RemoteModelError.incompatibleEndpoint(
+            message: "TurnControls.toolChoice references an unenabled function tool."
+          )
+        }
+      case .allowedTools(_, let functions):
+        guard !functions.isEmpty else {
+          throw RemoteModelError.incompatibleEndpoint(
+            message: "TurnControls.toolChoice (.allowedTools) requires at least one function name."
+          )
+        }
+        for name in functions where !enabledFunctions.contains(name) {
+          throw RemoteModelError.incompatibleEndpoint(
+            message: "TurnControls.toolChoice (.allowedTools) references an unenabled function tool."
+          )
+        }
+      }
+      return turnChoice
+    }
+
+    switch explicitMode {
+    case .disallowed:
+      return .disallowed
+    case .required:
+      return .required
+    case .allowed, nil:
+      return .auto
+    @unknown default:
+      return .auto
+    }
+  }
+
+  private static func encodeToolChoice(_ choice: TurnControls.ToolChoice) -> JSONValue {
+    switch choice {
+    case .auto:
+      return .string("auto")
+    case .required:
+      return .string("required")
+    case .disallowed:
+      return .string("none")
+    case .function(let name):
+      return .object([
+        "type": .string("function"),
+        "function": .object(["name": .string(name)]),
+      ])
+    case .allowedTools(let mode, let functions):
+      return .object([
+        "type": .string("allowed_tools"),
+        "allowed_tools": .object([
+          "mode": .string(mode.rawValue),
+          "tools": .array(
+            functions.map { name in
+              .object(["type": .string("function"), "function": .object(["name": .string(name)])])
+            }),
+        ]),
+      ])
+    }
   }
 
   // MARK: - Transcript Encoding
@@ -114,6 +249,7 @@ extension OpenAIChatCompletionsModel {
     from bridged: BridgedGenerationRequest,
     origin: String,
     reasoningDialect: ReasoningDialect?,
+    audioReplay: AudioReplay,
     jsonObjectInstruction: String?,
   ) -> [JSONValue] {
     var messages: [JSONValue] = []
@@ -136,7 +272,9 @@ extension OpenAIChatCompletionsModel {
           ]))
 
       case .assistant(let assistantTurn):
-        if let msg = encodeAssistantTurn(assistantTurn, origin: origin, dialect: reasoningDialect) {
+        if let msg = encodeAssistantTurn(
+          assistantTurn, origin: origin, dialect: reasoningDialect, audioReplay: audioReplay,
+        ) {
           messages.append(.object(msg))
         }
 
@@ -191,6 +329,15 @@ extension OpenAIChatCompletionsModel {
           ]),
         ])
       },
+      audioPart: { audio in
+        .object([
+          "type": .string("input_audio"),
+          "input_audio": .object([
+            "data": .string(audio.base64String),
+            "format": .string(audio.format.chatCompletionsFormat ?? audio.format.rawValue),
+          ]),
+        ])
+      },
     )
   }
 
@@ -198,9 +345,34 @@ extension OpenAIChatCompletionsModel {
     _ turn: BridgedGenerationRequest.AssistantTurn,
     origin: String,
     dialect: ReasoningDialect?,
+    audioReplay: AudioReplay,
   ) -> JSONObject? {
-    let joinedText = turn.joinedResponseText
+    var joinedText = turn.joinedResponseText
     let toolCalls = turn.toolCalls
+
+    // Resolve optional same-origin unexpired server audio ID or transcript fallback from historical audio entries.
+    var replayedAudioID: String?
+    var fallbackAudioTranscripts: [String] = []
+    let nowEpoch = Date().timeIntervalSince1970
+    for dataEntry in turn.dataEntries {
+      guard let meta = dataEntry.metadataObject else { continue }
+      if let transcript = meta["transcript"]?.stringValue, !transcript.isEmpty {
+        fallbackAudioTranscripts.append(transcript)
+      }
+      if audioReplay == .serverIDWhenUnexpired,
+        meta[OpenAIReplayMetadata.origin]?.stringValue == origin,
+        meta[OpenAIReplayMetadata.wireKind]?.stringValue == "chat_audio",
+        let id = meta["audioID"]?.stringValue, !id.isEmpty
+      {
+        let expiresAt = meta["expiresAt"]?.doubleValue
+        if expiresAt == nil || nowEpoch < (expiresAt ?? 0) {
+          replayedAudioID = id
+        }
+      }
+    }
+    if joinedText.isEmpty, !fallbackAudioTranscripts.isEmpty {
+      joinedText = fallbackAudioTranscripts.joined(separator: "\n")
+    }
 
     // Filter reasoning entries strictly by `canonicalOrigin`.
     let matchingOriginReasoning = turn.reasonings.filter { entry in
@@ -266,7 +438,9 @@ extension OpenAIChatCompletionsModel {
       finalContent = joinedText
     }
 
-    if finalContent.isEmpty && !toolCalls.isEmpty {
+    if let replayedAudioID, toolCalls.isEmpty {
+      msg["audio"] = .object(["id": .string(replayedAudioID)])
+    } else if finalContent.isEmpty && !toolCalls.isEmpty {
       msg["content"] = .null
     } else if !finalContent.isEmpty {
       msg["content"] = .string(finalContent)

@@ -77,6 +77,14 @@ Files must be nonempty. Text must be valid UTF-8 without NUL bytes. PDFs must st
 
 [Chat Completions and Responses](https://developers.openai.com/api/docs/guides/file-inputs) send `file` and `input_file` parts respectively, with a MIME data URI and a generated `document.<extension>` filename. [Gemini Interactions](https://aistudio.google.com/docs/document-processing#office-documents) sends `document` blocks with `mime_type` and raw Base64 `data`. Documents are sent intact, including metadata and embedded objects. Retained attachments are sent again on subsequent turns. The adapters don't upload to a Files API or fetch remote files.
 
+### Audio inputs and generated-media reuse (OS 27.2+)
+
+``ModelSupport/FileInput/audio(_:)`` declares inline audio formats (``ModelSupport/AudioInputFormat``) alongside documents and UTF-8 text files. Pass local audio files with `Attachment(fileURL:)` or `Attachment(data:contentType:)`, pass mono signed 16-bit little-endian PCM with `Attachment(linearPCMData:sampleRate:)`, or reuse previously emitted media entries with `Attachment(generatedImage)` and `Attachment(generatedAudio)` (internal replay metadata is stripped automatically).
+
+- **OpenAI Chat Completions** encodes `wav` and `mp3` inline as `input_audio` (`data` + `format`) in user prompts only; audio in tool results and unsupported formats fail with `LanguageModelError.unsupportedTranscriptContent` before authentication.
+- **OpenAI Responses** encodes inline audio in prompts and tool results as `input_audio` with `audio_url` (and `format: { type: "audio/pcm", sample_rate }` requiring `8000...48000` Hz for linear PCM).
+- **Gemini Interactions** encodes inline audio in prompts and tool results as `{ type: "audio", data, mime_type }`.
+
 ### Image normalization
 
 All adapters use ``ImageEncoding/default`` unless configured otherwise. Images are encoded when preparing each inference turn without an in-memory cache. This doesn't remove original attachments from the transcript or prevent later turns from sending them again.

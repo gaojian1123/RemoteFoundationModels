@@ -479,8 +479,18 @@ struct OpenAIChatSSEAccumulator: Sendable {
   private(set) var receivedFinalUsage = false
   private(set) var toolCallAssembler = OpenAIChatToolCallAssembler()
   private(set) var wireErrorPayload: JSONObject?
+  private(set) var audioID: String?
+  private(set) var audioExpiresAt: Int64?
+  private(set) var audioTranscript: String = ""
+  private var audioBuffer = Base64AudioBuffer()
+  private var seenExplicitContent = false
+  private(set) var annotations: [JSONValue] = []
   private var pendingChoice = false
   private static let pendingError: JSONObject = ["message": "Chat Completions ended with a pending choice."]
+
+  func finalizedAudioBytes() -> Data {
+    audioBuffer.finalize()
+  }
 
   init(extractsTaggedReasoning: Bool) {
     taggedSplitter = TaggedReasoningSplitter(enabled: extractsTaggedReasoning)
@@ -630,7 +640,35 @@ struct OpenAIChatSSEAccumulator: Sendable {
     }
 
     if let content = delta["content"]?.stringValue, !content.isEmpty {
+      seenExplicitContent = true
       append(taggedSplitter.feed(content), to: &emissions)
+    }
+
+    if let audioObj = delta["audio"]?.objectValue {
+      if let id = audioObj["id"]?.stringValue, !id.isEmpty {
+        audioID = id
+      }
+      if let exp = audioObj["expires_at"]?.intValue {
+        audioExpiresAt = Int64(exp)
+      } else if let expDouble = audioObj["expires_at"]?.doubleValue, expDouble.isFinite,
+        let exact = Int64(exactly: expDouble.rounded(.towardZero))
+      {
+        audioExpiresAt = exact
+      }
+      if let chunk = audioObj["data"]?.stringValue, !chunk.isEmpty {
+        audioBuffer.append(chunk)
+      }
+      if let transcriptChunk = audioObj["transcript"]?.stringValue, !transcriptChunk.isEmpty {
+        audioTranscript += transcriptChunk
+        if !seenExplicitContent {
+          answerText += transcriptChunk
+          emissions.append(.textDelta(transcriptChunk))
+        }
+      }
+    }
+
+    if let rawAnnotations = delta["annotations"]?.arrayValue, !rawAnnotations.isEmpty {
+      annotations.append(contentsOf: rawAnnotations)
     }
 
     return emissions

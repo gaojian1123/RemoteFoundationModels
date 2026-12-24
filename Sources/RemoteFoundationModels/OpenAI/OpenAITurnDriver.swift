@@ -12,6 +12,7 @@ struct OpenAIRequestBuildContext: Sendable {
 enum OpenAITurnDelta: Sendable, Equatable {
   case reasoning(entryKey: String, text: String)
   case text(entryKey: String, text: String)
+  case dataEntry(entryKey: String, entry: CapturedDataEntry)
 }
 
 /// Protocol-normalized reasoning item ready for channel finalization and replay metadata persistence.
@@ -37,6 +38,13 @@ struct OpenAINormalizedMessage: Sendable {
   var metadata: [String: any ConvertibleToGeneratedContent & Sendable] = [:]
 }
 
+/// Protocol-normalized top-level data entry ready for final channel upsert.
+struct OpenAINormalizedDataEntry: Sendable, Equatable {
+  var entryKey: String
+  var entry: CapturedDataEntry
+  var isFinalMedia: Bool = false
+}
+
 /// Protocol-normalized turn snapshot produced by `OpenAITurnDecoder`.
 struct OpenAINormalizedTurn: Sendable {
   var prematureEOFMessage: String?
@@ -44,6 +52,8 @@ struct OpenAINormalizedTurn: Sendable {
   var reasoningItems: [OpenAINormalizedReasoningItem]
   var toolCalls: [OpenAINormalizedToolCall]
   var messages: [OpenAINormalizedMessage]
+  var dataEntries: [OpenAINormalizedDataEntry] = []
+  var hasUnfinishedMedia: Bool = false
   var refusalText: String?
   var isContentFiltered: Bool
   var incompleteReason: String?
@@ -56,7 +66,14 @@ protocol OpenAITurnDecoder: Sendable {
   mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta]
   mutating func finishSSE() -> [OpenAITurnDelta]
   mutating func ingestUnaryJSON(_ root: JSONObject, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta]
-  func finalize(isStreaming: Bool, origin: String, didEmitResponseText: Bool) -> OpenAINormalizedTurn
+  func finalize(isStreaming: Bool, origin: String, roundPrefix: String, didEmitResponseText: Bool)
+    -> OpenAINormalizedTurn
+}
+
+/// Encoded request body paired with any per-turn local function allowlist from `TurnControls`.
+struct OpenAIBuiltRequest: Sendable {
+  let body: JSONObject
+  let allowedFunctionNames: Set<String>?
 }
 
 /// Minimal 2-operation protocol seam separating OpenAI Chat Completions and Responses dialects
@@ -65,10 +82,11 @@ protocol OpenAIProtocolDialect: Sendable {
   associatedtype Decoder: OpenAITurnDecoder
 
   static var supportsToolMedia: Bool { get }
+  static var audioInputPolicy: BridgedGenerationRequest.AudioInputPolicy { get }
   var protocolID: String { get }
   var roundPrefixTag: String { get }
 
-  func buildRequestBody(context: OpenAIRequestBuildContext) throws -> JSONObject
+  func buildRequest(context: OpenAIRequestBuildContext) throws -> OpenAIBuiltRequest
   func makeTurnDecoder(output: PreparedGenerationSchema?) -> Decoder
 }
 
@@ -116,6 +134,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       supportsToolMedia: Dialect.supportsToolMedia,
       support: configuration.support,
       reasoningScope: configuration.reasoningScope,
+      audioPolicy: Dialect.audioInputPolicy,
     )
 
     // 3. Prepare output and tool JSON Schemas once per turn.
@@ -130,7 +149,8 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       bridged: bridged,
       preparedSchemas: preparedSchemas,
     )
-    let body = try dialect.buildRequestBody(context: buildContext)
+    let builtRequest = try dialect.buildRequest(context: buildContext)
+    let validationSchemas = preparedSchemas.restrictingValidation(to: builtRequest.allowedFunctionNames)
     let endpoint = configuration.endpoint
     let headers = try await endpoint.prepareHeaders(for: .inference)
     let httpClient = RemoteHTTPClient(
@@ -140,7 +160,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     let sink = GenerationChannelSink(channel: channel)
 
     let httpRequest = headers.makeRequest(
-      method: "POST", url: resolvedEndpoint.url, body: body.encodedData(),
+      method: "POST", url: resolvedEndpoint.url, body: builtRequest.body.encodedData(),
       timeout: configuration.execution.requestTimeout,
     )
     let roundPrefix =
@@ -158,7 +178,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
           attempt: attempt,
           roundPrefix: roundPrefix,
           origin: resolvedEndpoint.canonicalOrigin,
-          preparedSchemas: preparedSchemas,
+          preparedSchemas: validationSchemas,
           sink: sink,
         )
       }
@@ -227,7 +247,8 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     }
 
     let turn = decoder.finalize(
-      isStreaming: isStreaming, origin: origin, didEmitResponseText: sink.didEmitResponseText,
+      isStreaming: isStreaming, origin: origin, roundPrefix: roundPrefix,
+      didEmitResponseText: sink.didEmitResponseText,
     )
     try await finalizeTurn(
       turn,
@@ -257,6 +278,9 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
         try await state.sink.appendResponseText(
           visible, entryID: "\(state.roundPrefix)_\(entryKey)", segmentID: state.structuredSegmentID,
         )
+
+      case .dataEntry(let entryKey, let entry):
+        try await state.sink.updateDataEntry(entry, entryID: "\(state.roundPrefix)_\(entryKey)")
       }
     }
   }
@@ -286,12 +310,13 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     let rawText = turn.messages.map(\.text).joined(separator: "\n")
     let answer = emission.envelope == nil ? rawText : OpenAIOutputEnvelope.completeValue(in: rawText)
     let hasAnswer = answer?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    let hasFinalMedia = turn.dataEntries.contains(where: \.isFinalMedia)
     if turn.isContentFiltered {
       throw LanguageModelError.guardrailViolation(
         .init(debugDescription: "Response blocked by content_filter.")
       )
     }
-    if let refusal = turn.refusalText, !refusal.isEmpty, !hasAnswer || !turn.toolCalls.isEmpty {
+    if let refusal = turn.refusalText, !refusal.isEmpty, (!hasAnswer && !hasFinalMedia) || !turn.toolCalls.isEmpty {
       throw LanguageModelError.refusal(
         .init(explanation: refusal, debugDescription: "The model refused to respond.")
       )
@@ -303,9 +328,13 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
           debugDescription: "Structured output was incomplete.",
         )
       }
-      if !turn.toolCalls.isEmpty || (!hasAnswer && !sink.didEmitResponseText) {
+      if !turn.toolCalls.isEmpty || turn.hasUnfinishedMedia
+        || (!hasAnswer && !sink.didEmitResponseText && !hasFinalMedia)
+      {
         throw RemoteModelError.streamInterrupted(message: "Response output was incomplete (reason: \(reason)).")
       }
+    } else if turn.hasUnfinishedMedia {
+      throw RemoteModelError.streamInterrupted(message: "Response image generation did not complete.")
     }
 
     // 3. Validate all assembled tool calls (syntax + client-side `@Guide` constraints) before emitting events.
@@ -356,7 +385,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       finalText = try preparedSchemas.output?.validateOutput(answer) ?? answer
     }
     let tokenCount = max(1, turn.usage.outputTokens)
-    if !streamed, expectsAnswer, let last = turn.messages.last {
+    if !streamed, expectsAnswer, let last = turn.messages.last, !finalText.isEmpty {
       try await sink.appendResponseText(
         finalText, entryID: "\(roundPrefix)_\(last.entryKey)", tokenCount: tokenCount,
       )
@@ -367,7 +396,19 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       try await sink.replaceResponseText(finalText, entryID: entryID, segmentID: segmentID, tokenCount: tokenCount)
     }
 
-    // 6. A late delta can update an earlier entry. Bind each snapshot to its own channel key.
+    // 6. Emit final top-level data entries (overwriting any progressive previews by entryKey).
+    for item in turn.dataEntries {
+      try await sink.updateDataEntry(
+        item.entry, entryID: "\(roundPrefix)_\(item.entryKey)", isFinalMedia: item.isFinalMedia,
+      )
+    }
+
+    // 6b. Pure-media free-text turns require an empty response entry so FoundationModels succeeds and records usage.
+    if preparedSchemas.output == nil, turn.toolCalls.isEmpty, !sink.didEmitResponseText, hasFinalMedia {
+      try await sink.emitEmptyResponseText(entryID: "\(roundPrefix)_response")
+    }
+
+    // 7. A late delta can update an earlier entry. Bind each snapshot to its own channel key.
     if sink.didEmitResponseText {
       let messages = streamed ? turn.messages[...] : turn.messages.suffix(1)
       for message in messages where !message.metadata.isEmpty {
@@ -377,7 +418,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       }
     }
 
-    // 7. Emit the validated tool round and attach usage once.
+    // 8. Emit the validated tool round and attach usage once.
     if !turn.toolCalls.isEmpty {
       let toolCallsEntryID = "\(roundPrefix)_tool_calls"
       for call in turn.toolCalls {

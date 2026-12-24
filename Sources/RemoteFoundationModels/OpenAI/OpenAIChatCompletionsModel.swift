@@ -84,11 +84,19 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
 
   /// Reports whether this type can be encoded in a Chat Completions prompt.
   ///
-  /// Images require `.vision`. Declare UTF-8 text files and documents in ``ModelSupport/fileInputs``.
-  /// This doesn't check server support. Tool results can contain text only.
+  /// Images require `.vision`. Declare UTF-8 text files, documents, and WAV/MP3 audio in
+  /// ``ModelSupport/fileInputs``. This doesn't check server support. Tool results can contain text only.
   @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
   public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
-    BridgedGenerationRequest.supportsDataAttachmentType(type, support: support)
+    BridgedGenerationRequest.supportsDataAttachmentType(
+      type, support: support, audioPolicy: .openAIChat,
+    )
+  }
+
+  /// Reports whether this model accepts emitting a `Transcript.DataEntry` of `type`.
+  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  public nonisolated(nonsending) func supportsDataEntryType(_ type: UTType) async throws -> Bool {
+    support.supportsDataEntryType(type)
   }
 
   // MARK: - Protocol Dialect & Turn Driver
@@ -115,30 +123,43 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
 
   struct Dialect: OpenAIProtocolDialect {
     static let supportsToolMedia = false
+    static let audioInputPolicy = BridgedGenerationRequest.AudioInputPolicy.openAIChat
     let configuration: Executor.Configuration
 
     var protocolID: String { "chat_completions" }
     var roundPrefixTag: String { "c" }
 
-    func buildRequestBody(context: OpenAIRequestBuildContext) -> JSONObject {
-      OpenAIChatCompletionsModel.buildRequestBody(context: context, configuration: configuration)
+    func buildRequest(context: OpenAIRequestBuildContext) throws -> OpenAIBuiltRequest {
+      try OpenAIChatCompletionsModel.buildRequest(context: context, configuration: configuration)
     }
 
     func makeTurnDecoder(output: PreparedGenerationSchema?) -> TurnDecoder {
-      TurnDecoder(extractsTaggedReasoning: configuration.options.compatibility.extractsTaggedReasoning)
+      TurnDecoder(
+        extractsTaggedReasoning: configuration.options.compatibility.extractsTaggedReasoning,
+        requestedAudio: configuration.options.audio,
+        suppressesCitationOffsets: output != nil,
+      )
     }
   }
 
   struct TurnDecoder: OpenAITurnDecoder {
     private var accumulator: OpenAIChatSSEAccumulator
+    private let requestedAudio: AudioOutput?
+    private let suppressesCitationOffsets: Bool
 
     // A gateway can send usage before [DONE] even if the request did not ask for it.
     var isTerminal: Bool {
       accumulator.seenDoneSentinel || accumulator.receivedFinalUsage
     }
 
-    init(extractsTaggedReasoning: Bool) {
+    init(
+      extractsTaggedReasoning: Bool,
+      requestedAudio: AudioOutput? = nil,
+      suppressesCitationOffsets: Bool = false,
+    ) {
       self.accumulator = OpenAIChatSSEAccumulator(extractsTaggedReasoning: extractsTaggedReasoning)
+      self.requestedAudio = requestedAudio
+      self.suppressesCitationOffsets = suppressesCitationOffsets
     }
 
     mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
@@ -161,7 +182,12 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       return Self.mapEmissions(emissions)
     }
 
-    func finalize(isStreaming: Bool, origin: String, didEmitResponseText: Bool) -> OpenAINormalizedTurn {
+    func finalize(
+      isStreaming: Bool,
+      origin: String,
+      roundPrefix: String,
+      didEmitResponseText: Bool,
+    ) -> OpenAINormalizedTurn {
       let prematureEOFMessage: String? =
         (isStreaming && !accumulator.seenDoneSentinel && accumulator.finishReason == nil)
         ? "Chat Completions stream ended unexpectedly without [DONE] or finish_reason."
@@ -200,12 +226,58 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
         )
       }
 
+      var dataEntries: [OpenAINormalizedDataEntry] = []
+      let audioBytes = accumulator.finalizedAudioBytes()
+      if !audioBytes.isEmpty {
+        let format = requestedAudio?.format.outputFormat ?? .wav
+        var meta = JSONObject([
+          (OpenAIReplayMetadata.origin, .string(origin)),
+          (OpenAIReplayMetadata.wireKind, .string("chat_audio")),
+        ])
+        if !accumulator.audioTranscript.isEmpty {
+          meta["transcript"] = .string(accumulator.audioTranscript)
+        }
+        if let audioID = accumulator.audioID, !audioID.isEmpty {
+          meta["audioID"] = .string(audioID)
+        }
+        if let expiresAt = accumulator.audioExpiresAt {
+          meta["expiresAt"] = .integer(expiresAt)
+        }
+        if let voice = requestedAudio?.voice, !voice.isEmpty {
+          meta["voice"] = .string(voice)
+        }
+        if format == .linearPCM {
+          meta["sampleRate"] = .integer(24_000)
+          meta["channels"] = .integer(1)
+          meta["bitsPerSample"] = .integer(16)
+        }
+        let audioEntry = CapturedDataEntry(
+          id: accumulator.audioID ?? "\(roundPrefix)_audio",
+          contentTypeIdentifier: format.utTypeIdentifier,
+          content: audioBytes,
+          metadataJSON: meta.encodedString(),
+        )
+        dataEntries.append(.init(entryKey: "audio", entry: audioEntry, isFinalMedia: true))
+      }
+
+      if !accumulator.annotations.isEmpty,
+        let citations = OpenAIResponsesDataEntryBuilder.makeCitations(
+          from: accumulator.annotations,
+          responseText: accumulator.answerText,
+          responseEntryID: "\(roundPrefix)_response",
+          suppressesOffsets: suppressesCitationOffsets,
+        )
+      {
+        dataEntries.append(.init(entryKey: "citations", entry: citations))
+      }
+
       return OpenAINormalizedTurn(
         prematureEOFMessage: prematureEOFMessage,
         usage: accumulator.usage ?? .zero,
         reasoningItems: reasoningItems,
         toolCalls: toolCalls,
         messages: [.init(entryKey: "response", text: accumulator.answerText)],
+        dataEntries: dataEntries,
         refusalText: accumulator.refusalText.isEmpty ? nil : accumulator.refusalText,
         isContentFiltered: accumulator.finishReason == "content_filter",
         incompleteReason: accumulator.finishReason.flatMap { $0 == "length" || $0 == "incomplete" ? $0 : nil },

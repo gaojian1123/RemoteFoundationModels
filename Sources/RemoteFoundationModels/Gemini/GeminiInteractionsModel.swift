@@ -67,16 +67,19 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
         supportsToolMedia: true,
         support: configuration.support,
         reasoningScope: .allTurns,
+        audioPolicy: .geminiInteractions,
       )
       let preparedSchemas = try PreparedTurnSchemas(
         schema: bridged.schema, tools: bridged.options.effectiveTools, target: .gemini,
       )
-      var body = try GeminiTranscriptEncoder.encode(
+      let encoded = try GeminiTranscriptEncoder.encode(
         bridged: bridged,
         schemas: preparedSchemas,
         configuration: configuration,
         expectedOrigin: resolvedEndpoint.canonicalOrigin,
       )
+      var body = encoded.body
+      let validationSchemas = preparedSchemas.restrictingValidation(to: encoded.allowedFunctionNames)
       let headers = try await model.endpoint.prepareHeaders(for: .inference)
       let httpClient = RemoteHTTPClient(
         transport: model.endpoint.transport,
@@ -85,7 +88,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
       let sink = GenerationChannelSink(channel: channel)
       let translator = GeminiStreamTranslator(
         canonicalOrigin: resolvedEndpoint.canonicalOrigin,
-        schemas: preparedSchemas,
+        schemas: validationSchemas,
         sink: sink,
       )
       var continuationsUsed = 0
@@ -213,10 +216,18 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
 
   /// Reports whether this type can be encoded in a Gemini Interactions prompt or tool result.
   ///
-  /// Images require `.vision`. Declare UTF-8 text files and documents in ``ModelSupport/fileInputs``.
+  /// Images require `.vision`. Declare UTF-8 text files, documents, and audio in ``ModelSupport/fileInputs``.
   /// This doesn't check server support.
   @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
   public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
-    BridgedGenerationRequest.supportsDataAttachmentType(type, support: support)
+    BridgedGenerationRequest.supportsDataAttachmentType(
+      type, support: support, audioPolicy: .geminiInteractions,
+    )
+  }
+
+  /// Reports whether this model accepts emitting a `Transcript.DataEntry` of `type`.
+  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  public nonisolated(nonsending) func supportsDataEntryType(_ type: UTType) async throws -> Bool {
+    support.supportsDataEntryType(type)
   }
 }

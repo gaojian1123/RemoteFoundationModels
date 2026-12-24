@@ -158,6 +158,48 @@ final class GenerationChannelSink: Sendable {
     )
   }
 
+  /// Emits an empty response text entry so FoundationModels accepts pure-media turns and attaches usage.
+  func emitEmptyResponseText(entryID: String) async throws {
+    try await send(
+      .response(
+        entryID: entryID,
+        action: .appendText("", segmentID: nil, tokenCount: 0),
+      ),
+      updating: { state in
+        state.lastResponseEntryID = entryID
+        state.didEmitResponseText = true
+      },
+    )
+  }
+
+  // MARK: - Data Entry Events
+
+  func updateDataEntry(_ entry: CapturedDataEntry, entryID: String, isFinalMedia: Bool = false) async throws {
+    guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+      if isFinalMedia {
+        throw RemoteModelError.incompatibleEndpoint(
+          message: "Delivering generated media data entries requires OS 27.2 or later."
+        )
+      }
+      return
+    }
+    guard let contentType = entry.resolvedContentType else {
+      if isFinalMedia {
+        throw RemoteModelError.incompatibleEndpoint(
+          message: "Unsupported media content type for transcript data entry."
+        )
+      }
+      return
+    }
+    let metadata = (try? GeneratedContent(json: entry.metadataJSON)) ?? GeneratedContent(properties: [:])
+    try await send(
+      .data(
+        entryID: entryID,
+        action: .update(contentType: contentType, content: entry.content, metadata: metadata),
+      )
+    )
+  }
+
   // MARK: - Tool Call Events
 
   func emitToolCall(

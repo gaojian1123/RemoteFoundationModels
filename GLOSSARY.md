@@ -37,12 +37,16 @@ An indication from **Model Discovery** that a model supports or lacks a feature.
 _Avoid_: Verified capability, detected capability
 
 **Model Support**:
-A description of a model's features and **File Inputs**, supplied by the caller or taken from the **Wire Protocol Dialect**'s preset. It does not grant permission to send attachments or verify support at the **Remote Endpoint**.
+A description of a model's features, **File Inputs**, and **Data Outputs**, supplied by the caller or taken from the **Wire Protocol Dialect**'s preset. It does not grant permission to send attachments, authorize **Hosted Tools**, or verify support at the **Remote Endpoint**.
 _Avoid_: Detected support, attachment permissions
 
 **File Input**:
-A non-image attachment represented as UTF-8 text or an inline document in a specific format. **Model Support** declares accepted formats; the **Wire Protocol Dialect** determines how they are encoded and which message roles can carry them.
+A non-image attachment represented as UTF-8 text, an inline document, or inline audio in a specific format. **Model Support** declares accepted formats; the **Wire Protocol Dialect** determines how they are encoded and which message roles can carry them.
 _Avoid_: File permission, source type filter
+
+**Data Output**:
+A non-text deliverable a model is declared able to produce as a top-level transcript data entry—such as generated media, citations, or a **Hosted Tool** result. **Model Support** declares accepted **Data Outputs**; it does not verify server support or authorize **Hosted Tools**.
+_Avoid_: Output attachment, custom entry, data permission
 
 **Declared Capability**:
 A feature a configured model presents to a session from its **Model Support**, independently of any **Advertised Capability**. Vision covers both native images and image data.
@@ -57,12 +61,24 @@ Provider data attached to a conversation entry to reconstruct it for a later **I
 _Avoid_: Diagnostics, log data
 
 **Committed Output Barrier**:
-The irreversible point in an **Inference Turn** at which visible assistant output, reasoning, or tool calls have been emitted to the caller, ending eligibility for automatic transient retries.
+The irreversible point in an **Inference Turn** at which visible assistant output, reasoning, **Data Outputs**, or tool calls have been emitted to the caller, ending eligibility for automatic transient retries.
 _Avoid_: First byte, streaming started, response received
 
 **Tool Pairing**:
 The invariant that every tool result sent to a remote model matches a retained tool invocation from an earlier assistant step, dropping orphaned results and dangling invocations before encoding.
 _Avoid_: Tool matching, history filtering
+
+**Hosted Tool**:
+A server-executed built-in tool configured for a **Wire Protocol Dialect** (such as web search, image generation, code execution, or file search), distinct from an application-executed local tool and from a **Native Output Modality**.
+_Avoid_: Remote function, proxy tool, built-in callback
+
+**Native Output Modality**:
+A non-text output format requested directly through a **Wire Protocol Dialect**'s response format or modality settings (such as Gemini image or audio, or Chat Completions audio), rather than invoked as a **Hosted Tool**.
+_Avoid_: Media tool, output tool
+
+**Turn Controls**:
+Per-turn policy overrides passed through native request metadata to select among already authorized **Hosted Tools**, local tools, or **Native Output Modalities** without expanding authorization.
+_Avoid_: Dynamic tools, per-turn authorization, runtime tool injection
 
 **Reasoning Replay Scope**:
 The span of reasoning history eligible for reuse within a **Canonical Origin**. Current-turn replay includes the active tool loop; all-turn replay also includes earlier user turns, as required by stateless Gemini Interactions.
