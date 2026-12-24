@@ -74,6 +74,7 @@ protocol OpenAITurnDecoder: Sendable {
 struct OpenAIBuiltRequest: Sendable {
   let body: JSONObject
   let allowedFunctionNames: Set<String>?
+  var commitsOnServerAcceptance: Bool = false
 }
 
 /// Minimal 2-operation protocol seam separating OpenAI Chat Completions and Responses dialects
@@ -173,6 +174,9 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
         sseIdleTimeout: configuration.execution.sseIdleTimeout,
       ) { delivery, attempt in
         sink.bind(to: attempt)
+        if builtRequest.commitsOnServerAcceptance {
+          attempt.markCommitted()
+        }
         try await consumeDelivery(
           delivery,
           attempt: attempt,

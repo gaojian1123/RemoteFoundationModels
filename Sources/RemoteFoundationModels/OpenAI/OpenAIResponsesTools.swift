@@ -623,6 +623,29 @@ extension OpenAIResponsesModel {
       }
     }
 
+    var hasSideEffectCapableContainer: Bool {
+      switch self {
+      case .shell(let config):
+        switch config.environment {
+        case .existing:
+          return true
+        case .auto(_, _, let networkPolicy, _):
+          if case .allowlist = networkPolicy { return true }
+          return false
+        }
+      case .codeInterpreter(let config):
+        switch config.container {
+        case .existing:
+          return true
+        case .auto(_, _, let networkPolicy):
+          if case .allowlist = networkPolicy { return true }
+          return false
+        }
+      case .imageGeneration, .webSearch, .fileSearch:
+        return false
+      }
+    }
+
     func validate() throws {
       switch self {
       case .imageGeneration:

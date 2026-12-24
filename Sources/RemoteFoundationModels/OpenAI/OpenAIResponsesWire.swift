@@ -137,6 +137,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   var fallbackOutputText: String = ""
   private(set) var seenCompleted: Bool = false
   private(set) var seenDoneSentinel: Bool = false
+  private(set) var hasObservedContainerToolActivity: Bool = false
   private(set) var incompleteReason: String?
   private(set) var wireErrorPayload: JSONObject?
 
@@ -359,6 +360,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       return []
 
     case "response.code_interpreter_call_code.delta", "response.code_interpreter_call_code.done":
+      hasObservedContainerToolActivity = true
       let outputIndex = resolveOutputIndex(from: obj)
       var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "code_interpreter_call")
       if slot.type.isEmpty { slot.type = "code_interpreter_call" }
@@ -377,6 +379,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     case "response.shell_call_command.added",
       "response.shell_call_command.delta",
       "response.shell_call_command.done":
+      hasObservedContainerToolActivity = true
       let outputIndex = resolveOutputIndex(from: obj)
       var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "shell_call")
       if slot.type.isEmpty { slot.type = "shell_call" }
@@ -397,6 +400,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       return []
 
     case "response.shell_call_output_content.delta", "response.shell_call_output_content.done":
+      hasObservedContainerToolActivity = true
       let outputIndex = resolveOutputIndex(from: obj)
       var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "shell_call_output")
       if slot.type.isEmpty { slot.type = "shell_call_output" }
@@ -720,6 +724,9 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   private mutating func applyAddedItem(_ item: JSONObject, to slot: inout ItemSlot) {
     if let type = item["type"]?.stringValue, !type.isEmpty {
       slot.type = type
+    }
+    if slot.type == "shell_call" || slot.type == "shell_call_output" || slot.type == "code_interpreter_call" {
+      hasObservedContainerToolActivity = true
     }
     if let id = item["id"]?.stringValue, !id.isEmpty {
       slot.itemID = id

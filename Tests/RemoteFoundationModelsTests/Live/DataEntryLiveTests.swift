@@ -113,11 +113,10 @@ struct DataEntryLiveTests {
       return nil
     }
     #expect(!shellOutputs.isEmpty)
-    let hasMarker =
-      response.content.contains("rfm-shell-ok")
-      || shellOutputs.contains(where: { shell in shell.outputs.contains(where: { $0.stdout.contains("rfm-shell-ok") }) }
-      )
-    #expect(hasMarker)
+    let hasPairedMarker = shellOutputs.contains { shell in
+      !shell.commands.isEmpty && shell.outputs.contains { $0.stdout.contains("rfm-shell-ok") }
+    }
+    #expect(hasPairedMarker)
   }
 
   @Test(

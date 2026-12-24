@@ -183,6 +183,9 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
     mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
       let emissions = accumulator.process(event: event)
+      if accumulator.hasObservedContainerToolActivity {
+        attempt.markCommitted()
+      }
       if let errorPayload = accumulator.wireErrorPayload {
         throw attempt.decodeEmbeddedError(from: errorPayload)
       }
@@ -195,6 +198,9 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
     mutating func ingestUnaryJSON(_ root: JSONObject, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
       let emissions = accumulator.ingestNonStreamingJSON(root)
+      if accumulator.hasObservedContainerToolActivity {
+        attempt.markCommitted()
+      }
       if let errorPayload = accumulator.wireErrorPayload {
         throw attempt.decodeEmbeddedError(from: errorPayload)
       }
@@ -267,10 +273,17 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       } else {
         displayedKeys = Set(messages.map(\.entryKey))
       }
-      let heldMessages = records.compactMap { record -> JSONValue? in
+      let hostedItems = accumulator.extractHostedToolItems()
+      var heldMessages = records.compactMap { record -> JSONValue? in
         guard !displayedKeys.contains(record.entryKey) else { return nil }
         return ["at": .integer(Int64(record.order)), "item": .object(record.snapshot)]
       }
+      heldMessages.append(
+        contentsOf: OpenAIResponsesDataEntryBuilder.pairedShellReplayRecords(
+          from: hostedItems,
+          replayOrder: accumulator.replayOrder(for:),
+        )
+      )
       if !heldMessages.isEmpty {
         let encoded = JSONValue.array(heldMessages).encodedString()
         if displaysResponse, let last = messages.indices.last {
@@ -281,7 +294,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       }
 
       var dataEntries = OpenAIResponsesDataEntryBuilder.makeHostedToolEntries(
-        from: accumulator.extractHostedToolItems(),
+        from: hostedItems,
         defaultImageFormat: defaultImageFormat,
       )
 

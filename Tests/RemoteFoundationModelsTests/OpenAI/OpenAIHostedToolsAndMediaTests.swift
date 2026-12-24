@@ -1516,4 +1516,179 @@ struct OpenAIHostedToolsAndMediaTests {
 
     #expect(transport.recordedRequests.isEmpty)
   }
+
+  @Test(
+    "Responses hosted shell and network-enabled container tools cross the retry barrier and never duplicate side effects"
+  )
+  func responsesContainerSideEffectRetryBarrier() async throws {
+    let retryPolicy = RetryPolicy(maxRetries: 2)
+
+    // 1. Receiving buffered shell stdout crosses the commit barrier so a premature EOF never retries.
+    let droppedAfterShellStdoutSSE = """
+      event: response.output_item.added
+      data: {"type":"response.output_item.added","output_index":0,"item":{"type":"shell_call","call_id":"call_r1","status":"completed","action":{"commands":["curl https://api.example"]}}}
+
+      event: response.shell_call_output_content.delta
+      data: {"type":"response.shell_call_output_content.delta","output_index":1,"item_id":"sho_r1","command_index":0,"delta":{"stdout":"posted\\n","stderr":""}}
+
+      """
+    let shellDropTransport = StubHTTPTransport([
+      .stream(chunks: [Data(droppedAfterShellStdoutSSE.utf8)]),
+      .stream(chunks: [Data(droppedAfterShellStdoutSSE.utf8)]),
+    ])
+    let autoShellModel = OpenAIResponsesModel(
+      id: "gpt-6.3-astra",
+      endpoint: .openAI(authentication: .none, transport: shellDropTransport),
+      hostedTools: [.shell()],
+      options: .init(execution: .init(retryPolicy: retryPolicy)),
+    )
+    await #expect(throws: RemoteModelError.self) {
+      try await LanguageModelSession(model: autoShellModel).respond(to: "Run command")
+    }
+    #expect(shellDropTransport.recordedRequests.count == 1)
+
+    // 2. Network-allowlisted shell / code_interpreter commits upon HTTP 200 acceptance (no retry on stream drop
+    //    even before shell_call arrives), while pre-acceptance HTTP 503 still retries per ExecutionPolicy.
+    let droppedAfterCreatedSSE = """
+      event: response.created
+      data: {"type":"response.created","response":{"id":"resp_net","status":"in_progress"}}
+
+      """
+    let netDropTransport = StubHTTPTransport([
+      .stream(chunks: [Data(droppedAfterCreatedSSE.utf8)]),
+      .stream(chunks: [Data(droppedAfterCreatedSSE.utf8)]),
+    ])
+    let netShellModel = OpenAIResponsesModel(
+      id: "gpt-6.3-astra",
+      endpoint: .openAI(authentication: .none, transport: netDropTransport),
+      hostedTools: [
+        .shell(.init(environment: .auto(networkPolicy: .allowlist(allowedDomains: ["api.example"]))))
+      ],
+      options: .init(execution: .init(retryPolicy: retryPolicy)),
+    )
+    await #expect(throws: RemoteModelError.self) {
+      try await LanguageModelSession(model: netShellModel).respond(to: "POST payload")
+    }
+    #expect(netDropTransport.recordedRequests.count == 1)
+
+    let preAcceptRetryTransport = StubHTTPTransport([
+      .json(statusCode: 503, body: #"{"error":{"message":"unavailable"}}"#),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let netCodeModel = OpenAIResponsesModel(
+      id: "gpt-6.3-astra",
+      endpoint: .openAI(authentication: .none, transport: preAcceptRetryTransport),
+      hostedTools: [
+        .codeInterpreter(.init(container: .auto(networkPolicy: .allowlist(allowedDomains: ["pypi.org"]))))
+      ],
+      options: .init(execution: .init(retryPolicy: retryPolicy)),
+    )
+    let recovered = try await LanguageModelSession(model: netCodeModel).respond(to: "Run script")
+    #expect(!recovered.content.isEmpty)
+    #expect(preAcceptRetryTransport.recordedRequests.count == 2)
+  }
+
+  @Test(
+    "Responses replays paired shell_call and shell_call_output in wire order across local tool continuations and same-origin turns"
+  )
+  func responsesShellReplayAcrossToolContinuationAndOriginIsolation() async throws {
+    // Round 1: hosted shell runs first, then the model calls a local Swift Tool in the same response.
+    let round1JSON = """
+      {
+        "id": "resp_sh_loop_1",
+        "status": "completed",
+        "usage": {"input_tokens": 12, "output_tokens": 18, "total_tokens": 30},
+        "output": [
+          {
+            "id": "sh_loop_1",
+            "type": "shell_call",
+            "call_id": "call_sh_loop",
+            "status": "completed",
+            "environment": {"type": "container_reference", "container_id": "cntr_loop"},
+            "action": {"commands": ["cat city.txt"]}
+          },
+          {
+            "id": "sho_loop_1",
+            "type": "shell_call_output",
+            "call_id": "call_sh_loop",
+            "status": "completed",
+            "output": [{"stdout": "Tokyo\\n", "stderr": "", "outcome": {"type": "exit", "exit_code": 0}}]
+          },
+          {
+            "id": "fc_loop_1",
+            "type": "function_call",
+            "call_id": "call_weather_1",
+            "name": "get_weather",
+            "arguments": "{\\"city\\":\\"Tokyo\\"}"
+          }
+        ]
+      }
+      """
+    let round2JSON = """
+      {
+        "id": "resp_sh_loop_2",
+        "status": "completed",
+        "usage": {"input_tokens": 30, "output_tokens": 10, "total_tokens": 40},
+        "output": [
+          {
+            "id": "msg_loop_2",
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "Tokyo is 22C."}]
+          }
+        ]
+      }
+      """
+    let turn2JSON = """
+      {
+        "id": "resp_sh_turn_2",
+        "status": "completed",
+        "output": [
+          {"id": "msg_turn_2", "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done."}]}
+        ]
+      }
+      """
+
+    let transport = StubHTTPTransport([
+      .json(statusCode: 200, body: round1JSON),
+      .json(statusCode: 200, body: round2JSON),
+      .json(statusCode: 200, body: turn2JSON),
+      .json(statusCode: 200, body: turn2JSON),
+    ])
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let model = OpenAIResponsesModel(
+      id: "gpt-6.3-astra",
+      endpoint: endpoint,
+      hostedTools: [.shell()],
+    )
+    let session = LanguageModelSession(model: model, tools: [WeatherLookupTool()])
+    let first = try await session.respond(to: "Check city.txt and fetch weather")
+    #expect(first.content == "Tokyo is 22C.")
+
+    // Verify Round 2 continuation replays [user, shell_call, shell_call_output, function_call, function_call_output] in exact wire order.
+    try #require(transport.recordedRequests.count == 2)
+    let round2Body = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let round2Inputs = try #require(round2Body["input"]?.arrayValue)
+    #expect(
+      round2Inputs.compactMap { $0["type"]?.stringValue }
+        == ["message", "shell_call", "shell_call_output", "function_call", "function_call_output"])
+    #expect(round2Inputs[1]["call_id"] == .string("call_sh_loop"))
+    #expect(round2Inputs[1]["action"]?["commands"] == .array([.string("cat city.txt")]))
+    #expect(round2Inputs[2]["call_id"] == .string("call_sh_loop"))
+    #expect(round2Inputs[2]["output"]?[0]?["stdout"] == .string("Tokyo\n"))
+
+    // Same-origin follow-up turn preserves replayed shell items; foreign origin drops them.
+    _ = try await session.respond(to: "Follow up")
+    let sameOriginBody = try TestJSON.parse(try #require(transport.recordedRequests[2].body))
+    let sameOriginTypes = try #require(sameOriginBody["input"]?.arrayValue).compactMap { $0["type"]?.stringValue }
+    #expect(sameOriginTypes.contains("shell_call"))
+    #expect(sameOriginTypes.contains("shell_call_output"))
+
+    let foreignModel = OpenAIResponsesModel(id: "gpt-6.2-sol", endpoint: endpoint, hostedTools: [.shell()])
+    _ = try await LanguageModelSession(model: foreignModel, transcript: session.transcript).respond(to: "Foreign")
+    let foreignBody = try TestJSON.parse(try #require(transport.recordedRequests[3].body))
+    let foreignTypes = try #require(foreignBody["input"]?.arrayValue).compactMap { $0["type"]?.stringValue }
+    #expect(!foreignTypes.contains("shell_call"))
+    #expect(!foreignTypes.contains("shell_call_output"))
+  }
 }

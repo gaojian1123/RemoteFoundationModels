@@ -162,9 +162,13 @@ extension OpenAIResponsesModel {
       }
     }
 
+    let commitsOnServerAcceptance =
+      effectiveChoice != .disallowed && activeHostedTools.contains(where: \.hasSideEffectCapableContainer)
+
     return OpenAIBuiltRequest(
       body: body,
       allowedFunctionNames: allowedFunctionNames(for: effectiveChoice),
+      commitsOnServerAcceptance: commitsOnServerAcceptance,
     )
   }
 

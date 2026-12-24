@@ -66,10 +66,9 @@ enum OpenAIResponsesDataEntryBuilder {
     )
   }
 
-  static func makeHostedToolEntries(
-    from hostedItems: [OpenAIResponsesSSEAccumulator.DecodedHostedToolItem],
-    defaultImageFormat: ModelSupport.ImageOutputFormat,
-  ) -> [OpenAINormalizedDataEntry] {
+  private static func shellCallPairIndices(
+    in hostedItems: [OpenAIResponsesSSEAccumulator.DecodedHostedToolItem]
+  ) -> (pairedOutputForCall: [Int: Int], consumedOutputs: Set<Int>) {
     var outputQueuesByCallID: [String: [Int]] = [:]
     for (index, hosted) in hostedItems.enumerated() where hosted.type == "shell_call_output" {
       if let callID = nonEmptyString(hosted.item["call_id"]) {
@@ -89,6 +88,55 @@ enum OpenAIResponsesDataEntryBuilder {
         consumedOutputs.insert(matchedOutputIndex)
       }
     }
+    return (pairedOutputForCall, consumedOutputs)
+  }
+
+  /// Extracts complete paired `shell_call` and `shell_call_output` items for same-origin stateless
+  /// replay in `input[]` (including local function-call continuations on OS 27.0+).
+  static func pairedShellReplayRecords(
+    from hostedItems: [OpenAIResponsesSSEAccumulator.DecodedHostedToolItem],
+    replayOrder: (Int) -> Int,
+  ) -> [JSONValue] {
+    let (pairedOutputForCall, _) = shellCallPairIndices(in: hostedItems)
+    var records: [JSONValue] = []
+    for (callIndex, hosted) in hostedItems.enumerated() where hosted.type == "shell_call" {
+      guard let outputIndex = pairedOutputForCall[callIndex] else { continue }
+      let callItem = hosted.item
+      let outputItem = hostedItems[outputIndex].item
+      guard isReplayableShellPair(callItem: callItem, outputItem: outputItem) else { continue }
+      records.append(["at": .integer(Int64(replayOrder(hosted.outputIndex))), "item": .object(callItem)])
+      records.append([
+        "at": .integer(Int64(replayOrder(hostedItems[outputIndex].outputIndex))),
+        "item": .object(outputItem),
+      ])
+    }
+    return records
+  }
+
+  private static func isReplayableShellPair(callItem: JSONObject, outputItem: JSONObject) -> Bool {
+    guard !hasNonNullField("error", in: callItem), !hasNonNullField("error", in: outputItem) else {
+      return false
+    }
+    if nonEmptyString(callItem["status"])?.lowercased() == "failed"
+      || nonEmptyString(outputItem["status"])?.lowercased() == "failed"
+    {
+      return false
+    }
+    guard callItem["action"]?["commands"]?.arrayValue != nil,
+      let outputChunks = outputItem["output"]?.arrayValue
+    else {
+      return false
+    }
+    return outputChunks.allSatisfy { chunk in
+      chunk["outcome"]?.objectValue != nil
+    }
+  }
+
+  static func makeHostedToolEntries(
+    from hostedItems: [OpenAIResponsesSSEAccumulator.DecodedHostedToolItem],
+    defaultImageFormat: ModelSupport.ImageOutputFormat,
+  ) -> [OpenAINormalizedDataEntry] {
+    let (pairedOutputForCall, consumedOutputs) = shellCallPairIndices(in: hostedItems)
 
     var entries: [OpenAINormalizedDataEntry] = []
     for (index, hosted) in hostedItems.enumerated() {
