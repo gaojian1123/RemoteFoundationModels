@@ -137,13 +137,20 @@ struct DataEntryAndAudioTests {
       _ = try ResponseCitations(d0)
     }
 
-    // wavData() validates PCM parameters safely without trapping or wrapping.
+    // wavData() validates PCM parameters and whole-frame blockAlign safely without trapping or wrapping.
     for invalid in [
       GeneratedAudio(contentType: .remoteLinearPCM, data: pcmBytes, sampleRate: 0),
       GeneratedAudio(contentType: .remoteLinearPCM, data: pcmBytes, channels: 70_000),
       GeneratedAudio(contentType: .remoteLinearPCM, data: pcmBytes, bitsPerSample: 12),
       GeneratedAudio(contentType: .remoteLinearPCM, data: pcmBytes, channels: 20_000, bitsPerSample: 32),
       GeneratedAudio(contentType: .remoteLinearPCM, data: pcmBytes, sampleRate: 5_000_000_000),
+      GeneratedAudio(
+        contentType: .remoteLinearPCM, data: Data([1, 2, 3]), sampleRate: 16_000, channels: 1, bitsPerSample: 16,
+      ),
+      GeneratedAudio(
+        contentType: .remoteLinearPCM, data: Data([1, 2, 3, 4, 5, 6]), sampleRate: 16_000, channels: 2,
+        bitsPerSample: 16,
+      ),
     ] {
       #expect(throws: DataEntryDecodingError.self) {
         _ = try invalid.wavData()
@@ -315,6 +322,24 @@ struct DataEntryAndAudioTests {
     await #expect(throws: LanguageModelError.self) {
       try await LanguageModelSession(model: geminiFail).respond {
         Attachment(linearPCMData: Data([0, 1, 2, 3]), sampleRate: 0)
+      }
+    }
+
+    // Stereo or non-16-bit raw PCM GeneratedAudio is rejected before auth instead of corrupting audio.
+    let stereoPCM = GeneratedAudio(
+      contentType: .remoteLinearPCM, data: Data([0, 1, 2, 3]), sampleRate: 16_000, channels: 2, bitsPerSample: 16,
+    )
+    await #expect(throws: LanguageModelError.self) {
+      try await LanguageModelSession(model: responses).respond {
+        Attachment(stereoPCM)
+      }
+    }
+    let pcm24 = GeneratedAudio(
+      contentType: .remoteLinearPCM, data: Data([0, 1, 2, 3, 4, 5]), sampleRate: 16_000, channels: 1, bitsPerSample: 24,
+    )
+    await #expect(throws: LanguageModelError.self) {
+      try await LanguageModelSession(model: responses).respond {
+        Attachment(pcm24)
       }
     }
 

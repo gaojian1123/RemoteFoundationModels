@@ -151,6 +151,26 @@ struct PreparedTurnSchemas: Sendable, Equatable {
     )
   }
 
+  private init(
+    output: PreparedGenerationSchema?,
+    tools: [Tool],
+    toolSchemasByName: [String: PreparedGenerationSchema],
+  ) {
+    self.output = output
+    self.tools = tools
+    self.toolSchemasByName = toolSchemasByName
+  }
+
+  /// Returns a copy whose response-time validation allows only functions in `allowedNames`.
+  func restrictingValidation(to allowedNames: Set<String>?) -> PreparedTurnSchemas {
+    guard let allowedNames else { return self }
+    return PreparedTurnSchemas(
+      output: output,
+      tools: tools,
+      toolSchemasByName: toolSchemasByName.filter { allowedNames.contains($0.key) },
+    )
+  }
+
   init(
     schema: GenerationSchema?,
     tools: [Transcript.ToolDefinition],

@@ -486,13 +486,16 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
         for rawAnnotation in part["annotations"]?.arrayValue ?? [] {
           if partScalarOffset > 0, var annObj = rawAnnotation.objectValue {
             if let s = annObj["start_index"]?.intValue {
-              annObj["start_index"] = .integer(Int64(s + partScalarOffset))
+              let shifted = s.addingReportingOverflow(partScalarOffset)
+              annObj["start_index"] = shifted.overflow ? nil : .integer(Int64(shifted.partialValue))
             }
             if let e = annObj["end_index"]?.intValue {
-              annObj["end_index"] = .integer(Int64(e + partScalarOffset))
+              let shifted = e.addingReportingOverflow(partScalarOffset)
+              annObj["end_index"] = shifted.overflow ? nil : .integer(Int64(shifted.partialValue))
             }
             if let idx = annObj["index"]?.intValue {
-              annObj["index"] = .integer(Int64(idx + partScalarOffset))
+              let shifted = idx.addingReportingOverflow(partScalarOffset)
+              annObj["index"] = shifted.overflow ? nil : .integer(Int64(shifted.partialValue))
             }
             doneAnnotations.append(.object(annObj))
           } else {

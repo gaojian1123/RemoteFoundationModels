@@ -419,6 +419,9 @@ public struct GeneratedAudio: DataEntryRepresentable, Equatable {
       throw DataEntryDecodingError.invalidPayload("PCM block alignment exceeds WAV limits.")
     }
     let blockAlign = blockAlignResult.partialValue
+    guard data.count.isMultiple(of: Int(blockAlign)) else {
+      throw DataEntryDecodingError.invalidPayload("PCM audio length is not aligned to whole sample frames.")
+    }
     let byteRateResult = rate.multipliedReportingOverflow(by: UInt32(blockAlign))
     guard !byteRateResult.overflow else {
       throw DataEntryDecodingError.invalidPayload("PCM byte rate exceeds WAV limits.")

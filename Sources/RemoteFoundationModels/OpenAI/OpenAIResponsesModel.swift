@@ -133,8 +133,8 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     var protocolID: String { "responses" }
     var roundPrefixTag: String { "r" }
 
-    func buildRequestBody(context: OpenAIRequestBuildContext) throws -> JSONObject {
-      try OpenAIResponsesModel.buildRequestBody(context: context, configuration: configuration)
+    func buildRequest(context: OpenAIRequestBuildContext) throws -> OpenAIBuiltRequest {
+      try OpenAIResponsesModel.buildRequest(context: context, configuration: configuration)
     }
 
     func makeTurnDecoder(output: PreparedGenerationSchema?) -> TurnDecoder {
@@ -143,12 +143,10 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
           if case .imageGeneration(let config) = tool { return config.outputFormat }
           return nil
         }.first ?? .png
-      let suppressesCitationOffsets =
-        output != nil && (output?.usesEnvelope == true || configuration.options.structuredOutput == .jsonObject)
       return TurnDecoder(
         output: output,
         defaultImageFormat: configuredFormat,
-        suppressesCitationOffsets: suppressesCitationOffsets,
+        suppressesCitationOffsets: output != nil,
       )
     }
   }

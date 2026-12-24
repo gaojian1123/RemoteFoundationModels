@@ -70,6 +70,12 @@ protocol OpenAITurnDecoder: Sendable {
     -> OpenAINormalizedTurn
 }
 
+/// Encoded request body paired with any per-turn local function allowlist from `TurnControls`.
+struct OpenAIBuiltRequest: Sendable {
+  let body: JSONObject
+  let allowedFunctionNames: Set<String>?
+}
+
 /// Minimal 2-operation protocol seam separating OpenAI Chat Completions and Responses dialects
 /// from the shared turn execution driver.
 protocol OpenAIProtocolDialect: Sendable {
@@ -80,7 +86,7 @@ protocol OpenAIProtocolDialect: Sendable {
   var protocolID: String { get }
   var roundPrefixTag: String { get }
 
-  func buildRequestBody(context: OpenAIRequestBuildContext) throws -> JSONObject
+  func buildRequest(context: OpenAIRequestBuildContext) throws -> OpenAIBuiltRequest
   func makeTurnDecoder(output: PreparedGenerationSchema?) -> Decoder
 }
 
@@ -143,7 +149,8 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       bridged: bridged,
       preparedSchemas: preparedSchemas,
     )
-    let body = try dialect.buildRequestBody(context: buildContext)
+    let builtRequest = try dialect.buildRequest(context: buildContext)
+    let validationSchemas = preparedSchemas.restrictingValidation(to: builtRequest.allowedFunctionNames)
     let endpoint = configuration.endpoint
     let headers = try await endpoint.prepareHeaders(for: .inference)
     let httpClient = RemoteHTTPClient(
@@ -153,7 +160,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     let sink = GenerationChannelSink(channel: channel)
 
     let httpRequest = headers.makeRequest(
-      method: "POST", url: resolvedEndpoint.url, body: body.encodedData(),
+      method: "POST", url: resolvedEndpoint.url, body: builtRequest.body.encodedData(),
       timeout: configuration.execution.requestTimeout,
     )
     let roundPrefix =
@@ -171,7 +178,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
           attempt: attempt,
           roundPrefix: roundPrefix,
           origin: resolvedEndpoint.canonicalOrigin,
-          preparedSchemas: preparedSchemas,
+          preparedSchemas: validationSchemas,
           sink: sink,
         )
       }
@@ -391,7 +398,9 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
 
     // 6. Emit final top-level data entries (overwriting any progressive previews by entryKey).
     for item in turn.dataEntries {
-      try await sink.updateDataEntry(item.entry, entryID: "\(roundPrefix)_\(item.entryKey)")
+      try await sink.updateDataEntry(
+        item.entry, entryID: "\(roundPrefix)_\(item.entryKey)", isFinalMedia: item.isFinalMedia,
+      )
     }
 
     // 6b. Pure-media free-text turns require an empty response entry so FoundationModels succeeds and records usage.

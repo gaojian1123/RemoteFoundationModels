@@ -4,10 +4,10 @@ import FoundationModels
 extension OpenAIResponsesModel {
   // MARK: - Request Builder
 
-  static func buildRequestBody(
+  static func buildRequest(
     context: OpenAIRequestBuildContext,
     configuration: Executor.Configuration,
-  ) throws -> JSONObject {
+  ) throws -> OpenAIBuiltRequest {
     let options = configuration.options
     let bridged = context.bridged
     let turnControls = try TurnControls.decode(from: bridged.requestMetadata)
@@ -161,7 +161,27 @@ extension OpenAIResponsesModel {
       }
     }
 
-    return body
+    return OpenAIBuiltRequest(
+      body: body,
+      allowedFunctionNames: allowedFunctionNames(for: effectiveChoice),
+    )
+  }
+
+  private static func allowedFunctionNames(for choice: TurnControls.ToolChoice) -> Set<String>? {
+    switch choice {
+    case .auto, .required:
+      nil
+    case .disallowed, .hostedTool:
+      []
+    case .function(let name):
+      [name]
+    case .allowedTools(_, let references):
+      Set(
+        references.compactMap { ref -> String? in
+          if case .function(let name) = ref { return name }
+          return nil
+        })
+    }
   }
 
   private static func resolveToolChoice(

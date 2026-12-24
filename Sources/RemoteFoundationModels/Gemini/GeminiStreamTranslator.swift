@@ -443,11 +443,11 @@ final class GeminiStreamTranslator {
 
     case (.modelOutput(let output), "text"), (.modelOutput(let output), "text_annotation_delta"):
       if deltaType == "text_annotation_delta", let added = delta["annotations"]?.arrayValue {
-        output.deltaAnnotations.append(contentsOf: added)
+        output.appendAnnotationDelta(added)
       }
       let chunk = deltaType == "text" ? delta["text"]?.stringValue ?? "" : ""
       if !chunk.isEmpty {
-        output.text.append(chunk)
+        output.appendTextDelta(chunk)
         if isStructuredOutput {
           if !output.suppressIncrementalStreaming {
             try await sink.replaceResponseText(
@@ -540,7 +540,7 @@ final class GeminiStreamTranslator {
       let globalIndex = output.globalIndex
       let text = output.text
       let annotations = output.allAnnotations
-      let deltaAnnotations = output.deltaAnnotations
+      let hasTextStep = !text.isEmpty || !annotations.isEmpty
 
       let replacedStructuredResponse =
         isStructuredOutput && output.suppressIncrementalStreaming && !Self.isEmptyStructuredStep(text)
@@ -555,7 +555,46 @@ final class GeminiStreamTranslator {
         }
       }
 
-      if !text.isEmpty || !annotations.isEmpty {
+      // Emit inline media entries first so mixed text+media steps can reference them in exact block order.
+      var imageEntryIDs: [String] = []
+      imageEntryIDs.reserveCapacity(output.images.count)
+      let standaloneMediaReplay = hasTextStep ? nil : (canonicalOrigin, turnID, globalIndex)
+      for (imgIdx, image) in output.images.enumerated() {
+        let imgEntryID = "\(turnID)_image_\(globalIndex)_\(imgIdx)"
+        imageEntryIDs.append(imgEntryID)
+        if let entry = GeminiDataEntryBuilder.makeImageEntry(
+          id: imgEntryID,
+          data: image.data,
+          mimeType: image.mimeType,
+          source: "model_output",
+          extraBlockFields: image.extra,
+          replayContext: standaloneMediaReplay,
+        ) {
+          try await sink.updateDataEntry(entry, entryID: imgEntryID, isFinalMedia: true)
+          didEmitFinalMedia = true
+        }
+      }
+
+      let finalizedAudio = output.finalizedAudioBytes()
+      var emittedAudioEntryID: String?
+      if !finalizedAudio.isEmpty {
+        let audioEntryID = "\(turnID)_audio_\(globalIndex)"
+        if let entry = GeminiDataEntryBuilder.makeAudioEntry(
+          id: audioEntryID,
+          data: finalizedAudio,
+          mimeType: output.audioMimeType ?? "audio/pcm",
+          sampleRate: output.audioSampleRate,
+          channels: output.audioChannels,
+          extraBlockFields: output.audioExtra,
+          replayContext: standaloneMediaReplay,
+        ) {
+          try await sink.updateDataEntry(entry, entryID: audioEntryID, isFinalMedia: true)
+          didEmitFinalMedia = true
+          emittedAudioEntryID = audioEntryID
+        }
+      }
+
+      if hasTextStep {
         if replacedStructuredResponse {
           accumulatedResponseText = ""
           accumulatedAnnotations.removeAll(keepingCapacity: true)
@@ -568,59 +607,23 @@ final class GeminiStreamTranslator {
           )
         }
 
-        // Persist only text blocks in Response metadata; inline media bytes live solely in DataEntry.content.
+        // Persist an ordered block shell referencing media entries by ID (exact order, zero byte duplication).
         var verbatim = output.rawStep
         verbatim["type"] = .string("model_output")
-        var blocks = (output.rawStep["content"]?.arrayValue ?? []).filter {
-          $0["type"] == "text" && $0["text"]?.stringValue != nil
+        let orderedBlocks = output.buildOrderedReplayBlocks(
+          imageEntryIDs: imageEntryIDs, audioEntryID: emittedAudioEntryID,
+        )
+        if !orderedBlocks.isEmpty {
+          verbatim["content"] = .array(orderedBlocks)
+        } else {
+          verbatim["content"] = .array([.object(["type": .string("text"), "text": .string(text)])])
         }
-        var last = blocks.popLast()?.objectValue ?? ["type": "text"]
-        let prefixBytes = blocks.reduce(0) { $0 + ($1["text"]?.stringValue?.utf8.count ?? 0) }
-        last["text"] = .string(String(decoding: text.utf8.dropFirst(prefixBytes), as: UTF8.self))
-        // Only append delta annotations; seeded annotations are already present on `last`.
-        if !deltaAnnotations.isEmpty {
-          last["annotations"] = .array((last["annotations"]?.arrayValue ?? []) + deltaAnnotations)
-        }
-        blocks.append(.object(last))
-        verbatim["content"] = .array(blocks)
         recordedResponseSteps.append((at: globalIndex, step: verbatim))
 
         if sink.didEmitResponseText || !text.isEmpty {
           if let metadata = makeStepRecordContent(steps: recordedResponseSteps) {
             try await sink.updateResponseMetadata([GeminiStepMetadata.key: metadata], entryID: entryID)
           }
-        }
-      }
-
-      for (imgIdx, image) in output.images.enumerated() {
-        let imgEntryID = "\(turnID)_image_\(globalIndex)_\(imgIdx)"
-        if let entry = GeminiDataEntryBuilder.makeImageEntry(
-          id: imgEntryID,
-          data: image.data,
-          mimeType: image.mimeType,
-          source: "model_output",
-          extraBlockFields: image.extra,
-          replayContext: (canonicalOrigin, turnID, globalIndex),
-        ) {
-          try await sink.updateDataEntry(entry, entryID: imgEntryID)
-          didEmitFinalMedia = true
-        }
-      }
-
-      let finalizedAudio = output.finalizedAudioBytes()
-      if !finalizedAudio.isEmpty {
-        let audioEntryID = "\(turnID)_audio_\(globalIndex)"
-        if let entry = GeminiDataEntryBuilder.makeAudioEntry(
-          id: audioEntryID,
-          data: finalizedAudio,
-          mimeType: output.audioMimeType ?? "audio/pcm",
-          sampleRate: output.audioSampleRate,
-          channels: output.audioChannels,
-          extraBlockFields: output.audioExtra,
-          replayContext: (canonicalOrigin, turnID, globalIndex),
-        ) {
-          try await sink.updateDataEntry(entry, entryID: audioEntryID)
-          didEmitFinalMedia = true
         }
       }
 
@@ -680,7 +683,7 @@ final class GeminiStreamTranslator {
       ) {
         try await sink.updateDataEntry(built.entry, entryID: entryID)
         for inlineImage in built.inlineImages {
-          try await sink.updateDataEntry(inlineImage, entryID: inlineImage.id)
+          try await sink.updateDataEntry(inlineImage, entryID: inlineImage.id, isFinalMedia: true)
           didEmitFinalMedia = true
         }
       }

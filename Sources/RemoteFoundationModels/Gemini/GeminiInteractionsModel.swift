@@ -72,12 +72,14 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
       let preparedSchemas = try PreparedTurnSchemas(
         schema: bridged.schema, tools: bridged.options.effectiveTools, target: .gemini,
       )
-      var body = try GeminiTranscriptEncoder.encode(
+      let encoded = try GeminiTranscriptEncoder.encode(
         bridged: bridged,
         schemas: preparedSchemas,
         configuration: configuration,
         expectedOrigin: resolvedEndpoint.canonicalOrigin,
       )
+      var body = encoded.body
+      let validationSchemas = preparedSchemas.restrictingValidation(to: encoded.allowedFunctionNames)
       let headers = try await model.endpoint.prepareHeaders(for: .inference)
       let httpClient = RemoteHTTPClient(
         transport: model.endpoint.transport,
@@ -86,7 +88,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
       let sink = GenerationChannelSink(channel: channel)
       let translator = GeminiStreamTranslator(
         canonicalOrigin: resolvedEndpoint.canonicalOrigin,
-        schemas: preparedSchemas,
+        schemas: validationSchemas,
         sink: sink,
       )
       var continuationsUsed = 0

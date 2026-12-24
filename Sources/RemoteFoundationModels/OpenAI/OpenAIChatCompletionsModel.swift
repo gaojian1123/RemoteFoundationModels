@@ -129,17 +129,15 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     var protocolID: String { "chat_completions" }
     var roundPrefixTag: String { "c" }
 
-    func buildRequestBody(context: OpenAIRequestBuildContext) throws -> JSONObject {
-      try OpenAIChatCompletionsModel.buildRequestBody(context: context, configuration: configuration)
+    func buildRequest(context: OpenAIRequestBuildContext) throws -> OpenAIBuiltRequest {
+      try OpenAIChatCompletionsModel.buildRequest(context: context, configuration: configuration)
     }
 
     func makeTurnDecoder(output: PreparedGenerationSchema?) -> TurnDecoder {
-      let suppressesCitationOffsets =
-        output != nil && (output?.usesEnvelope == true || configuration.options.structuredOutput == .jsonObject)
-      return TurnDecoder(
+      TurnDecoder(
         extractsTaggedReasoning: configuration.options.compatibility.extractsTaggedReasoning,
         requestedAudio: configuration.options.audio,
-        suppressesCitationOffsets: suppressesCitationOffsets,
+        suppressesCitationOffsets: output != nil,
       )
     }
   }

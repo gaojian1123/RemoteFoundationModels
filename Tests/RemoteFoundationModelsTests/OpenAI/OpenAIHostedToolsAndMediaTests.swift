@@ -397,10 +397,31 @@ struct OpenAIHostedToolsAndMediaTests {
 
       """
 
+    let unaryWavJSON = """
+      {
+        "id": "cmpl_wav",
+        "choices": [{
+          "index": 0,
+          "finish_reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": null,
+            "audio": {
+              "id": "audio_abc",
+              "expires_at": \(futureEpoch),
+              "data": "\(wav.base64EncodedString())",
+              "transcript": "Hello world!"
+            }
+          }
+        }],
+        "usage": {"prompt_tokens": 8, "completion_tokens": 15, "total_tokens": 23}
+      }
+      """
+
     let turn2SSE = try StubHTTPResponse.sseFixture(named: "openai-chat-basic-stream.sse")
 
-    // 1. Default `.transcriptOnly` replays spoken text statelessly.
-    let transportDefault = StubHTTPTransport([.stream(chunks: [Data(audioSSE.utf8)]), turn2SSE])
+    // 1. Default `.transcriptOnly` replays spoken text statelessly; `.wav` uses unary JSON (`stream: false`).
+    let transportDefault = StubHTTPTransport([.json(statusCode: 200, body: unaryWavJSON), turn2SSE])
     let modelDefault = OpenAIChatCompletionsModel(
       id: "gpt-audio-1.5",
       endpoint: .openAI(authentication: .none, transport: transportDefault),
@@ -429,15 +450,32 @@ struct OpenAIHostedToolsAndMediaTests {
     let req1 = try TestJSON.parse(try #require(transportDefault.recordedRequests[0].body))
     #expect(req1["modalities"] == .array([.string("text"), .string("audio")]))
     #expect(req1["audio"]?["voice"] == .string("alloy"))
+    // Non-PCM container audio (`.wav`) uses unary delivery (`stream: false`, no `stream_options`).
+    #expect(req1["stream"] == .bool(false))
+    #expect(req1["stream_options"] == nil)
 
     let req2 = try TestJSON.parse(try #require(transportDefault.recordedRequests[1].body))
     #expect(req2["audio"] == nil)
+    #expect(req2["stream"] == .bool(true))
     #expect(req2["messages"]?[1]?["role"] == .string("assistant"))
     #expect(req2["messages"]?[1]?["content"] == .string("Hello world!"))
     #expect(req2["messages"]?[1]?["audio"] == nil)
 
+    // 1b. `.pcm16` audio streams (`stream: true` + `stream_options`).
+    let pcmTransport = StubHTTPTransport([.stream(chunks: [Data(audioSSE.utf8)])])
+    let pcmModel = OpenAIChatCompletionsModel(
+      id: "gpt-audio-1.5",
+      endpoint: .openAI(authentication: .none, transport: pcmTransport),
+      options: .init(audio: .init(voice: "alloy", format: .pcm16)),
+    )
+    let pcmResp = try await LanguageModelSession(model: pcmModel).respond(to: "Stream PCM")
+    #expect(pcmResp.content == "Hello world!")
+    let pcmReq = try TestJSON.parse(try #require(pcmTransport.recordedRequests[0].body))
+    #expect(pcmReq["stream"] == .bool(true))
+    #expect(pcmReq["stream_options"]?["include_usage"] == .bool(true))
+
     // 2. `.serverIDWhenUnexpired` replays `audio: { id: "audio_abc" }` while unexpired.
-    let transportID = StubHTTPTransport([.stream(chunks: [Data(audioSSE.utf8)]), turn2SSE])
+    let transportID = StubHTTPTransport([.json(statusCode: 200, body: unaryWavJSON), turn2SSE])
     let modelID = OpenAIChatCompletionsModel(
       id: "gpt-audio-1.5",
       endpoint: .openAI(authentication: .none, transport: transportID),
@@ -571,7 +609,8 @@ struct OpenAIHostedToolsAndMediaTests {
       try await LanguageModelSession(model: halfImageModel).respond(to: "Draw")
     }
 
-    // 2c. Empty code_interpreter_call_code.done does not erase streamed code, and multi-part text shifts citations.
+    // 2c. Empty code_interpreter_call_code.done does not erase streamed code, and multi-part text shifts citations
+    //     safely even when a remote offset overflows Int.max.
     let codeAndMultiPartSSE = """
       event: response.code_interpreter_call_code.delta
       data: {"type":"response.code_interpreter_call_code.delta","output_index":0,"item_id":"ci_s","delta":"print(42)"}
@@ -583,7 +622,7 @@ struct OpenAIHostedToolsAndMediaTests {
       data: {"type":"response.output_item.done","output_index":0,"item":{"id":"ci_s","type":"code_interpreter_call","status":"completed","code":"","outputs":[{"type":"logs","logs":"42\\n"}]}}
 
       event: response.output_item.done
-      data: {"type":"response.output_item.done","output_index":1,"item":{"id":"msg_mp","type":"message","role":"assistant","content":[{"type":"output_text","text":"你好 "},{"type":"output_text","text":"Swift","annotations":[{"type":"url_citation","url":"https://swift.org","title":"Swift","start_index":0,"end_index":5}]}]}}
+      data: {"type":"response.output_item.done","output_index":1,"item":{"id":"msg_mp","type":"message","role":"assistant","content":[{"type":"output_text","text":"你好 "},{"type":"output_text","text":"Swift","annotations":[{"type":"url_citation","url":"https://swift.org","title":"Swift","start_index":0,"end_index":5},{"type":"url_citation","url":"https://overflow.example","title":"Overflow","start_index":\(Int.max),"end_index":\(Int.max)}]}]}}
 
       event: response.completed
       data: {"type":"response.completed","response":{"id":"resp_mp","status":"completed"}}
@@ -793,6 +832,36 @@ struct OpenAIHostedToolsAndMediaTests {
       try await LanguageModelSession(model: chatFail, tools: [WeatherLookupTool()]).respond(
         to: "Bad",
         metadata: OpenAIChatCompletionsModel.TurnControls(toolChoice: .function("unknown")).requestMetadata,
+      )
+    }
+
+    // Response validation rejects local function calls excluded by TurnControls before Tool.call runs.
+    let forbiddenResponsesJSON = """
+      {"id":"r_forbid","status":"completed","output":[{"id":"fc_1","type":"function_call","call_id":"call_1","name":"get_weather","arguments":"{\\"city\\":\\"Tokyo\\"}"}]}
+      """
+    let forbidRespModel = OpenAIResponsesModel(
+      id: "gpt-5.4",
+      endpoint: .openAI(authentication: .none, transport: StubHTTPTransport([.json(body: forbiddenResponsesJSON)])),
+      options: .init(hostedTools: [.webSearch()]),
+    )
+    await #expect(throws: GeneratedContent.ParsingError.self) {
+      try await LanguageModelSession(model: forbidRespModel, tools: [WeatherLookupTool()]).respond(
+        to: "Only search",
+        metadata: OpenAIResponsesModel.TurnControls(toolChoice: .hostedTool(.webSearch)).requestMetadata,
+      )
+    }
+
+    let forbiddenChatJSON = """
+      {"id":"c_forbid","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\\"city\\":\\"Tokyo\\"}"}}]}}]}
+      """
+    let forbidChatModel = OpenAIChatCompletionsModel(
+      id: "gpt-4.1",
+      endpoint: .openAI(authentication: .none, transport: StubHTTPTransport([.json(body: forbiddenChatJSON)])),
+    )
+    await #expect(throws: GeneratedContent.ParsingError.self) {
+      try await LanguageModelSession(model: forbidChatModel, tools: [WeatherLookupTool()]).respond(
+        to: "No tools",
+        metadata: OpenAIChatCompletionsModel.TurnControls(toolChoice: .disallowed).requestMetadata,
       )
     }
   }

@@ -4,10 +4,10 @@ import FoundationModels
 extension OpenAIChatCompletionsModel {
   // MARK: - Request Builder
 
-  static func buildRequestBody(
+  static func buildRequest(
     context: OpenAIRequestBuildContext,
     configuration: Executor.Configuration,
-  ) throws -> JSONObject {
+  ) throws -> OpenAIBuiltRequest {
     let options = configuration.options
     let bridged = context.bridged
     let turnControls = try TurnControls.decode(from: bridged.requestMetadata)
@@ -22,7 +22,8 @@ extension OpenAIChatCompletionsModel {
     var body = JSONObject()
     body["model"] = .string(configuration.id)
 
-    if let audio = options.audio, turnControls?.disablesAudio != true {
+    let activeAudio = turnControls?.disablesAudio == true ? nil : options.audio
+    if let audio = activeAudio {
       body["modalities"] = .array([.string("text"), .string("audio")])
       body["audio"] = .object([
         "voice": .string(audio.voice),
@@ -63,9 +64,12 @@ extension OpenAIChatCompletionsModel {
       jsonObjectInstruction: jsonObjectInstruction,
     )
     body["messages"] = .array(messages)
-    body["stream"] = .bool(true)
 
-    if options.compatibility.includesStreamUsage {
+    // Chat Completions streaming audio supports only `pcm16`; container formats require unary delivery.
+    let streamsResponse = activeAudio == nil || activeAudio?.format == .pcm16
+    body["stream"] = .bool(streamsResponse)
+
+    if streamsResponse, options.compatibility.includesStreamUsage {
       body["stream_options"] = .object(["include_usage": .bool(true)])
     }
 
@@ -120,7 +124,23 @@ extension OpenAIChatCompletionsModel {
       }
     }
 
-    return body
+    return OpenAIBuiltRequest(
+      body: body,
+      allowedFunctionNames: allowedFunctionNames(for: effectiveChoice),
+    )
+  }
+
+  private static func allowedFunctionNames(for choice: TurnControls.ToolChoice) -> Set<String>? {
+    switch choice {
+    case .auto, .required:
+      nil
+    case .disallowed:
+      []
+    case .function(let name):
+      [name]
+    case .allowedTools(_, let functions):
+      Set(functions)
+    }
   }
 
   private static func resolveToolChoice(

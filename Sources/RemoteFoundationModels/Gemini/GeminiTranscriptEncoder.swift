@@ -8,6 +8,11 @@ enum GeminiStepMetadata {
 /// Translates a pre-normalized `BridgedGenerationRequest` and `PreparedTurnSchemas` into a
 /// deterministic insertion-ordered Gemini Interactions API wire JSON body.
 enum GeminiTranscriptEncoder {
+  struct EncodedRequest: Sendable {
+    var body: JSONObject
+    var allowedFunctionNames: Set<String>?
+  }
+
   private struct SequencedStep {
     var turnGroup: Int
     var at: Int
@@ -20,7 +25,7 @@ enum GeminiTranscriptEncoder {
     schemas: PreparedTurnSchemas,
     configuration: GeminiInteractionsModel.Executor.Configuration,
     expectedOrigin: String,
-  ) throws -> JSONObject {
+  ) throws -> EncodedRequest {
     let options = configuration.options
     let turnControls = try GeminiInteractionsModel.TurnControls.decode(from: bridged.requestMetadata)
 
@@ -188,7 +193,24 @@ enum GeminiTranscriptEncoder {
       body["response_format"] = responseFormatValue
     }
 
-    return body
+    return EncodedRequest(
+      body: body,
+      allowedFunctionNames: allowedFunctionNames(for: resolvedToolChoice),
+    )
+  }
+
+  private static func allowedFunctionNames(
+    for choice: GeminiInteractionsModel.TurnControls.ToolChoice?
+  ) -> Set<String>? {
+    guard let choice else { return nil }
+    switch choice {
+    case .auto, .any, .validated:
+      return nil
+    case .disallowed:
+      return []
+    case .allowedTools(let mode, let tools):
+      return mode == .disallowed ? [] : Set(tools)
+    }
   }
 
   private static func resolveToolChoice(
@@ -380,7 +402,10 @@ enum GeminiTranscriptEncoder {
         continue
       }
 
-      let record = try extractStepRecord(from: item, in: assistantTurn, expectedOrigin: expectedOrigin)
+      let record = try extractStepRecord(
+        from: item, in: assistantTurn, expectedOrigin: expectedOrigin,
+        mediaReplay: mediaReplay, dataBytesByID: dataBytesByID,
+      )
       switch item {
       case .reasoning:
         guard let record else { continue }
@@ -518,6 +543,8 @@ enum GeminiTranscriptEncoder {
     from item: BridgedGenerationRequest.AssistantTurn.Item,
     in turn: BridgedGenerationRequest.AssistantTurn,
     expectedOrigin: String,
+    mediaReplay: GeminiInteractionsModel.MediaReplay,
+    dataBytesByID: [String: Data],
   ) throws -> DecodedStepRecord? {
     let metadata: [String: GeneratedContent]
     switch item {
@@ -531,7 +558,10 @@ enum GeminiTranscriptEncoder {
     else {
       return nil
     }
-    return try decodeStepRecord(from: root, item: item, in: turn, expectedOrigin: expectedOrigin)
+    return try decodeStepRecord(
+      from: root, item: item, in: turn, expectedOrigin: expectedOrigin,
+      mediaReplay: mediaReplay, dataBytesByID: dataBytesByID,
+    )
   }
 
   private static func decodeStepRecord(
@@ -558,32 +588,50 @@ enum GeminiTranscriptEncoder {
       else {
         continue
       }
+      if let contentBlocks = step["content"]?.arrayValue {
+        step["content"] = .array(
+          rehydrateMediaBlocks(contentBlocks, mediaReplay: mediaReplay, dataBytesByID: dataBytesByID)
+        )
+      }
       if let resultBlocks = step["result"]?.arrayValue {
-        var rehydrated: [JSONValue] = []
-        rehydrated.reserveCapacity(resultBlocks.count)
-        for block in resultBlocks {
-          guard var blockObj = block.objectValue else {
-            rehydrated.append(block)
-            continue
-          }
-          if let refID = blockObj[GeminiMediaStepMetadata.inlineImageEntryRefKey]?.stringValue {
-            guard mediaReplay == .allTurns, let bytes = dataBytesByID[refID] else { continue }
-            blockObj[GeminiMediaStepMetadata.inlineImageEntryRefKey] = nil
-            blockObj["data"] = .string(bytes.base64EncodedString())
-            rehydrated.append(.object(blockObj))
-          } else if blockObj["type"]?.stringValue == "image", mediaReplay == .disabled {
-            continue
-          } else {
-            rehydrated.append(block)
-          }
-        }
-        step["result"] = .array(rehydrated)
+        step["result"] = .array(
+          rehydrateMediaBlocks(resultBlocks, mediaReplay: mediaReplay, dataBytesByID: dataBytesByID)
+        )
       }
       try turn.validateReplay(step, from: item, imageType: "image", fileType: "document")
       let at = obj["at"]?.intValue ?? 0
       items.append((at: at, step: step))
     }
     return DecodedStepRecord(turn: root["turn"]?.stringValue, steps: items)
+  }
+
+  private static func rehydrateMediaBlocks(
+    _ blocks: [JSONValue],
+    mediaReplay: GeminiInteractionsModel.MediaReplay,
+    dataBytesByID: [String: Data],
+  ) -> [JSONValue] {
+    var rehydrated: [JSONValue] = []
+    rehydrated.reserveCapacity(blocks.count)
+    for block in blocks {
+      guard var blockObj = block.objectValue else {
+        rehydrated.append(block)
+        continue
+      }
+      if let refID = blockObj[GeminiMediaStepMetadata.inlineImageEntryRefKey]?.stringValue {
+        guard mediaReplay == .allTurns, let bytes = dataBytesByID[refID] else { continue }
+        blockObj[GeminiMediaStepMetadata.inlineImageEntryRefKey] = nil
+        blockObj["data"] = .string(bytes.base64EncodedString())
+        rehydrated.append(.object(blockObj))
+      } else if let blockType = blockObj["type"]?.stringValue,
+        blockType == "image" || blockType == "audio",
+        mediaReplay == .disabled
+      {
+        continue
+      } else {
+        rehydrated.append(block)
+      }
+    }
+    return rehydrated
   }
 
   // MARK: - Content Block & Generation Config Builders

@@ -664,7 +664,8 @@ struct BridgedGenerationRequest: Sendable {
                 )
               )
             }
-            let sampleRate = (try? JSONObject.parse(dataAttachment.metadata.jsonString))?["sampleRate"]?.intValue
+            let meta = try? JSONObject.parse(dataAttachment.metadata.jsonString)
+            let sampleRate = meta?["sampleRate"]?.intValue
             if let sampleRate, sampleRate <= 0 {
               throw LanguageModelError.unsupportedTranscriptContent(
                 .init(
@@ -673,14 +674,32 @@ struct BridgedGenerationRequest: Sendable {
                 )
               )
             }
-            if format == .linearPCM, audioPolicy.requiresPCMSampleRate {
-              guard let sampleRate, (8_000...48_000).contains(sampleRate) else {
+            if format == .linearPCM {
+              if let channels = meta?["channels"]?.intValue, channels != 1 {
                 throw LanguageModelError.unsupportedTranscriptContent(
                   .init(
                     unsupportedContent: [sourceEntry],
-                    debugDescription: "Linear PCM audio input requires a sampleRate between 8000 and 48000 Hz.",
+                    debugDescription: "Linear PCM audio input must be mono (1 channel).",
                   )
                 )
+              }
+              if let bitsPerSample = meta?["bitsPerSample"]?.intValue, bitsPerSample != 16 {
+                throw LanguageModelError.unsupportedTranscriptContent(
+                  .init(
+                    unsupportedContent: [sourceEntry],
+                    debugDescription: "Linear PCM audio input must be signed 16-bit.",
+                  )
+                )
+              }
+              if audioPolicy.requiresPCMSampleRate {
+                guard let sampleRate, (8_000...48_000).contains(sampleRate) else {
+                  throw LanguageModelError.unsupportedTranscriptContent(
+                    .init(
+                      unsupportedContent: [sourceEntry],
+                      debugDescription: "Linear PCM audio input requires a sampleRate between 8000 and 48000 Hz.",
+                    )
+                  )
+                }
               }
             }
             return .audio(InlineAudio(format: format, data: data, sampleRate: sampleRate), label: label)

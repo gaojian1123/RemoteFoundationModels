@@ -27,6 +27,8 @@ struct GeminiHostedToolsAndMediaTests {
 
     let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xAA, 0xBB, 0xCC, 0xDD])
     let pngB64 = pngBytes.base64EncodedString()
+    let png2Bytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x11, 0x22, 0x33, 0x44])
+    let png2B64 = png2Bytes.base64EncodedString()
 
     let turn1SSE = """
       event: step.start
@@ -43,6 +45,12 @@ struct GeminiHostedToolsAndMediaTests {
 
       event: step.delta
       data: {"event_type":"step.delta","index":1,"delta":{"type":"image","mime_type":"image/png","data":"\(pngB64)"}}
+
+      event: step.delta
+      data: {"event_type":"step.delta","index":1,"delta":{"type":"text","text":" And variant B."}}
+
+      event: step.delta
+      data: {"event_type":"step.delta","index":1,"delta":{"type":"image","mime_type":"image/png","data":"\(png2B64)"}}
 
       event: step.stop
       data: {"event_type":"step.stop","index":1}
@@ -65,14 +73,14 @@ struct GeminiHostedToolsAndMediaTests {
 
     let session = LanguageModelSession(model: model)
     let r1 = try await session.respond(to: "Create a poster")
-    #expect(r1.content == "Here is your poster.")
+    #expect(r1.content == "Here is your poster. And variant B.")
 
-    // Verify persisted Transcript stores image base64 ONLY ONCE (in DataEntry.content, not Response metadata).
+    // Verify persisted Transcript stores each image base64 ONLY ONCE (in DataEntry.content, not Response metadata).
     let encodedTranscript = String(decoding: try JSONEncoder().encode(session.transcript), as: UTF8.self)
-    let occurrences = encodedTranscript.components(separatedBy: pngB64).count - 1
-    #expect(occurrences == 1)
+    #expect(encodedTranscript.components(separatedBy: pngB64).count - 1 == 1)
+    #expect(encodedTranscript.components(separatedBy: png2B64).count - 1 == 1)
 
-    // Turn 2: replays thought(signature) + single coalesced model_output step with both text and image!
+    // Turn 2: replays thought(signature) + single model_output preserving exact [text A, image A, text B, image B] order!
     try await session.respond(to: "Make the sky purple")
     let body2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let input2 = try #require(body2["input"]?.arrayValue)
@@ -81,12 +89,15 @@ struct GeminiHostedToolsAndMediaTests {
     #expect(input2[1]["signature"] == .string("sig_img_1"))
     #expect(input2[2]["type"] == .string("model_output"))
     let blocks = try #require(input2[2]["content"]?.arrayValue)
-    try #require(blocks.count == 2)
+    try #require(blocks.count == 4)
     #expect(blocks[0]["type"] == .string("text"))
     #expect(blocks[0]["text"] == .string("Here is your poster."))
     #expect(blocks[1]["type"] == .string("image"))
-    #expect(blocks[1]["mime_type"] == .string("image/png"))
     #expect(blocks[1]["data"] == .string(pngB64))
+    #expect(blocks[2]["type"] == .string("text"))
+    #expect(blocks[2]["text"] == .string(" And variant B."))
+    #expect(blocks[3]["type"] == .string("image"))
+    #expect(blocks[3]["data"] == .string(png2B64))
 
     // Turn 3 with mediaReplay: .disabled omits historical image bytes.
     let noMediaModel = GeminiInteractionsModel(
@@ -362,7 +373,10 @@ struct GeminiHostedToolsAndMediaTests {
             ], "is_error": false},
             {"type": "model_output", "content": [
               {"type": "text", "text": "地图: "},
-              {"type": "text", "text": "Coffee", "annotations": [{"type": "url_citation", "url": "https://coffee.example", "title": "Coffee", "start_index": 0, "end_index": 6}]}
+              {"type": "text", "text": "Coffee", "annotations": [
+                {"type": "url_citation", "url": "https://coffee.example", "title": "Coffee", "start_index": 0, "end_index": 6},
+                {"type": "url_citation", "url": "https://overflow.example", "title": "Overflow", "start_index": \(Int.max), "end_index": \(Int.max)}
+              ]}
             ]}
           ]
         }
@@ -411,7 +425,7 @@ struct GeminiHostedToolsAndMediaTests {
     let body2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let input2 = try #require(body2["input"]?.arrayValue)
     let modelOutput2 = try #require(input2.first { $0["type"] == .string("model_output") })
-    #expect(modelOutput2["content"]?[1]?["annotations"]?.arrayValue?.count == 1)
+    #expect(modelOutput2["content"]?[1]?["annotations"]?.arrayValue?.count == 2)
     let codeResult2 = try #require(input2.first { $0["type"] == .string("code_execution_result") })
     #expect(codeResult2["result"]?[1]?["data"] == .string(plotB64))
 
@@ -608,6 +622,24 @@ struct GeminiHostedToolsAndMediaTests {
       await #expect(throws: RemoteModelError.self) {
         try await LanguageModelSession(model: hopFailModel).respond(
           to: "Report", generating: GeminiGroundedReport.self,
+        )
+      }
+
+      // Gemini response validation rejects function calls excluded by TurnControls before Tool.call runs.
+      let forbiddenGeminiJSON = """
+        {"interaction":{"status":"requires_action","steps":[{"type":"function_call","id":"fc_g1","name":"get_calendar","arguments":{"day":"today"}}]}}
+        """
+      let forbidGeminiModel = GeminiInteractionsModel(
+        id: "gemini-3.5-flash",
+        endpoint: .gemini(authentication: .none, transport: StubHTTPTransport([.json(body: forbiddenGeminiJSON)])),
+        options: .init(hostedTools: [.googleSearch()]),
+      )
+      await #expect(throws: GeneratedContent.ParsingError.self) {
+        try await LanguageModelSession(model: forbidGeminiModel, tools: [GeminiCalendarTool()]).respond(
+          to: "Only search",
+          metadata: GeminiInteractionsModel.TurnControls(
+            toolChoice: .allowedTools(mode: .validated, tools: ["google_search"])
+          ).requestMetadata,
         )
       }
     }

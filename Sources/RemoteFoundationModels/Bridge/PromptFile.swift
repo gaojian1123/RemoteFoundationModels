@@ -32,11 +32,13 @@ extension Attachment where Content == PromptFile {
   }
 
   /// Creates an audio attachment from a previously generated audio entry, stripping internal replay
-  /// metadata and preserving `sampleRate` for uncontainerized linear PCM.
+  /// metadata and preserving PCM layout (`sampleRate`, `channels`, `bitsPerSample`) for uncontainerized PCM.
   public init(_ audio: GeneratedAudio) {
     var meta = JSONObject()
-    if audio.contentType == .remoteLinearPCM, let sampleRate = audio.sampleRate {
-      meta["sampleRate"] = .integer(Int64(sampleRate))
+    if audio.contentType == .remoteLinearPCM {
+      if let sampleRate = audio.sampleRate { meta["sampleRate"] = .integer(Int64(sampleRate)) }
+      if let channels = audio.channels { meta["channels"] = .integer(Int64(channels)) }
+      if let bitsPerSample = audio.bitsPerSample { meta["bitsPerSample"] = .integer(Int64(bitsPerSample)) }
     }
     let attachment = Transcript.DataAttachment(
       contentType: audio.contentType,

@@ -9,6 +9,12 @@ enum GeminiMediaStepMetadata {
 
 /// Accumulates inline media, text, and annotations for an active Gemini `model_output` step.
 final class GeminiPendingModelOutput {
+  enum OrderedBlock {
+    case text(text: String, annotations: [JSONValue])
+    case image(index: Int)
+    case audio
+  }
+
   let entryID: String
   let globalIndex: Int
   var rawStep: JSONObject
@@ -21,6 +27,8 @@ final class GeminiPendingModelOutput {
   var audioSampleRate: Int?
   var audioChannels: Int?
   var audioExtra = JSONObject()
+  var orderedBlocks: [OrderedBlock] = []
+  private var recordedAudioSlot = false
   let suppressIncrementalStreaming: Bool
 
   var allAnnotations: [JSONValue] {
@@ -47,17 +55,47 @@ final class GeminiPendingModelOutput {
       guard let blockObj = block.objectValue else { continue }
       let blockType = blockObj["type"]?.stringValue?.lowercased() ?? ""
       if blockType == "text" {
-        if let blockAnnotations = blockObj["annotations"]?.arrayValue {
+        let blockText = blockObj["text"]?.stringValue ?? ""
+        let blockAnnotations = blockObj["annotations"]?.arrayValue ?? []
+        if !blockAnnotations.isEmpty {
           seededAnnotations.append(
             contentsOf: GeminiDataEntryBuilder.shiftedAnnotations(blockAnnotations, byByteOffset: seededTextByteOffset)
           )
         }
-        seededTextByteOffset += blockObj["text"]?.stringValue?.utf8.count ?? 0
+        orderedBlocks.append(.text(text: blockText, annotations: blockAnnotations))
+        seededTextByteOffset += blockText.utf8.count
       } else if blockType == "image" {
         ingestImageBlock(blockObj)
       } else if blockType == "audio" {
         ingestAudioBlock(blockObj)
       }
+    }
+    if orderedBlocks.isEmpty, let flatText = rawStep["text"]?.stringValue, !flatText.isEmpty {
+      orderedBlocks.append(.text(text: flatText, annotations: []))
+    }
+  }
+
+  func appendTextDelta(_ chunk: String) {
+    guard !chunk.isEmpty else { return }
+    text.append(chunk)
+    if let lastIndex = orderedBlocks.indices.last,
+      case .text(let existing, let annotations) = orderedBlocks[lastIndex]
+    {
+      orderedBlocks[lastIndex] = .text(text: existing + chunk, annotations: annotations)
+    } else {
+      orderedBlocks.append(.text(text: chunk, annotations: []))
+    }
+  }
+
+  func appendAnnotationDelta(_ added: [JSONValue]) {
+    guard !added.isEmpty else { return }
+    deltaAnnotations.append(contentsOf: added)
+    if let lastIndex = orderedBlocks.indices.last,
+      case .text(let existing, let annotations) = orderedBlocks[lastIndex]
+    {
+      orderedBlocks[lastIndex] = .text(text: existing, annotations: annotations + added)
+    } else {
+      orderedBlocks.append(.text(text: "", annotations: added))
     }
   }
 
@@ -70,7 +108,9 @@ final class GeminiPendingModelOutput {
     for (key, value) in block where key != "type" && key != "data" && key != "mime_type" && !value.isNull {
       extra[key] = value
     }
+    let idx = images.count
     images.append((data: data, mimeType: mimeType, extra: extra))
+    orderedBlocks.append(.image(index: idx))
   }
 
   func ingestAudioBlock(_ block: JSONObject) {
@@ -88,7 +128,44 @@ final class GeminiPendingModelOutput {
     }
     if let b64 = block["data"]?.stringValue, !b64.isEmpty {
       audioBuffer.append(b64)
+      if !recordedAudioSlot {
+        recordedAudioSlot = true
+        orderedBlocks.append(.audio)
+      }
     }
+  }
+
+  func buildOrderedReplayBlocks(imageEntryIDs: [String], audioEntryID: String?) -> [JSONValue] {
+    var result: [JSONValue] = []
+    result.reserveCapacity(orderedBlocks.count)
+    for slot in orderedBlocks {
+      switch slot {
+      case .text(let blockText, let blockAnnotations):
+        var obj = JSONObject([
+          ("type", .string("text")),
+          ("text", .string(blockText)),
+        ])
+        if !blockAnnotations.isEmpty {
+          obj["annotations"] = .array(blockAnnotations)
+        }
+        result.append(.object(obj))
+      case .image(let idx):
+        guard images.indices.contains(idx), imageEntryIDs.indices.contains(idx) else { continue }
+        var obj = images[idx].extra
+        obj["type"] = .string("image")
+        obj["mime_type"] = .string(images[idx].mimeType)
+        obj[GeminiMediaStepMetadata.inlineImageEntryRefKey] = .string(imageEntryIDs[idx])
+        result.append(.object(obj))
+      case .audio:
+        guard let audioEntryID else { continue }
+        var obj = audioExtra
+        obj["type"] = .string("audio")
+        obj["mime_type"] = .string(audioMimeType ?? "audio/pcm")
+        obj[GeminiMediaStepMetadata.inlineImageEntryRefKey] = .string(audioEntryID)
+        result.append(.object(obj))
+      }
+    }
+    return result
   }
 
   func finalizedAudioBytes() -> Data {
@@ -103,8 +180,14 @@ enum GeminiDataEntryBuilder {
     guard offset > 0 else { return annotations }
     return annotations.map { raw in
       guard var obj = raw.objectValue else { return raw }
-      if let s = obj["start_index"]?.intValue { obj["start_index"] = .integer(Int64(s + offset)) }
-      if let e = obj["end_index"]?.intValue { obj["end_index"] = .integer(Int64(e + offset)) }
+      if let s = obj["start_index"]?.intValue {
+        let shifted = s.addingReportingOverflow(offset)
+        obj["start_index"] = shifted.overflow ? nil : .integer(Int64(shifted.partialValue))
+      }
+      if let e = obj["end_index"]?.intValue {
+        let shifted = e.addingReportingOverflow(offset)
+        obj["end_index"] = shifted.overflow ? nil : .integer(Int64(shifted.partialValue))
+      }
       return .object(obj)
     }
   }
