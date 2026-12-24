@@ -33,10 +33,8 @@ struct DataEntryLiveTests {
     let model = OpenAIResponsesModel(
       id: OpenAILiveSmokeEnvironment.modelID,
       endpoint: try OpenAILiveSmokeEnvironment.endpoint,
-      options: .init(
-        execution: execution,
-        hostedTools: [.webSearch(.init(searchContextSize: .low, includesSources: true))],
-      ),
+      hostedTools: [.webSearch(.init(searchContextSize: .low, includesSources: true))],
+      options: .init(execution: execution),
     )
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(
@@ -72,10 +70,8 @@ struct DataEntryLiveTests {
     let model = OpenAIResponsesModel(
       id: OpenAILiveSmokeEnvironment.modelID,
       endpoint: try OpenAILiveSmokeEnvironment.endpoint,
-      options: .init(
-        execution: execution,
-        hostedTools: [.codeInterpreter(.init(container: .auto(memoryLimit: .oneGB), includesOutputs: true))],
-      ),
+      hostedTools: [.codeInterpreter(.init(container: .auto(memoryLimit: .oneGB), includesOutputs: true))],
+      options: .init(execution: execution),
     )
     let response = try await LanguageModelSession(model: model).respond(
       to: "Use Python to compute 12345 * 67890 and print the exact integer.",
@@ -102,12 +98,10 @@ struct DataEntryLiveTests {
     let model = OpenAIResponsesModel(
       id: OpenAILiveSmokeEnvironment.modelID,
       endpoint: try OpenAILiveSmokeEnvironment.endpoint,
-      options: .init(
-        execution: execution,
-        hostedTools: [
-          .imageGeneration(.init(size: "1024x1024", quality: .low, outputFormat: .png, partialImages: 1))
-        ],
-      ),
+      hostedTools: [
+        .imageGeneration(.init(size: "1024x1024", quality: .low, outputFormat: .png, partialImages: 1))
+      ],
+      options: .init(execution: execution),
     )
     let session = LanguageModelSession(model: model)
     let first = try await session.respond(
@@ -251,11 +245,11 @@ struct DataEntryLiveTests {
     let model = GeminiInteractionsModel(
       id: Self.envModel("RFM_LIVE_GEMINI_LISTENER_MODEL") ?? "gemini-3.1-flash-lite",
       endpoint: try Self.geminiEndpoint(),
+      hostedTools: [.codeExecution],
       options: .init(
         execution: execution,
         thinkingSummaries: .none,
         maxContinuations: 2,
-        hostedTools: [.codeExecution],
       ),
     )
     let response = try await LanguageModelSession(model: model).respond(

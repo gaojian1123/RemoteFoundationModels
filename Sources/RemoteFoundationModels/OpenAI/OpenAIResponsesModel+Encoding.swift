@@ -14,10 +14,10 @@ extension OpenAIResponsesModel {
 
     var authorizedHosted: [HostedToolKind: HostedTool] = [:]
     var orderedAuthorizedKinds: [HostedToolKind] = []
-    for tool in options.hostedTools {
+    for tool in configuration.hostedTools {
       guard authorizedHosted[tool.kind] == nil else {
         throw RemoteModelError.incompatibleEndpoint(
-          message: "Duplicate hosted tool kind '\(tool.kind.rawValue)' in OpenAI Responses options."
+          message: "Duplicate hosted tool kind '\(tool.kind.rawValue)' in OpenAI Responses hostedTools."
         )
       }
       authorizedHosted[tool.kind] = tool

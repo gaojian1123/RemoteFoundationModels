@@ -17,6 +17,10 @@ extension GeminiInteractionsModel {
   }
 
   /// A server-executed built-in tool authorized for a ``GeminiInteractionsModel``.
+  ///
+  /// Hosted tools are configured in ``GeminiInteractionsModel/hostedTools`` rather than
+  /// `LanguageModelSession(tools:)`, keeping `Transcript.Instructions.toolDefinitions` reserved
+  /// for local Swift `Tool` implementations.
   public enum HostedTool: Sendable, Hashable {
     /// Hosted Google Search grounding (`type: "google_search"`).
     public struct GoogleSearch: Sendable, Hashable {

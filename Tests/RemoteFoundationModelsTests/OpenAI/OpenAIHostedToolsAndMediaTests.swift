@@ -90,12 +90,10 @@ struct OpenAIHostedToolsAndMediaTests {
     let model = OpenAIResponsesModel(
       id: "gpt-5.4",
       endpoint: .openAI(authentication: .none, transport: transport),
-      options: .init(
-        imageEncoding: .losslessPNG,
-        hostedTools: [
-          .imageGeneration(.init(quality: .high, background: .transparent, outputFormat: .png, partialImages: 1))
-        ],
-      ),
+      hostedTools: [
+        .imageGeneration(.init(quality: .high, background: .transparent, outputFormat: .png, partialImages: 1))
+      ],
+      options: .init(imageEncoding: .losslessPNG),
     )
 
     let session = LanguageModelSession(model: model)
@@ -210,13 +208,11 @@ struct OpenAIHostedToolsAndMediaTests {
     let model = OpenAIResponsesModel(
       id: "gpt-5.4",
       endpoint: .openAI(authentication: .none, transport: transport),
-      options: .init(
-        hostedTools: [
-          .webSearch(.init(allowedDomains: ["swift.org"])),
-          .codeInterpreter(.init(container: .auto(memoryLimit: .fourGB))),
-          .fileSearch(.init(vectorStoreIDs: ["vs_1"], includesResults: false)),
-        ]
-      ),
+      hostedTools: [
+        .webSearch(.init(allowedDomains: ["swift.org"])),
+        .codeInterpreter(.init(container: .auto(memoryLimit: .fourGB))),
+        .fileSearch(.init(vectorStoreIDs: ["vs_1"], includesResults: false)),
+      ],
     )
 
     let session = LanguageModelSession(model: model, tools: [WeatherLookupTool()])
@@ -278,7 +274,7 @@ struct OpenAIHostedToolsAndMediaTests {
     let model = OpenAIResponsesModel(
       id: "gpt-5.4",
       endpoint: .openAI(authentication: failAuth, transport: StubHTTPTransport()),
-      options: .init(hostedTools: [.webSearch()]),
+      hostedTools: [.webSearch()],
     )
     let session = LanguageModelSession(model: model)
 
@@ -315,10 +311,8 @@ struct OpenAIHostedToolsAndMediaTests {
     let retryModel = OpenAIResponsesModel(
       id: "gpt-5.4",
       endpoint: .openAI(authentication: .none, transport: transport),
-      options: .init(
-        execution: .init(retryPolicy: .init(maxRetries: 2)),
-        hostedTools: [.imageGeneration(.init(partialImages: 1))],
-      ),
+      hostedTools: [.imageGeneration(.init(partialImages: 1))],
+      options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
     )
     await #expect(throws: (any Error).self) {
       try await LanguageModelSession(model: retryModel).respond(to: "Draw")
@@ -333,7 +327,7 @@ struct OpenAIHostedToolsAndMediaTests {
     let structModel = OpenAIResponsesModel(
       id: "gpt-5.4",
       endpoint: .openAI(authentication: .none, transport: structTransport),
-      options: .init(hostedTools: [.imageGeneration()]),
+      hostedTools: [.imageGeneration()],
     )
     await #expect(throws: GeneratedContent.ParsingError.self) {
       try await LanguageModelSession(model: structModel).respond(to: "Draw", generating: GroundedSummary.self)
@@ -345,7 +339,7 @@ struct OpenAIHostedToolsAndMediaTests {
       id: "gpt-5.4",
       endpoint: .openAI(authentication: .none, transport: rejectTransport),
       support: .default,
-      options: .init(hostedTools: [.imageGeneration()]),
+      hostedTools: [.imageGeneration()],
     )
     await #expect(throws: LanguageModelError.self) {
       try await LanguageModelSession(model: noOutputModel).respond(to: "Draw")
@@ -356,7 +350,7 @@ struct OpenAIHostedToolsAndMediaTests {
     let profileModel = OpenAIResponsesModel(
       id: "gpt-5.4",
       endpoint: .openAI(authentication: .none, transport: profileTransport),
-      options: .init(hostedTools: [.imageGeneration()]),
+      hostedTools: [.imageGeneration()],
     )
     let profile = LanguageModelSession.Profile {}
       .model(profileModel)
@@ -558,7 +552,7 @@ struct OpenAIHostedToolsAndMediaTests {
     let refusalModel = OpenAIResponsesModel(
       id: "gpt-5.4",
       endpoint: .openAI(authentication: .none, transport: StubHTTPTransport([.json(body: refusalAfterSearchJSON)])),
-      options: .init(hostedTools: [.webSearch()]),
+      hostedTools: [.webSearch()],
     )
     await #expect(throws: LanguageModelError.self) {
       try await LanguageModelSession(model: refusalModel).respond(to: "Restricted")
@@ -579,7 +573,7 @@ struct OpenAIHostedToolsAndMediaTests {
         authentication: .none,
         transport: StubHTTPTransport([.stream(chunks: [Data(incompletePartialSSE.utf8)])]),
       ),
-      options: .init(hostedTools: [.imageGeneration(.init(partialImages: 1))]),
+      hostedTools: [.imageGeneration(.init(partialImages: 1))],
     )
     await #expect(throws: RemoteModelError.self) {
       try await LanguageModelSession(model: incompleteModel).respond(to: "Draw")
@@ -603,7 +597,7 @@ struct OpenAIHostedToolsAndMediaTests {
         authentication: .none,
         transport: StubHTTPTransport([.stream(chunks: [Data(textPlusUnfinishedImageSSE.utf8)])]),
       ),
-      options: .init(hostedTools: [.imageGeneration(.init(partialImages: 1))]),
+      hostedTools: [.imageGeneration(.init(partialImages: 1))],
     )
     await #expect(throws: RemoteModelError.self) {
       try await LanguageModelSession(model: halfImageModel).respond(to: "Draw")
@@ -634,7 +628,7 @@ struct OpenAIHostedToolsAndMediaTests {
         authentication: .none,
         transport: StubHTTPTransport([.stream(chunks: [Data(codeAndMultiPartSSE.utf8)])]),
       ),
-      options: .init(hostedTools: [.codeInterpreter()]),
+      hostedTools: [.codeInterpreter()],
     )
     let mpResp = try await LanguageModelSession(model: mpModel).respond(to: "Run")
     let mpCode = try #require(
@@ -676,7 +670,7 @@ struct OpenAIHostedToolsAndMediaTests {
     let respEnvModel = OpenAIResponsesModel(
       id: "gpt-5.4",
       endpoint: .openAI(authentication: .none, transport: StubHTTPTransport([.json(body: respEnvelopedJSON)])),
-      options: .init(hostedTools: [.webSearch()]),
+      hostedTools: [.webSearch()],
     )
     let respEnv = try await LanguageModelSession(model: respEnvModel).respond(to: "List", generating: [String].self)
     #expect(respEnv.content == ["Swift"])
@@ -788,7 +782,7 @@ struct OpenAIHostedToolsAndMediaTests {
     let respModel = OpenAIResponsesModel(
       id: "gpt-5.4",
       endpoint: .openAI(authentication: failAuth, transport: StubHTTPTransport()),
-      options: .init(hostedTools: [.webSearch()]),
+      hostedTools: [.webSearch()],
     )
     await #expect(throws: RemoteModelError.self) {
       try await LanguageModelSession(model: respModel).respond(
@@ -842,7 +836,7 @@ struct OpenAIHostedToolsAndMediaTests {
     let forbidRespModel = OpenAIResponsesModel(
       id: "gpt-5.4",
       endpoint: .openAI(authentication: .none, transport: StubHTTPTransport([.json(body: forbiddenResponsesJSON)])),
-      options: .init(hostedTools: [.webSearch()]),
+      hostedTools: [.webSearch()],
     )
     await #expect(throws: GeneratedContent.ParsingError.self) {
       try await LanguageModelSession(model: forbidRespModel, tools: [WeatherLookupTool()]).respond(

@@ -70,8 +70,6 @@ extension GeminiInteractionsModel {
     }
     /// Opt in to streaming function arguments without changing when a tool may run.
     public var functionCallArguments: FunctionCallArguments
-    /// Server-executed hosted tools authorized for this model.
-    public var hostedTools: [HostedTool]
     /// Native output modalities requested via `response_format` (empty defaults to standard text).
     public var responseFormats: [ResponseFormat]
     /// Speech synthesis voice or multi-speaker mapping (`generation_config.speech_config`).
@@ -91,7 +89,6 @@ extension GeminiInteractionsModel {
       imageResolution: ImageResolution = .providerDefault,
       maxContinuations: Int = 4,
       functionCallArguments: FunctionCallArguments = .providerDefault,
-      hostedTools: [HostedTool] = [],
       responseFormats: [ResponseFormat] = [],
       speechConfig: SpeechConfig? = nil,
       mediaReplay: MediaReplay = .default,
@@ -103,7 +100,6 @@ extension GeminiInteractionsModel {
       self.imageResolution = imageResolution
       self.maxContinuations = max(0, maxContinuations)
       self.functionCallArguments = functionCallArguments
-      self.hostedTools = hostedTools
       self.responseFormats = responseFormats
       self.speechConfig = speechConfig
       self.mediaReplay = mediaReplay

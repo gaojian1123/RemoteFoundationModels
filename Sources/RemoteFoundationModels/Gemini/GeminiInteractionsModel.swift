@@ -17,6 +17,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
       let apiVersion: GeminiAPIVersion
       let id: String
       let support: ModelSupport
+      let hostedTools: [HostedTool]
       let options: Options
     }
 
@@ -179,6 +180,8 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
   public let endpoint: GeminiEndpoint
   /// Features and file inputs, defaulting to ``ModelSupport/geminiInteractions``.
   public let support: ModelSupport
+  /// Server-executed hosted tools authorized for this model.
+  public let hostedTools: [HostedTool]
   /// Gemini Interactions protocol options.
   public let options: Options
   /// Capabilities declared to `FoundationModels` by ``ModelSupport``.
@@ -189,7 +192,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
   public var executorConfiguration: Executor.Configuration {
     Executor.Configuration(
       executorURL: endpoint.api.interactions.executorURL, apiVersion: endpoint.apiVersion, id: id,
-      support: support, options: options,
+      support: support, hostedTools: hostedTools, options: options,
     )
   }
 
@@ -203,12 +206,14 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
     id: String,
     endpoint: GeminiEndpoint,
     support: ModelSupport = .geminiInteractions,
+    hostedTools: [HostedTool] = [],
     options: Options = .default,
     tokenUsageObserver: TokenUsageObserver? = nil,
   ) {
     self.id = id
     self.endpoint = endpoint
     self.support = support
+    self.hostedTools = hostedTools
     self.options = options
     self.capabilities = support.declaredCapabilities
     self.tokenUsageObserver = tokenUsageObserver
