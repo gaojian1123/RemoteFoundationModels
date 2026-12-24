@@ -162,14 +162,28 @@ extension OpenAIResponsesModel {
       }
     }
 
-    let commitsOnServerAcceptance =
-      effectiveChoice != .disallowed && activeHostedTools.contains(where: \.hasSideEffectCapableContainer)
+    let commitsOnServerAcceptance = activeHostedTools.contains { tool in
+      tool.hasSideEffectCapableContainer && isHostedToolPermitted(tool.kind, by: effectiveChoice)
+    }
 
     return OpenAIBuiltRequest(
       body: body,
       allowedFunctionNames: allowedFunctionNames(for: effectiveChoice),
       commitsOnServerAcceptance: commitsOnServerAcceptance,
     )
+  }
+
+  private static func isHostedToolPermitted(_ kind: HostedToolKind, by choice: TurnControls.ToolChoice) -> Bool {
+    switch choice {
+    case .auto, .required:
+      true
+    case .disallowed, .function:
+      false
+    case .hostedTool(let chosen):
+      chosen == kind
+    case .allowedTools(_, let references):
+      references.contains(.hostedTool(kind))
+    }
   }
 
   private static func allowedFunctionNames(for choice: TurnControls.ToolChoice) -> Set<String>? {

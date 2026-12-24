@@ -1533,8 +1533,8 @@ struct OpenAIHostedToolsAndMediaTests {
 
       """
     let shellDropTransport = StubHTTPTransport([
-      .stream(chunks: [Data(droppedAfterShellStdoutSSE.utf8)]),
-      .stream(chunks: [Data(droppedAfterShellStdoutSSE.utf8)]),
+      .stream(chunks: [Data(droppedAfterShellStdoutSSE.utf8)], trailingError: URLError(.networkConnectionLost)),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
     let autoShellModel = OpenAIResponsesModel(
       id: "gpt-6.3-astra",
@@ -1555,8 +1555,8 @@ struct OpenAIHostedToolsAndMediaTests {
 
       """
     let netDropTransport = StubHTTPTransport([
-      .stream(chunks: [Data(droppedAfterCreatedSSE.utf8)]),
-      .stream(chunks: [Data(droppedAfterCreatedSSE.utf8)]),
+      .stream(chunks: [Data(droppedAfterCreatedSSE.utf8)], trailingError: URLError(.networkConnectionLost)),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
     let netShellModel = OpenAIResponsesModel(
       id: "gpt-6.3-astra",
@@ -1586,6 +1586,28 @@ struct OpenAIHostedToolsAndMediaTests {
     let recovered = try await LanguageModelSession(model: netCodeModel).respond(to: "Run script")
     #expect(!recovered.content.isEmpty)
     #expect(preAcceptRetryTransport.recordedRequests.count == 2)
+
+    // 3. Restricting toolChoice away from the network-enabled shell (e.g. `.hostedTool(.webSearch)`)
+    //    preserves pre-output retries on that turn.
+    let restrictedRetryTransport = StubHTTPTransport([
+      .stream(chunks: [Data(droppedAfterCreatedSSE.utf8)], trailingError: URLError(.networkConnectionLost)),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let mixedModel = OpenAIResponsesModel(
+      id: "gpt-6.3-astra",
+      endpoint: .openAI(authentication: .none, transport: restrictedRetryTransport),
+      hostedTools: [
+        .webSearch(),
+        .shell(.init(environment: .auto(networkPolicy: .allowlist(allowedDomains: ["api.example"])))),
+      ],
+      options: .init(execution: .init(retryPolicy: retryPolicy)),
+    )
+    let searchReply = try await LanguageModelSession(model: mixedModel).respond(
+      to: "Search only",
+      metadata: OpenAIResponsesModel.TurnControls(toolChoice: .hostedTool(.webSearch)).requestMetadata,
+    )
+    #expect(!searchReply.content.isEmpty)
+    #expect(restrictedRetryTransport.recordedRequests.count == 2)
   }
 
   @Test(
