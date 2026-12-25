@@ -6,6 +6,8 @@ package enum ProtocolAuthHeaderStyle: Sendable, Equatable {
   case bearer
   /// `x-goog-api-key: <key>` (Google Gemini Interactions & Native Models).
   case googleAPIKey
+  /// `api-key: <key>` (Azure OpenAI).
+  case azureAPIKey
 }
 
 /// Keeps the final headers and their sensitive names together for one lookup or inference turn.
@@ -140,6 +142,7 @@ public struct RemoteAuthentication: Sendable {
         switch style {
         case .bearer: ("Authorization", "Bearer \(key)")
         case .googleAPIKey: ("x-goog-api-key", key)
+        case .azureAPIKey: ("api-key", key)
         }
       return [field.name.lowercased(): field]
 

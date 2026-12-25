@@ -23,6 +23,15 @@ package struct InferenceRoute: Sendable {
     }
     executorURL = address
   }
+
+  package init(url: URL) throws {
+    let validated = try EndpointURLResolver.requestPrefix(url)
+    guard let address = EndpointURLResolver.credentialFreeComponents(validated)?.url else {
+      throw RemoteModelError.invalidConfiguration(message: "Unable to construct the inference address.")
+    }
+    self.url = validated
+    executorURL = address
+  }
 }
 
 /// URL validation, opaque path composition and origin comparison shared across protocols.
@@ -63,6 +72,18 @@ package enum EndpointURLResolver {
     components.queryItems = [item]
     components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
     components.percentEncodedQueryItems = existing + (components.percentEncodedQueryItems ?? [])
+  }
+
+  /// Adds or replaces `item` on `url` while preserving existing percent-encoding (such as `%2B`).
+  package static func settingQueryItem(_ item: URLQueryItem, in url: URL) throws -> URL {
+    guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
+      throw RemoteModelError.invalidConfiguration(message: "Unable to construct the request address.")
+    }
+    setPaginationItem(item, in: &components)
+    guard let resolved = components.url else {
+      throw RemoteModelError.invalidConfiguration(message: "Unable to construct the request address.")
+    }
+    return resolved
   }
 
   /// Validate the address and leave all path separators intact for `URL.appending(path:)`.

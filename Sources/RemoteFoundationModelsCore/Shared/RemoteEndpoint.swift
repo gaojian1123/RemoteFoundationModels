@@ -82,6 +82,33 @@ extension RemoteEndpoint where API == OpenAICompatible {
       ),
     )
   }
+
+  /// Constructs an OpenAI-compatible endpoint with explicit inference and discovery URLs,
+  /// routing query parameters, and protocol-native API key header style.
+  package static func makeOpenAICompatible(
+    baseURL: URL,
+    chatCompletionsURL: URL,
+    responsesURL: URL,
+    catalogURL: URL,
+    authentication: RemoteAuthentication,
+    authStyle: ProtocolAuthHeaderStyle = .bearer,
+    extraHeaders: [String: String] = [:],
+    transport: any HTTPTransport = HTTPTransports.shared,
+  ) throws -> Self {
+    let validatedCatalog = try EndpointURLResolver.requestPrefix(catalogURL)
+    return try Self(
+      baseURL: baseURL,
+      api: OpenAICompatible(
+        chatCompletions: InferenceRoute(url: chatCompletionsURL),
+        responses: InferenceRoute(url: responsesURL),
+      ),
+      authentication: authentication,
+      authStyle: authStyle,
+      extraHeaders: extraHeaders,
+      transport: transport,
+      catalog: Catalog(url: validatedCatalog, pageTokenName: "page_token", resourcePrefix: nil),
+    )
+  }
 }
 
 extension RemoteEndpoint where API == GeminiNative {
@@ -286,7 +313,7 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
       else { return nil }
       destination.fragment = nil
       if EndpointURLResolver.isSamePath(currentURL, next),
-        let configured = URLComponents(url: baseURL, resolvingAgainstBaseURL: true)?.percentEncodedQueryItems
+        let configured = URLComponents(url: catalog.url, resolvingAgainstBaseURL: true)?.percentEncodedQueryItems
       {
         let supplied = Set((destination.queryItems ?? []).map(\.name)).union([pageTokenName, "pageSize", "after_id"])
         let route = configured.filter { !supplied.contains($0.name.removingPercentEncoding ?? $0.name) }
