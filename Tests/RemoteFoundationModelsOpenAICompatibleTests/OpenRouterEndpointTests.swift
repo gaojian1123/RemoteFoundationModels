@@ -1,0 +1,170 @@
+import Foundation
+import FoundationModels
+import RemoteFoundationModelsOpenAICompatible
+import RemoteFoundationModelsTestSupport
+import Testing
+
+@Suite("OpenRouter endpoint, residency regions, attribution, and discovery")
+struct OpenRouterEndpointTests {
+  @Test("Default, EU, and US OpenRouter endpoints resolve official v1 prefixes and return OpenAIEndpoint")
+  func regionalPrefixesAndDiscovery() async throws {
+    let modelsJSON =
+      #"{"data":[{"id":"anthropic/claude-sonnet-4","name":"Claude Sonnet 4","context_length":200000,"supported_parameters":["tools","structured_outputs","reasoning"]}]}"#
+    let transport = StubHTTPTransport([
+      .json(body: modelsJSON),
+      .json(body: modelsJSON),
+      .json(body: modelsJSON),
+    ])
+
+    let globalEndpoint: OpenAIEndpoint = .openRouter(
+      authentication: .apiKey("sk-or-global"),
+      transport: transport,
+    )
+    let euEndpoint: OpenAIEndpoint = .openRouter(
+      region: .eu,
+      authentication: .apiKey("sk-or-eu"),
+      transport: transport,
+    )
+    let usEndpoint: OpenAIEndpoint = .openRouter(
+      region: .us,
+      authentication: .apiKey("sk-or-us"),
+      transport: transport,
+    )
+
+    #expect(globalEndpoint.baseURL.absoluteString == "https://openrouter.ai/api/v1")
+    #expect(euEndpoint.baseURL.absoluteString == "https://eu.openrouter.ai/api/v1")
+    #expect(usEndpoint.baseURL.absoluteString == "https://us.openrouter.ai/api/v1")
+    #expect(OpenRouterRegion.global.baseURL == RemoteEndpoint.openRouterBaseURL)
+    #expect(OpenRouterRegion.eu.baseURL == RemoteEndpoint.openRouterEUBaseURL)
+    #expect(OpenRouterRegion.us.baseURL == RemoteEndpoint.openRouterUSBaseURL)
+
+    let globalModels = try await globalEndpoint.listModels(retryPolicy: .disabled)
+    let euModels = try await euEndpoint.listModels(retryPolicy: .disabled)
+    let usModels = try await usEndpoint.listModels(retryPolicy: .disabled)
+
+    #expect(globalModels.first?.id == "anthropic/claude-sonnet-4")
+    #expect(globalModels.first?.supportsToolCalling == true)
+    #expect(globalModels.first?.supportsStructuredOutput == true)
+    #expect(globalModels.first?.supportsReasoning == true)
+    #expect(euModels.count == 1)
+    #expect(usModels.count == 1)
+
+    let requests = transport.recordedRequests
+    #expect(requests.count == 3)
+    #expect(requests[0].method == "GET")
+    #expect(requests[0].url.absoluteString == "https://openrouter.ai/api/v1/models")
+    #expect(requests[0].body == nil)
+    #expect(requests[0].headers["Authorization"] == "Bearer sk-or-global")
+    #expect(requests[0].headers["HTTP-Referer"] == nil)
+    #expect(requests[0].headers["X-OpenRouter-Title"] == nil)
+
+    #expect(requests[1].url.absoluteString == "https://eu.openrouter.ai/api/v1/models")
+    #expect(requests[2].url.absoluteString == "https://us.openrouter.ai/api/v1/models")
+
+    #expect(
+      OpenAIChatCompletionsModel.openRouter(id: "openai/gpt-5.2", endpoint: euEndpoint).endpointURL.absoluteString
+        == "https://eu.openrouter.ai/api/v1/chat/completions"
+    )
+    #expect(
+      OpenAIResponsesModel.openRouter(id: "openai/gpt-5.2", endpoint: usEndpoint).endpointURL.absoluteString
+        == "https://us.openrouter.ai/api/v1/responses"
+    )
+  }
+
+  @Test("Custom proxy URLs resolve cleanly and invalid URLs throw invalidConfiguration")
+  func customProxyURLAndValidation() async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"data":[{"id":"openai/gpt-5.2"}]}"#)
+    ])
+    let proxyURL = try #require(URL(string: "https://proxy.example.test/openrouter/v1"))
+    let endpoint: OpenAIEndpoint = try .openRouter(
+      baseURL: proxyURL,
+      authentication: .apiKey("sk-or-proxy"),
+      referer: "https://app.example.test",
+      title: "Proxy App",
+      transport: transport,
+    )
+
+    let discovered = try await endpoint.listModels(retryPolicy: .disabled)
+    #expect(discovered.map(\.id) == ["openai/gpt-5.2"])
+
+    let request = try #require(transport.recordedRequests.first)
+    #expect(request.url.absoluteString == "https://proxy.example.test/openrouter/v1/models")
+    #expect(request.body == nil)
+    #expect(request.headers["HTTP-Referer"] == "https://app.example.test")
+    #expect(request.headers["X-OpenRouter-Title"] == "Proxy App")
+
+    let invalidURL = try #require(URL(string: "ftp://openrouter.example.test/v1"))
+    #expect {
+      _ = try RemoteEndpoint.openRouter(baseURL: invalidURL, authentication: .none)
+    } throws: { error in
+      guard case RemoteModelError.invalidConfiguration = error else { return false }
+      return true
+    }
+  }
+
+  @Test("Attribution headers trim whitespace, omit blanks, merge identical extraHeaders, and reject conflicts")
+  func attributionHeadersAndConflictDetection() async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"data":[]}"#),
+      .json(body: #"{"data":[]}"#),
+    ])
+
+    let cleanEndpoint = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-1"),
+      referer: "  https://myapp.example.test  ",
+      title: "  My App  ",
+      extraHeaders: [
+        "http-referer": "https://myapp.example.test",
+        "X-Custom": "abc",
+      ],
+      transport: transport,
+    )
+    _ = try await cleanEndpoint.listModels(retryPolicy: .disabled)
+
+    let blankEndpoint = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-2"),
+      referer: "   ",
+      title: "\n",
+      transport: transport,
+    )
+    _ = try await blankEndpoint.listModels(retryPolicy: .disabled)
+
+    let firstHeaders = transport.recordedRequests[0].headers
+    #expect(firstHeaders["HTTP-Referer"] == "https://myapp.example.test")
+    #expect(firstHeaders["X-OpenRouter-Title"] == "My App")
+    #expect(firstHeaders["X-Custom"] == "abc")
+
+    let secondHeaders = transport.recordedRequests[1].headers
+    #expect(secondHeaders["HTTP-Referer"] == nil)
+    #expect(secondHeaders["X-OpenRouter-Title"] == nil)
+
+    let exactCaseConflict = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-3"),
+      referer: "https://myapp.example.test",
+      extraHeaders: ["HTTP-Referer": "https://other.example.test"],
+      transport: transport,
+    )
+    await #expect {
+      _ = try await exactCaseConflict.listModels(retryPolicy: .disabled)
+    } throws: { error in
+      guard case RemoteModelError.invalidConfiguration = error else { return false }
+      return true
+    }
+
+    let mixedCaseConflict = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-4"),
+      title: "My App",
+      extraHeaders: ["x-openrouter-title": "Other App"],
+      transport: transport,
+    )
+    await #expect {
+      _ = try await mixedCaseConflict.listModels(retryPolicy: .disabled)
+    } throws: { error in
+      guard case RemoteModelError.invalidConfiguration = error else { return false }
+      return true
+    }
+
+    #expect(transport.recordedRequests.count == 2)
+  }
+}
