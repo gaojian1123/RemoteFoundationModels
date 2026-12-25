@@ -288,7 +288,7 @@ enum GeminiDataEntryBuilder {
     responseText: String,
     responseEntryID: String,
   ) -> CapturedDataEntry? {
-    guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *), !rawAnnotations.isEmpty else {
+    guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *), !rawAnnotations.isEmpty else {
       return nil
     }
     var citations: [ResponseCitations.Citation] = []
@@ -358,7 +358,7 @@ enum GeminiDataEntryBuilder {
     canonicalOrigin: String,
     turnID: String,
   ) -> (entry: CapturedDataEntry, inlineImages: [CapturedDataEntry])? {
-    guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return nil }
+    guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return nil }
 
     let call = callStep?.step
     let result = resultStep?.step

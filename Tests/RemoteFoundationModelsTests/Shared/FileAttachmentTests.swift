@@ -10,7 +10,7 @@
   struct FileAttachmentTests {
     @Test("A labeled text attachment preserves UTF-8 and its position without requiring vision")
     func textInput() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let text = "  Café\n收据  \n"
       let data = Data(text.utf8)
       let transport = StubHTTPTransport([try .sseFixture(named: "openai-responses-basic-stream.sse")])
@@ -33,7 +33,7 @@
 
     @Test("Chat sends UTF-8 files as text and a declared DOCX as an inline file")
     func chatFiles() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let transport = StubHTTPTransport([try .sseFixture(named: "openai-chat-basic-stream.sse")])
       var support = ModelSupport.openAIChatCompletions
       support.fileInputs.insert(.document(.docx))
@@ -79,7 +79,7 @@
 
     @Test("Responses sends a declared ODS and propagates the server's rejection without a fallback")
     func rejectedDocument() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let transport = StubHTTPTransport([
         .json(statusCode: 400, body: #"{"error":{"code":"unsupported_file_type"}}"#)
       ])
@@ -110,7 +110,7 @@
 
     @Test("Responses and Interactions send DOCX, text and PDFs in order with their default support")
     func inlineDocument() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let bytes = try Fixtures.loadData(named: "attachment.docx")
       let mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
       let text = "Reference"
@@ -161,7 +161,7 @@
 
     @Test("Remote URLs, directories, and missing files fail while building the prompt")
     func invalidFileURLs() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let transport = StubHTTPTransport()
       let model = OpenAIResponsesModel(
         id: "test", endpoint: .openAI(authentication: .none, transport: transport),
@@ -198,7 +198,7 @@
 
     @Test("Instructions, assistant responses and reasoning cannot contain file segments")
     func invalidRoles() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let transport = StubHTTPTransport()
       let model = OpenAIResponsesModel(
         id: "test", endpoint: .openAI(authentication: .none, transport: transport),
@@ -244,7 +244,7 @@
 
     @Test("Chat tool messages accept text files but reject images and PDFs before authentication")
     func chatToolInputs() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let transport = StubHTTPTransport([try .sseFixture(named: "openai-chat-basic-stream.sse")])
       let model = OpenAIChatCompletionsModel(
         id: "test", endpoint: .openAI(authentication: .none, transport: transport),
@@ -283,7 +283,7 @@
 
     @Test("Responses and Interactions encode paired tool files in place with the original call ID")
     func multimodalToolInputs() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let pdf = Data("%PDF-1.7\nreport".utf8)
       let docx = try Fixtures.loadData(named: "attachment.docx")
       let docxType = try #require(UTType(filenameExtension: "docx"))
@@ -336,7 +336,7 @@
 
     @Test("All adapters recognize the same declared document formats without enabling undeclared inputs")
     func documentTypes() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let endpoint = RemoteEndpoint.openAI(authentication: .none)
       let formats: [ModelSupport.DocumentFormat] = [.doc, .docx, .dotx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp]
       let support = ModelSupport(fileInputs: Set(formats.map { .document($0) }))
@@ -358,7 +358,7 @@
 
     @Test("One text declaration covers supported UTF-8 types without enabling other documents or filtering images")
     func declaredFileInputs() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let docx = try #require(UTType(filenameExtension: "docx"))
       let xlsx = try #require(UTType(filenameExtension: "xlsx"))
       let support = ModelSupport(fileInputs: [.utf8Text, .document(.pdf), .document(.docx)])
@@ -380,7 +380,7 @@
 
     @Test("A more permissive runtime model cannot override the executor's file inputs")
     func executorAttachmentSupport() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let transport = StubHTTPTransport()
       let auth = RemoteAuthentication.apiKey {
         Issue.record("The executor must reject the file before resolving credentials")
@@ -424,7 +424,7 @@
 
     @Test("Undeclared and malformed files in prompts or history never reach the transport")
     func rejectsInvalidFiles() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let transport = StubHTTPTransport()
       let auth = RemoteAuthentication.apiKey {
         Issue.record("Invalid files must fail before authentication")

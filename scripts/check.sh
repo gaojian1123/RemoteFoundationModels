@@ -4,7 +4,7 @@ set -euo pipefail
 # Canonical verification & guardrail script for RemoteFoundationModels.
 #
 # Usage:
-#   ./scripts/check.sh [--self-test] [--lint] [--test] [--release] [--docc] [--all] [--scratch-path <dir>]
+#   ./scripts/check.sh [--self-test] [--lint] [--test] [--release] [--platforms] [--docc] [--all] [--scratch-path <dir>]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -28,6 +28,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --release)
       MODE="release"
+      shift
+      ;;
+    --platforms)
+      MODE="platforms"
       shift
       ;;
     --docc)
@@ -814,6 +818,55 @@ run_release_build() {
   echo "==> [release] PASSED with zero warnings."
 }
 
+run_platform_builds() {
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    echo "==> [platforms] Skipping Apple platform test builds on non-macOS host ($(uname -s))."
+    return 0
+  fi
+  if ! command -v xcodebuild >/dev/null 2>&1; then
+    echo "FAILED [platforms]: 'xcodebuild' is not available (requires Xcode 27.2+ on macOS)." >&2
+    return 1
+  fi
+
+  local platforms_dir
+  platforms_dir="$(mktemp -d -t rfm-platforms-XXXXXX)"
+  trap 'rm -rf "$platforms_dir"' RETURN
+
+  local platforms=(iOS tvOS visionOS watchOS)
+  local platform
+  for platform in "${platforms[@]}"; do
+    local log_file="$platforms_dir/$platform.log"
+    local derived_dir="$platforms_dir/$platform"
+
+    echo "==> [platforms/$platform] xcodebuild build-for-testing (generic/platform=$platform)..."
+    set +e
+    (
+      cd "$REPO_ROOT"
+      xcodebuild build-for-testing \
+        -scheme RemoteFoundationModels \
+        -destination "generic/platform=$platform" \
+        -derivedDataPath "$derived_dir" \
+        CODE_SIGNING_ALLOWED=NO \
+        'OTHER_SWIFT_FLAGS=$(inherited) -warnings-as-errors'
+    ) >"$log_file" 2>&1
+    local rc=$?
+    set -e
+
+    if [[ $rc -ne 0 ]]; then
+      echo "FAILED [platforms/$platform] (exit $rc). Relevant log:" >&2
+      grep -E '(error:|warning:|BUILD FAILED|Unable to find a destination)' "$log_file" | tail -n 60 >&2 || true
+      echo "--- last 30 lines ---" >&2
+      tail -n 30 "$log_file" >&2
+      return $rc
+    fi
+
+    check_warnings "platforms/$platform" "$log_file"
+    echo "==> [platforms/$platform] PASSED with zero warnings."
+  done
+
+  echo "==> [platforms] PASSED with zero warnings (${platforms[*]})."
+}
+
 run_docc() {
   if [[ "$(uname -s)" != "Darwin" ]]; then
     echo "==> [docc] Skipping DocC verification on non-macOS host ($(uname -s))."
@@ -868,6 +921,11 @@ case "$MODE" in
     run_format_lint
     run_release_build
     ;;
+  platforms)
+    run_static_lint
+    run_format_lint
+    run_platform_builds
+    ;;
   docc)
     run_docc
     ;;
@@ -876,6 +934,7 @@ case "$MODE" in
     run_format_lint
     run_tests
     run_release_build
+    run_platform_builds
     run_docc
     ;;
 esac

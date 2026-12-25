@@ -136,6 +136,6 @@ jobs:
       - name: Verify DocC
         if: needs.changes.result == 'success' && needs.changes.outputs.mode == 'docc'
         run: ./scripts/check.sh --docc
-      - name: Run full verification suite (lint, swift-format, offline tests, release build, DocC)
+      - name: Run full verification suite (lint, swift-format, offline tests, release build, Apple platform test builds, DocC)
         if: needs.changes.result != 'success' || needs.changes.outputs.mode != 'docc'
         run: ./scripts/check.sh

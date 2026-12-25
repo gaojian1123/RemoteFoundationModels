@@ -258,7 +258,7 @@ struct ImageEncodingTests {
 
     // Additional OS 27.2+ coverage via Transcript.DataAttachment.
     #if canImport(FoundationModels, _version: 2.1.14)
-      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
         let encoded = try await captureEncodedImage(
           segment: .init(content: .data(.init(contentType: .jpeg, content: dirtyJPEG))),
           encoding: encoding,
@@ -300,7 +300,7 @@ struct ImageEncodingTests {
       )
     }
     #if canImport(FoundationModels, _version: 2.1.14)
-      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
         try await expectBlueImage(
           .init(content: .data(.init(contentType: .heic, content: heic))),
           width: shortEdge, height: longEdge,
@@ -449,7 +449,7 @@ struct ImageEncodingTests {
 
     // Additional OS 27.2+ coverage via Transcript.DataAttachment.
     #if canImport(FoundationModels, _version: 2.1.14)
-      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
         let pngFromDirty = try await captureEncodedImage(
           segment: .init(content: .data(.init(contentType: .jpeg, content: dirtyJPEG))),
           encoding: .losslessPNG,
@@ -491,7 +491,7 @@ struct ImageEncodingTests {
     }
 
     #if canImport(FoundationModels, _version: 2.1.14)
-      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
         let dataEncoded = try await captureEncodedImage(
           segment: .init(content: .data(.init(contentType: .jpeg, content: dirtyJPEG))),
           encoding: unscaled,
@@ -578,7 +578,7 @@ struct ImageEncodingTests {
     }
 
     #if canImport(FoundationModels, _version: 2.1.14)
-      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
         for encoding in [ImageEncoding.default, ImageEncoding(format: .png, maxLongEdge: nil)] {
           for badBytes in [Data(), Data("not-an-image".utf8)] {
             let transport = StubHTTPTransport()

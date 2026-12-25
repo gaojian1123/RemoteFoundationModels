@@ -59,7 +59,7 @@ extension ModelSupport {
     }
 
     private static func candidates(for type: UTType) -> [Self] {
-      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *), type == .remoteLinearPCM {
+      if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *), type == .remoteLinearPCM {
         return [.linearPCM]
       }
       if type.conforms(to: .wav) { return [.wav] }

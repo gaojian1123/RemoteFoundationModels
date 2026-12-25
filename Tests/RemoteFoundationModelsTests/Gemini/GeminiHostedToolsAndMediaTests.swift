@@ -24,7 +24,7 @@ struct GeminiHostedToolsAndMediaTests {
       "Gemini stateless multi-turn image editing replays thought + coalesced text/image step without duplicating bytes in Transcript"
     )
     func geminiZeroDuplicateImageReplayAndMediaReplayToggle() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xAA, 0xBB, 0xCC, 0xDD])
       let pngB64 = pngBytes.base64EncodedString()
@@ -127,7 +127,7 @@ struct GeminiHostedToolsAndMediaTests {
 
     @Test("Gemini pure-audio TTS streaming buffers PCM chunks into one GeneratedAudio with empty response bridge")
     func geminiPureAudioStreaming() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let pcm1 = Data([1, 0, 2, 0])
       let pcm2 = Data([3, 0, 4, 0])
@@ -183,7 +183,7 @@ struct GeminiHostedToolsAndMediaTests {
 
     @Test("Gemini hosted tools, code_execution inline image, UTF-8 byte citations, and combo tool_choice/schema rules")
     func geminiHostedToolsComboAndCitations() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let plotBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x77])
       let text = "东京天气晴朗"
@@ -352,7 +352,7 @@ struct GeminiHostedToolsAndMediaTests {
       "Gemini unary annotations do not duplicate, code_execution images avoid byte duplication and honor mediaReplay/.vision, and Google Maps ignores JSON null"
     )
     func geminiUnaryAnnotationsCodeExecImageReplayAndGoogleMaps() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let plotBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x55, 0x66])
       let plotB64 = plotBytes.base64EncodedString()
@@ -517,7 +517,7 @@ struct GeminiHostedToolsAndMediaTests {
     #expect(bodyAllowed["generation_config"]?["tool_choice"]?["allowed_tools"]?["mode"] == .string("validated"))
 
     // Pre-commit retry rollback discards failed attempt's pending hosted calls & annotations.
-    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+    if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
       let failedAttemptSSE = """
         event: step.start
         data: {"event_type":"step.start","index":0,"step":{"id":"stale_call","type":"google_search_call","arguments":{"queries":["stale"]}}}

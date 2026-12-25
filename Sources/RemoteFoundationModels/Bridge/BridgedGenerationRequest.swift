@@ -166,7 +166,7 @@ struct BridgedGenerationRequest: Sendable {
       case .toolCall(let call, _, _): unsupported = [.toolCalls(.init([call]))]
       case .data(let captured, _):
         #if canImport(FoundationModels, _version: 2.1.14)
-          if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *),
+          if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *),
             let type = captured.resolvedContentType
           {
             let meta = (try? GeneratedContent(json: captured.metadataJSON)) ?? GeneratedContent(properties: [:])
@@ -443,7 +443,7 @@ struct BridgedGenerationRequest: Sendable {
 
       default:
         #if canImport(FoundationModels, _version: 2.1.14)
-          if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *),
+          if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *),
             case .data(let dataEntry) = entry
           {
             pendingAssistantItems.append(.data(CapturedDataEntry(dataEntry), transcriptIndex: index))
@@ -472,7 +472,7 @@ struct BridgedGenerationRequest: Sendable {
   }
 
   /// Whether the declared model support allows this prompt input, before inspecting bytes.
-  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
   static func supportsDataAttachmentType(
     _ type: UTType,
     support: ModelSupport,
@@ -656,7 +656,7 @@ struct BridgedGenerationRequest: Sendable {
 
       default:
         #if canImport(FoundationModels, _version: 2.1.14)
-          if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *),
+          if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *),
             case .data(let dataAttachment) = attachmentSegment.content
           {
             let kind = try resolve(dataAttachment.contentType, in: sourceEntry)
