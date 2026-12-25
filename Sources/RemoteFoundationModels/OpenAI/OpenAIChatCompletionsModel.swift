@@ -86,7 +86,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   ///
   /// Images require `.vision`. Declare UTF-8 text files, documents, and WAV/MP3 audio in
   /// ``ModelSupport/fileInputs``. This doesn't check server support. Tool results can contain text only.
-  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
   public nonisolated(nonsending) func supportsDataAttachmentType(_ type: UTType) async throws -> Bool {
     BridgedGenerationRequest.supportsDataAttachmentType(
       type, support: support, audioPolicy: .openAIChat,
@@ -94,7 +94,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   }
 
   /// Reports whether this model accepts emitting a `Transcript.DataEntry` of `type`.
-  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
   public nonisolated(nonsending) func supportsDataEntryType(_ type: UTType) async throws -> Bool {
     support.supportsDataEntryType(type)
   }

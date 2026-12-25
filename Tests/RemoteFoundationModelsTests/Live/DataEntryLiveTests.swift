@@ -29,7 +29,7 @@
       .enabled(if: OpenAILiveSmokeEnvironment.isEnabled),
     )
     func liveResponsesWebSearchAndCitations() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let model = OpenAIResponsesModel(
         id: OpenAILiveSmokeEnvironment.modelID,
@@ -66,7 +66,7 @@
       .enabled(if: OpenAILiveSmokeEnvironment.isEnabled),
     )
     func liveResponsesCodeInterpreter() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let model = OpenAIResponsesModel(
         id: OpenAILiveSmokeEnvironment.modelID,
@@ -95,7 +95,7 @@
       .enabled(if: OpenAILiveSmokeEnvironment.isEnabled),
     )
     func liveResponsesHostedShell() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let model = OpenAIResponsesModel(
         id: OpenAILiveSmokeEnvironment.modelID,
@@ -126,7 +126,7 @@
       .enabled(if: OpenAILiveSmokeEnvironment.isEnabled),
     )
     func liveResponsesImageGenerationAndEdit() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let model = OpenAIResponsesModel(
         id: OpenAILiveSmokeEnvironment.modelID,
@@ -168,7 +168,7 @@
       .enabled(if: OpenAILiveSmokeEnvironment.isEnabled && envModel("RFM_LIVE_OPENAI_AUDIO_MODEL") != nil),
     )
     func liveOpenAIAudioOutputAndInputRoundTrip() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let audioModelID = try #require(Self.envModel("RFM_LIVE_OPENAI_AUDIO_MODEL"))
 
       let endpoint = try OpenAILiveSmokeEnvironment.endpoint
@@ -205,7 +205,7 @@
       .enabled(if: OpenAILiveSmokeEnvironment.isEnabled && envModel("RFM_LIVE_OPENAI_SEARCH_MODEL") != nil),
     )
     func liveChatWebSearch() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let searchModelID = try #require(Self.envModel("RFM_LIVE_OPENAI_SEARCH_MODEL"))
 
       let model = OpenAIChatCompletionsModel(
@@ -227,7 +227,7 @@
       .enabled(if: GeminiLiveSmokeEnv.isEnabled),
     )
     func liveGeminiTTSAndAudioInput() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let endpoint = try Self.geminiEndpoint()
       let tts = GeminiInteractionsModel(
@@ -273,7 +273,7 @@
       .enabled(if: GeminiLiveSmokeEnv.isEnabled),
     )
     func liveGeminiCodeExecution() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let model = GeminiInteractionsModel(
         id: Self.envModel("RFM_LIVE_GEMINI_LISTENER_MODEL") ?? "gemini-3.1-flash-lite",
@@ -305,7 +305,7 @@
       .enabled(if: GeminiLiveSmokeEnv.isEnabled && envModel("RFM_LIVE_GEMINI_IMAGE_MODEL") != nil),
     )
     func liveGeminiImageGenerationAndStatelessEdit() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let imageModelID = try #require(Self.envModel("RFM_LIVE_GEMINI_IMAGE_MODEL"))
 
       let model = GeminiInteractionsModel(

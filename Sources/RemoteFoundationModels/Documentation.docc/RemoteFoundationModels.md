@@ -4,7 +4,7 @@ Apple `FoundationModels` adapters for remote OpenAI and Google Gemini inference 
 
 ## Overview
 
-`RemoteFoundationModels` bridges Apple's OS 27 `FoundationModels` (`LanguageModel` and `LanguageModelExecutor`) to remote inference servers across iOS, macOS, visionOS, and watchOS without importing `UIKit` or `AppKit`.
+`RemoteFoundationModels` bridges Apple's OS 27 `FoundationModels` (`LanguageModel` and `LanguageModelExecutor`) to remote inference servers across iOS, macOS, tvOS, visionOS, and watchOS without importing `UIKit` or `AppKit`.
 
 Three protocol adapters conform directly to `LanguageModel` and plug into `LanguageModelSession` for text streaming, tool calling, `@Generable` structured output, reasoning, and native image attachments. On OS 27.2+, each adapter provides a file input preset that includes UTF-8 text files and PDFs. Pass ``ModelSupport`` to customize it for your model and endpoint.
 

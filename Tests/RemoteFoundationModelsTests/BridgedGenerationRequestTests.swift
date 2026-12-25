@@ -182,7 +182,7 @@ struct BridgedGenerationRequestTests {
 
     let extraOrphanSegments: [Transcript.Segment]
     #if canImport(FoundationModels, _version: 2.1.14)
-      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
         // Also verify unreadable image and invalid document bytes in orphaned outputs are never decoded or validated.
         extraOrphanSegments = [
           .attachment(
@@ -519,7 +519,7 @@ struct BridgedGenerationRequestTests {
   #if canImport(FoundationModels, _version: 2.1.14)
     @Test("Retains OS 27.2 .data entries in order without breaking consecutive assistant turns")
     func retainsDataEntryWithoutBreakingAssistantTurn() throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
         return
       }
       let dataEntry = Transcript.DataEntry(contentType: .plainText, content: Data("generated".utf8))
@@ -882,7 +882,7 @@ struct BridgedGenerationRequestTests {
     let image = try makeCGImage(width: 8, height: 8)
     let extraSegments: [Transcript.Segment]
     #if canImport(FoundationModels, _version: 2.1.14)
-      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
         // Corrupt bytes ensure decoding would throw ImageEncodingError instead of unsupportedTranscriptContent.
         extraSegments = [.attachment(.init(content: .data(.init(contentType: .png, content: Data("not-a-png".utf8)))))]
       } else {
@@ -924,7 +924,7 @@ struct BridgedGenerationRequestTests {
     @Test(
       "Encodes OS 27.2 image DataAttachment, rejects non-image DataAttachment, and checks supportsDataAttachmentType")
     func handles27_2DataAttachmentsAndSupportsType() throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
         return
       }
 
@@ -977,7 +977,7 @@ struct BridgedGenerationRequestTests {
 
     @Test("Declared PDFs preserve order and bytes across prompts without requiring vision")
     func validatesAndBridgesOptInPDFAttachments() throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
         return
       }
 

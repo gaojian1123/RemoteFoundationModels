@@ -1093,7 +1093,7 @@ struct OpenAIResponsesTests {
     #expect(imageURL.hasPrefix("data:image/jpeg;base64,"))
 
     #if canImport(FoundationModels, _version: 2.1.14)
-      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
         let textOnly = OpenAIResponsesModel(
           id: model.id, endpoint: model.endpoint, support: .init(capabilities: [], fileInputs: [.utf8Text]),
           options: .init(imageEncoding: .losslessPNG),
@@ -1446,7 +1446,7 @@ struct OpenAIResponsesTests {
   #if canImport(FoundationModels, _version: 2.1.14)
     @Test("Encodes declared PDFs as Responses input_file with or without vision")
     func supportsPDFAttachments() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
         return
       }
 

@@ -193,7 +193,7 @@ struct GeminiInteractionsImageAttachmentTests {
   #if canImport(FoundationModels, _version: 2.1.14)
     @Test("Supports OS 27.2 image DataAttachment encoding and reports supportsDataAttachmentType accurately")
     func supports27_2DataAttachment() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
         return
       }
 
@@ -243,7 +243,7 @@ struct GeminiInteractionsImageAttachmentTests {
 
     @Test("Encodes declared PDFs as Gemini document blocks with raw Base64 and no image resolution")
     func supportsPDFAttachments() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
         return
       }
 

@@ -6,7 +6,7 @@ public import UniformTypeIdentifiers
 #endif
 
 /// Activity and results from a server-executed hosted tool delivered through `Transcript.DataEntry`.
-@available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+@available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
 public struct HostedToolOutput: Sendable, Equatable {
   /// Dedicated `UTType` identifying serialized ``HostedToolOutput`` entries.
   public static let contentType: UTType = .remoteHostedToolOutput
@@ -457,7 +457,7 @@ public struct HostedToolOutput: Sendable, Equatable {
 }
 
 #if canImport(FoundationModels, _version: 2.1.14)
-  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
   extension HostedToolOutput: DataEntryRepresentable {
     /// Rehydrates a hosted tool output from a `Transcript.DataEntry`.
     public init(_ entry: Transcript.DataEntry) throws {

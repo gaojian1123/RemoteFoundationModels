@@ -11,11 +11,11 @@ Thank you for your interest in contributing to `RemoteFoundationModels`!
 
 All changes must preserve these package-level invariants (enforced automatically by `./scripts/check.sh`):
 
-1. **Zero UIKit / AppKit imports**: Keep all code strictly cross-platform across iOS, macOS, visionOS, and watchOS (use `CoreGraphics` / `ImageIO` for image processing).
+1. **Zero UIKit / AppKit imports**: Keep all code strictly cross-platform across iOS, macOS, tvOS, visionOS, and watchOS (use `CoreGraphics` / `ImageIO` for image processing).
 2. **Testable-seam discipline**: Keep internal production declarations `internal` (zero `package` declarations under `Sources/RemoteFoundationModels/`), and keep tests on the public interface by default; `@testable import RemoteFoundationModels` is restricted to the explicit deep-module allowlist enforced by `./scripts/check.sh` (see `docs/adr/0001-retire-directory-wire-isolation-and-guard-testable-seams.md`).
 3. **Keyless configurations**: Every `Executor.Configuration` must remain an opaque, pure `Hashable & Sendable` value with no secrets or closures.
 4. **Privacy & stateless inference**: Apps decide what to send, retain, and log. Keep library diagnostics separate from sensitive replay data and encode images per turn without keeping an in-memory image cache ([ADR 0007](docs/adr/0007-separate-replay-data-from-diagnostics.md)). Built-in transports don't persist cookies, HTTP caches, or credentials and refuse cross-origin redirects. Responses and Gemini Interactions always request `store: false` ([ADR 0004](docs/adr/0004-separate-endpoint-access-from-inference.md)).
-5. **Zero compiler warnings**: Debug (`swift test`), Release (`swift build -c release`), and DocC (`--warnings-as-errors`) builds must succeed with zero warnings.
+5. **Zero compiler warnings**: Debug (`swift test`), Release (`swift build -c release`), Apple platform (`xcodebuild build-for-testing` for iOS, tvOS, visionOS, and watchOS), and DocC (`--warnings-as-errors`) builds must succeed with zero warnings.
 6. **Focused files**: Keep non-test source files at or below 800 effective lines of code (excluding comments and blank lines).
 
 ## Code Formatting & Linting
@@ -40,7 +40,7 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 
 By default, `swift test` uses stubs and a local loopback HTTP server. It needs no API keys and doesn't contact external services.
 
-Run the full check suite locally before opening a pull request (static guardrails + self-tests, strict `swift format lint`, offline tests, Release build, and DocC `--warnings-as-errors`):
+Run the full check suite locally before opening a pull request (static guardrails + self-tests, strict `swift format lint`, offline tests, Release build, Apple platform test builds for iOS/tvOS/visionOS/watchOS, and DocC `--warnings-as-errors`):
 
 ```bash
 ./scripts/check.sh
@@ -52,7 +52,7 @@ To run only the fast cross-platform static guardrails (including self-tests) and
 ./scripts/check.sh --lint
 ```
 
-Individual stages can also be run with `--self-test`, `--test`, `--release`, or `--docc`.
+Individual stages can also be run with `--self-test`, `--test`, `--release`, `--platforms`, or `--docc`.
 
 On pull requests and pushes to `main`, CI skips macOS when changes are limited to root-level Markdown files, Markdown files under `docs/`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/*.yml`, or `.github/instructions/**/*.instructions.md`. If all changes are under `Sources/RemoteFoundationModels/Documentation.docc/`, macOS runs only `./scripts/check.sh --docc`. All other changes, including mixed or unclassified changes, run the full suite.
 

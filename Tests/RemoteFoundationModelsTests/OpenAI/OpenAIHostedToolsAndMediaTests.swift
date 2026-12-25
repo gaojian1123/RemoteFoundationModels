@@ -54,7 +54,7 @@ struct OpenAIHostedToolsAndMediaTests {
       "Responses progressive partial images update in place, pure-media turn succeeds with usage, and explicit Attachment reuses image"
     )
     func responsesProgressivePureMediaAndExplicitReuse() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let partialB64 = Data([0x89, 0x50, 0x4E, 0x47, 0x01]).base64EncodedString()
       let finalBytes = Self.tinyPNGData()
@@ -150,7 +150,7 @@ struct OpenAIHostedToolsAndMediaTests {
 
     @Test("Responses web_search, code_interpreter URL-only images, file_search, auto-include, and CJK/Emoji citations")
     func responsesHostedToolsAndCitations() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let answerText = "你好🌍Swift!"
       // Unicode scalar range for "Swift": "你好"(2) + "🌍"(1) = 3 ..< 8
@@ -266,7 +266,7 @@ struct OpenAIHostedToolsAndMediaTests {
 
     @Test("Responses fails fast on unauthorized TurnControls, conflicting toolCallingMode, and failed partial image")
     func responsesAuthorizationConflictsAndBarrier() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let failAuth = RemoteAuthentication.apiKey {
         Issue.record("Must fail before authentication")
@@ -377,7 +377,7 @@ struct OpenAIHostedToolsAndMediaTests {
       "Chat Completions streams delta.audio transcript into response, delivers GeneratedAudio, and honors audioReplay modes"
     )
     func chatAudioStreamingAndReplay() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let wav = Self.sampleWAVData()
       let half = wav.count / 2
@@ -491,7 +491,7 @@ struct OpenAIHostedToolsAndMediaTests {
 
     @Test("Chat Completions web_search_options delivers nested url_citation annotations as ResponseCitations")
     func chatWebSearchCitations() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let unaryJSON = """
         {
@@ -544,7 +544,7 @@ struct OpenAIHostedToolsAndMediaTests {
       "Refusals and incomplete partial images never silently succeed, and enveloped citations work on Responses and Chat"
     )
     func refusalIncompleteAndEnvelopedCitations() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       // 1. Hosted tool output followed by refusal must throw LanguageModelError.refusal (not return "").
       let refusalAfterSearchJSON = """
@@ -724,7 +724,7 @@ struct OpenAIHostedToolsAndMediaTests {
 
     @Test("Chat unaligned streaming Base64 audio and expired/cross-origin audioReplay fallback work cleanly")
     func chatUnalignedBase64AndExpiredAudioReplay() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       // Split independently padded Base64 frames awkwardly across 1-char / 3-char boundaries + unpadded tail.
       let frame1 = Data("RIFF".utf8).base64EncodedString()  // "UklGRg==" (Wait: 4 bytes -> "UklGRg==")
@@ -1048,7 +1048,7 @@ struct OpenAIHostedToolsAndMediaTests {
     #expect(shellTool1["environment"]?["skills"]?[1]?["version"] == .string("latest"))
 
     #if canImport(FoundationModels, _version: 2.1.14)
-      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
         let firstToolOutputs = try first.transcriptEntries.compactMap { entry -> HostedToolOutput? in
           guard case .data(let d) = entry, d.contentType == .remoteHostedToolOutput else { return nil }
           return try HostedToolOutput(d)
@@ -1109,7 +1109,7 @@ struct OpenAIHostedToolsAndMediaTests {
     #expect(req2["tool_choice"]?["tools"]?[0]?["type"] == .string("shell"))
 
     #if canImport(FoundationModels, _version: 2.1.14)
-      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
         let secondToolOutputs = try second.transcriptEntries.compactMap { entry -> HostedToolOutput? in
           guard case .data(let d) = entry, d.contentType == .remoteHostedToolOutput else { return nil }
           return try HostedToolOutput(d)
@@ -1329,7 +1329,7 @@ struct OpenAIHostedToolsAndMediaTests {
 
     // Verify decoded HostedToolOutputs and absence of synthetic GeneratedImage for URL-only image_result.
     #if canImport(FoundationModels, _version: 2.1.14)
-      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
         var decodedOutputs: [HostedToolOutput] = []
         var decodedImages: [GeneratedImage] = []
         for entry in response.transcriptEntries {

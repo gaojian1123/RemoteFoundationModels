@@ -181,7 +181,7 @@ enum OpenAIResponsesDataEntryBuilder {
     callItem: JSONObject?,
     outputItem: JSONObject?,
   ) -> CapturedDataEntry? {
-    guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return nil }
+    guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return nil }
 
     let callID = nonEmptyString(callItem?["call_id"]) ?? nonEmptyString(outputItem?["call_id"])
     let itemID = nonEmptyString(callItem?["id"]) ?? nonEmptyString(outputItem?["id"])
@@ -245,7 +245,7 @@ enum OpenAIResponsesDataEntryBuilder {
   }
 
   static func makeHostedToolOutput(outputIndex: Int, item: JSONObject) -> CapturedDataEntry? {
-    guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return nil }
+    guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return nil }
     let type = item["type"]?.stringValue?.lowercased() ?? ""
     let callID = item["id"]?.stringValue
     let status = item["status"]?.stringValue
@@ -376,7 +376,7 @@ enum OpenAIResponsesDataEntryBuilder {
     return true
   }
 
-  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
   private static func parseFileSearchAttribute(_ value: JSONValue) -> HostedToolOutput.FileSearch.AttributeValue? {
     switch value {
     case .string(let v): .string(v)
@@ -393,7 +393,7 @@ enum OpenAIResponsesDataEntryBuilder {
     responseEntryID: String,
     suppressesOffsets: Bool = false,
   ) -> CapturedDataEntry? {
-    guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *), !rawAnnotations.isEmpty else {
+    guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *), !rawAnnotations.isEmpty else {
       return nil
     }
 

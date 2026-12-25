@@ -7,7 +7,7 @@ public import UniformTypeIdentifiers
   import FoundationModels
 #endif
 
-@available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+@available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
 extension UTType {
   /// Uncontainerized signed 16-bit little-endian linear PCM audio payload.
   public static let remoteLinearPCM = UTType(
@@ -29,7 +29,7 @@ extension UTType {
 }
 
 /// Errors thrown when decoding a `Transcript.DataEntry` or converting generated media.
-@available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+@available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
 public enum DataEntryDecodingError: Error, LocalizedError, CustomStringConvertible, Sendable, Hashable {
   /// The entry's `UTType` didn't match the expected type family.
   case unexpectedContentType(expected: String, actual: String)
@@ -134,7 +134,7 @@ struct CapturedDataEntry: Sendable, Equatable {
   }
 
   #if canImport(FoundationModels, _version: 2.1.14)
-    @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+    @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
     init(_ entry: Transcript.DataEntry) {
       self.id = entry.id
       self.contentTypeIdentifier = entry.contentType.identifier
@@ -143,7 +143,7 @@ struct CapturedDataEntry: Sendable, Equatable {
     }
   #endif
 
-  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
   var resolvedContentType: UTType? {
     switch contentTypeIdentifier {
     case UTType.remoteLinearPCM.identifier:
@@ -166,7 +166,7 @@ struct CapturedDataEntry: Sendable, Equatable {
 ///
 /// Stores verbatim image bytes under a standard image `UTType` (`.png`, `.jpeg`, `.webP`, `.gif`,
 /// or `.svg`) so consumers can decode `data` directly or inspect typed generation metadata.
-@available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+@available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
 public struct GeneratedImage: Sendable, Equatable {
   /// Where the image originated during the inference turn.
   public enum Source: String, Sendable, Hashable, Codable {
@@ -248,7 +248,7 @@ public struct GeneratedImage: Sendable, Equatable {
 }
 
 #if canImport(FoundationModels, _version: 2.1.14)
-  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
   extension GeneratedImage: DataEntryRepresentable {
     /// Rehydrates a generated image from a `Transcript.DataEntry`.
     public init(_ entry: Transcript.DataEntry) throws {
@@ -301,7 +301,7 @@ public struct GeneratedImage: Sendable, Equatable {
 ///
 /// Stores verbatim audio bytes under a standard audio `UTType` (`.wav`, `.mp3`, FLAC, Ogg/Opus,
 /// `.mpeg4Audio`, or `.aac`), or ``linearPCMContentType`` for uncontainerized linear PCM.
-@available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+@available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
 public struct GeneratedAudio: Sendable, Equatable {
   /// Dedicated `UTType` used for uncontainerized linear PCM audio entries.
   public static let linearPCMContentType: UTType = .remoteLinearPCM
@@ -431,7 +431,7 @@ public struct GeneratedAudio: Sendable, Equatable {
 }
 
 #if canImport(FoundationModels, _version: 2.1.14)
-  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
   extension GeneratedAudio: DataEntryRepresentable {
     /// Rehydrates a generated audio payload from a `Transcript.DataEntry`.
     public init(_ entry: Transcript.DataEntry) throws {
@@ -495,7 +495,7 @@ public struct GeneratedAudio: Sendable, Equatable {
 
 /// Citations and annotations associated with a remote model response, aggregated into one
 /// `Transcript.DataEntry`.
-@available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+@available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
 public struct ResponseCitations: Sendable, Equatable {
   /// Dedicated `UTType` identifying serialized ``ResponseCitations`` entries.
   public static let contentType: UTType = .remoteResponseCitations
@@ -607,7 +607,7 @@ public struct ResponseCitations: Sendable, Equatable {
 }
 
 #if canImport(FoundationModels, _version: 2.1.14)
-  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
   extension ResponseCitations: DataEntryRepresentable {
     /// Rehydrates citations from a `Transcript.DataEntry`.
     public init(_ entry: Transcript.DataEntry) throws {
