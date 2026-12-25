@@ -1,10 +1,13 @@
 public import Foundation
-public import FoundationModels
 public import UniformTypeIdentifiers
+
+#if canImport(FoundationModels, _version: 2.1.14)
+  public import FoundationModels
+#endif
 
 /// Activity and results from a server-executed hosted tool delivered through `Transcript.DataEntry`.
 @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
-public struct HostedToolOutput: DataEntryRepresentable, Equatable {
+public struct HostedToolOutput: Sendable, Equatable {
   /// Dedicated `UTType` identifying serialized ``HostedToolOutput`` entries.
   public static let contentType: UTType = .remoteHostedToolOutput
 
@@ -426,29 +429,6 @@ public struct HostedToolOutput: DataEntryRepresentable, Equatable {
     self.preservedInternalMetadata = JSONObject()
   }
 
-  /// Rehydrates a hosted tool output from a `Transcript.DataEntry`.
-  public init(_ entry: Transcript.DataEntry) throws {
-    guard entry.contentType == Self.contentType else {
-      throw DataEntryDecodingError.unexpectedContentType(
-        expected: Self.contentType.identifier,
-        actual: entry.contentType.identifier,
-      )
-    }
-    let payload: Payload
-    do {
-      payload = try JSONDecoder().decode(Payload.self, from: entry.content)
-    } catch {
-      throw DataEntryDecodingError.invalidPayload("Failed to decode HostedToolOutput JSON.")
-    }
-    let meta = (try? JSONObject.parse(entry.metadata.jsonString)) ?? JSONObject()
-    self.id = entry.id
-    self.callID = payload.callID
-    self.status = payload.status
-    self.isError = payload.isError
-    self.kind = payload.kind
-    self.preservedInternalMetadata = DataEntryMetadataCodec.extractInternalKeys(from: meta)
-  }
-
   /// Compares public hosted-tool output fields, ignoring hidden internal replay metadata.
   public static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.id == rhs.id
@@ -458,8 +438,7 @@ public struct HostedToolOutput: DataEntryRepresentable, Equatable {
       && lhs.kind == rhs.kind
   }
 
-  /// Transcript representation encoding the tool output as portable JSON.
-  public var transcriptRepresentation: Transcript.DataEntry {
+  var capturedDataEntry: CapturedDataEntry {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     let payload = Payload(callID: callID, status: status, isError: isError, kind: kind)
@@ -468,11 +447,51 @@ public struct HostedToolOutput: DataEntryRepresentable, Equatable {
     meta["toolKind"] = .string(kind.kindTag)
     if let status, !status.isEmpty { meta["status"] = .string(status) }
     if isError { meta["isError"] = .bool(true) }
-    return Transcript.DataEntry(
+    return CapturedDataEntry(
       id: id,
-      contentType: Self.contentType,
+      contentTypeIdentifier: Self.contentType.identifier,
       content: encoded,
-      metadata: DataEntryMetadataCodec.generatedContent(from: meta),
+      metadataJSON: meta.encodedString(),
     )
   }
 }
+
+#if canImport(FoundationModels, _version: 2.1.14)
+  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  extension HostedToolOutput: DataEntryRepresentable {
+    /// Rehydrates a hosted tool output from a `Transcript.DataEntry`.
+    public init(_ entry: Transcript.DataEntry) throws {
+      guard entry.contentType == Self.contentType else {
+        throw DataEntryDecodingError.unexpectedContentType(
+          expected: Self.contentType.identifier,
+          actual: entry.contentType.identifier,
+        )
+      }
+      let payload: Payload
+      do {
+        payload = try JSONDecoder().decode(Payload.self, from: entry.content)
+      } catch {
+        throw DataEntryDecodingError.invalidPayload("Failed to decode HostedToolOutput JSON.")
+      }
+      let meta = (try? JSONObject.parse(entry.metadata.jsonString)) ?? JSONObject()
+      self.id = entry.id
+      self.callID = payload.callID
+      self.status = payload.status
+      self.isError = payload.isError
+      self.kind = payload.kind
+      self.preservedInternalMetadata = DataEntryMetadataCodec.extractInternalKeys(from: meta)
+    }
+
+    /// Transcript representation encoding the tool output as portable JSON.
+    public var transcriptRepresentation: Transcript.DataEntry {
+      let captured = capturedDataEntry
+      let meta = (try? GeneratedContent(json: captured.metadataJSON)) ?? GeneratedContent(properties: [:])
+      return Transcript.DataEntry(
+        id: captured.id,
+        contentType: Self.contentType,
+        content: captured.content,
+        metadata: meta,
+      )
+    }
+  }
+#endif

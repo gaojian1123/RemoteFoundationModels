@@ -525,79 +525,81 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     }
   }
 
-  @Test("Encodes declared PDFs as Chat Completions file parts with or without vision")
-  func supportsPDFAttachments() async throws {
-    guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
-      return
+  #if canImport(FoundationModels, _version: 2.1.14)
+    @Test("Encodes declared PDFs as Chat Completions file parts with or without vision")
+    func supportsPDFAttachments() async throws {
+      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+        return
+      }
+
+      let baseURL = RemoteEndpoint.openAIBaseURL
+      let pdfBytes = Data("%PDF-1.7\nchat-doc-body\n%%EOF".utf8)
+      let replySSE = """
+        data: {"choices":[{"index":0,"delta":{"content":"Read the PDF."},"finish_reason":"stop"}]}
+
+        data: [DONE]
+
+        """
+      let transport = StubHTTPTransport([
+        .stream(chunks: [Data(replySSE.utf8)]),
+        .stream(chunks: [Data(replySSE.utf8)]),
+      ])
+      let model = OpenAIChatCompletionsModel(
+        id: "gpt-5.2",
+        endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-chat"), transport: transport),
+      )
+      #expect(try await model.supportsDataAttachmentType(.pdf) == true)
+
+      let noVisionModel = OpenAIChatCompletionsModel(
+        id: "gpt-5.2",
+        endpoint: model.endpoint,
+        support: .init(capabilities: [.toolCalling], fileInputs: [.document(.pdf)]),
+      )
+      #expect(try await noVisionModel.supportsDataAttachmentType(.pdf) == true)
+      #expect(try await noVisionModel.supportsDataAttachmentType(.png) == false)
+
+      // 1. PDF-only prompt stays multimodal (array, not plain string) with exact Chat Completions wire shape.
+      let pdfOnlyPrompt = Prompt {
+        Attachment(data: pdfBytes, contentType: .pdf)
+      }
+      try await LanguageModelSession(model: noVisionModel).respond(to: pdfOnlyPrompt)
+
+      // 2. Mixed prompt preserves text, trimmed label, PDF, and image order.
+      let cgImage = try makeSampleCGImage(width: 32, height: 16)
+      let mixedPrompt = Prompt {
+        "Inspect both attachments."
+        Attachment(data: pdfBytes, contentType: .pdf).label("  Policy PDF  ")
+        Attachment(cgImage).label("Chart")
+      }
+      try await LanguageModelSession(model: model).respond(to: mixedPrompt)
+
+      #expect(transport.recordedRequests.count == 2)
+
+      let pdfOnlyBody = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
+      let pdfOnlyUser = try #require(
+        pdfOnlyBody["messages"]?.arrayValue?.first(where: { $0["role"] == .string("user") })?.objectValue)
+      let pdfOnlyParts = try #require(pdfOnlyUser["content"]?.arrayValue)
+      #expect(pdfOnlyParts.count == 1)
+      #expect(pdfOnlyParts[0]["type"] == .string("file"))
+      #expect(pdfOnlyParts[0]["file"]?["filename"] == .string("document.pdf"))
+      let fileData = try #require(pdfOnlyParts[0]["file"]?["file_data"]?.stringValue)
+      #expect(fileData.hasPrefix("data:application/pdf;base64,"))
+      let roundTripped = try #require(
+        Data(base64Encoded: String(fileData.dropFirst("data:application/pdf;base64,".count))))
+      #expect(roundTripped == pdfBytes)
+
+      let mixedBody = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+      let mixedUser = try #require(
+        mixedBody["messages"]?.arrayValue?.first(where: { $0["role"] == .string("user") })?.objectValue)
+      let mixedParts = try #require(mixedUser["content"]?.arrayValue)
+      #expect(mixedParts.count == 5)
+      #expect(mixedParts[0] == .object(["type": .string("text"), "text": .string("Inspect both attachments.")]))
+      #expect(mixedParts[1] == .object(["type": .string("text"), "text": .string("Policy PDF")]))
+      #expect(mixedParts[2]["type"] == .string("file"))
+      #expect(mixedParts[3] == .object(["type": .string("text"), "text": .string("Chart")]))
+      #expect(mixedParts[4]["type"] == .string("image_url"))
     }
-
-    let baseURL = RemoteEndpoint.openAIBaseURL
-    let pdfBytes = Data("%PDF-1.7\nchat-doc-body\n%%EOF".utf8)
-    let replySSE = """
-      data: {"choices":[{"index":0,"delta":{"content":"Read the PDF."},"finish_reason":"stop"}]}
-
-      data: [DONE]
-
-      """
-    let transport = StubHTTPTransport([
-      .stream(chunks: [Data(replySSE.utf8)]),
-      .stream(chunks: [Data(replySSE.utf8)]),
-    ])
-    let model = OpenAIChatCompletionsModel(
-      id: "gpt-5.2",
-      endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-chat"), transport: transport),
-    )
-    #expect(try await model.supportsDataAttachmentType(.pdf) == true)
-
-    let noVisionModel = OpenAIChatCompletionsModel(
-      id: "gpt-5.2",
-      endpoint: model.endpoint,
-      support: .init(capabilities: [.toolCalling], fileInputs: [.document(.pdf)]),
-    )
-    #expect(try await noVisionModel.supportsDataAttachmentType(.pdf) == true)
-    #expect(try await noVisionModel.supportsDataAttachmentType(.png) == false)
-
-    // 1. PDF-only prompt stays multimodal (array, not plain string) with exact Chat Completions wire shape.
-    let pdfOnlyPrompt = Prompt {
-      Attachment(data: pdfBytes, contentType: .pdf)
-    }
-    try await LanguageModelSession(model: noVisionModel).respond(to: pdfOnlyPrompt)
-
-    // 2. Mixed prompt preserves text, trimmed label, PDF, and image order.
-    let cgImage = try makeSampleCGImage(width: 32, height: 16)
-    let mixedPrompt = Prompt {
-      "Inspect both attachments."
-      Attachment(data: pdfBytes, contentType: .pdf).label("  Policy PDF  ")
-      Attachment(cgImage).label("Chart")
-    }
-    try await LanguageModelSession(model: model).respond(to: mixedPrompt)
-
-    #expect(transport.recordedRequests.count == 2)
-
-    let pdfOnlyBody = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
-    let pdfOnlyUser = try #require(
-      pdfOnlyBody["messages"]?.arrayValue?.first(where: { $0["role"] == .string("user") })?.objectValue)
-    let pdfOnlyParts = try #require(pdfOnlyUser["content"]?.arrayValue)
-    #expect(pdfOnlyParts.count == 1)
-    #expect(pdfOnlyParts[0]["type"] == .string("file"))
-    #expect(pdfOnlyParts[0]["file"]?["filename"] == .string("document.pdf"))
-    let fileData = try #require(pdfOnlyParts[0]["file"]?["file_data"]?.stringValue)
-    #expect(fileData.hasPrefix("data:application/pdf;base64,"))
-    let roundTripped = try #require(
-      Data(base64Encoded: String(fileData.dropFirst("data:application/pdf;base64,".count))))
-    #expect(roundTripped == pdfBytes)
-
-    let mixedBody = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
-    let mixedUser = try #require(
-      mixedBody["messages"]?.arrayValue?.first(where: { $0["role"] == .string("user") })?.objectValue)
-    let mixedParts = try #require(mixedUser["content"]?.arrayValue)
-    #expect(mixedParts.count == 5)
-    #expect(mixedParts[0] == .object(["type": .string("text"), "text": .string("Inspect both attachments.")]))
-    #expect(mixedParts[1] == .object(["type": .string("text"), "text": .string("Policy PDF")]))
-    #expect(mixedParts[2]["type"] == .string("file"))
-    #expect(mixedParts[3] == .object(["type": .string("text"), "text": .string("Chart")]))
-    #expect(mixedParts[4]["type"] == .string("image_url"))
-  }
+  #endif
 
   @Test(
     "Handles Chat Completions refusal, content_filter guardrail, quota 429 vs rate-limit, and Place(index, order) args-before-name"

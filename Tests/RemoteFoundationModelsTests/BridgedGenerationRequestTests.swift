@@ -180,27 +180,33 @@ struct BridgedGenerationRequestTests {
     let orphanArgs = try GeneratedContent(json: #"{"query":"orphan"}"#)
     let orphanImage = try makeCGImage(width: 64, height: 64)
 
-    var orphanOutputSegments: [Transcript.Segment] = [
-      .text(.init(content: "stale")),
-      .attachment(Transcript.AttachmentSegment(content: .image(Transcript.ImageAttachment(orphanImage)))),
-    ]
-    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
-      // Also verify unreadable image and invalid document bytes in orphaned outputs are never decoded or validated.
-      orphanOutputSegments.append(
-        .attachment(
-          Transcript.AttachmentSegment(
-            content: .data(Transcript.DataAttachment(contentType: .png, content: Data("not-a-png".utf8)))
-          )
-        )
-      )
-      orphanOutputSegments.append(
-        .attachment(
-          Transcript.AttachmentSegment(
-            content: .data(Transcript.DataAttachment(contentType: .pdf, content: Data("not-a-pdf".utf8)))
-          )
-        )
-      )
-    }
+    let extraOrphanSegments: [Transcript.Segment]
+    #if canImport(FoundationModels, _version: 2.1.14)
+      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+        // Also verify unreadable image and invalid document bytes in orphaned outputs are never decoded or validated.
+        extraOrphanSegments = [
+          .attachment(
+            Transcript.AttachmentSegment(
+              content: .data(Transcript.DataAttachment(contentType: .png, content: Data("not-a-png".utf8)))
+            )
+          ),
+          .attachment(
+            Transcript.AttachmentSegment(
+              content: .data(Transcript.DataAttachment(contentType: .pdf, content: Data("not-a-pdf".utf8)))
+            )
+          ),
+        ]
+      } else {
+        extraOrphanSegments = []
+      }
+    #else
+      extraOrphanSegments = []
+    #endif
+    let orphanOutputSegments: [Transcript.Segment] =
+      [
+        .text(.init(content: "stale")),
+        .attachment(Transcript.AttachmentSegment(content: .image(Transcript.ImageAttachment(orphanImage)))),
+      ] + extraOrphanSegments
 
     let request = makeRequest(entries: [
       .prompt(Transcript.Prompt(segments: [.text(.init(content: "Run lookup"))])),
@@ -510,43 +516,45 @@ struct BridgedGenerationRequestTests {
 
   // MARK: - Assistant Turn Coalescing & OS 27.2 .data Entry
 
-  @Test("Retains OS 27.2 .data entries in order without breaking consecutive assistant turns")
-  func retainsDataEntryWithoutBreakingAssistantTurn() throws {
-    guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
-      return
-    }
-    let dataEntry = Transcript.DataEntry(contentType: .plainText, content: Data("generated".utf8))
-    let request = makeRequest(entries: [
-      .prompt(Transcript.Prompt(segments: [.text(.init(content: "Go"))])),
-      .reasoning(Transcript.Reasoning(segments: [.text(.init(content: "Step 1"))])),
-      .data(dataEntry),
-      .response(Transcript.Response(segments: [.text(.init(content: "Part 1"))])),
-      .response(Transcript.Response(segments: [])),
-      .response(Transcript.Response(segments: [.text(.init(content: "Part 2"))])),
-    ])
+  #if canImport(FoundationModels, _version: 2.1.14)
+    @Test("Retains OS 27.2 .data entries in order without breaking consecutive assistant turns")
+    func retainsDataEntryWithoutBreakingAssistantTurn() throws {
+      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+        return
+      }
+      let dataEntry = Transcript.DataEntry(contentType: .plainText, content: Data("generated".utf8))
+      let request = makeRequest(entries: [
+        .prompt(Transcript.Prompt(segments: [.text(.init(content: "Go"))])),
+        .reasoning(Transcript.Reasoning(segments: [.text(.init(content: "Step 1"))])),
+        .data(dataEntry),
+        .response(Transcript.Response(segments: [.text(.init(content: "Part 1"))])),
+        .response(Transcript.Response(segments: [])),
+        .response(Transcript.Response(segments: [.text(.init(content: "Part 2"))])),
+      ])
 
-    let bridged = try BridgedGenerationRequest(request)
-    #expect(bridged.turns.count == 2)
-    guard case .assistant(let assistant) = bridged.turns[1] else {
-      Issue.record("Expected coalesced assistant turn")
-      return
+      let bridged = try BridgedGenerationRequest(request)
+      #expect(bridged.turns.count == 2)
+      guard case .assistant(let assistant) = bridged.turns[1] else {
+        Issue.record("Expected coalesced assistant turn")
+        return
+      }
+      #expect(assistant.items.count == 5)
+      #expect(assistant.reasonings.count == 1)
+      #expect(assistant.dataEntries.count == 1)
+      #expect(assistant.joinedResponseText == "Part 1\nPart 2")
+      if case .reasoning(_, _, let reasoningIdx) = assistant.items[0],
+        case .data(let captured, let dataIdx) = assistant.items[1],
+        case .response(_, _, let responseIdx) = assistant.items[2]
+      {
+        #expect(reasoningIdx == 1)
+        #expect(dataIdx == 2)
+        #expect(captured.content == Data("generated".utf8))
+        #expect(responseIdx == 3)
+      } else {
+        Issue.record("Unexpected item order inside coalesced assistant turn")
+      }
     }
-    #expect(assistant.items.count == 5)
-    #expect(assistant.reasonings.count == 1)
-    #expect(assistant.dataEntries.count == 1)
-    #expect(assistant.joinedResponseText == "Part 1\nPart 2")
-    if case .reasoning(_, _, let reasoningIdx) = assistant.items[0],
-      case .data(let captured, let dataIdx) = assistant.items[1],
-      case .response(_, _, let responseIdx) = assistant.items[2]
-    {
-      #expect(reasoningIdx == 1)
-      #expect(dataIdx == 2)
-      #expect(captured.content == Data("generated".utf8))
-      #expect(responseIdx == 3)
-    } else {
-      Issue.record("Unexpected item order inside coalesced assistant turn")
-    }
-  }
+  #endif
 
   // MARK: - Options Normalization
 
@@ -872,11 +880,18 @@ struct BridgedGenerationRequestTests {
   @Test("Native and data images require vision and a supported role before decoding")
   func rejectsDisallowedImagesBeforeEncoding() throws {
     let image = try makeCGImage(width: 8, height: 8)
-    var segments: [Transcript.Segment] = [.attachment(.init(content: .image(.init(image))))]
-    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
-      // Corrupt bytes ensure decoding would throw ImageEncodingError instead of unsupportedTranscriptContent.
-      segments.append(.attachment(.init(content: .data(.init(contentType: .png, content: Data("not-a-png".utf8))))))
-    }
+    let extraSegments: [Transcript.Segment]
+    #if canImport(FoundationModels, _version: 2.1.14)
+      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+        // Corrupt bytes ensure decoding would throw ImageEncodingError instead of unsupportedTranscriptContent.
+        extraSegments = [.attachment(.init(content: .data(.init(contentType: .png, content: Data("not-a-png".utf8)))))]
+      } else {
+        extraSegments = []
+      }
+    #else
+      extraSegments = []
+    #endif
+    let segments: [Transcript.Segment] = [.attachment(.init(content: .image(.init(image))))] + extraSegments
     let noVision = ModelSupport(capabilities: [], fileInputs: [.document(.pdf)])
     let toolArgs = try GeneratedContent(json: #"{"query":"x"}"#)
     for segment in segments {
@@ -905,178 +920,180 @@ struct BridgedGenerationRequestTests {
 
   // MARK: - OS 27.2 DataAttachment & supportsDataAttachmentType
 
-  @Test(
-    "Encodes OS 27.2 image DataAttachment, rejects non-image DataAttachment, and checks supportsDataAttachmentType")
-  func handles27_2DataAttachmentsAndSupportsType() throws {
-    guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
-      return
-    }
+  #if canImport(FoundationModels, _version: 2.1.14)
+    @Test(
+      "Encodes OS 27.2 image DataAttachment, rejects non-image DataAttachment, and checks supportsDataAttachmentType")
+    func handles27_2DataAttachmentsAndSupportsType() throws {
+      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+        return
+      }
 
-    let vision = ModelSupport(capabilities: [.vision, .toolCalling])
-    let textOnly = ModelSupport(capabilities: [.toolCalling, .reasoning])
-    #expect(BridgedGenerationRequest.supportsDataAttachmentType(.image, support: vision))
-    #expect(BridgedGenerationRequest.supportsDataAttachmentType(.png, support: vision))
-    #expect(BridgedGenerationRequest.supportsDataAttachmentType(.jpeg, support: vision))
-    #expect(!BridgedGenerationRequest.supportsDataAttachmentType(.plainText, support: vision))
-    #expect(!BridgedGenerationRequest.supportsDataAttachmentType(.png, support: textOnly))
+      let vision = ModelSupport(capabilities: [.vision, .toolCalling])
+      let textOnly = ModelSupport(capabilities: [.toolCalling, .reasoning])
+      #expect(BridgedGenerationRequest.supportsDataAttachmentType(.image, support: vision))
+      #expect(BridgedGenerationRequest.supportsDataAttachmentType(.png, support: vision))
+      #expect(BridgedGenerationRequest.supportsDataAttachmentType(.jpeg, support: vision))
+      #expect(!BridgedGenerationRequest.supportsDataAttachmentType(.plainText, support: vision))
+      #expect(!BridgedGenerationRequest.supportsDataAttachmentType(.png, support: textOnly))
 
-    let pngData = try makePNGData(width: 64, height: 48)
-    let imageRequest = makeRequest(entries: [
-      .prompt(
-        Transcript.Prompt(segments: [
-          .attachment(
-            Transcript.AttachmentSegment(
-              content: .data(Transcript.DataAttachment(contentType: .png, content: pngData)),
-              label: "  PNG receipt  ",
+      let pngData = try makePNGData(width: 64, height: 48)
+      let imageRequest = makeRequest(entries: [
+        .prompt(
+          Transcript.Prompt(segments: [
+            .attachment(
+              Transcript.AttachmentSegment(
+                content: .data(Transcript.DataAttachment(contentType: .png, content: pngData)),
+                label: "  PNG receipt  ",
+              )
             )
-          )
-        ])
-      )
-    ])
-    let bridged = try BridgedGenerationRequest(imageRequest)
-    guard case .prompt(let content) = bridged.turns.first,
-      case .image(let encoded, let label) = content.parts.first
-    else {
-      Issue.record("Expected encoded DataAttachment image")
-      return
-    }
-    #expect(label == "PNG receipt")
-    #expect(encoded.mimeType == "image/jpeg")
-    #expect(encoded.pixelWidth == 64)
-    #expect(encoded.pixelHeight == 48)
+          ])
+        )
+      ])
+      let bridged = try BridgedGenerationRequest(imageRequest)
+      guard case .prompt(let content) = bridged.turns.first,
+        case .image(let encoded, let label) = content.parts.first
+      else {
+        Issue.record("Expected encoded DataAttachment image")
+        return
+      }
+      #expect(label == "PNG receipt")
+      #expect(encoded.mimeType == "image/jpeg")
+      #expect(encoded.pixelWidth == 64)
+      #expect(encoded.pixelHeight == 48)
 
-    let unknownImage = try #require(UTType(filenameExtension: "rfm-unknown-image", conformingTo: .image))
-    for (type, bytes) in [(UTType.pdf, Data("%PDF-1.4".utf8)), (unknownImage, Data("not-an-image".utf8))] {
-      #expect(!BridgedGenerationRequest.supportsDataAttachmentType(type, support: vision))
-      let file = Transcript.DataAttachment(contentType: type, content: bytes)
-      let request = makeRequest(entries: [.prompt(.init(segments: [.attachment(.init(content: .data(file)))]))])
-      do {
-        _ = try BridgedGenerationRequest(request, support: vision)
-        Issue.record("Expected the declared type \(type) to be rejected before decoding")
-      } catch LanguageModelError.unsupportedTranscriptContent(let details) {
-        #expect(details.unsupportedContent.count == 1)
+      let unknownImage = try #require(UTType(filenameExtension: "rfm-unknown-image", conformingTo: .image))
+      for (type, bytes) in [(UTType.pdf, Data("%PDF-1.4".utf8)), (unknownImage, Data("not-an-image".utf8))] {
+        #expect(!BridgedGenerationRequest.supportsDataAttachmentType(type, support: vision))
+        let file = Transcript.DataAttachment(contentType: type, content: bytes)
+        let request = makeRequest(entries: [.prompt(.init(segments: [.attachment(.init(content: .data(file)))]))])
+        do {
+          _ = try BridgedGenerationRequest(request, support: vision)
+          Issue.record("Expected the declared type \(type) to be rejected before decoding")
+        } catch LanguageModelError.unsupportedTranscriptContent(let details) {
+          #expect(details.unsupportedContent.count == 1)
+        }
       }
     }
-  }
 
-  @Test("Declared PDFs preserve order and bytes across prompts without requiring vision")
-  func validatesAndBridgesOptInPDFAttachments() throws {
-    guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
-      return
-    }
+    @Test("Declared PDFs preserve order and bytes across prompts without requiring vision")
+    func validatesAndBridgesOptInPDFAttachments() throws {
+      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+        return
+      }
 
-    let vision = ModelSupport(fileInputs: [.document(.pdf)])
-    let noVision = ModelSupport(capabilities: [], fileInputs: [.document(.pdf)])
-    #expect(BridgedGenerationRequest.supportsDataAttachmentType(.pdf, support: noVision))
-    #expect(!BridgedGenerationRequest.supportsDataAttachmentType(.pdf, support: .default))
+      let vision = ModelSupport(fileInputs: [.document(.pdf)])
+      let noVision = ModelSupport(capabilities: [], fileInputs: [.document(.pdf)])
+      #expect(BridgedGenerationRequest.supportsDataAttachmentType(.pdf, support: noVision))
+      #expect(!BridgedGenerationRequest.supportsDataAttachmentType(.pdf, support: .default))
 
-    let pdfA = Data("%PDF-1.7\nhello".utf8)
-    let pdfB = Data("%PDF-1.4\n".utf8) + Data(repeating: 0x20, count: 10 * 1024 * 1024)
-    let pngData = try makePNGData(width: 32, height: 24)
+      let pdfA = Data("%PDF-1.7\nhello".utf8)
+      let pdfB = Data("%PDF-1.4\n".utf8) + Data(repeating: 0x20, count: 10 * 1024 * 1024)
+      let pngData = try makePNGData(width: 32, height: 24)
 
-    // 1. PDF-only prompt doesn't require vision and stays multimodal in fold().
-    let pdfOnlyReq = makeRequest(entries: [
-      .prompt(
-        Transcript.Prompt(segments: [
-          .attachment(
-            Transcript.AttachmentSegment(
-              content: .data(Transcript.DataAttachment(contentType: .pdf, content: pdfA)),
-              label: "  Contract  ",
+      // 1. PDF-only prompt doesn't require vision and stays multimodal in fold().
+      let pdfOnlyReq = makeRequest(entries: [
+        .prompt(
+          Transcript.Prompt(segments: [
+            .attachment(
+              Transcript.AttachmentSegment(
+                content: .data(Transcript.DataAttachment(contentType: .pdf, content: pdfA)),
+                label: "  Contract  ",
+              )
             )
-          )
-        ])
+          ])
+        )
+      ])
+      let pdfOnlyBridged = try BridgedGenerationRequest(
+        pdfOnlyReq,
+        support: noVision,
       )
-    ])
-    let pdfOnlyBridged = try BridgedGenerationRequest(
-      pdfOnlyReq,
-      support: noVision,
-    )
-    guard case .prompt(let pdfOnlyContent) = pdfOnlyBridged.turns.first else {
-      Issue.record("Expected PDF-only prompt")
-      return
-    }
-    #expect(pdfOnlyContent.parts == [.document(.init(format: .pdf, data: pdfA), label: "Contract")])
-    let foldedPDFOnly = pdfOnlyContent.fold(
-      plainText: { _ in "UNEXPECTED_PLAIN" },
-      multimodal: { $0.joined(separator: "|") },
-      textPart: { "T:\($0)" },
-      imagePart: { _ in "IMG" },
-      documentPart: { "PDF:\($0.data.count)" },
-      audioPart: { "AUD:\($0.data.count)" },
-    )
-    #expect(foldedPDFOnly == "T:Contract|PDF:\(pdfA.count)")
+      guard case .prompt(let pdfOnlyContent) = pdfOnlyBridged.turns.first else {
+        Issue.record("Expected PDF-only prompt")
+        return
+      }
+      #expect(pdfOnlyContent.parts == [.document(.init(format: .pdf, data: pdfA), label: "Contract")])
+      let foldedPDFOnly = pdfOnlyContent.fold(
+        plainText: { _ in "UNEXPECTED_PLAIN" },
+        multimodal: { $0.joined(separator: "|") },
+        textPart: { "T:\($0)" },
+        imagePart: { _ in "IMG" },
+        documentPart: { "PDF:\($0.data.count)" },
+        audioPart: { "AUD:\($0.data.count)" },
+      )
+      #expect(foldedPDFOnly == "T:Contract|PDF:\(pdfA.count)")
 
-    // 2. A large document in a later prompt doesn't change which inputs the model accepts.
-    let mixedReq = makeRequest(entries: [
-      .prompt(
-        Transcript.Prompt(segments: [
-          .text(.init(content: "Compare files")),
-          .attachment(
-            Transcript.AttachmentSegment(
-              content: .data(Transcript.DataAttachment(contentType: .pdf, content: pdfA)),
-              label: " Doc A ",
+      // 2. A large document in a later prompt doesn't change which inputs the model accepts.
+      let mixedReq = makeRequest(entries: [
+        .prompt(
+          Transcript.Prompt(segments: [
+            .text(.init(content: "Compare files")),
+            .attachment(
+              Transcript.AttachmentSegment(
+                content: .data(Transcript.DataAttachment(contentType: .pdf, content: pdfA)),
+                label: " Doc A ",
+              )
+            ),
+            .attachment(
+              Transcript.AttachmentSegment(
+                content: .data(Transcript.DataAttachment(contentType: .png, content: pngData)),
+                label: "  \n ",
+              )
+            ),
+          ])
+        ),
+        .response(Transcript.Response(segments: [.text(.init(content: "Noted"))])),
+        .prompt(
+          Transcript.Prompt(segments: [
+            .attachment(
+              Transcript.AttachmentSegment(
+                content: .data(Transcript.DataAttachment(contentType: .pdf, content: pdfB))
+              )
             )
-          ),
-          .attachment(
-            Transcript.AttachmentSegment(
-              content: .data(Transcript.DataAttachment(contentType: .png, content: pngData)),
-              label: "  \n ",
-            )
-          ),
-        ])
-      ),
-      .response(Transcript.Response(segments: [.text(.init(content: "Noted"))])),
-      .prompt(
-        Transcript.Prompt(segments: [
-          .attachment(
-            Transcript.AttachmentSegment(
-              content: .data(Transcript.DataAttachment(contentType: .pdf, content: pdfB))
-            )
-          )
-        ])
-      ),
-    ])
-    let mixedBridged = try BridgedGenerationRequest(
-      mixedReq,
-      support: vision,
-    )
-    guard case .prompt(let firstMixed) = mixedBridged.turns[0] else {
-      Issue.record("Expected mixed prompt at index 0")
-      return
-    }
-    let mappedMixed = firstMixed.mapParts(
-      text: { "T:\($0)" },
-      image: { "I:\($0.pixelWidth)x\($0.pixelHeight)" },
-      document: { "P:\($0.data.count)" },
-      audio: { "A:\($0.data.count)" },
-    )
-    #expect(mappedMixed == ["T:Compare files", "T:Doc A", "P:\(pdfA.count)", "I:32x24"])
+          ])
+        ),
+      ])
+      let mixedBridged = try BridgedGenerationRequest(
+        mixedReq,
+        support: vision,
+      )
+      guard case .prompt(let firstMixed) = mixedBridged.turns[0] else {
+        Issue.record("Expected mixed prompt at index 0")
+        return
+      }
+      let mappedMixed = firstMixed.mapParts(
+        text: { "T:\($0)" },
+        image: { "I:\($0.pixelWidth)x\($0.pixelHeight)" },
+        document: { "P:\($0.data.count)" },
+        audio: { "A:\($0.data.count)" },
+      )
+      #expect(mappedMixed == ["T:Compare files", "T:Doc A", "P:\(pdfA.count)", "I:32x24"])
 
-    guard case .prompt(let last) = mixedBridged.turns.last, case .document(let document, _) = last.parts.first else {
-      Issue.record("Expected the retained document")
-      return
-    }
-    #expect(document.data == pdfB)
+      guard case .prompt(let last) = mixedBridged.turns.last, case .document(let document, _) = last.parts.first else {
+        Issue.record("Expected the retained document")
+        return
+      }
+      #expect(document.data == pdfB)
 
-    // 3. PDF validation applies independently of image support.
-    func pdfPrompt(_ data: Data) -> Transcript.Entry {
-      .prompt(.init(segments: [.attachment(.init(content: .data(.init(contentType: .pdf, content: data))))]))
-    }
-    let invalidCases: [Transcript.Entry] = [
-      pdfPrompt(Data()), pdfPrompt(Data("%PDF".utf8)), pdfPrompt(Data(" %PDF-1.4".utf8)),
-      .instructions(
-        .init(
-          segments: [.attachment(.init(content: .data(.init(contentType: .pdf, content: pdfA))))],
-          toolDefinitions: [],
-        )),
-    ]
-    for entry in invalidCases {
-      do {
-        _ = try BridgedGenerationRequest(makeRequest(entries: [entry]), support: noVision)
-        Issue.record("Expected unsupportedTranscriptContent for invalid PDF case")
-      } catch LanguageModelError.unsupportedTranscriptContent(let details) {
-        #expect(details.unsupportedContent.count == 1)
+      // 3. PDF validation applies independently of image support.
+      func pdfPrompt(_ data: Data) -> Transcript.Entry {
+        .prompt(.init(segments: [.attachment(.init(content: .data(.init(contentType: .pdf, content: data))))]))
+      }
+      let invalidCases: [Transcript.Entry] = [
+        pdfPrompt(Data()), pdfPrompt(Data("%PDF".utf8)), pdfPrompt(Data(" %PDF-1.4".utf8)),
+        .instructions(
+          .init(
+            segments: [.attachment(.init(content: .data(.init(contentType: .pdf, content: pdfA))))],
+            toolDefinitions: [],
+          )),
+      ]
+      for entry in invalidCases {
+        do {
+          _ = try BridgedGenerationRequest(makeRequest(entries: [entry]), support: noVision)
+          Issue.record("Expected unsupportedTranscriptContent for invalid PDF case")
+        } catch LanguageModelError.unsupportedTranscriptContent(let details) {
+          #expect(details.unsupportedContent.count == 1)
+        }
       }
     }
-  }
+  #endif
 }
