@@ -144,7 +144,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
         support: configuration.support,
         execution: options.execution,
         imageEncoding: options.imageEncoding,
-        reasoningScope: options.reasoningReplay.scope,
+        reasoningScope: nil,
         structuredOutput: options.structuredOutput,
         toolSchema: options.tools.schema,
         tokenUsageObserver: tokenUsageObserver,
@@ -170,40 +170,30 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
 
     func makeTurnDecoder(output: PreparedGenerationSchema?) -> TurnDecoder {
       TurnDecoder(
-        extractsTaggedReasoning: configuration.options.compatibility.extractsTaggedReasoning,
         requestedAudio: configuration.options.audio,
         suppressesCitationOffsets: output != nil,
-        usesExtension: configuration.wireExtension != nil,
         streamExtension: configuration.wireExtension?.base.makeStreamExtension(wireProtocol: .chatCompletions),
       )
     }
   }
 
   struct TurnDecoder: OpenAITurnDecoder {
-    private var accumulator: OpenAIChatSSEAccumulator
+    private var accumulator = OpenAIChatSSEAccumulator()
     private var streamExtension: (any OpenAIStreamExtension)?
-    private let usesExtension: Bool
     private let requestedAudio: AudioOutput?
     private let suppressesCitationOffsets: Bool
 
-    // A gateway can send usage before [DONE] even if the request did not ask for it.
+    // A server can send usage before [DONE] even if a gateway extension omitted stream_options.
     var isTerminal: Bool {
       accumulator.seenDoneSentinel || accumulator.receivedFinalUsage
     }
 
     init(
-      extractsTaggedReasoning: Bool,
       requestedAudio: AudioOutput? = nil,
       suppressesCitationOffsets: Bool = false,
-      usesExtension: Bool = false,
       streamExtension: (any OpenAIStreamExtension)? = nil,
     ) {
-      self.accumulator = OpenAIChatSSEAccumulator(
-        extractsTaggedReasoning: extractsTaggedReasoning,
-        delegatesReasoningToExtension: usesExtension,
-      )
       self.streamExtension = streamExtension
-      self.usesExtension = usesExtension
       self.requestedAudio = requestedAudio
       self.suppressesCitationOffsets = suppressesCitationOffsets
     }
@@ -253,14 +243,12 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       }
 
       let reasoningItems: [OpenAINormalizedReasoningItem]
-      if usesExtension {
+      if let extResult {
         var reasoningMeta: [String: any ConvertibleToGeneratedContent & Sendable] = [:]
-        if let extMeta = extResult?.reasoningReplayMetadata {
-          for (key, value) in extMeta where !value.isEmpty {
-            reasoningMeta[key] = value
-          }
+        for (key, value) in extResult.reasoningReplayMetadata where !value.isEmpty {
+          reasoningMeta[key] = value
         }
-        let signature = extResult?.reasoningSignature.flatMap { $0.isEmpty ? nil : $0 }
+        let signature = extResult.reasoningSignature.flatMap { $0.isEmpty ? nil : $0 }
         if !reasoningMeta.isEmpty || signature != nil {
           reasoningMeta[OpenAIReplayMetadata.origin] = effectiveOrigin
           reasoningMeta[OpenAIReplayMetadata.wireKind] = "chat_reasoning"
@@ -276,33 +264,19 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
           reasoningItems = []
         }
       } else {
-        let reasoningMeta = Self.buildReasoningMetadata(from: accumulator, origin: effectiveOrigin)
-        let signature = accumulator.messageGoogleThoughtSignature.flatMap { $0.isEmpty ? nil : Data($0.utf8) }
-        reasoningItems =
-          (signature != nil || !reasoningMeta.isEmpty)
-          ? [
-            OpenAINormalizedReasoningItem(
-              entryKey: "reasoning",
-              visibleText: "",
-              signature: signature,
-              metadata: reasoningMeta,
-            )
-          ]
-          : []
+        reasoningItems = []
       }
 
       let toolCalls = accumulator.toolCallAssembler.finalize().map { call in
         let arguments = call.arguments.trimmed
         var callMeta: [String: any ConvertibleToGeneratedContent & Sendable] = [:]
-        if usesExtension {
+        if let extResult {
           let slot = OpenAIToolCallSlot(index: call.place.index, order: call.place.order)
-          if let extCallMeta = extResult?.toolCallReplayMetadata[slot] {
+          if let extCallMeta = extResult.toolCallReplayMetadata[slot] {
             for (key, value) in extCallMeta where !value.isEmpty {
               callMeta[key] = value
             }
           }
-        } else if let sig = call.googleThoughtSignature, !sig.isEmpty {
-          callMeta[OpenAIReplayMetadata.googleThoughtSignature] = sig
         }
         callMeta[OpenAIReplayMetadata.origin] = effectiveOrigin
         callMeta[OpenAIReplayMetadata.wireKind] = "chat_tool_call"
@@ -384,44 +358,6 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
           .text(entryKey: "response", text: text)
         }
       }
-    }
-
-    private static func buildReasoningMetadata(
-      from acc: OpenAIChatSSEAccumulator,
-      origin: String,
-    ) -> [String: any ConvertibleToGeneratedContent & Sendable] {
-      var meta: [String: any ConvertibleToGeneratedContent & Sendable] = [:]
-      if !acc.reasoningContentText.isEmpty {
-        meta[OpenAIReplayMetadata.reasoningContent] = acc.reasoningContentText
-        meta[OpenAIReplayMetadata.reasoningDialect] = ReasoningDialect.reasoningContent.rawValue
-      }
-      if !acc.genericReasoningText.isEmpty {
-        meta[OpenAIReplayMetadata.reasoningText] = acc.genericReasoningText
-        if meta[OpenAIReplayMetadata.reasoningDialect] == nil {
-          meta[OpenAIReplayMetadata.reasoningDialect] = ReasoningDialect.reasoning.rawValue
-        }
-      }
-      if !acc.reasoningDetailsMerger.isEmpty {
-        let arrayJSON = JSONValue.array(acc.reasoningDetailsMerger.mergedArray()).encodedString()
-        meta[OpenAIReplayMetadata.reasoningDetailsJSON] = arrayJSON
-        if meta[OpenAIReplayMetadata.reasoningDialect] == nil {
-          meta[OpenAIReplayMetadata.reasoningDialect] = ReasoningDialect.reasoning.rawValue
-        }
-      }
-      if !acc.taggedVerbatimBlock.isEmpty {
-        meta[OpenAIReplayMetadata.taggedReasoningVerbatim] = acc.taggedVerbatimBlock
-      }
-      if let sig = acc.messageGoogleThoughtSignature, !sig.isEmpty {
-        meta[OpenAIReplayMetadata.googleThoughtSignature] = sig
-        if meta[OpenAIReplayMetadata.reasoningDialect] == nil {
-          meta[OpenAIReplayMetadata.reasoningDialect] = ReasoningDialect.googleThoughtSignature.rawValue
-        }
-      }
-      if !meta.isEmpty {
-        meta[OpenAIReplayMetadata.origin] = origin
-        meta[OpenAIReplayMetadata.wireKind] = "chat_reasoning"
-      }
-      return meta
     }
   }
 }

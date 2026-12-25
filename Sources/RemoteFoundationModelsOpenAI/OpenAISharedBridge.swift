@@ -91,12 +91,6 @@ enum OpenAITokenUsageParser {
 enum OpenAIReplayMetadata {
   static let origin = "rfm.origin"
   static let wireKind = "rfm.wire_kind"
-  static let reasoningDialect = "rfm.reasoning_dialect"
-  static let reasoningContent = "rfm.reasoning_content"
-  static let reasoningText = "rfm.reasoning_text"
-  static let reasoningDetailsJSON = "rfm.reasoning_details_json"
-  static let taggedReasoningVerbatim = "rfm.tagged_reasoning_verbatim"
-  static let googleThoughtSignature = "rfm.google_thought_signature"
   static let rawArguments = "rfm.raw_arguments"
   static let itemJSON = "rfm.item_json"
   static let encryptedContent = "rfm.encrypted_content"

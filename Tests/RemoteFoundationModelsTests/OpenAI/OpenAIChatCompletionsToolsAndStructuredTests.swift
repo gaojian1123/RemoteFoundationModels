@@ -164,7 +164,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     #expect(outputs[0]["tool_call_id"] == .string("call_ok"))
   }
 
-  @Test("Streams strict output with keyword or description constraints and enforces the original guides")
+  @Test("Streams strict output with keyword constraints and enforces the original guides")
   func streamsStructuredOutputWithConstraints() async throws {
     let strictTransport = StubHTTPTransport([
       try .sseFixture(named: "openai-chat-structured-stream.sse", chunking: .splitUTF8AndCRLF)
@@ -196,31 +196,6 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let strictBody = try TestJSON.parse(try #require(strictTransport.recordedRequests[0].body))
     #expect(strictBody["stream"] == .bool(true))
     #expect(strictBody["response_format"]?["json_schema"]?["schema"]?["properties"]?["score"]?["minimum"] != nil)
-
-    let hintsTransport = StubHTTPTransport([
-      try .sseFixture(named: "openai-chat-structured-stream.sse", chunking: .whole)
-    ])
-    let hintsModel = OpenAIChatCompletionsModel(
-      id: "gpt-5.2",
-      endpoint: .openAI(
-        authentication: .apiKey("sk-test"),
-        transport: hintsTransport,
-      ),
-      options: .init(structuredOutput: .jsonSchema(.init(constraintEncoding: .descriptionHints))),
-    )
-    let hintsResult = try await LanguageModelSession(model: hintsModel).respond(
-      to: "Parse receipt",
-      generating: ChatReceiptSummary.self,
-    )
-    #expect(hintsResult.content.merchant == "Blue Bottle")
-    #expect(hintsResult.content.score == 9)
-    #expect(hintsTransport.recordedRequests.count == 1)
-
-    let hintsBody = try TestJSON.parse(try #require(hintsTransport.recordedRequests[0].body))
-    #expect(hintsBody["response_format"]?["type"] == .string("json_schema"))
-    let score = try #require(hintsBody["response_format"]?["json_schema"]?["schema"]?["properties"]?["score"])
-    #expect(score["minimum"] == nil)
-    #expect(score["description"]?.stringValue?.contains("Maximum value: 10.") == true)
 
     // HTTP 400 schema rejection propagates directly without automatic retry
     let errorTransport = StubHTTPTransport([
@@ -260,7 +235,6 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
         authentication: .apiKey("sk-test"),
         transport: violationTransport,
       ),
-      options: .init(structuredOutput: .jsonSchema(.init(constraintEncoding: .descriptionHints))),
     )
     let violationSession = LanguageModelSession(model: violationModel)
     do {
@@ -404,10 +378,9 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
 
   @Test(
     "Validation failures report final Chat usage, not an early estimate or placeholder",
-    arguments: ["null", "{}", #"{"prompt_tokens":15}"#], [(true, true), (true, false), (false, false)],
+    arguments: ["null", "{}", #"{"prompt_tokens":15}"#], [true, false],
   )
-  func tokenUsageObserverReportsUsageOnParsingError(_ preliminary: String, scenario: (Bool, Bool)) async throws {
-    let (requestUsage, onFinish) = scenario
+  func tokenUsageObserverReportsUsageOnParsingError(_ preliminary: String, onFinish: Bool) async throws {
     let invalidSSE = """
       data: {"choices":[{"delta":{}}],"usage":\(onFinish ? "null" : preliminary)}
 
@@ -423,7 +396,6 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     let model = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
       endpoint: .openAI(authentication: .apiKey("sk-test"), transport: transport),
-      options: .init(compatibility: .init(includesStreamUsage: requestUsage)),
       tokenUsageObserver: { usage in
         observedUsage.withLock { $0.append(usage) }
       },

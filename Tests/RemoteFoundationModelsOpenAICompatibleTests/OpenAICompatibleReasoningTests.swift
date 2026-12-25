@@ -413,6 +413,29 @@ struct OpenAICompatibleReasoningTests {
   }
 
   @Test(
+    "Automatic replay places message-level Google thought_signature on first tool call with or without reasoning",
+    arguments: [true, false],
+  )
+  func automaticMessageLevelSignatureOnToolCall(hasReasoning: Bool) async throws {
+    let reasoning = hasReasoning ? #""reasoning":"Look up price","# : ""
+    let body =
+      #"{"choices":[{"message":{\#(reasoning)"extra_content":{"google":{"thought_signature":"same-origin"}},"tool_calls":[{"id":"price","function":{"name":"lookup_price","arguments":"{\"item\":\"mocha\"}"}}]},"finish_reason":"tool_calls"}]}"#
+    let transport = StubHTTPTransport([.json(body: body), try .sseFixture(named: "openai-chat-basic-stream.sse")])
+    let model = OpenAIChatCompletionsModel.compatible(
+      id: "test",
+      endpoint: .openAI(authentication: .none, transport: transport),
+    )
+    _ = try await LanguageModelSession(model: model, tools: [CompatiblePriceTool()]).respond(to: "Price?")
+    try #require(transport.recordedRequests.count == 2)
+    let next = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let assistant = try #require(next["messages"]?.arrayValue?.first { $0["role"] == .string("assistant") })
+    if hasReasoning {
+      #expect(assistant["reasoning"] == .string("Look up price"))
+    }
+    #expect(assistant["tool_calls"]?[0]?["extra_content"]?["google"]?["thought_signature"] == .string("same-origin"))
+  }
+
+  @Test(
     "Tool signatures obey replay scope without dropping paired calls or results",
     arguments: [
       OpenAIChatCompletionsModel.CompatibleOptions.ReasoningReplay.replay(),

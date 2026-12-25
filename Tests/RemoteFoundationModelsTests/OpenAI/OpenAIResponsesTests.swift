@@ -217,11 +217,8 @@ struct OpenAIResponsesTests {
     }
   }
 
-  @Test(
-    "Requesting encrypted reasoning is independent of tool replay, pruning and origin isolation",
-    arguments: [false, true],
-  )
-  func orderedEncryptedReasoningReplayPruningAndOriginIsolation(requestsEncryptedReasoning: Bool) async throws {
+  @Test("Replays encrypted reasoning in wire order, prunes prior turns, and isolates origin")
+  func orderedEncryptedReasoningReplayPruningAndOriginIsolation() async throws {
     let round2Answer = """
       event: response.output_item.done
       data: {"type":"response.output_item.done","output_index":0,"item":{"id":"msg_done","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"12 units in stock."}]}}
@@ -250,7 +247,7 @@ struct OpenAIResponsesTests {
     let model = OpenAIResponsesModel(
       id: "gpt-5.2",
       endpoint: .openAI(authentication: .apiKey("sk-resp"), transport: transport),
-      options: .init(reasoningScope: .currentTurn, requestsEncryptedReasoning: requestsEncryptedReasoning),
+      options: .init(reasoningScope: .currentTurn),
     )
     let session = LanguageModelSession(model: model, tools: [StockLookupTool()])
     let turn1 = try await session.respond(to: "Stock for A-42?")
@@ -261,9 +258,8 @@ struct OpenAIResponsesTests {
 
     let bodies = try transport.recordedRequests.map { try TestJSON.parse(try #require($0.body)) }
     try #require(bodies.count == 3)
-    let expectedInclude: TestJSON? = requestsEncryptedReasoning ? .array([.string("reasoning.encrypted_content")]) : nil
     for body in bodies {
-      #expect(body["include"] == expectedInclude)
+      #expect(body["include"] == nil)
       #expect(body["store"] == .bool(false))
       #expect(body["previous_response_id"] == nil)
       #expect(body["conversation"] == nil)
@@ -471,8 +467,8 @@ struct OpenAIResponsesTests {
   }
 
   private static let outputFormats: [OpenAIStructuredOutput] = [
-    .default, .jsonSchema(.init(constraintEncoding: .descriptionHints)),
-    .jsonSchema(.init(strict: false)), .jsonSchema(.init(strict: false, constraintEncoding: .descriptionHints)),
+    .default,
+    .jsonSchema(.init(strict: false)),
     .jsonObject,
   ]
 
@@ -604,9 +600,9 @@ struct OpenAIResponsesTests {
 
   @Test(
     "Only displayed structured fragments survive pruning every tool call",
-    arguments: [OpenAIConstraintEncoding.keywords, .descriptionHints], ["final_answer", "commentary"],
+    arguments: ["final_answer", "commentary"],
   )
-  func displayedFragmentsAfterToolPruning(_ encoding: OpenAIConstraintEncoding, phase: String) async throws {
+  func displayedFragmentsAfterToolPruning(phase: String) async throws {
     let first = phase == "final_answer" ? #"{\"value\":1"# : "1"
     let second = phase == "final_answer" ? "2}" : "2"
     let round = #"""
@@ -622,7 +618,6 @@ struct OpenAIResponsesTests {
     ])
     let model = OpenAIResponsesModel(
       id: "test", endpoint: .openAI(authentication: .none, transport: transport),
-      options: .init(structuredOutput: .jsonSchema(.init(constraintEncoding: encoding))),
     )
     let session = LanguageModelSession(model: model, tools: [StockLookupTool()])
     try await session.respond(to: "Stock", generating: Double.self)
@@ -654,8 +649,8 @@ struct OpenAIResponsesTests {
   func lateStructuredToolRound(_ outputFormat: OpenAIStructuredOutput) async throws {
     let wrapped =
       switch outputFormat {
-      case .jsonSchema(let schema, true): schema.strict
-      default: false
+      case .jsonSchema(let schema): schema.strict
+      case .jsonObject: false
       }
     let prefix = wrapped ? #"{\"value\":"# : ""
     let suffix = wrapped ? "}" : ""
@@ -922,9 +917,9 @@ struct OpenAIResponsesTests {
 
   @Test(
     "Only confirmed final-answer deltas commit structured output before completion",
-    arguments: [OpenAIConstraintEncoding.keywords, .descriptionHints], [true, false],
+    arguments: [true, false],
   )
-  func structuredPhaseBarrier(_ encoding: OpenAIConstraintEncoding, confirmed: Bool) async throws {
+  func structuredPhaseBarrier(confirmed: Bool) async throws {
     let phase = confirmed ? #""phase":"final_answer","# : ""
     let text = #"{\"value\":1"#
     let sse = """
@@ -942,8 +937,7 @@ struct OpenAIResponsesTests {
     let model = OpenAIResponsesModel(
       id: "test", endpoint: .openAI(authentication: .none, transport: transport),
       options: .init(
-        execution: .init(retryPolicy: .init(maxRetries: 1)),
-        structuredOutput: .jsonSchema(.init(constraintEncoding: encoding)),
+        execution: .init(retryPolicy: .init(maxRetries: 1))
       ),
     )
     let session = LanguageModelSession(model: model)
@@ -997,7 +991,7 @@ struct OpenAIResponsesTests {
   }
 
   @Test(
-    "Output constraints and JSON object format are independent of non-strict tools"
+    "Strict structured output and JSON object format are independent of non-strict tools"
   )
   func structuredOutputAndNonStrictTools() async throws {
     let validStructuredSSE = """
@@ -1010,29 +1004,29 @@ struct OpenAIResponsesTests {
       data: [DONE]
 
       """
-    let hintsTransport = StubHTTPTransport([.stream(chunks: [Data(validStructuredSSE.utf8)])])
-    let hintsModel = OpenAIResponsesModel(
+    let strictOutputTransport = StubHTTPTransport([.stream(chunks: [Data(validStructuredSSE.utf8)])])
+    let strictOutputModel = OpenAIResponsesModel(
       id: "gpt-5.2",
       endpoint: .openAI(
         authentication: .apiKey("sk-resp"),
-        transport: hintsTransport,
+        transport: strictOutputTransport,
       ),
       options: .init(
-        structuredOutput: .jsonSchema(.init(constraintEncoding: .descriptionHints)),
-        tools: .init(schema: .init(strict: false)),
+        tools: .init(schema: .init(strict: false))
       ),
     )
-    let session = LanguageModelSession(model: hintsModel, tools: [StockLookupTool()])
+    let session = LanguageModelSession(model: strictOutputModel, tools: [StockLookupTool()])
     let result = try await session.respond(to: "Rate latte", generating: ResponsesReview.self)
     #expect(result.content.title == "Latte")
     #expect(result.content.rating == 4)
-    #expect(hintsTransport.recordedRequests.count == 1)
+    #expect(strictOutputTransport.recordedRequests.count == 1)
 
-    let req1 = try TestJSON.parse(try #require(hintsTransport.recordedRequests[0].body))
+    let req1 = try TestJSON.parse(try #require(strictOutputTransport.recordedRequests[0].body))
     let req1Tools = try #require(req1["tools"]?.arrayValue)
     #expect(req1Tools[0]["strict"] == .bool(false))
     #expect(req1["text"]?["format"]?["type"] == .string("json_schema"))
-    #expect(req1["text"]?["format"]?["schema"]?["properties"]?["rating"]?["minimum"] == nil)
+    #expect(req1["text"]?["format"]?["strict"] == .bool(true))
+    #expect(req1["text"]?["format"]?["schema"]?["properties"]?["rating"]?["minimum"] == .integer(1))
 
     let fencedSSE = """
       event: response.output_text.delta

@@ -74,9 +74,6 @@ extension OpenAIResponsesModel {
     body["store"] = .bool(false)
 
     var includeSelectors: [String] = []
-    if configuration.wireExtension == nil && options.requestsEncryptedReasoning {
-      includeSelectors.append("reasoning.encrypted_content")
-    }
     if effectiveChoice != .disallowed {
       for tool in activeHostedTools {
         for selector in tool.autoIncludeSelectors where !includeSelectors.contains(selector) {

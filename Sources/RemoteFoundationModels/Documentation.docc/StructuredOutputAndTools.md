@@ -55,13 +55,12 @@ The adapter waits for a successful tool round and validates the arguments before
 
 ### Schema Encoding Strategies
 
-Use ``OpenAIJSONSchemaOptions`` for both ``OpenAIStructuredOutput/jsonSchema(_:wrapsNonObjectRoots:)`` and ``OpenAIToolOptions/schema``. The same value can configure both destinations without coupling them. For example, start with description hints for both, then let only the tools omit optional fields:
+Use ``OpenAIJSONSchemaOptions`` for both ``OpenAIStructuredOutput/jsonSchema(_:)`` and ``OpenAIToolOptions/schema``. The same value can configure both destinations without coupling them. For example, keep strict structured output while letting function tools omit optional fields:
 
 ```swift
-let schema = OpenAIJSONSchemaOptions(constraintEncoding: .descriptionHints)
 var options = OpenAIResponsesModel.Options(
-  structuredOutput: .jsonSchema(schema),
-  tools: .init(schema: schema, parallelToolCalls: false)
+  structuredOutput: .jsonSchema(),
+  tools: .init(parallelToolCalls: false)
 )
 options.tools.schema.strict = false
 ```
@@ -77,14 +76,14 @@ Both ``OpenAIResponsesModel/Options`` and ``OpenAIChatCompletionsModel/Options``
 | `tools: .init(schema: .init(strict: false))` | Non-strict function `parameters` | May be omitted |
 | Gemini Interactions | `response_format.schema` and function `parameters` | May be omitted |
 
-Only [strict OpenAI schemas](https://developers.openai.com/api/docs/guides/function-calling#strict-mode) force every object to set `additionalProperties: false` and require every property. Other destinations keep the declared `required` and `additionalProperties`, including in nested definitions. A prompt-guided answer doesn't make tools non-strict or move their constraints to descriptions.
+Only [strict OpenAI schemas](https://developers.openai.com/api/docs/guides/function-calling#strict-mode) force every object to set `additionalProperties: false` and require every property. Other destinations keep the declared `required` and `additionalProperties`, including in nested definitions. A prompt-guided answer doesn't make tools non-strict.
 
-Both strict and non-strict `json_schema` send a machine-readable schema. The server may reject unsupported keywords even when strict mode is off. In contrast, `.jsonObject` always keeps the constraint keywords in the prompt and takes no strictness or encoding arguments. For example, request a JSON object while allowing optional function arguments to be omitted and expressing their bounds as hints:
+Both strict and non-strict `json_schema` send a machine-readable schema. The server may reject unsupported keywords even when strict mode is off. In contrast, `.jsonObject` always keeps the constraint keywords in the prompt and takes no strictness arguments. For example, request a JSON object while allowing optional function arguments to be omitted:
 
 ```swift
 let options = OpenAIChatCompletionsModel.Options(
   structuredOutput: .jsonObject,
-  tools: .init(schema: .init(strict: false, constraintEncoding: .descriptionHints))
+  tools: .init(schema: .init(strict: false))
 )
 ```
 
@@ -103,30 +102,28 @@ Responses omits annotations from replayed content parts whose text changes durin
 
 Only inner JSON fragments stream to Foundation Models, which controls snapshot timing. Responses holds text without a phase until it can distinguish an answer from commentary or the response completes. Snapshots are provisional: a missing, duplicate or extra field, trailing data, or an invalid inner value can still cause `GeneratedContent.ParsingError` at completion. After detecting a malformed envelope, the adapter stops forwarding answer text but still processes usage and terminal events.
 
-For a gateway that supports bare roots, set `structuredOutput: .jsonSchema(wrapsNonObjectRoots: false)`. This still requests strict generation. The setting doesn't affect non-strict or prompt-guided output, function parameters, or native Gemini.
+Official OpenAI adapters apply the envelope unconditionally for strict scalar and array roots. The envelope isn't used for non-strict output, `.jsonObject`, function parameters, or native Gemini. For third-party gateways that require bare strict roots or description-hint constraint encoding, use the opt-in `RemoteFoundationModelsOpenAICompatible` product.
 
 Local references keep their targets when a schema moves inside `value`. Unsupported subschema positions such as `contains`, `not`, and `patternProperties` fail before dispatch rather than sending potentially dangling references.
 
 #### Value constraints
 
-``OpenAIJSONSchemaOptions/constraintEncoding`` defaults to ``OpenAIConstraintEncoding/keywords``. Select `.descriptionHints` only for the destination that needs it. [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas) supports many constraints on standard models that fine-tuned models and [Azure OpenAI](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/structured-outputs#unsupported-type-specific-keywords) restrict.
+Official OpenAI adapters always express value constraints as JSON Schema keywords. Gemini uses one mapping for output and tools based on [Interactions structured output](https://aistudio.google.com/docs/structured-output#json-schema-support) and [function calling](https://aistudio.google.com/docs/function-calling#limitations). It keeps inclusive numeric bounds, array counts and the three string formats illustrated in the guide. Sending a keyword doesn't guarantee enforcement in every tool mode.
 
-Gemini uses one mapping for output and tools based on [Interactions structured output](https://aistudio.google.com/docs/structured-output#json-schema-support) and [function calling](https://aistudio.google.com/docs/function-calling#limitations). It keeps inclusive numeric bounds, array counts and the three string formats illustrated in the guide. Sending a keyword doesn't guarantee enforcement in every tool mode.
+| Constraint | OpenAI | Gemini |
+| --- | --- | --- |
+| `enum`, `const` | Enum | Enum |
+| `minimum`, `maximum`, `minItems`, `maxItems` | Keyword | Keyword |
+| `format` | Keyword | Keyword for `date`, `time`, `date-time`; otherwise hint |
+| `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `minLength`, `maxLength`, `pattern`, `uniqueItems: true` | Keyword | Hint |
 
-| Constraint | OpenAI `.keywords` | OpenAI `.descriptionHints` | Gemini |
-| --- | --- | --- | --- |
-| `enum`, `const` | Enum | Enum | Enum |
-| `minimum`, `maximum`, `minItems`, `maxItems` | Keyword | Hint | Keyword |
-| `format` | Keyword | Hint | Keyword for `date`, `time`, `date-time`; otherwise hint |
-| `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `minLength`, `maxLength`, `pattern`, `uniqueItems: true` | Keyword | Hint | Hint |
-
-Hints append to any existing `description` without repeating the corresponding keyword. They guide generation but don't constrain it. For example, an answer of `6` for `@Guide(.range(1...5))` fails locally even if the range was only a hint. `format` isn't a separate local validation check.
+Gemini hints append to any existing `description` without repeating the corresponding keyword. They guide generation but don't constrain it. For example, an answer of `6` for `@Guide(.range(1...5))` fails locally even if the range was only a hint. `format` isn't a separate local validation check.
 
 #### Structural rules
 
 The adapters preserve `type`, `title`, `description`, `properties`, `items`, `enum`, references, and definitions. They use `x-order` to order properties, followed by unlisted properties in sorted key order, and omit `x-order` and `$schema`. They rewrite `definitions` and its references to `$defs` and express `const` as an [equivalent single-value enum](https://json-schema.org/draft/2020-12/json-schema-validation#section-6.1.3). Schema rules apply recursively, not to property names or literal values.
 
-- Put constraints on the referenced schema, not beside `$ref`. A reference retains root definitions, omits sibling annotations, and rejects sibling constraints. Gemini and `.descriptionHints` omit annotations such as `default`, `examples`, and `x-` extensions.
+- Put constraints on the referenced schema, not beside `$ref`. A reference retains root definitions, omits sibling annotations, and rejects sibling constraints. Gemini omits annotations such as `default`, `examples`, and `x-` extensions.
 - Strict OpenAI output rejects a root union. Function parameters require an object root on both protocols. These checks and the envelope decision follow local `$ref` chains without inlining definitions. Missing or circular root targets fail before dispatch; recursive properties are allowed.
 - Strict OpenAI schemas and Gemini reject `allOf` instead of losing whole branches. Gemini also [ignores unions alongside `type`](https://aistudio.google.com/docs/structured-output#combining-schemas), so use a standalone `anyOf`. Strict, Gemini, and hint-based schemas express `oneOf` as `anyOf`; local validation still requires exactly one match.
 - Strict OpenAI schemas reject `prefixItems` and schema-valued `additionalProperties`. Gemini supports both and applies `items` [after the tuple positions](https://json-schema.org/understanding-json-schema/reference/array#additionalitems). All destinations require a single schema for `items`.
@@ -173,10 +170,8 @@ Opaque reasoning can only return to the same credential-free canonical origin (`
 
 **Keep transcripts separate for each account and tenant.** The canonical origin doesn't distinguish credentials, headers or query parameters such as `?tenant=A` and `?tenant=B`. Also keep separate transcripts if a proxy treats equivalent path spellings as different destinations. Supplying a transcript explicitly shares its conversation history, including eligible reasoning.
 
-- **Responses**: ``OpenAIResponsesModel/Options/reasoningScope`` defaults to `.currentTurn`, which includes active tool rounds. `.allTurns` also retains earlier turns. The adapter replays encrypted items in wire order with their original IDs and uses `call_id` to pair tools. ``OpenAIResponsesModel/Options/requestsEncryptedReasoning`` only controls whether to send `include`. Leaving it off doesn't discard encrypted content returned by the server.
-- **Chat Completions**: ``OpenAIChatCompletionsModel/Options/reasoningReplay`` defaults to `.replay(scope: .currentTurn, dialect: .auto)`. The scope also applies to signatures on tool calls. Earlier calls and results remain paired without their signatures. Select `.disabled` to suppress all outgoing reasoning fields and signatures, or choose an explicit scope and ``OpenAIChatCompletionsModel/ReasoningDialect``. For example, [DeepSeek thinking with tools](https://api-docs.deepseek.com/guides/thinking_mode/) needs `.replay(scope: .allTurns, dialect: .reasoningContent)`.
+- **Responses**: ``OpenAIResponsesModel/Options/reasoningScope`` defaults to `.currentTurn`, which includes active tool rounds. `.allTurns` also retains earlier turns. The adapter replays encrypted items in wire order with their original IDs and uses `call_id` to pair tools.
+- **Chat Completions**: Official OpenAI Chat Completions doesn't expose reasoning replay fields. For third-party Chat Completions reasoning dialects (`reasoning_content`, `reasoning`, OpenRouter `reasoning_details`, Gemini `thought_signature`, or `<think>` tag extraction), use `RemoteFoundationModelsOpenAICompatible`.
 - **Gemini Interactions**: [Stateless conversations](https://aistudio.google.com/docs/thinking#stateless-mode) retain all same-origin `thought` steps in their original order, including prior user turns and signatures without summaries. Text is displayed incrementally, while the original text and image summary blocks remain separate for replay. This can increase the amount of history sent on subsequent turns. Setting `thinkingSummaries: .none` doesn't discard signatures.
-
-Chat's inbound tag extraction is independent of replay. Enable `compatibility.extractsTaggedReasoning` only for servers that use leading `<think>` or `<thinking>` blocks. If structured reasoning arrives before any tagged reasoning or answer text has streamed, the buffered prefix (including an empty tag pair) stays in the answer as literal text. Once tagged reasoning has streamed, the adapter finishes matching its closing tag, even across chunks. Within the selected replay scope, `.auto` keeps the captured block in `content` alongside any later structured reasoning fields.
 
 Replay metadata is conversation content, not a diagnostic. URLs in completed Responses messages, Gemini citations, and Gemini thought summaries retain their queries and fragments. The adapters don't fetch these links. They can contain temporary credentials, so protect the entire transcript when saving or exporting it. The library's own canonical origin tag excludes URL user information, query, and fragment.

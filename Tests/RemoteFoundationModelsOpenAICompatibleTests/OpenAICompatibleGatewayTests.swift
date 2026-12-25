@@ -27,6 +27,50 @@ private struct BoundedLookupTool: Tool {
   }
 }
 
+private final class OptionalBoundedTool: Tool, Sendable {
+  let name = "ping_tool"
+  let description = "Ping a target with optional bounded retries."
+  let callCount = Mutex<Int>(0)
+
+  @Generable
+  struct Arguments {
+    @Guide(description: "Target name")
+    var target: String
+
+    @Guide(description: "Retry count", .range(1...5))
+    var retries: Int?
+  }
+
+  func call(arguments: Arguments) async throws -> String {
+    callCount.withLock { $0 += 1 }
+    return "{\"ok\":true,\"target\":\"\(arguments.target)\"}"
+  }
+}
+
+private final class CompatibleLargeIntTool: Tool, Sendable {
+  let name = "large_int_tool"
+  let description = "Look up an integer record."
+  let receivedIDs = Mutex<[Int]>([])
+
+  @Generable
+  struct Arguments {
+    @Guide(description: "Bounded ID", .range(9_007_199_254_740_993...9_007_199_254_740_995))
+    var id: Int
+  }
+
+  func call(arguments: Arguments) async throws -> String {
+    receivedIDs.withLock { $0.append(arguments.id) }
+    return "{\"id\":\(arguments.id)}"
+  }
+}
+
+@Generable
+private struct GatewayEnvelopeEntry {
+  var value: String
+  @Guide(description: "Quantity", .range(1...5))
+  var count: Int
+}
+
 @Suite("OpenAICompatible generic gateway hooks")
 struct OpenAICompatibleGatewayTests {
   @Test("Chat Completions .compatible applies descriptionHints and still enforces local schema validation")
@@ -419,6 +463,283 @@ struct OpenAICompatibleGatewayTests {
     #expect(usages.count == 1)
     #expect(usages[0].inputTokens == 15)
     #expect(usages[0].outputTokens == 6)
+  }
+
+  @Test(
+    "Unsolicited final Chat usage still reports on ParsingError when includesStreamUsage is false",
+    arguments: ["null", "{}", #"{"prompt_tokens":15}"#],
+  )
+  func unsolicitedUsageReportedOnParsingError(_ preliminary: String) async throws {
+    let invalidSSE = """
+      data: {"choices":[{"delta":{}}],"usage":\(preliminary)}
+
+      data: {"choices":[{"index":0,"delta":{"content":"{\\"score\\":99}"},"finish_reason":"stop"}],"usage":null}
+
+      data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":34,"prompt_tokens_details":{"cached_tokens":40},"completion_tokens_details":{"reasoning_tokens":12}}}
+
+      data: [DONE]
+
+      """
+    let observedUsage = Mutex<[RemoteTokenUsage]>([])
+    let transport = StubHTTPTransport([.stream(chunks: [Data(invalidSSE.utf8)])])
+    let model = OpenAIChatCompletionsModel.compatible(
+      id: "legacy-gateway",
+      endpoint: .openAI(authentication: .none, transport: transport),
+      compatible: .init(includesStreamUsage: false),
+      tokenUsageObserver: { usage in
+        observedUsage.withLock { $0.append(usage) }
+      },
+    )
+    await #expect(throws: GeneratedContent.ParsingError.self) {
+      _ = try await LanguageModelSession(model: model).respond(to: "Rate", generating: GatewayScore.self)
+    }
+    let reqBody = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
+    #expect(reqBody["stream_options"] == nil)
+    #expect(
+      observedUsage.withLock { $0 } == [
+        RemoteTokenUsage(inputTokens: 120, outputTokens: 34, cachedInputTokens: 40, reasoningTokens: 12)
+      ])
+  }
+
+  @Test(
+    "Independent output and tool descriptionHints work with non-strict output, jsonObject prompts, and strict envelopes",
+    arguments: [true, false],
+  )
+  func independentSchemaVariationsAcrossNonStrictJSONObjectAndEnvelopes(chat: Bool) async throws {
+    let endpointURL = try #require(URL(string: "https://gateway.example.test/v1"))
+
+    // 1. Non-strict output with descriptionHints leaves strict keyword tools untouched and still validates locally.
+    let nonStrictReplies = try [#"{"target":"mars"}"#, #"{"target":"mars","retries":99}"#].map { text in
+      let content = String(decoding: try JSONEncoder().encode(text), as: UTF8.self)
+      return StubHTTPResponse.json(
+        body: chat
+          ? #"{"choices":[{"message":{"content":\#(content)},"finish_reason":"stop"}]}"#
+          : #"{"status":"completed","output_text":\#(content)}"#
+      )
+    }
+    let nonStrictTransport = StubHTTPTransport(nonStrictReplies)
+    let nonStrictEndpoint = try RemoteEndpoint.openAI(
+      baseURL: endpointURL, authentication: .none, transport: nonStrictTransport,
+    )
+    let nonStrictSchema = OpenAICompatibleSchemaOptions(
+      outputConstraintEncoding: .descriptionHints,
+      toolConstraintEncoding: .keywords,
+    )
+    let nonStrictSession =
+      chat
+      ? LanguageModelSession(
+        model: OpenAIChatCompletionsModel.compatible(
+          id: "gw", endpoint: nonStrictEndpoint,
+          options: .init(structuredOutput: .jsonSchema(.init(strict: false))),
+          compatible: .init(schema: nonStrictSchema),
+        ),
+        tools: [OptionalBoundedTool()],
+      )
+      : LanguageModelSession(
+        model: OpenAIResponsesModel.compatible(
+          id: "gw", endpoint: nonStrictEndpoint,
+          options: .init(structuredOutput: .jsonSchema(.init(strict: false))),
+          compatible: .init(schema: nonStrictSchema),
+        ),
+        tools: [OptionalBoundedTool()],
+      )
+    let answer = try await nonStrictSession.respond(to: "Ping", generating: OptionalBoundedTool.Arguments.self)
+    #expect(answer.content.retries == nil)
+
+    let nonStrictReq = try TestJSON.parse(try #require(nonStrictTransport.recordedRequests[0].body))
+    let format = try #require(chat ? nonStrictReq["response_format"]?["json_schema"] : nonStrictReq["text"]?["format"])
+    #expect(format["strict"] == .bool(false))
+    #expect(format["schema"]?["required"] == .array([.string("target")]))
+    let outRetries = try #require(format["schema"]?["properties"]?["retries"])
+    #expect(outRetries["minimum"] == nil)
+    #expect(outRetries["description"]?.stringValue?.contains("Minimum value: 1.") == true)
+
+    let strictTool = try #require(chat ? nonStrictReq["tools"]?[0]?["function"] : nonStrictReq["tools"]?[0])
+    #expect(strictTool["strict"] == .bool(true))
+    #expect(strictTool["parameters"]?["required"] == .array([.string("target"), .string("retries")]))
+    #expect(strictTool["parameters"]?["properties"]?["retries"]?["minimum"] == .integer(1))
+
+    await #expect(throws: GeneratedContent.ParsingError.self) {
+      _ = try await nonStrictSession.respond(to: "Again", generating: OptionalBoundedTool.Arguments.self)
+    }
+
+    // 2. `.jsonObject` prompt always keeps keyword constraints even when toolConstraintEncoding is `.descriptionHints`.
+    let badToolSSE =
+      chat
+      ? """
+      data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_oob","type":"function","function":{"name":"ping_tool","arguments":"{\\"target\\":\\"mars\\",\\"retries\\":99}"}}]},"finish_reason":"tool_calls"}]}
+
+      data: [DONE]
+
+      """
+      : """
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":0,"item":{"id":"fc_oob","type":"function_call","call_id":"call_oob","name":"ping_tool","arguments":"{\\"target\\":\\"venus\\",\\"retries\\":99}"}}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_oob","status":"completed"}}
+
+      data: [DONE]
+
+      """
+    let tool = OptionalBoundedTool()
+    let jsonObjTransport = StubHTTPTransport([.stream(chunks: [Data(badToolSSE.utf8)])])
+    let jsonObjEndpoint = try RemoteEndpoint.openAI(
+      baseURL: endpointURL, authentication: .none, transport: jsonObjTransport,
+    )
+    let toolHintsSchema = OpenAICompatibleSchemaOptions(toolConstraintEncoding: .descriptionHints)
+    let jsonObjSession =
+      chat
+      ? LanguageModelSession(
+        model: OpenAIChatCompletionsModel.compatible(
+          id: "gw", endpoint: jsonObjEndpoint,
+          options: .init(structuredOutput: .jsonObject),
+          compatible: .init(schema: toolHintsSchema),
+        ),
+        tools: [tool],
+      )
+      : LanguageModelSession(
+        model: OpenAIResponsesModel.compatible(
+          id: "gw", endpoint: jsonObjEndpoint,
+          options: .init(structuredOutput: .jsonObject),
+          compatible: .init(schema: toolHintsSchema),
+        ),
+        tools: [tool],
+      )
+    do {
+      _ = try await jsonObjSession.respond(to: "Ping", generating: GatewayScore.self)
+      Issue.record("Expected invalid tool arguments to fail before invocation")
+    } catch let error as GeneratedContent.ParsingError {
+      #expect(error.rawContent.contains("99"))
+      #expect(error.debugDescription.contains("retries"))
+    }
+    #expect(tool.callCount.withLock { $0 } == 0)
+    let jsonObjReq = try TestJSON.parse(try #require(jsonObjTransport.recordedRequests[0].body))
+    let instructions = try #require(
+      (chat ? jsonObjReq["messages"]?[0]?["content"] : jsonObjReq["instructions"])?.stringValue)
+    #expect(instructions.contains(#""minimum":1"#))
+    #expect(!instructions.contains("Minimum value: 1."))
+    let hintTool = try #require(chat ? jsonObjReq["tools"]?[0]?["function"] : jsonObjReq["tools"]?[0])
+    #expect(hintTool["strict"] == .bool(true))
+    #expect(hintTool["parameters"]?["properties"]?["retries"]?["minimum"] == nil)
+    #expect(
+      hintTool["parameters"]?["properties"]?["retries"]?["description"]?.stringValue?.contains("Minimum value: 1.")
+        == true)
+
+    // 3. Strict envelope with outputConstraintEncoding: .descriptionHints validates inner array elements locally.
+    let innerArray = #"[{"value":"tea","count":6}]"#
+    let wrapped = #"{"value":\#(innerArray)}"#
+    let quotedWrapped = String(decoding: try JSONEncoder().encode(wrapped), as: UTF8.self)
+    let envTransport = StubHTTPTransport([
+      .json(
+        body: chat
+          ? #"{"choices":[{"message":{"content":\#(quotedWrapped)},"finish_reason":"stop"}]}"#
+          : #"{"status":"completed","output_text":\#(quotedWrapped)}"#)
+    ])
+    let envEndpoint = try RemoteEndpoint.openAI(baseURL: endpointURL, authentication: .none, transport: envTransport)
+    let envSession =
+      chat
+      ? LanguageModelSession(
+        model: OpenAIChatCompletionsModel.compatible(
+          id: "gw", endpoint: envEndpoint,
+          compatible: .init(schema: .init(outputConstraintEncoding: .descriptionHints)),
+        ))
+      : LanguageModelSession(
+        model: OpenAIResponsesModel.compatible(
+          id: "gw", endpoint: envEndpoint,
+          compatible: .init(schema: .init(outputConstraintEncoding: .descriptionHints)),
+        ))
+    do {
+      _ = try await envSession.respond(to: "Entries", generating: [GatewayEnvelopeEntry].self)
+      Issue.record("Expected count outside original guide to fail")
+    } catch let error as GeneratedContent.ParsingError {
+      #expect(error.rawContent == innerArray)
+      #expect(error.debugDescription.contains("$[0].count"))
+    }
+  }
+
+  @Test(
+    "Tool descriptionHints still rejects lossy large integer IDs before tool invocation",
+    arguments: [
+      "9007199254740992", "9007199254740993", "9007199254740993.0", "9007199254740993e0",
+      "9007199254740993.00000000000000000000000000000000000000001",
+    ],
+  )
+  func toolDescriptionHintsRejectsLossyLargeIntegers(id: String) async throws {
+    let badLargeIntSSE = """
+      data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_big","type":"function","function":{"name":"large_int_tool","arguments":"{\\"id\\":\(id)}"}}]},"finish_reason":"tool_calls"}]}
+
+      data: [DONE]
+
+      """
+    let tool = CompatibleLargeIntTool()
+    let transport = StubHTTPTransport([.stream(chunks: [Data(badLargeIntSSE.utf8)])])
+    let model = OpenAIChatCompletionsModel.compatible(
+      id: "compat-chat",
+      endpoint: try .openAI(
+        baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
+        authentication: .none,
+        transport: transport,
+      ),
+      compatible: .init(schema: .init(toolConstraintEncoding: .descriptionHints)),
+    )
+    do {
+      _ = try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Run tool")
+      Issue.record("Expected GeneratedContent.ParsingError for \(id)")
+    } catch let error as GeneratedContent.ParsingError {
+      #expect(error.rawContent.contains(id))
+      #expect(error.debugDescription.contains("id"))
+    }
+    #expect(tool.receivedIDs.withLock { $0.isEmpty })
+  }
+
+  @Test("Responses requestsEncryptedReasoning sends include on every round independently of reasoningScope pruning")
+  func responsesEncryptedReasoningMultiRoundAndPruning() async throws {
+    let round1SSE = """
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"Check"}],"encrypted_content":"enc_meta_1"},{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup_bounded","arguments":"{\\"quantity\\":3}"}],"usage":{"input_tokens":10,"output_tokens":6,"total_tokens":16}}}
+
+      """
+    let round2SSE = """
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_2","status":"completed","output":[{"type":"message","id":"msg_2","role":"assistant","content":[{"type":"output_text","text":"Done"}]}],"usage":{"input_tokens":12,"output_tokens":2,"total_tokens":14}}}
+
+      """
+    let turn2SSE = """
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_3","status":"completed","output":[{"type":"message","id":"msg_3","role":"assistant","content":[{"type":"output_text","text":"Welcome"}]}],"usage":{"input_tokens":14,"output_tokens":2,"total_tokens":16}}}
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(round1SSE.utf8)]),
+      .stream(chunks: [Data(round2SSE.utf8)]),
+      .stream(chunks: [Data(turn2SSE.utf8)]),
+    ])
+    let model = OpenAIResponsesModel.compatible(
+      id: "meta-llama-4",
+      endpoint: try .openAI(
+        baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
+        authentication: .none,
+        transport: transport,
+      ),
+      options: .init(reasoningScope: .currentTurn),
+      compatible: .init(requestsEncryptedReasoning: true),
+    )
+    let session = LanguageModelSession(model: model, tools: [BoundedLookupTool()])
+    _ = try await session.respond(to: "Check 3")
+    _ = try await session.respond(to: "Thanks")
+
+    let bodies = try transport.recordedRequests.map { try TestJSON.parse(try #require($0.body)) }
+    try #require(bodies.count == 3)
+    for body in bodies {
+      #expect(body["include"] == .array([.string("reasoning.encrypted_content")]))
+      #expect(body["store"] == .bool(false))
+    }
+    let req2Input = try #require(bodies[1]["input"]?.arrayValue)
+    #expect(
+      req2Input.contains { $0["type"] == .string("reasoning") && $0["encrypted_content"] == .string("enc_meta_1") })
+    let req3Input = try #require(bodies[2]["input"]?.arrayValue)
+    #expect(!req3Input.contains { $0["type"] == .string("reasoning") })
   }
 
   private func makeTestImage() throws -> CGImage {

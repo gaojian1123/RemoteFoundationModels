@@ -14,11 +14,11 @@ struct OpenAIChatCompletionsTests {
     let defaultOptions = OpenAIChatCompletionsModel.Options.default
     #expect(defaultOptions.structuredOutput == .default)
     #expect(defaultOptions.tools.schema.strict)
-    #expect(!defaultOptions.compatibility.usesLegacyMaxTokens)
-    #expect(defaultOptions.compatibility.includesStreamUsage)
-    #expect(!defaultOptions.compatibility.extractsTaggedReasoning)
-    #expect(defaultOptions.reasoningReplay == .replay(scope: .currentTurn, dialect: .auto))
+    #expect(defaultOptions.tools.parallelToolCalls == nil)
     #expect(defaultOptions.imageEncoding == .default)
+    #expect(defaultOptions.audio == nil)
+    #expect(defaultOptions.audioReplay == .default)
+    #expect(defaultOptions.webSearch == nil)
 
     let modelA = OpenAIChatCompletionsModel(
       id: "gpt-5.2",
@@ -99,6 +99,54 @@ struct OpenAIChatCompletionsTests {
     #expect(body["model"] == .string("gpt-5.2"))
     #expect(body["stream"] == .bool(true))
     #expect(body["stream_options"]?["include_usage"] == .bool(true))
+  }
+
+  @Test("Official Chat Completions ignores non-official reasoning fields and leaves <think> tags literal")
+  func officialChatIgnoresThirdPartyReasoningDialects() async throws {
+    let firstSSE = """
+      data: {"choices":[{"index":0,"delta":{"reasoning_content":"hidden","reasoning":"hidden2","reasoning_details":[{"type":"reasoning.text","text":"hidden3","signature":"sig"}],"extra_content":{"google":{"thought_signature":"sig-g"}},"content":"<think>literal</think> answer"},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let secondSSE = """
+      data: {"choices":[{"index":0,"delta":{"content":"Follow-up"},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(firstSSE.utf8)]),
+      .stream(chunks: [Data(secondSSE.utf8)]),
+    ])
+    let model = OpenAIChatCompletionsModel(
+      id: "gpt-5.2",
+      endpoint: .openAI(authentication: .apiKey("sk-test"), transport: transport),
+    )
+    let session = LanguageModelSession(model: model)
+    let first = try await session.respond(to: "First", options: GenerationOptions(maximumResponseTokens: 128))
+    #expect(first.content == "<think>literal</think> answer")
+
+    let reasoningEntries = session.transcript.filter {
+      if case .reasoning = $0 { return true }
+      return false
+    }
+    #expect(reasoningEntries.isEmpty)
+
+    _ = try await session.respond(to: "Second")
+    try #require(transport.recordedRequests.count == 2)
+    let req1 = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
+    #expect(req1["max_completion_tokens"] == .integer(128))
+    #expect(req1["max_tokens"] == nil)
+    #expect(req1["stream_options"]?["include_usage"] == .bool(true))
+
+    let req2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let assistant = try #require(req2["messages"]?.arrayValue?.first { $0["role"] == .string("assistant") })
+    #expect(assistant["content"] == .string("<think>literal</think> answer"))
+    #expect(assistant["reasoning_content"] == nil)
+    #expect(assistant["reasoning"] == nil)
+    #expect(assistant["reasoning_details"] == nil)
+    #expect(assistant["extra_content"] == nil)
   }
 
   @Test("Counts unlisted reasoning tokens when total_tokens exceeds prompt + completion tokens")

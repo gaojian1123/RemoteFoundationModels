@@ -23,24 +23,6 @@ extension ModelSupport {
   )
 }
 
-/// How to express value constraints in an OpenAI-compatible schema.
-///
-/// Select this independently for structured output and function parameters. Both are always
-/// validated locally against the original `GenerationSchema`.
-public enum OpenAIConstraintEncoding: String, Sendable, Hashable, Codable {
-  /// Keep value constraints such as `minimum`, `maxItems`, and `pattern` as schema keywords.
-  case keywords
-  /// Move bounds, counts, lengths, patterns, and formats into `description` for limited endpoints.
-  case descriptionHints
-
-  var coreEncoding: PreparedGenerationSchema.ConstraintEncoding {
-    switch self {
-    case .keywords: .keywords
-    case .descriptionHints: .descriptionHints
-    }
-  }
-}
-
 /// JSON Schema settings for an OpenAI structured answer or a function's parameters.
 public struct OpenAIJSONSchemaOptions: Sendable, Hashable {
   /// Request strict adherence to the schema.
@@ -48,20 +30,17 @@ public struct OpenAIJSONSchemaOptions: Sendable, Hashable {
   /// Strict schemas close every object and require optional properties to appear, allowing `null`
   /// for absent values. With `false`, optional properties may be omitted.
   public var strict: Bool
-  /// How to express value constraints in this schema.
-  public var constraintEncoding: OpenAIConstraintEncoding
 
   /// Strict adherence with value constraints expressed as keywords.
   public static let `default` = Self()
 
   /// Configures the schema sent to the server without changing local validation.
-  public init(strict: Bool = true, constraintEncoding: OpenAIConstraintEncoding = .keywords) {
+  public init(strict: Bool = true) {
     self.strict = strict
-    self.constraintEncoding = constraintEncoding
   }
 
   var coreEncoding: PreparedGenerationSchema.Encoding {
-    .jsonSchema(strict: strict, constraintEncoding: constraintEncoding.coreEncoding)
+    .jsonSchema(strict: strict, constraintEncoding: .keywords)
   }
 }
 
@@ -69,10 +48,9 @@ public struct OpenAIJSONSchemaOptions: Sendable, Hashable {
 public enum OpenAIStructuredOutput: Sendable, Hashable {
   /// Send a `json_schema` response format with the specified schema settings.
   ///
-  /// Strict scalar and array answers use a single required `value` property on the wire.
-  /// Set `wrapsNonObjectRoots` to `false` for gateways that accept bare roots. This option
-  /// has no effect on non-strict output, object roots, or function parameters.
-  case jsonSchema(OpenAIJSONSchemaOptions = .default, wrapsNonObjectRoots: Bool = true)
+  /// Strict scalar and array answers travel in a closed object with one required `value` property
+  /// on the wire and unwrap before delivery to Swift.
+  case jsonSchema(OpenAIJSONSchemaOptions = .default)
 
   /// Request `json_object` with a keyword-based schema in the prompt, not in the format field.
   ///
@@ -84,7 +62,7 @@ public enum OpenAIStructuredOutput: Sendable, Hashable {
 
   var coreEncoding: PreparedGenerationSchema.Encoding {
     switch self {
-    case .jsonSchema(let options, _):
+    case .jsonSchema(let options):
       options.coreEncoding
     case .jsonObject:
       .jsonObject
@@ -93,8 +71,8 @@ public enum OpenAIStructuredOutput: Sendable, Hashable {
 
   var wrapsNonObjectRoots: Bool {
     switch self {
-    case .jsonSchema(_, let wraps):
-      wraps
+    case .jsonSchema:
+      true
     case .jsonObject:
       false
     }
@@ -121,61 +99,6 @@ public struct OpenAIToolOptions: Sendable, Hashable {
 }
 
 extension OpenAIChatCompletionsModel {
-  /// Controls how Chat Completions replays assistant reasoning across turns.
-  public enum ReasoningDialect: String, Sendable, Hashable, Codable {
-    /// Automatically replays using the same dialect captured from same-origin responses.
-    case auto
-    /// Replays DeepSeek-style `reasoning_content`.
-    case reasoningContent
-    /// Replays Groq/Ollama/vLLM `reasoning` and OpenRouter `reasoning_details`.
-    case reasoning
-    /// Replays Gemini OpenAI-compat `extra_content.google.thought_signature`
-    /// (substituting `"skip_thought_signature_validator"` on foreign-origin tool calls).
-    case googleThoughtSignature
-
-    /// Default reasoning replay dialect (`.auto`).
-    public static let `default`: ReasoningDialect = .auto
-  }
-
-  /// Selects both which reasoning to replay and how to express it.
-  public enum ReasoningReplay: Sendable, Hashable {
-    /// Never send reasoning fields or thought signatures with prior assistant messages.
-    case disabled
-    /// Replay same-origin reasoning in the selected scope and dialect.
-    case replay(scope: ReasoningReplayScope = .currentTurn, dialect: ReasoningDialect = .auto)
-
-    var scope: ReasoningReplayScope? {
-      guard case .replay(let scope, _) = self else { return nil }
-      return scope
-    }
-
-    var dialect: ReasoningDialect? {
-      guard case .replay(_, let dialect) = self else { return nil }
-      return dialect
-    }
-  }
-
-  /// Explicit wire variations for Chat Completions servers.
-  public struct Compatibility: Sendable, Hashable {
-    /// Split leading `<think>` or `<thinking>` blocks only if structured reasoning is absent.
-    public var extractsTaggedReasoning: Bool
-    /// Send a token limit as `max_tokens` instead of `max_completion_tokens`.
-    public var usesLegacyMaxTokens: Bool
-    /// Request the final usage chunk without suppressing unsolicited usage when disabled.
-    public var includesStreamUsage: Bool
-
-    /// Configures independent request and response variations without runtime probing.
-    public init(
-      extractsTaggedReasoning: Bool = false,
-      usesLegacyMaxTokens: Bool = false,
-      includesStreamUsage: Bool = true,
-    ) {
-      self.extractsTaggedReasoning = extractsTaggedReasoning
-      self.usesLegacyMaxTokens = usesLegacyMaxTokens
-      self.includesStreamUsage = includesStreamUsage
-    }
-  }
-
   /// Pure-value options for `OpenAIChatCompletionsModel`.
   public struct Options: Sendable, Hashable {
     /// Inference timeouts and retries.
@@ -186,10 +109,6 @@ extension OpenAIChatCompletionsModel {
     public var structuredOutput: OpenAIStructuredOutput
     /// Function parameters, strictness, and parallelism.
     public var tools: OpenAIToolOptions
-    /// Replay policy for outgoing assistant messages.
-    public var reasoningReplay: ReasoningReplay
-    /// Explicit Chat Completions wire variations.
-    public var compatibility: Compatibility
     /// Native audio output configuration (`modalities: ["text", "audio"]` + `audio`), or `nil` for text only.
     public var audio: AudioOutput?
     /// Replay policy for historical assistant audio entries (default `.transcriptOnly`).
@@ -206,8 +125,6 @@ extension OpenAIChatCompletionsModel {
       imageEncoding: ImageEncoding = .default,
       structuredOutput: OpenAIStructuredOutput = .default,
       tools: OpenAIToolOptions = .default,
-      reasoningReplay: ReasoningReplay = .replay(),
-      compatibility: Compatibility = .init(),
       audio: AudioOutput? = nil,
       audioReplay: AudioReplay = .default,
       webSearch: WebSearchOptions? = nil,
@@ -216,8 +133,6 @@ extension OpenAIChatCompletionsModel {
       self.imageEncoding = imageEncoding
       self.structuredOutput = structuredOutput
       self.tools = tools
-      self.reasoningReplay = reasoningReplay
-      self.compatibility = compatibility
       self.audio = audio
       self.audioReplay = audioReplay
       self.webSearch = webSearch
@@ -238,11 +153,6 @@ extension OpenAIResponsesModel {
     public var tools: OpenAIToolOptions
     /// Which same-origin encrypted reasoning items to replay.
     public var reasoningScope: ReasoningReplayScope
-    /// Explicitly request `reasoning.encrypted_content` in `include` on each Responses request.
-    ///
-    /// Defaults to `false` (omit `include`). Enable for servers that require the selector.
-    /// This doesn't change which returned reasoning items are replayed; see ``reasoningScope``.
-    public var requestsEncryptedReasoning: Bool
     /// Maximum total built-in tool calls processed in a single response (`max_tool_calls`), if specified.
     ///
     /// Must be at least `1` when set. Applies across all built-in tools rather than per tool.
@@ -258,7 +168,6 @@ extension OpenAIResponsesModel {
       structuredOutput: OpenAIStructuredOutput = .default,
       tools: OpenAIToolOptions = .default,
       reasoningScope: ReasoningReplayScope = .currentTurn,
-      requestsEncryptedReasoning: Bool = false,
       maxToolCalls: Int? = nil,
     ) {
       self.execution = execution
@@ -266,7 +175,6 @@ extension OpenAIResponsesModel {
       self.structuredOutput = structuredOutput
       self.tools = tools
       self.reasoningScope = reasoningScope
-      self.requestsEncryptedReasoning = requestsEncryptedReasoning
       self.maxToolCalls = maxToolCalls
     }
   }

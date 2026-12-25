@@ -1,184 +1,6 @@
 import Foundation
 import RemoteFoundationModelsCore
 
-/// 4-state incremental `<think>...</think>` / `<thinking>...</thinking>` splitter with
-/// partial-tag lookahead across arbitrary chunk boundaries.
-struct TaggedReasoningSplitter: Sendable {
-  struct Output: Sendable, Equatable {
-    var reasoningDelta: String = ""
-    var answerDelta: String = ""
-  }
-
-  private enum State: Sendable {
-    case opening(buffer: String)
-    case inside(openTag: String, closeTag: String, lookahead: String)
-    case closed(pendingLiteral: String?)
-    case answer
-  }
-
-  private static let openTags: [(open: String, close: String)] = [
-    ("<think>", "</think>"),
-    ("<thinking>", "</thinking>"),
-  ]
-
-  private var state: State
-  private(set) var capturedVerbatimBlock: String = ""
-
-  init(enabled: Bool) {
-    state = enabled ? .opening(buffer: "") : .answer
-  }
-
-  /// Restore a literal prefix only before the first tagged reasoning text has streamed.
-  mutating func preferStructuredReasoning() -> String {
-    let prefix: String
-    switch state {
-    case .opening(let buffer):
-      prefix = buffer
-    case .inside(let openTag, _, let lookahead) where capturedVerbatimBlock == openTag:
-      prefix = openTag + lookahead
-    case .closed(let literal?):
-      prefix = literal
-    default:
-      return ""
-    }
-    capturedVerbatimBlock = ""
-    state = .answer
-    return prefix
-  }
-
-  mutating func feed(_ chunk: String) -> Output {
-    guard !chunk.isEmpty else { return Output() }
-    var out = Output()
-
-    switch state {
-    case .answer:
-      out.answerDelta = chunk
-      return out
-
-    case .closed(let pendingLiteral):
-      let trimmedLeading = dropLeadingWhitespace(chunk)
-      if !trimmedLeading.isEmpty {
-        state = .answer
-        out.answerDelta = trimmedLeading
-      } else if let pendingLiteral {
-        state = .closed(pendingLiteral: pendingLiteral + chunk)
-      }
-      return out
-
-    case .opening(var buffer):
-      buffer += chunk
-      // Ignore leading whitespace before an opening `<think>` / `<thinking>` tag.
-      let trimmed = dropLeadingWhitespace(buffer)
-      if trimmed.isEmpty {
-        state = .opening(buffer: buffer)
-        return out
-      }
-
-      // Check exact opening tag match.
-      for pair in Self.openTags where trimmed.hasPrefix(pair.open) {
-        capturedVerbatimBlock = String(buffer.prefix(while: \.isWhitespace)) + pair.open
-        let remainder = String(trimmed.dropFirst(pair.open.count))
-        state = .inside(openTag: capturedVerbatimBlock, closeTag: pair.close, lookahead: "")
-        if !remainder.isEmpty {
-          let sub = feed(remainder)
-          out.reasoningDelta += sub.reasoningDelta
-          out.answerDelta += sub.answerDelta
-        }
-        return out
-      }
-
-      // Check if `trimmed` is a valid strict prefix of any open tag.
-      if Self.openTags.contains(where: { $0.open.hasPrefix(trimmed) }) {
-        state = .opening(buffer: buffer)
-        return out
-      }
-
-      // Cannot match any opening tag — flush everything as normal answer.
-      state = .answer
-      out.answerDelta = buffer
-      return out
-
-    case .inside(let openTag, let closeTag, let lookahead):
-      let combined = lookahead + chunk
-      if let range = combined.range(of: closeTag) {
-        let thoughtPart = String(combined[..<range.lowerBound])
-        if !thoughtPart.isEmpty {
-          out.reasoningDelta += thoughtPart
-          capturedVerbatimBlock += thoughtPart
-        }
-        let isEmpty = capturedVerbatimBlock == openTag
-        capturedVerbatimBlock += closeTag
-        let remainder = String(combined[range.upperBound...])
-        state = .closed(pendingLiteral: isEmpty ? capturedVerbatimBlock : nil)
-        if !remainder.isEmpty {
-          let sub = feed(remainder)
-          out.reasoningDelta += sub.reasoningDelta
-          out.answerDelta += sub.answerDelta
-        }
-        return out
-      }
-
-      // Hold back the longest suffix that could be a prefix of `closeTag`.
-      let holdLen = longestPrefixSuffixLength(of: combined, matchingPrefixOf: closeTag)
-      if holdLen > 0 {
-        let splitIdx = combined.index(combined.endIndex, offsetBy: -holdLen)
-        let safePart = String(combined[..<splitIdx])
-        let nextLookahead = String(combined[splitIdx...])
-        if !safePart.isEmpty {
-          out.reasoningDelta += safePart
-          capturedVerbatimBlock += safePart
-        }
-        state = .inside(openTag: openTag, closeTag: closeTag, lookahead: nextLookahead)
-      } else {
-        out.reasoningDelta += combined
-        capturedVerbatimBlock += combined
-        state = .inside(openTag: openTag, closeTag: closeTag, lookahead: "")
-      }
-      return out
-    }
-  }
-
-  mutating func finish() -> Output {
-    var out = Output()
-    switch state {
-    case .opening(let buffer):
-      if !buffer.isEmpty {
-        out.answerDelta = buffer
-      }
-      state = .answer
-    case .inside(_, _, let lookahead):
-      if !lookahead.isEmpty {
-        out.reasoningDelta = lookahead
-        capturedVerbatimBlock += lookahead
-      }
-      state = .answer
-    case .closed, .answer:
-      break
-    }
-    return out
-  }
-
-  private func dropLeadingWhitespace(_ text: String) -> String {
-    var idx = text.startIndex
-    while idx < text.endIndex && text[idx].isWhitespace {
-      idx = text.index(after: idx)
-    }
-    return String(text[idx...])
-  }
-
-  private func longestPrefixSuffixLength(of text: String, matchingPrefixOf tag: String) -> Int {
-    let maxLen = min(text.count, tag.count - 1)
-    guard maxLen > 0 else { return 0 }
-    for len in stride(from: maxLen, through: 1, by: -1) {
-      let suffix = text.suffix(len)
-      if tag.hasPrefix(suffix) {
-        return len
-      }
-    }
-    return 0
-  }
-}
-
 /// Collision-safe Chat Completions tool call assembler keyed by `Place(index, order)`.
 /// Handles:
 /// 1. Distinct `index` values.
@@ -205,14 +27,12 @@ struct OpenAIChatToolCallAssembler: Sendable {
     var id: String
     var name: String
     var arguments: OpenAIToolArguments
-    var googleThoughtSignature: String?
   }
 
   private struct Slot: Sendable {
     var id: String = ""
     var name: String = ""
     var arguments = OpenAIToolArguments()
-    var googleThoughtSignature: String?
   }
 
   private var slots: [Place: Slot] = [:]
@@ -235,7 +55,6 @@ struct OpenAIChatToolCallAssembler: Sendable {
     let functionObj = obj["function"]?.objectValue
     let incomingName = functionObj?["name"]?.stringValue ?? ""
     let incomingArgs = functionObj?["arguments"]
-    let thoughtSig = extractGoogleThoughtSignature(from: obj)
 
     let place = resolvePlace(
       incomingIndex: incomingIndex,
@@ -264,9 +83,6 @@ struct OpenAIChatToolCallAssembler: Sendable {
     } else {
       slot.arguments.append(incomingArgs)
     }
-    if let thoughtSig, !thoughtSig.isEmpty {
-      slot.googleThoughtSignature = thoughtSig
-    }
 
     slots[place] = slot
     activePlace[place.index] = place
@@ -292,7 +108,6 @@ struct OpenAIChatToolCallAssembler: Sendable {
         id: finalID,
         name: slot.name.trimmingCharacters(in: .whitespacesAndNewlines),
         arguments: slot.arguments,
-        googleThoughtSignature: slot.googleThoughtSignature,
       )
     }
   }
@@ -383,84 +198,6 @@ struct OpenAIChatToolCallAssembler: Sendable {
     }
     return false
   }
-
-  private func extractGoogleThoughtSignature(from obj: JSONObject) -> String? {
-    obj["extra_content"]?["google"]?["thought_signature"]?.stringValue
-  }
-}
-
-/// Merged OpenRouter `reasoning_details` entry accumulator.
-struct OpenRouterReasoningDetailsMerger: Sendable {
-  private struct Key: Hashable, Sendable {
-    var type: String
-    var index: Int
-    var id: String
-  }
-
-  private var orderedKeys: [Key] = []
-  private var entries: [Key: JSONObject] = [:]
-
-  init() {}
-
-  var isEmpty: Bool { orderedKeys.isEmpty }
-
-  mutating func ingest(_ details: [JSONValue]) {
-    for (fallbackIdx, raw) in details.enumerated() {
-      guard case .object(let obj) = raw else { continue }
-      let type = obj["type"]?.stringValue ?? "reasoning.text"
-      let index = obj["index"]?.intValue ?? fallbackIdx
-      let id = obj["id"]?.stringValue ?? ""
-      let key = Key(type: type, index: index, id: id)
-
-      if var existing = entries[key] {
-        if let text = obj["text"]?.stringValue, !text.isEmpty {
-          let prev = existing["text"]?.stringValue ?? ""
-          existing["text"] = .string(prev + text)
-        }
-        if let summary = obj["summary"]?.stringValue, !summary.isEmpty {
-          let prev = existing["summary"]?.stringValue ?? ""
-          existing["summary"] = .string(prev + summary)
-        }
-        if let data = obj["data"]?.stringValue, !data.isEmpty {
-          let prev = existing["data"]?.stringValue ?? ""
-          existing["data"] = .string(prev + data)
-        }
-        if let sig = obj["signature"]?.stringValue, !sig.isEmpty {
-          existing["signature"] = .string(sig)
-        }
-        if let format = obj["format"]?.stringValue, !format.isEmpty {
-          existing["format"] = .string(format)
-        }
-        entries[key] = existing
-      } else {
-        orderedKeys.append(key)
-        entries[key] = obj
-      }
-    }
-  }
-
-  func mergedArray() -> [JSONValue] {
-    orderedKeys.compactMap { key in
-      entries[key].map { .object($0) }
-    }
-  }
-
-  /// Filters merged `reasoning_details` for replay, dropping unsigned `reasoning.text` items
-  /// for `anthropic-claude-v1` and `google-gemini-v1` formats.
-  static func filteredForReplay(_ rawDetails: [JSONValue]) -> [JSONValue] {
-    rawDetails.filter { item in
-      guard case .object(let obj) = item else { return false }
-      let type = obj["type"]?.stringValue ?? ""
-      let format = obj["format"]?.stringValue?.lowercased() ?? ""
-      if type == "reasoning.text",
-        format == "anthropic-claude-v1" || format == "google-gemini-v1"
-      {
-        let sig = obj["signature"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return !sig.isEmpty
-      }
-      return true
-    }
-  }
 }
 
 /// Incremental SSE & unary JSON accumulator for OpenAI Chat Completions.
@@ -469,15 +206,6 @@ struct OpenAIChatSSEAccumulator: Sendable {
     case reasoningDelta(String)
     case textDelta(String)
   }
-
-  private var taggedSplitter: TaggedReasoningSplitter
-  private let delegatesReasoningToExtension: Bool
-  var taggedVerbatimBlock: String { taggedSplitter.capturedVerbatimBlock }
-
-  private(set) var reasoningContentText: String = ""
-  private(set) var genericReasoningText: String = ""
-  private(set) var reasoningDetailsMerger = OpenRouterReasoningDetailsMerger()
-  private(set) var messageGoogleThoughtSignature: String?
 
   private(set) var answerText: String = ""
   private(set) var refusalText: String = ""
@@ -500,10 +228,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
     audioBuffer.finalize()
   }
 
-  init(extractsTaggedReasoning: Bool, delegatesReasoningToExtension: Bool = false) {
-    self.delegatesReasoningToExtension = delegatesReasoningToExtension
-    taggedSplitter = TaggedReasoningSplitter(enabled: !delegatesReasoningToExtension && extractsTaggedReasoning)
-  }
+  init() {}
 
   mutating func process(
     event: SSEEvent,
@@ -585,66 +310,24 @@ struct OpenAIChatSSEAccumulator: Sendable {
         receivedFinalUsage = finishReason != nil && choice == nil
       }
     }
+
     let delta = streaming ? choice?["delta"]?.objectValue : nil
     let message = delta ?? choice?["message"]?.objectValue
+    let isFinal = delta == nil
 
-    if delegatesReasoningToExtension {
-      return ingestWithExtension(
-        root: root, message: message, streaming: streaming, isFinal: delta == nil, streamExtension: &streamExtension, )
-    }
-
-    guard let message else { return [] }
-    return ingestMessageOrDelta(message, isFinal: delta == nil)
-  }
-
-  mutating func finish(streamExtension: inout (any OpenAIStreamExtension)?) -> [Emission] {
-    var emissions: [Emission] = []
-    if delegatesReasoningToExtension {
-      if let deltas = streamExtension?.finish() {
-        appendExtensionDeltas(deltas, to: &emissions)
-      }
-    } else {
-      append(taggedSplitter.finish(), to: &emissions)
-    }
-    return emissions
-  }
-
-  private mutating func appendExtensionDeltas(
-    _ deltas: [OpenAIExtensionStreamDelta],
-    to emissions: inout [Emission],
-  ) {
-    for delta in deltas {
-      switch delta {
-      case .reasoning(let text) where !text.isEmpty:
-        emissions.append(.reasoningDelta(text))
-      case .text(let text) where !text.isEmpty:
-        answerText += text
-        emissions.append(.textDelta(text))
-      case .reasoning, .text:
-        break
-      }
-    }
-  }
-
-  private mutating func ingestWithExtension(
-    root: JSONObject,
-    message: JSONObject?,
-    streaming: Bool,
-    isFinal: Bool,
-    streamExtension: inout (any OpenAIStreamExtension)?,
-  ) -> [Emission] {
     var emissions: [Emission] = []
     var toolCallDeltas: [OpenAIStreamToolCallDelta] = []
-
     if let rawToolCalls = message?["tool_calls"]?.arrayValue {
       for rawCall in rawToolCalls {
         if case .object(let callObj) = rawCall {
           let place = toolCallAssembler.ingest(deltaToolCall: callObj, isFinal: isFinal)
-          toolCallDeltas.append(
-            OpenAIStreamToolCallDelta(
-              slot: OpenAIToolCallSlot(index: place.index, order: place.order),
-              rawObject: callObj,
-            ))
+          if streamExtension != nil {
+            toolCallDeltas.append(
+              OpenAIStreamToolCallDelta(
+                slot: OpenAIToolCallSlot(index: place.index, order: place.order),
+                rawObject: callObj,
+              ))
+          }
         }
       }
     }
@@ -670,6 +353,30 @@ struct OpenAIChatSSEAccumulator: Sendable {
 
     ingestAudioAndAnnotations(from: message, into: &emissions)
     return emissions
+  }
+
+  mutating func finish(streamExtension: inout (any OpenAIStreamExtension)?) -> [Emission] {
+    guard let deltas = streamExtension?.finish(), !deltas.isEmpty else { return [] }
+    var emissions: [Emission] = []
+    appendExtensionDeltas(deltas, to: &emissions)
+    return emissions
+  }
+
+  private mutating func appendExtensionDeltas(
+    _ deltas: [OpenAIExtensionStreamDelta],
+    to emissions: inout [Emission],
+  ) {
+    for delta in deltas {
+      switch delta {
+      case .reasoning(let text) where !text.isEmpty:
+        emissions.append(.reasoningDelta(text))
+      case .text(let text) where !text.isEmpty:
+        answerText += text
+        emissions.append(.textDelta(text))
+      case .reasoning, .text:
+        break
+      }
+    }
   }
 
   private mutating func ingestAudioAndAnnotations(from delta: JSONObject, into emissions: inout [Emission]) {
@@ -699,76 +406,5 @@ struct OpenAIChatSSEAccumulator: Sendable {
     if let rawAnnotations = delta["annotations"]?.arrayValue, !rawAnnotations.isEmpty {
       annotations.append(contentsOf: rawAnnotations)
     }
-  }
-
-  private mutating func append(_ split: TaggedReasoningSplitter.Output, to emissions: inout [Emission]) {
-    if !split.reasoningDelta.isEmpty {
-      emissions.append(.reasoningDelta(split.reasoningDelta))
-    }
-    if !split.answerDelta.isEmpty {
-      answerText += split.answerDelta
-      emissions.append(.textDelta(split.answerDelta))
-    }
-  }
-
-  private mutating func ingestMessageOrDelta(_ delta: JSONObject, isFinal: Bool) -> [Emission] {
-    var emissions: [Emission] = []
-
-    // Structured reasoning fields (DeepSeek `reasoning_content`, Groq/Ollama/vLLM `reasoning`, OpenRouter `reasoning_details`)
-    let contentReasoning = delta["reasoning_content"]?.stringValue ?? ""
-    let reasoning = delta["reasoning"]?.stringValue ?? ""
-    let details = delta["reasoning_details"]?.arrayValue ?? []
-    if !contentReasoning.isEmpty || !reasoning.isEmpty || !details.isEmpty {
-      let prefix = taggedSplitter.preferStructuredReasoning()
-      append(.init(answerDelta: prefix), to: &emissions)
-    }
-    if !contentReasoning.isEmpty {
-      reasoningContentText += contentReasoning
-      emissions.append(.reasoningDelta(contentReasoning))
-    }
-    if !reasoning.isEmpty {
-      genericReasoningText += reasoning
-      if contentReasoning.isEmpty {
-        emissions.append(.reasoningDelta(reasoning))
-      }
-    }
-    if !details.isEmpty {
-      reasoningDetailsMerger.ingest(details)
-      // Extract visible reasoning text when neither `reasoning_content` nor `reasoning` carried it
-      if contentReasoning.isEmpty && reasoning.isEmpty {
-        for item in details {
-          if let text = item["text"]?.stringValue ?? item["summary"]?.stringValue, !text.isEmpty {
-            emissions.append(.reasoningDelta(text))
-          }
-        }
-      }
-    }
-
-    // Gemini OpenAI-compat message-level thought signature
-    if let sig = delta["extra_content"]?["google"]?["thought_signature"]?.stringValue, !sig.isEmpty {
-      messageGoogleThoughtSignature = sig
-    }
-
-    // Refusal
-    if let refusal = delta["refusal"]?.stringValue, !refusal.isEmpty {
-      refusalText += refusal
-    }
-
-    // Tool calls
-    if let toolCalls = delta["tool_calls"]?.arrayValue {
-      for rawCall in toolCalls {
-        if case .object(let callObj) = rawCall {
-          toolCallAssembler.ingest(deltaToolCall: callObj, isFinal: isFinal)
-        }
-      }
-    }
-
-    if let content = delta["content"]?.stringValue, !content.isEmpty {
-      seenExplicitContent = true
-      append(taggedSplitter.feed(content), to: &emissions)
-    }
-
-    ingestAudioAndAnnotations(from: delta, into: &emissions)
-    return emissions
   }
 }
