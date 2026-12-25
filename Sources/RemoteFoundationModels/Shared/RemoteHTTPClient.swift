@@ -56,6 +56,7 @@ enum RemoteHTTPDelivery: Sendable {
 final class RemoteHTTPAttempt: Sendable {
   private struct State: Sendable {
     var isCommitted: Bool
+    var responseStatusCode: Int?
     var responseHeaders: HTTPHeaders
     var lifetime: HTTPResponse.Lifetime?
   }
@@ -106,6 +107,10 @@ final class RemoteHTTPAttempt: Sendable {
     state.withLock(\.isCommitted)
   }
 
+  var responseStatusCode: Int? {
+    state.withLock(\.responseStatusCode)
+  }
+
   /// Irreversibly marks that caller-visible output has been committed, disabling further retries.
   func markCommitted() {
     state.withLock { $0.isCommitted = true }
@@ -114,6 +119,7 @@ final class RemoteHTTPAttempt: Sendable {
   /// Keep the cancellation signal through decoding and delivery, not the response body.
   func recordResponse(_ response: HTTPResponse) {
     state.withLock {
+      $0.responseStatusCode = response.statusCode
       $0.responseHeaders = response.headers
       $0.lifetime = response.lifetime
     }
@@ -223,7 +229,25 @@ struct RemoteHTTPFailure: Error, Sendable, Equatable {
         retryAfter: retryAfter,
         message: msg,
       )
-    case .timeout:
+    case .timeout(let timeoutStatus, let retryAfter, let code, let msg):
+      if let resolved = statusCode ?? timeoutStatus {
+        if (500...599).contains(resolved) {
+          return RemoteModelError.serverError(
+            statusCode: resolved,
+            providerCode: code ?? providerCode,
+            retryAfter: retryAfter,
+            message: msg,
+          )
+        }
+        if resolved == 408 {
+          return RemoteModelError.httpError(
+            statusCode: resolved,
+            providerCode: code ?? providerCode,
+            retryAfter: retryAfter,
+            message: msg,
+          )
+        }
+      }
       return URLError(.timedOut)
     case .guardrailViolation(let code, let msg):
       return RemoteModelError.httpError(

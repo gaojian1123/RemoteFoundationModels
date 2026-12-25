@@ -59,7 +59,11 @@ let response = try await session.respond(
 ```
 
 Referencing an unauthorized hosted tool or contradicting an explicit
-`GenerationOptions.toolCallingMode` fails before authentication and network dispatch.
+`GenerationOptions.toolCallingMode` fails before authentication and network dispatch with
+``RemoteModelError/invalidRequest(message:)`` (while invalid static hosted-tool settings fail with
+``RemoteModelError/invalidConfiguration(message:)``). Delivering final generated media entries on
+OS < 27.2 or builds compiled with an Xcode SDK earlier than 27.2 throws
+``RemoteModelError/unsupportedEnvironment(message:)``.
 
 ### OpenAI Responses hosted shell and fine-grained tool options
 

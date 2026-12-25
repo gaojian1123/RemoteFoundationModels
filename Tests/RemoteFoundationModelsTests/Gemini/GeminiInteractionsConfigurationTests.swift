@@ -46,11 +46,17 @@ struct GeminiInteractionsConfigurationTests {
   func blankModelID(_ id: String) async throws {
     let transport = StubHTTPTransport()
     let model = GeminiInteractionsModel(id: id, endpoint: .gemini(authentication: .none, transport: transport))
-    #expect(throws: RemoteModelError.self) {
-      try GeminiInteractionsModel.Executor(configuration: model.executorConfiguration)
+    do {
+      _ = try GeminiInteractionsModel.Executor(configuration: model.executorConfiguration)
+      Issue.record("Expected invalidConfiguration for blank Gemini model ID")
+    } catch RemoteModelError.invalidConfiguration {
+      // expected
     }
-    await #expect(throws: RemoteModelError.self) {
+    do {
       try await LanguageModelSession(model: model).respond(to: "Hi")
+      Issue.record("Expected invalidConfiguration for blank Gemini model ID")
+    } catch RemoteModelError.invalidConfiguration {
+      // expected
     }
     #expect(transport.recordedRequests.isEmpty)
   }
@@ -69,8 +75,9 @@ struct GeminiInteractionsConfigurationTests {
       _ = try GeminiInteractionsModel.Executor(configuration: model.executorConfiguration)
       Issue.record("Expected preview configuration to be rejected at executor creation")
     } catch let error as RemoteModelError {
-      guard case .incompatibleEndpoint(nil, _, let message) = error else { throw error }
+      guard case .invalidConfiguration(let message) = error else { throw error }
       #expect(message.contains("v1beta"))
+      #expect(!error.isRetryable)
     }
     #expect(transport.recordedRequests.isEmpty)
   }

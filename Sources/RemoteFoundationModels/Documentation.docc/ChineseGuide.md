@@ -110,6 +110,6 @@ let chat = OpenAIChatCompletionsModel(id: modelID, endpoint: endpoint, support: 
 
 - **返回值或工具参数不符合约束**：遇到 `GeneratedContent.ParsingError` 时，先检查输入和 `@Guide`，例如订单数量是否超出允许范围。
 - **收到 HTTP 429**：推理时，临时限流和配额耗尽都可能返回这个状态码。临时限流可以按策略退避重试；遇到 `RemoteModelError.quotaExceeded` 则需要先处理额度问题。
-- **流式响应中断**：一旦调用方收到文本、推理或工具调用，适配器就不再自动重试。不要无条件重发整轮请求，以免重复输出或重复执行工具。
+- **流式响应中断**：一旦调用方收到文本、推理、数据输出或工具调用（或发起有副作用的托管容器执行），适配器就不再自动重试。不要无条件重发整轮请求，以免重复输出或重复执行工具。
 
 如果应用要自行管理重试，构造模型时将 `options.execution.retryPolicy` 设为 `.disabled`。模型发现使用独立的重试策略，可用 `try await endpoint.listModels(retryPolicy: .disabled)` 关闭。详见[错误处理与重试](doc:ErrorHandlingAndRetries)。

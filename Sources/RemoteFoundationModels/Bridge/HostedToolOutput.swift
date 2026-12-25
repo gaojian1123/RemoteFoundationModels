@@ -471,7 +471,7 @@ public struct HostedToolOutput: Sendable, Equatable {
       do {
         payload = try JSONDecoder().decode(Payload.self, from: entry.content)
       } catch {
-        throw DataEntryDecodingError.invalidPayload("Failed to decode HostedToolOutput JSON.")
+        throw DataEntryDecodingError.invalidPayload(message: "Failed to decode HostedToolOutput JSON.")
       }
       let meta = (try? JSONObject.parse(entry.metadata.jsonString)) ?? JSONObject()
       self.id = entry.id

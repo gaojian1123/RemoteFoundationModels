@@ -311,8 +311,23 @@ struct GeminiHostedToolsAndMediaTests {
         hostedTools: [.googleSearch()],
         options: .init(functionCallArguments: .streamingPreview),
       )
-      await #expect(throws: RemoteModelError.self) {
+      do {
         try await LanguageModelSession(model: conflictStream).respond(to: "Hi")
+        Issue.record("Expected invalidRequest")
+      } catch RemoteModelError.invalidRequest {
+        // expected
+      }
+      // 1b. Duplicate hosted tool kinds rejected as invalidConfiguration.
+      let duplicateHosted = GeminiInteractionsModel(
+        id: "gemini-3-pro",
+        endpoint: .gemini(authentication: failAuth, transport: StubHTTPTransport()),
+        hostedTools: [.googleSearch(), .googleSearch()],
+      )
+      do {
+        try await LanguageModelSession(model: duplicateHosted).respond(to: "Hi")
+        Issue.record("Expected invalidConfiguration")
+      } catch RemoteModelError.invalidConfiguration {
+        // expected
       }
       // 2. Structured output with pure [.image] format rejected.
       let pureImageModel = GeminiInteractionsModel(
@@ -320,10 +335,13 @@ struct GeminiHostedToolsAndMediaTests {
         endpoint: .gemini(authentication: failAuth, transport: StubHTTPTransport()),
         options: .init(responseFormats: [.image()]),
       )
-      await #expect(throws: RemoteModelError.self) {
+      do {
         try await LanguageModelSession(model: pureImageModel).respond(
           to: "Report", generating: GeminiGroundedReport.self,
         )
+        Issue.record("Expected invalidRequest")
+      } catch RemoteModelError.invalidRequest {
+        // expected
       }
       // 3. Structured output with [.text, .image()] merges schema into `.text` modality.
       let structuredTransport = StubHTTPTransport([
@@ -462,19 +480,34 @@ struct GeminiHostedToolsAndMediaTests {
       options: .init(responseFormats: [.text]),
     )
     // Unauthorized responseFormats modality rejected before auth.
-    await #expect(throws: RemoteModelError.self) {
+    do {
       try await LanguageModelSession(model: restricted).respond(
         to: "Draw",
         metadata: GeminiInteractionsModel.TurnControls(responseFormats: [.image()]).requestMetadata,
       )
+      Issue.record("Expected invalidRequest")
+    } catch RemoteModelError.invalidRequest {
+      // expected
     }
     // Disabling all authorized hosted tools contradicts explicit `.required`.
-    await #expect(throws: RemoteModelError.self) {
+    do {
       try await LanguageModelSession(model: restricted).respond(
         to: "Search",
         options: GenerationOptions(toolCallingMode: .required),
         metadata: GeminiInteractionsModel.TurnControls(disabledHostedTools: [.googleSearch]).requestMetadata,
       )
+      Issue.record("Expected invalidRequest")
+    } catch RemoteModelError.invalidRequest {
+      // expected
+    }
+    do {
+      try await LanguageModelSession(model: restricted).respond(
+        to: "Corrupt",
+        metadata: ["rfm.gemini.interactions.turn_controls": "not-json"],
+      )
+      Issue.record("Expected invalidRequest for corrupted Gemini TurnControls")
+    } catch RemoteModelError.invalidRequest {
+      // expected
     }
 
     // Disallowed + TurnControls(toolChoice: .disallowed) omits BOTH `tools` and `generation_config.tool_choice`.

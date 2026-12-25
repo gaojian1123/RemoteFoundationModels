@@ -28,12 +28,12 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
 
     /// Creates and validates an executor from a model's opaque configuration.
     ///
-    /// - Throws: ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` if
+    /// - Throws: ``RemoteModelError/invalidConfiguration(message:)`` if
     ///   the model ID is blank or the endpoint doesn't support the requested preview mode.
     public init(configuration: Configuration) throws {
       try EndpointURLResolver.validate(modelID: configuration.id)
       if configuration.options.functionCallArguments == .streamingPreview, configuration.apiVersion != .v1beta {
-        throw RemoteModelError.incompatibleEndpoint(
+        throw RemoteModelError.invalidConfiguration(
           message: "The function argument streaming preview requires a v1beta Gemini endpoint."
         )
       }
@@ -58,7 +58,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
         modelID: configuration.id,
       )
       if request.generationOptions.temperature != nil || request.generationOptions.samplingMode != nil {
-        throw RemoteModelError.incompatibleEndpoint(
+        throw RemoteModelError.invalidRequest(
           message: "Gemini Interactions doesn't support explicit temperature or samplingMode. Omit both options."
         )
       }

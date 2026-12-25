@@ -177,12 +177,11 @@ extension RemoteHTTPClient {
           underlyingTransportError: urlError,
         )
       case .userCancelledAuthentication:
-        let host = urlError.failingURL?.host ?? "<unknown>"
         return RemoteHTTPFailure(
           classification: .remote(
             .authenticationChallengeCancelled(
-              authenticationMethod: "unknown",
-              host: host,
+              authenticationMethod: nil,
+              host: urlError.failingURL?.host,
             )
           ),
           message: urlError.localizedDescription,
@@ -358,12 +357,19 @@ extension RemoteHTTPClient {
       || loweredCodes.contains("deadline_exceeded")
       || loweredCodes.contains("timeout")
     {
-      return .timeout(retryAfter: retryAfter, message: message)
+      return .timeout(
+        statusCode: resolvedStatus,
+        retryAfter: retryAfter,
+        providerCode: effectiveCode,
+        message: message,
+      )
     }
 
-    // 8. Incompatible endpoint / missing model / unsupported method
+    // 8. Incompatible endpoint / missing model / unsupported method or media type
     if resolvedStatus == 404
       || resolvedStatus == 405
+      || resolvedStatus == 410
+      || resolvedStatus == 415
       || resolvedStatus == 501
       || loweredCodes.contains("not_found")
       || loweredCodes.contains("model_not_found")

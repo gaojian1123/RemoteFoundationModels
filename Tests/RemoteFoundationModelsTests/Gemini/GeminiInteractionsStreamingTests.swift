@@ -138,10 +138,11 @@ struct GeminiInteractionsStreamingTests {
     ] {
       do {
         try await LanguageModelSession(model: model).respond(to: "Hi", options: options)
-        Issue.record("Expected an incompatible endpoint error for explicit sampling")
+        Issue.record("Expected an invalidRequest error for explicit sampling")
       } catch let error as RemoteModelError {
-        guard case .incompatibleEndpoint(nil, _, let message) = error else { throw error }
+        guard case .invalidRequest(let message) = error else { throw error }
         #expect(message.contains(options.temperature == nil ? "samplingMode" : "temperature"))
+        #expect(error.statusCode == nil)
         #expect(!error.isRetryable)
       }
     }

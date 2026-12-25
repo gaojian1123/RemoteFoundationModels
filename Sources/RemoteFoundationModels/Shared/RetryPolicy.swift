@@ -3,10 +3,11 @@ import Foundation
 /// Pre-commit transient retry configuration shared across remote inference models and model discovery.
 ///
 /// For streaming inference, retries apply only before the committed output barrier (the first
-/// caller-visible text, reasoning, or tool-call output). Once output begins—or when a failure is
-/// `CancellationError` or ``RemoteModelError/quotaExceeded(statusCode:providerCode:message:)``—no
-/// further retries are attempted. Server backoff hints (`Retry-After`, `retry-after-ms`,
-/// `google.rpc.RetryInfo`) and `x-should-retry` headers are honored up to ``longestServerWait``.
+/// caller-visible text, reasoning, data output, or tool-call output, or side-effect-capable hosted
+/// container execution). Once committed—or when a failure is `CancellationError` or
+/// ``RemoteModelError/quotaExceeded(statusCode:providerCode:message:)``—no further retries are
+/// attempted. Server backoff hints (`Retry-After`, `retry-after-ms`, `google.rpc.RetryInfo`) and
+/// `x-should-retry` headers are honored up to ``longestServerWait``.
 public struct RetryPolicy: Sendable, Hashable, Codable {
   /// Maximum number of retry attempts after the initial failure (clamped to `>= 0`).
   public var maxRetries: Int {

@@ -50,6 +50,10 @@ final class GenerationChannelSink: Sendable {
     try state.withLock(\.attempt)?.checkCancellation()
   }
 
+  var responseStatusCode: Int? {
+    state.withLock(\.attempt)?.responseStatusCode
+  }
+
   // MARK: - Reasoning Events
 
   func appendReasoningText(
@@ -178,7 +182,7 @@ final class GenerationChannelSink: Sendable {
     #if canImport(FoundationModels, _version: 2.1.14)
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
         if isFinalMedia {
-          throw RemoteModelError.incompatibleEndpoint(
+          throw RemoteModelError.unsupportedEnvironment(
             message: "Delivering generated media data entries requires OS 27.2 or later."
           )
         }
@@ -187,7 +191,8 @@ final class GenerationChannelSink: Sendable {
       guard let contentType = entry.resolvedContentType else {
         if isFinalMedia {
           throw RemoteModelError.incompatibleEndpoint(
-            message: "Unsupported media content type for transcript data entry."
+            statusCode: responseStatusCode,
+            message: "Unsupported media content type for transcript data entry.",
           )
         }
         return
@@ -201,7 +206,7 @@ final class GenerationChannelSink: Sendable {
       )
     #else
       if isFinalMedia {
-        throw RemoteModelError.incompatibleEndpoint(
+        throw RemoteModelError.unsupportedEnvironment(
           message: "Delivering generated media data entries requires rebuilding with Xcode 27.2 or later."
         )
       }

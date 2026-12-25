@@ -1,18 +1,26 @@
 public import Foundation
 internal import FoundationModels
 
-/// Structured errors for remote HTTP and provider failures.
+/// Structured errors for remote configuration, request validation, HTTP, and provider failures.
 ///
 /// Default descriptions report the category and HTTP status. Associated values, including
 /// provider messages and codes, can contain sensitive data. Inspect them separately from logs.
 ///
 /// Inference adapters map semantic failures (`rateLimited`, `timeout`, `contextSizeExceeded`,
-/// `guardrailViolation`, `refusal`, `unsupportedTranscriptContent`) to Apple `LanguageModelError`
-/// and surface all other remote or transport failures as `RemoteModelError`. Model discovery
+/// `guardrailViolation`, `refusal`, `unsupportedCapability`, `unsupportedTranscriptContent`,
+/// `unsupportedGenerationGuide`) to Apple `LanguageModelError`, model output and tool argument
+/// syntax/schema failures to `GeneratedContent.ParsingError`, and surface all other local
+/// validation, environment, remote, or transport failures as `RemoteModelError`. Model discovery
 /// stays independent of `FoundationModels` and throws `RemoteModelError`, transport errors (such as
 /// `URLError`), or `CancellationError` directly. Model discovery also propagates credential
 /// provider errors, which inference maps to `missingCredentials` unless cancelled.
 public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Sendable, Hashable {
+  /// Local endpoint, model, executor, or hosted-tool configuration is invalid.
+  case invalidConfiguration(message: String)
+  /// Per-turn request options or turn controls are invalid or unsupported by this protocol dialect.
+  case invalidRequest(message: String)
+  /// The local OS version or build SDK cannot deliver a required feature or model output.
+  case unsupportedEnvironment(message: String)
   /// Authentication credentials were unavailable, empty, or conflicting.
   case missingCredentials(message: String)
   /// The remote server rejected authentication credentials (typically HTTP 401).
@@ -21,7 +29,7 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
   case forbidden(statusCode: Int = 403, providerCode: String? = nil, message: String)
   /// Account billing, balance, or usage quota has been exhausted (non-retryable).
   case quotaExceeded(statusCode: Int, providerCode: String? = nil, message: String)
-  /// The remote endpoint does not support the expected protocol or payload shape.
+  /// The remote endpoint does not support the expected protocol or returned an incompatible payload.
   case incompatibleEndpoint(statusCode: Int? = nil, providerCode: String? = nil, message: String)
   /// An active streaming response terminated unexpectedly before completion.
   case streamInterrupted(message: String)
@@ -29,7 +37,7 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
   case redirectRefused(originalURL: URL, redirectedURL: URL, statusCode: Int)
   /// A transport authentication challenge (such as TLS server trust, client certificate,
   /// or HTTP/proxy authentication) was cancelled.
-  case authenticationChallengeCancelled(authenticationMethod: String, host: String)
+  case authenticationChallengeCancelled(authenticationMethod: String? = nil, host: String? = nil)
   /// The network or remote host could not be reached.
   case networkUnavailable(message: String)
   /// The remote server returned a 5xx transient server failure.
@@ -40,7 +48,13 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
   /// Associated HTTP status code, if the error originated from an HTTP response.
   public var statusCode: Int? {
     switch self {
-    case .missingCredentials, .streamInterrupted, .authenticationChallengeCancelled, .networkUnavailable:
+    case .invalidConfiguration,
+      .invalidRequest,
+      .unsupportedEnvironment,
+      .missingCredentials,
+      .streamInterrupted,
+      .authenticationChallengeCancelled,
+      .networkUnavailable:
       return nil
     case .unauthorized(let status, _, _),
       .forbidden(let status, _, _),
@@ -65,7 +79,10 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
       .serverError(_, let code, _, _),
       .httpError(_, let code, _, _):
       return code
-    case .missingCredentials,
+    case .invalidConfiguration,
+      .invalidRequest,
+      .unsupportedEnvironment,
+      .missingCredentials,
       .streamInterrupted,
       .redirectRefused,
       .authenticationChallengeCancelled,
@@ -93,7 +110,10 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
       return true
     case .httpError(let status, _, _, _):
       return status == 408 || status == 429 || (500...599).contains(status)
-    case .missingCredentials,
+    case .invalidConfiguration,
+      .invalidRequest,
+      .unsupportedEnvironment,
+      .missingCredentials,
       .unauthorized,
       .forbidden,
       .quotaExceeded,
@@ -120,6 +140,9 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
   public var description: String {
     let summary =
       switch self {
+      case .invalidConfiguration: "Invalid configuration"
+      case .invalidRequest: "Invalid request"
+      case .unsupportedEnvironment: "Unsupported environment"
       case .missingCredentials: "Missing credentials"
       case .unauthorized: "Unauthorized"
       case .forbidden: "Forbidden"
@@ -147,6 +170,12 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
 
   func redactingDetails(_ redact: (String) -> String) -> Self {
     switch self {
+    case .invalidConfiguration(let message):
+      .invalidConfiguration(message: redact(message))
+    case .invalidRequest(let message):
+      .invalidRequest(message: redact(message))
+    case .unsupportedEnvironment(let message):
+      .unsupportedEnvironment(message: redact(message))
     case .missingCredentials(let message):
       .missingCredentials(message: redact(message))
     case .unauthorized(let status, let code, let message):
@@ -162,7 +191,7 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
     case .redirectRefused(let source, let target, let status):
       .redactedRedirect(from: source, to: target, statusCode: status)
     case .authenticationChallengeCancelled(let method, let host):
-      .authenticationChallengeCancelled(authenticationMethod: redact(method), host: redact(host))
+      .authenticationChallengeCancelled(authenticationMethod: method.map(redact), host: host.map(redact))
     case .networkUnavailable(let message):
       .networkUnavailable(message: redact(message))
     case .serverError(let status, let code, let delay, let message):
@@ -178,7 +207,7 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
 enum WireErrorClassification: Sendable, Equatable {
   case remote(RemoteModelError)
   case rateLimited(resetDate: Date?, retryAfter: Duration?, providerCode: String?, message: String)
-  case timeout(retryAfter: Duration? = nil, message: String)
+  case timeout(statusCode: Int? = nil, retryAfter: Duration? = nil, providerCode: String? = nil, message: String)
   case contextSizeExceeded(contextSize: Int, tokenCount: Int, message: String)
   case guardrailViolation(providerCode: String?, message: String)
   case cancelled
@@ -199,7 +228,7 @@ enum WireErrorClassification: Sendable, Equatable {
   var retryAfter: Duration? {
     switch self {
     case .rateLimited(_, let delay, _, _),
-      .timeout(let delay, _):
+      .timeout(_, let delay, _, _):
       return delay
     case .remote(let error):
       return error.retryAfter

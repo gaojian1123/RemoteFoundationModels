@@ -280,20 +280,26 @@ struct OpenAIHostedToolsAndMediaTests {
       let session = LanguageModelSession(model: model)
 
       // Unauthorized hosted tool rejected before auth.
-      await #expect(throws: RemoteModelError.self) {
+      do {
         try await session.respond(
           to: "Draw",
           metadata: OpenAIResponsesModel.TurnControls(toolChoice: .hostedTool(.imageGeneration)).requestMetadata,
         )
+        Issue.record("Expected invalidRequest")
+      } catch RemoteModelError.invalidRequest {
+        // expected
       }
 
       // Contradictory GenerationOptions.toolCallingMode (.disallowed) vs forced hosted tool rejected before auth.
-      await #expect(throws: RemoteModelError.self) {
+      do {
         try await session.respond(
           to: "Search",
           options: GenerationOptions(toolCallingMode: .disallowed),
           metadata: OpenAIResponsesModel.TurnControls(toolChoice: .hostedTool(.webSearch)).requestMetadata,
         )
+        Issue.record("Expected invalidRequest")
+      } catch RemoteModelError.invalidRequest {
+        // expected
       }
 
       // Partial image followed by failed image_generation_call crosses Committed Output Barrier (no retry) and throws.
@@ -787,12 +793,15 @@ struct OpenAIHostedToolsAndMediaTests {
       endpoint: .openAI(authentication: failAuth, transport: StubHTTPTransport()),
       hostedTools: [.webSearch()],
     )
-    await #expect(throws: RemoteModelError.self) {
+    do {
       try await LanguageModelSession(model: respModel).respond(
         to: "Search",
         options: GenerationOptions(toolCallingMode: .required),
         metadata: OpenAIResponsesModel.TurnControls(disabledHostedTools: [.webSearch]).requestMetadata,
       )
+      Issue.record("Expected invalidRequest")
+    } catch RemoteModelError.invalidRequest {
+      // expected
     }
 
     // Chat: TurnControls encodes `.function` and `.allowedTools` and rejects unknown functions before auth.
@@ -825,11 +834,32 @@ struct OpenAIHostedToolsAndMediaTests {
       id: "gpt-4.1",
       endpoint: .openAI(authentication: failAuth, transport: StubHTTPTransport()),
     )
-    await #expect(throws: RemoteModelError.self) {
+    do {
       try await LanguageModelSession(model: chatFail, tools: [WeatherLookupTool()]).respond(
         to: "Bad",
         metadata: OpenAIChatCompletionsModel.TurnControls(toolChoice: .function("unknown")).requestMetadata,
       )
+      Issue.record("Expected invalidRequest")
+    } catch RemoteModelError.invalidRequest {
+      // expected
+    }
+    do {
+      try await LanguageModelSession(model: chatFail).respond(
+        to: "Corrupt",
+        metadata: ["rfm.openai.chat.turn_controls": "not-json"],
+      )
+      Issue.record("Expected invalidRequest for corrupted Chat TurnControls")
+    } catch RemoteModelError.invalidRequest {
+      // expected
+    }
+    do {
+      try await LanguageModelSession(model: respModel).respond(
+        to: "Corrupt",
+        metadata: ["rfm.openai.responses.turn_controls": "not-json"],
+      )
+      Issue.record("Expected invalidRequest for corrupted Responses TurnControls")
+    } catch RemoteModelError.invalidRequest {
+      // expected
     }
 
     // Response validation rejects local function calls excluded by TurnControls before Tool.call runs.
@@ -1511,18 +1541,24 @@ struct OpenAIHostedToolsAndMediaTests {
     ]
 
     for model in invalidModels {
-      await #expect(throws: RemoteModelError.self) {
+      do {
         try await LanguageModelSession(model: model).respond(to: "Test")
+        Issue.record("Expected invalidConfiguration")
+      } catch RemoteModelError.invalidConfiguration {
+        // expected
       }
     }
 
     // Unauthorized `.shell` in TurnControls also fails before auth.
     let noShellModel = OpenAIResponsesModel(id: "gpt-6.3-astra", endpoint: endpoint, hostedTools: [.webSearch()])
-    await #expect(throws: RemoteModelError.self) {
+    do {
       try await LanguageModelSession(model: noShellModel).respond(
         to: "Run shell",
         metadata: OpenAIResponsesModel.TurnControls(toolChoice: .hostedTool(.shell)).requestMetadata,
       )
+      Issue.record("Expected invalidRequest")
+    } catch RemoteModelError.invalidRequest {
+      // expected
     }
 
     #expect(transport.recordedRequests.isEmpty)

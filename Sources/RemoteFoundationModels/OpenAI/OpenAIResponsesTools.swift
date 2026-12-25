@@ -48,7 +48,7 @@ extension OpenAIResponsesModel {
           guard !domains.isEmpty,
             domains.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
           else {
-            throw RemoteModelError.incompatibleEndpoint(
+            throw RemoteModelError.invalidConfiguration(
               message: "ContainerNetworkPolicy.allowlist requires at least one non-empty domain."
             )
           }
@@ -278,7 +278,7 @@ extension OpenAIResponsesModel {
 
         func validate() throws {
           if let maxResults, maxResults < 1 {
-            throw RemoteModelError.incompatibleEndpoint(
+            throw RemoteModelError.invalidConfiguration(
               message: "WebSearch.ImageSettings.maxResults must be at least 1."
             )
           }
@@ -484,12 +484,12 @@ extension OpenAIResponsesModel {
           switch self {
           case .reference(let skillID, let version):
             guard !skillID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-              throw RemoteModelError.incompatibleEndpoint(
+              throw RemoteModelError.invalidConfiguration(
                 message: "Shell skill reference requires a non-empty skillID."
               )
             }
             if let version, version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-              throw RemoteModelError.incompatibleEndpoint(
+              throw RemoteModelError.invalidConfiguration(
                 message: "Shell skill reference version must not be empty."
               )
             }
@@ -682,7 +682,7 @@ extension OpenAIResponsesModel {
       toolLabel: String,
     ) throws {
       guard fileIDs.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
-        throw RemoteModelError.incompatibleEndpoint(
+        throw RemoteModelError.invalidConfiguration(
           message: "\(toolLabel) container fileIDs must not contain empty values."
         )
       }
@@ -691,7 +691,7 @@ extension OpenAIResponsesModel {
 
     static func validateContainerID(_ id: String, toolLabel: String) throws {
       guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-        throw RemoteModelError.incompatibleEndpoint(
+        throw RemoteModelError.invalidConfiguration(
           message: "\(toolLabel) container ID must not be empty."
         )
       }

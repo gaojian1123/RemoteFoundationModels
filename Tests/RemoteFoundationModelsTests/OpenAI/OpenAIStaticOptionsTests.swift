@@ -102,8 +102,9 @@ struct OpenAIStaticOptionsTests {
         try await session.respond(to: "Hi", options: options)
         Issue.record("Expected an unsupported \(field) error")
       } catch let error as RemoteModelError {
-        guard case .incompatibleEndpoint(nil, _, let message) = error else { throw error }
+        guard case .invalidRequest(let message) = error else { throw error }
         #expect(message.contains(field))
+        #expect(error.statusCode == nil)
         #expect(!error.isRetryable)
       }
     }
@@ -303,11 +304,16 @@ struct OpenAIStaticOptionsTests {
       data: [DONE]
 
       """
-    try await assertInvalidOptionalToolCall(.stream(chunks: [Data(chatSSE.utf8)]), chat: true)
+    let chatSSEExpectsWireError = arguments == "[1]" || arguments == "{}"
+    try await assertInvalidOptionalToolCall(
+      .stream(chunks: [Data(chatSSE.utf8)]), chat: true, expectsWireError: chatSSEExpectsWireError,
+    )
+    let unaryExpectsWireError = arguments == "[1]" || arguments == "null" || arguments == "{}"
     try await assertInvalidOptionalToolCall(
       .json(
         body: #"{"choices":[{"message":{"tool_calls":[\#(chatCall)]},"finish_reason":"tool_calls"}],\#(chatUsage)}"#),
       chat: true,
+      expectsWireError: unaryExpectsWireError,
     )
 
     let item = #"{"type":"function_call","id":"fc","call_id":"call","name":"probe","arguments":\#(arguments)}"#
@@ -320,8 +326,12 @@ struct OpenAIStaticOptionsTests {
       data: {"type":"response.completed","response":\(result)}
 
       """
-    try await assertInvalidOptionalToolCall(.stream(chunks: [Data(responsesSSE.utf8)]), chat: false)
-    try await assertInvalidOptionalToolCall(.json(body: result), chat: false)
+    try await assertInvalidOptionalToolCall(
+      .stream(chunks: [Data(responsesSSE.utf8)]), chat: false, expectsWireError: true,
+    )
+    try await assertInvalidOptionalToolCall(
+      .json(body: result), chat: false, expectsWireError: unaryExpectsWireError,
+    )
   }
 
   @Test("No adapter executes a tool disabled for the current turn")
@@ -737,7 +747,11 @@ struct OpenAIStaticOptionsTests {
     return LanguageModelSession(model: model, tools: [tool])
   }
 
-  private func assertInvalidOptionalToolCall(_ reply: StubHTTPResponse, chat: Bool) async throws {
+  private func assertInvalidOptionalToolCall(
+    _ reply: StubHTTPResponse,
+    chat: Bool,
+    expectsWireError: Bool = true,
+  ) async throws {
     let transport = StubHTTPTransport([
       reply, try .sseFixture(named: chat ? "openai-chat-basic-stream.sse" : "openai-responses-basic-stream.sse"),
     ])
@@ -746,11 +760,17 @@ struct OpenAIStaticOptionsTests {
     let session = try probeSession(chat: chat, transport: transport, tool: tool) { value in
       usage.withLock { $0.append(value.inputTokens) }
     }
-    do {
-      try await session.respond(to: "Probe")
-      Issue.record("Expected invalid tool arguments")
-    } catch RemoteModelError.incompatibleEndpoint(let status, _, _) {
-      #expect(status == 200)
+    if expectsWireError {
+      do {
+        try await session.respond(to: "Probe")
+        Issue.record("Expected incompatibleEndpoint for wire-corrupted tool arguments")
+      } catch RemoteModelError.incompatibleEndpoint(let status, _, _) {
+        #expect(status == 200)
+      }
+    } else {
+      await #expect(throws: GeneratedContent.ParsingError.self) {
+        try await session.respond(to: "Probe")
+      }
     }
     #expect(tool.calls.withLock { $0 } == 0)
     #expect(usage.withLock { $0 } == [20])
@@ -942,7 +962,9 @@ struct OpenAIStaticOptionsTests {
     #expect(input.suffix(callCount).allSatisfy { $0["type"] == .string("function_call_output") })
   }
 
-  @Test("Corrupted streamed tool arguments fail immediately with incompatibleEndpoint(200) and zero retries")
+  @Test(
+    "Malformed tool JSON throws ParsingError while conflicting wire done arguments throw incompatibleEndpoint"
+  )
   func corruptedStreamedToolArgumentsFailImmediately() async throws {
     let corruptedChatSSE = """
       data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_bad","type":"function","function":{"name":"ping_tool","arguments":"{\\"target\\":\\"unterminated"}}]},"finish_reason":"tool_calls"}]}
@@ -961,16 +983,12 @@ struct OpenAIStaticOptionsTests {
     )
     do {
       try await LanguageModelSession(model: chatModel, tools: [StaticProbeTool()]).respond(to: "Ping mars")
-      Issue.record("Expected RemoteModelError.incompatibleEndpoint(200)")
-    } catch let error as RemoteModelError {
-      if case .incompatibleEndpoint(let status, _, let message) = error {
-        #expect(status == 200)
-        #expect(!message.contains("ping_tool"))
-        #expect(!message.contains("call_bad"))
-        #expect(!message.contains("unterminated"))
-      } else {
-        Issue.record("Expected incompatibleEndpoint, got \(error)")
-      }
+      Issue.record("Expected GeneratedContent.ParsingError")
+    } catch let error as GeneratedContent.ParsingError {
+      #expect(error.rawContent.contains("unterminated"))
+      #expect(!error.debugDescription.contains("ping_tool"))
+      #expect(!error.debugDescription.contains("call_bad"))
+      #expect(!error.debugDescription.contains("unterminated"))
       #expect(chatTransport.recordedRequests.count == 1)
     }
 
@@ -1003,12 +1021,52 @@ struct OpenAIStaticOptionsTests {
       try await LanguageModelSession(model: respModel, tools: [StaticProbeTool()]).respond(to: "Ping earth")
       Issue.record("Expected RemoteModelError.incompatibleEndpoint(200)")
     } catch let error as RemoteModelError {
-      if case .incompatibleEndpoint(let status, _, _) = error {
+      if case .incompatibleEndpoint(let status, _, let message) = error {
         #expect(status == 200)
+        #expect(!message.contains("ping_tool"))
+        #expect(!message.contains("call_r1"))
+        #expect(!message.contains("corrupted"))
       } else {
         Issue.record("Expected incompatibleEndpoint, got \(error)")
       }
       #expect(respTransport.recordedRequests.count == 1)
+    }
+
+    // Blank/whitespace tool names fail as wire corruption and non-200 unary non-JSON preserves the HTTP status.
+    for chat in [true, false] {
+      let blankNameJSON =
+        chat
+        ? #"{"choices":[{"message":{"tool_calls":[{"id":"call_ws","type":"function","function":{"name":"   ","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#
+        : #"{"status":"completed","output":[{"type":"function_call","id":"fc","call_id":"call_ws","name":"   ","arguments":"{}"}]}"#
+      let wsTransport = StubHTTPTransport([.json(statusCode: 200, body: blankNameJSON)])
+      let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: wsTransport)
+      let session =
+        chat
+        ? LanguageModelSession(
+          model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint), tools: [StaticProbeTool()],
+        )
+        : LanguageModelSession(
+          model: OpenAIResponsesModel(id: "test", endpoint: endpoint), tools: [StaticProbeTool()],
+        )
+      do {
+        try await session.respond(to: "Ping")
+        Issue.record("Expected incompatibleEndpoint for whitespace tool name")
+      } catch RemoteModelError.incompatibleEndpoint(let status, _, _) {
+        #expect(status == 200)
+      }
+
+      let badUnaryTransport = StubHTTPTransport([.json(statusCode: 201, body: "[1, 2]")])
+      let badEndpoint = RemoteEndpoint.openAI(authentication: .none, transport: badUnaryTransport)
+      let badSession =
+        chat
+        ? LanguageModelSession(model: OpenAIChatCompletionsModel(id: "test", endpoint: badEndpoint))
+        : LanguageModelSession(model: OpenAIResponsesModel(id: "test", endpoint: badEndpoint))
+      do {
+        try await badSession.respond(to: "Hi")
+        Issue.record("Expected incompatibleEndpoint(201)")
+      } catch RemoteModelError.incompatibleEndpoint(let status, _, _) {
+        #expect(status == 201)
+      }
     }
   }
 
