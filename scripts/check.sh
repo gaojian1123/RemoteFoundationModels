@@ -71,6 +71,7 @@ import glob
 import io
 import json
 import os
+import plistlib
 import re
 import subprocess
 import sys
@@ -432,6 +433,22 @@ def extract_pr_label_check_namespace(workflow_path: str):
     return namespace
 
 
+def extract_ci_xcode_selector_namespace(workflow_path: str):
+    content = open(workflow_path, encoding="utf-8").read()
+    match = re.search(
+        r'^(?P<indent>[ \t]*)latest_xcode="\$\(python3 - <<\'PY\'\n(?P<body>.*?)\n(?P=indent)PY[ \t]*$',
+        content,
+        re.MULTILINE | re.DOTALL,
+    )
+    if not match:
+        raise AssertionError(f"Could not extract Xcode selector Python script from {workflow_path}")
+    source = textwrap.dedent(match.group("body")) + "\n"
+    tree = ast.parse(source, filename=workflow_path)
+    namespace = {"__name__": "ci_xcode_selector_self_test"}
+    exec(compile(tree, workflow_path, "exec"), namespace)
+    return namespace
+
+
 def run_self_tests(root: str):
     failures = []
 
@@ -630,6 +647,73 @@ def run_self_tests(root: str):
         f"extract_build_warnings should catch linker warnings: {found_warnings!r}",
     )
 
+    # Suite 6: .github/workflows/ci.yml Xcode selection (>= 27.3, prefer stable, fallback RC, exclude beta)
+    ci_workflow_path = os.path.join(root, ".github", "workflows", "ci.yml")
+    ci_ns = extract_ci_xcode_selector_namespace(ci_workflow_path)
+    select_xcode = ci_ns.get("select_xcode")
+    expect(callable(select_xcode), "ci.yml Xcode selector must define select_xcode(applications_dir, min_version)")
+
+    if callable(select_xcode):
+        def make_xcode(apps_dir: str, bundle_name: str, version: str) -> str:
+            app_path = os.path.join(apps_dir, bundle_name)
+            os.makedirs(os.path.join(app_path, "Contents"), exist_ok=True)
+            with open(os.path.join(app_path, "Contents", "Info.plist"), "wb") as fh:
+                plistlib.dump({"CFBundleShortVersionString": version}, fh)
+            return app_path
+
+        def expect_selected(apps_dir: str, expected_path: str, desc: str):
+            actual = select_xcode(apps_dir)
+            expect(
+                os.path.realpath(actual) == os.path.realpath(expected_path),
+                f"{desc}: expected {os.path.realpath(expected_path)!r}, got {actual!r}",
+            )
+
+        def expect_rejected(apps_dir: str, desc: str):
+            try:
+                actual = select_xcode(apps_dir)
+            except SystemExit:
+                return
+            expect(False, f"{desc}: expected SystemExit, got {actual!r}")
+
+        # 6a. Current xcode-27-arm64 runner layout: 27.0-27.2 stable + 27.3 RC (GM 27C47) with Xcode_27.3.app symlink
+        with tempfile.TemporaryDirectory(prefix="rfm-xcode-selftest-") as apps_dir:
+            make_xcode(apps_dir, "Xcode_27.app", "27.0")
+            make_xcode(apps_dir, "Xcode_27.1.app", "27.1")
+            make_xcode(apps_dir, "Xcode_27.2.app", "27.2")
+            rc_27_3 = make_xcode(apps_dir, "Xcode_27.3_Release_Candidate.app", "27.3")
+            os.symlink(rc_27_3, os.path.join(apps_dir, "Xcode_27.3.app"))
+            os.symlink(rc_27_3, os.path.join(apps_dir, "Xcode_27.3.0.app"))
+            expect_selected(apps_dir, rc_27_3, "fallback to >= 27.3 RC when no stable >= 27.3 exists")
+
+        # 6b. Prefer stable >= 27.3 over a higher-version RC (even when symlinked as Xcode_27.4.app)
+        with tempfile.TemporaryDirectory(prefix="rfm-xcode-selftest-") as apps_dir:
+            stable_27_3 = make_xcode(apps_dir, "Xcode_27.3.app", "27.3")
+            rc_27_4 = make_xcode(apps_dir, "Xcode_27.4_Release_Candidate.app", "27.4")
+            os.symlink(rc_27_4, os.path.join(apps_dir, "Xcode_27.4.app"))
+            expect_selected(apps_dir, stable_27_3, "prefer stable 27.3 over 27.4 RC")
+
+        # 6c. Prefer stable 27.3 over 27.3 RC, and upgrade to stable 27.3.1 when present
+        with tempfile.TemporaryDirectory(prefix="rfm-xcode-selftest-") as apps_dir:
+            stable_27_3 = make_xcode(apps_dir, "Xcode_27.3.app", "27.3")
+            make_xcode(apps_dir, "Xcode_27.3_Release_Candidate.app", "27.3")
+            expect_selected(apps_dir, stable_27_3, "prefer stable 27.3 over 27.3 RC")
+            stable_27_3_1 = make_xcode(apps_dir, "Xcode_27.3.1.app", "27.3.1")
+            expect_selected(apps_dir, stable_27_3_1, "pick highest stable patch 27.3.1")
+
+        # 6d. Never select beta even when symlinked as Xcode_27.4.app; keep 27.3 RC fallback
+        with tempfile.TemporaryDirectory(prefix="rfm-xcode-selftest-") as apps_dir:
+            rc_27_3 = make_xcode(apps_dir, "Xcode_27.3_Release_Candidate.app", "27.3")
+            beta_27_4 = make_xcode(apps_dir, "Xcode_27.4_beta_1.app", "27.4")
+            os.symlink(beta_27_4, os.path.join(apps_dir, "Xcode_27.4.app"))
+            expect_selected(apps_dir, rc_27_3, "exclude beta behind version symlink")
+
+        # 6e. Enforce >= 27.3 floor and reject beta-only >= 27.3
+        with tempfile.TemporaryDirectory(prefix="rfm-xcode-selftest-") as apps_dir:
+            make_xcode(apps_dir, "Xcode_27.2.app", "27.2")
+            beta_27_3 = make_xcode(apps_dir, "Xcode_27.3_Beta_2.app", "27.3")
+            os.symlink(beta_27_3, os.path.join(apps_dir, "Xcode_27.3.app"))
+            expect_rejected(apps_dir, "reject Xcode < 27.3 and 27.3 beta")
+
     return failures
 
 
@@ -662,7 +746,7 @@ if self_test_errors:
     sys.exit(1)
 
 if run_mode == "self-test":
-    print(f"Static guardrail self-tests PASSED (5 suites, {self_test_ms:.1f}ms).")
+    print(f"Static guardrail self-tests PASSED (6 suites, {self_test_ms:.1f}ms).")
     sys.exit(0)
 
 errors = []
@@ -824,7 +908,7 @@ run_platform_builds() {
     return 0
   fi
   if ! command -v xcodebuild >/dev/null 2>&1; then
-    echo "FAILED [platforms]: 'xcodebuild' is not available (requires Xcode 27.2+ on macOS)." >&2
+    echo "FAILED [platforms]: 'xcodebuild' is not available (requires Xcode 27.3+ on macOS)." >&2
     return 1
   fi
 

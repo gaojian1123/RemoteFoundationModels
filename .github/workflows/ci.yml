@@ -91,40 +91,59 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - name: Select latest stable Xcode
+      - name: Select latest Xcode (>= 27.3)
         run: |
           set -euo pipefail
           latest_xcode="$(python3 - <<'PY'
           import glob, os, plistlib, re, sys
 
-          candidates = []
-          seen = set()
-          for path in glob.glob("/Applications/Xcode*.app"):
-              real = os.path.realpath(path)
-              if real in seen or not os.path.isdir(real):
-                  continue
-              seen.add(real)
-              name = os.path.basename(real)
-              if re.search(r"(beta|rc|release[_ -]?candidate)", name, re.IGNORECASE):
-                  continue
-              info_plist = os.path.join(real, "Contents", "Info.plist")
-              if not os.path.isfile(info_plist):
-                  continue
-              with open(info_plist, "rb") as f:
-                  info = plistlib.load(f)
-              ver_str = str(info.get("CFBundleShortVersionString", ""))
-              if not re.fullmatch(r"\d+(?:\.\d+)*", ver_str):
-                  continue
-              ver_tuple = tuple(int(p) for p in ver_str.split("."))
-              if ver_tuple < (27, 2):
-                  continue
-              candidates.append((ver_tuple, real))
+          BETA_RE = re.compile(r"(?<![a-z])beta(?![a-z])", re.IGNORECASE)
+          RC_RE = re.compile(r"(?<![a-z])(?:rc|release[_ -]?candidate)(?![a-z])", re.IGNORECASE)
 
-          if not candidates:
-              sys.exit("No stable Xcode >= 27.2 installation found in /Applications")
 
-          candidates.sort()
-          print(candidates[-1][1])
+          def select_xcode(applications_dir="/Applications", min_version=(27, 3)):
+              stable_candidates = []
+              rc_candidates = []
+              seen = set()
+              for path in glob.glob(os.path.join(applications_dir, "Xcode*.app")):
+                  real = os.path.realpath(path)
+                  if real in seen or not os.path.isdir(real):
+                      continue
+                  seen.add(real)
+                  name = os.path.basename(real)
+                  if BETA_RE.search(name):
+                      continue
+                  info_plist = os.path.join(real, "Contents", "Info.plist")
+                  if not os.path.isfile(info_plist):
+                      continue
+                  with open(info_plist, "rb") as f:
+                      info = plistlib.load(f)
+                  ver_str = str(info.get("CFBundleShortVersionString", ""))
+                  if not re.fullmatch(r"\d+(?:\.\d+)*", ver_str):
+                      continue
+                  ver_tuple = tuple(int(p) for p in ver_str.split("."))
+                  if ver_tuple < min_version:
+                      continue
+                  if RC_RE.search(name):
+                      rc_candidates.append((ver_tuple, real))
+                  else:
+                      stable_candidates.append((ver_tuple, real))
+
+              # Prefer stable releases >= min_version; fall back to an RC (e.g., Xcode 27.3 GM kept under
+              # Xcode_27.3_Release_Candidate.app on GitHub's xcode-27 image) when no non-RC matches.
+              pool = stable_candidates or rc_candidates
+              if not pool:
+                  floor = ".".join(str(p) for p in min_version)
+                  sys.exit(
+                      f"No stable or release-candidate Xcode >= {floor} installation found in {applications_dir}"
+                  )
+
+              pool.sort()
+              return pool[-1][1]
+
+
+          if __name__ == "__main__":
+              print(select_xcode())
           PY
           )"
           echo "Selected Xcode: $latest_xcode"
