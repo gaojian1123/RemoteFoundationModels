@@ -74,7 +74,7 @@ extension OpenAIResponsesModel {
     body["store"] = .bool(false)
 
     var includeSelectors: [String] = []
-    if options.requestsEncryptedReasoning {
+    if configuration.wireExtension == nil && options.requestsEncryptedReasoning {
       includeSelectors.append("reasoning.encrypted_content")
     }
     if effectiveChoice != .disallowed {
@@ -111,7 +111,11 @@ extension OpenAIResponsesModel {
       }
     }
 
-    let inputItems = try encodeInput(from: bridged, origin: context.origin)
+    let inputItems = try encodeInput(
+      from: bridged,
+      origin: context.origin,
+      wireExtension: configuration.wireExtension,
+    )
     if let instructions = bridged.joinedInstructions(appending: jsonObjectInstruction), !instructions.isEmpty {
       body["instructions"] = .string(instructions)
     }
@@ -147,7 +151,7 @@ extension OpenAIResponsesModel {
         toolObj["description"] = .string(tool.description)
         toolObj["parameters"] = .object(tool.parameters.wireSchema)
         // Omission lets Responses normalize compatible tools into strict mode.
-        toolObj["strict"] = .bool(options.tools.schema.strict)
+        toolObj["strict"] = .bool(context.schemaPolicy.toolEncoding.requiresStrictObjects)
         wireTools.append(.object(toolObj))
       }
       for hosted in activeHostedTools {
@@ -335,6 +339,7 @@ extension OpenAIResponsesModel {
   private static func encodeInput(
     from bridged: BridgedGenerationRequest,
     origin: String,
+    wireExtension: AnyOpenAICompatibleExtension?,
   ) throws -> [JSONValue] {
     var inputItems: [JSONValue] = []
 
@@ -353,7 +358,11 @@ extension OpenAIResponsesModel {
           ]))
 
       case .assistant(let assistantTurn):
-        let encodedItems = try encodeAssistantTurn(assistantTurn, origin: origin)
+        let encodedItems = try encodeAssistantTurn(
+          assistantTurn,
+          origin: origin,
+          wireExtension: wireExtension,
+        )
         inputItems.append(contentsOf: encodedItems)
 
       case .toolOutput(let id, _, let content):
@@ -412,6 +421,7 @@ extension OpenAIResponsesModel {
   private static func encodeAssistantTurn(
     _ assistantTurn: BridgedGenerationRequest.AssistantTurn,
     origin: String,
+    wireExtension: AnyOpenAICompatibleExtension?,
   ) throws -> [JSONValue] {
     var records: [OrderedOutputRecord] = []
 
@@ -561,12 +571,50 @@ extension OpenAIResponsesModel {
       trimmed.removeLast()
     }
 
-    return try trimmed.map { record in
+    let validatedItems = try trimmed.map { record -> JSONObject in
       try assistantTurn.validateReplay(
         record.item, from: record.source,
         imageType: "input_image", fileType: "input_file",
       )
-      return .object(record.item)
+      return record.item
     }
+
+    guard let wireExtension else {
+      return validatedItems.map(JSONValue.object)
+    }
+
+    let sameOriginReasonings = assistantTurn.reasonings.compactMap { entry -> OpenAIReplayReasoningEntry? in
+      guard OpenAIReplayMetadata.matchesOrigin(entry.metadata, expectedOrigin: origin) else { return nil }
+      let plainText = entry.segments.compactMap { segment -> String? in
+        if case .text(let part) = segment { return part.content }
+        return nil
+      }.joined()
+      return OpenAIReplayReasoningEntry(
+        plainText: plainText,
+        signature: entry.signature,
+        metadata: OpenAIReplayMetadata.stringValues(in: entry.metadata),
+      )
+    }
+    let replayToolCalls = assistantTurn.toolCalls.enumerated().map { idx, call in
+      let sameOrigin = OpenAIReplayMetadata.matchesOrigin(call.metadata, expectedOrigin: origin)
+      return OpenAIReplayToolCall(
+        index: idx,
+        callID: call.id,
+        toolName: call.toolName,
+        isSameOrigin: sameOrigin,
+        metadata: sameOrigin ? OpenAIReplayMetadata.stringValues(in: call.metadata) : [:],
+      )
+    }
+    var payload = OpenAIReplayPayload(responsesItems: validatedItems)
+    let context = OpenAIReplayContext(
+      wireProtocol: .responses,
+      origin: origin,
+      allowsReasoningReplay: assistantTurn.allowsReasoningReplay,
+      sameOriginReasonings: sameOriginReasonings,
+      toolCalls: replayToolCalls,
+      hasReplayedAudioID: false,
+    )
+    wireExtension.base.encodeReplay(&payload, context: context)
+    return payload.responsesItems.map(JSONValue.object)
   }
 }

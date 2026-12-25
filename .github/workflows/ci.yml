@@ -40,7 +40,11 @@ jobs:
           def verification_mode(paths):
               if not paths:
                   return "full"
-              if all(path.startswith("Sources/RemoteFoundationModels/Documentation.docc/") for path in paths):
+              if all(
+                  path.startswith("Sources/RemoteFoundationModels/Documentation.docc/")
+                  or path.startswith("Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/")
+                  for path in paths
+              ):
                   return "docc"
               if all(
                   path == ".github/PULL_REQUEST_TEMPLATE.md"
@@ -53,6 +57,7 @@ jobs:
               return "full"
 
           article = "Sources/RemoteFoundationModels/Documentation.docc/Guide.md"
+          compat_article = "Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/Guide.md"
           issue_template = ".github/ISSUE_TEMPLATE/bug_report.yml"
           review_instructions = ".github/instructions/code-review.instructions.md"
           assert verification_mode(["README.zh-CN.md", "docs/adr/decision.md"]) == "docs"
@@ -63,7 +68,10 @@ jobs:
           assert verification_mode([issue_template, ".github/workflows/ci.yml"]) == "full"
           assert verification_mode([review_instructions, ".github/workflows/ci.yml"]) == "full"
           assert verification_mode([article]) == "docc"
+          assert verification_mode([compat_article]) == "docc"
+          assert verification_mode([article, compat_article]) == "docc"
           assert verification_mode([article, "README.md"]) == "full"
+          assert verification_mode([compat_article, "README.md"]) == "full"
           assert verification_mode(["README.md", "Package.swift"]) == "full"
           assert verification_mode(["Tests/Fixtures/example.md"]) == "full"
 

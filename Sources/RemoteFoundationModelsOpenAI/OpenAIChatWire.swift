@@ -228,7 +228,8 @@ struct OpenAIChatToolCallAssembler: Sendable {
     slots.isEmpty
   }
 
-  mutating func ingest(deltaToolCall obj: JSONObject, isFinal: Bool = false) {
+  @discardableResult
+  mutating func ingest(deltaToolCall obj: JSONObject, isFinal: Bool = false) -> Place {
     let incomingIndex = obj["index"]?.intValue
     let incomingID = obj["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let functionObj = obj["function"]?.objectValue
@@ -273,6 +274,7 @@ struct OpenAIChatToolCallAssembler: Sendable {
     if place.index >= nextSyntheticIndex {
       nextSyntheticIndex = place.index + 1
     }
+    return place
   }
 
   func finalize() -> [AssembledToolCall] {
@@ -469,6 +471,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
   }
 
   private var taggedSplitter: TaggedReasoningSplitter
+  private let delegatesReasoningToExtension: Bool
   var taggedVerbatimBlock: String { taggedSplitter.capturedVerbatimBlock }
 
   private(set) var reasoningContentText: String = ""
@@ -497,11 +500,15 @@ struct OpenAIChatSSEAccumulator: Sendable {
     audioBuffer.finalize()
   }
 
-  init(extractsTaggedReasoning: Bool) {
-    taggedSplitter = TaggedReasoningSplitter(enabled: extractsTaggedReasoning)
+  init(extractsTaggedReasoning: Bool, delegatesReasoningToExtension: Bool = false) {
+    self.delegatesReasoningToExtension = delegatesReasoningToExtension
+    taggedSplitter = TaggedReasoningSplitter(enabled: !delegatesReasoningToExtension && extractsTaggedReasoning)
   }
 
-  mutating func process(event: SSEEvent) -> [Emission] {
+  mutating func process(
+    event: SSEEvent,
+    streamExtension: inout (any OpenAIStreamExtension)?,
+  ) -> [Emission] {
     let trimmed = event.data.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return [] }
     if event.isDoneSentinel {
@@ -518,14 +525,21 @@ struct OpenAIChatSSEAccumulator: Sendable {
     guard let obj = try? JSONObject.parse(trimmed) else {
       return []
     }
-    return ingest(obj, streaming: true)
+    return ingest(obj, streaming: true, streamExtension: &streamExtension)
   }
 
-  mutating func ingestNonStreamingJSON(_ root: JSONObject) -> [Emission] {
-    ingest(root, streaming: false) + finish()
+  mutating func ingestNonStreamingJSON(
+    _ root: JSONObject,
+    streamExtension: inout (any OpenAIStreamExtension)?,
+  ) -> [Emission] {
+    ingest(root, streaming: false, streamExtension: &streamExtension) + finish(streamExtension: &streamExtension)
   }
 
-  private mutating func ingest(_ root: JSONObject, streaming: Bool) -> [Emission] {
+  private mutating func ingest(
+    _ root: JSONObject,
+    streaming: Bool,
+    streamExtension: inout (any OpenAIStreamExtension)?,
+  ) -> [Emission] {
     let payloadKeys = streaming ? ["choices", "usage"] : ["choices"]
     if RemoteHTTPClient.hasCancellationStatus(in: root)
       || RemoteHTTPClient.hasFailureStatus(in: root)
@@ -572,14 +586,119 @@ struct OpenAIChatSSEAccumulator: Sendable {
       }
     }
     let delta = streaming ? choice?["delta"]?.objectValue : nil
-    guard let message = delta ?? choice?["message"]?.objectValue else { return [] }
+    let message = delta ?? choice?["message"]?.objectValue
+
+    if delegatesReasoningToExtension {
+      return ingestWithExtension(
+        root: root, message: message, streaming: streaming, isFinal: delta == nil, streamExtension: &streamExtension, )
+    }
+
+    guard let message else { return [] }
     return ingestMessageOrDelta(message, isFinal: delta == nil)
   }
 
-  mutating func finish() -> [Emission] {
+  mutating func finish(streamExtension: inout (any OpenAIStreamExtension)?) -> [Emission] {
     var emissions: [Emission] = []
-    append(taggedSplitter.finish(), to: &emissions)
+    if delegatesReasoningToExtension {
+      if let deltas = streamExtension?.finish() {
+        appendExtensionDeltas(deltas, to: &emissions)
+      }
+    } else {
+      append(taggedSplitter.finish(), to: &emissions)
+    }
     return emissions
+  }
+
+  private mutating func appendExtensionDeltas(
+    _ deltas: [OpenAIExtensionStreamDelta],
+    to emissions: inout [Emission],
+  ) {
+    for delta in deltas {
+      switch delta {
+      case .reasoning(let text) where !text.isEmpty:
+        emissions.append(.reasoningDelta(text))
+      case .text(let text) where !text.isEmpty:
+        answerText += text
+        emissions.append(.textDelta(text))
+      case .reasoning, .text:
+        break
+      }
+    }
+  }
+
+  private mutating func ingestWithExtension(
+    root: JSONObject,
+    message: JSONObject?,
+    streaming: Bool,
+    isFinal: Bool,
+    streamExtension: inout (any OpenAIStreamExtension)?,
+  ) -> [Emission] {
+    var emissions: [Emission] = []
+    var toolCallDeltas: [OpenAIStreamToolCallDelta] = []
+
+    if let rawToolCalls = message?["tool_calls"]?.arrayValue {
+      for rawCall in rawToolCalls {
+        if case .object(let callObj) = rawCall {
+          let place = toolCallAssembler.ingest(deltaToolCall: callObj, isFinal: isFinal)
+          toolCallDeltas.append(
+            OpenAIStreamToolCallDelta(
+              slot: OpenAIToolCallSlot(index: place.index, order: place.order),
+              rawObject: callObj,
+            ))
+        }
+      }
+    }
+
+    let update = streamExtension?.ingest(payload: root, streaming: streaming, toolCalls: toolCallDeltas)
+    if let deltas = update?.deltas, !deltas.isEmpty {
+      appendExtensionDeltas(deltas, to: &emissions)
+    }
+
+    guard let message else { return emissions }
+
+    if let refusal = message["refusal"]?.stringValue, !refusal.isEmpty {
+      refusalText += refusal
+    }
+
+    if let content = message["content"]?.stringValue, !content.isEmpty {
+      seenExplicitContent = true
+      if update?.handledMessageContent != true {
+        answerText += content
+        emissions.append(.textDelta(content))
+      }
+    }
+
+    ingestAudioAndAnnotations(from: message, into: &emissions)
+    return emissions
+  }
+
+  private mutating func ingestAudioAndAnnotations(from delta: JSONObject, into emissions: inout [Emission]) {
+    if let audioObj = delta["audio"]?.objectValue {
+      if let id = audioObj["id"]?.stringValue, !id.isEmpty {
+        audioID = id
+      }
+      if let exp = audioObj["expires_at"]?.intValue {
+        audioExpiresAt = Int64(exp)
+      } else if let expDouble = audioObj["expires_at"]?.doubleValue, expDouble.isFinite,
+        let exact = Int64(exactly: expDouble.rounded(.towardZero))
+      {
+        audioExpiresAt = exact
+      }
+      if let chunk = audioObj["data"]?.stringValue, !chunk.isEmpty {
+        audioBuffer.append(chunk)
+      }
+      if let transcriptChunk = audioObj["transcript"]?.stringValue, !transcriptChunk.isEmpty {
+        audioTranscript += transcriptChunk
+        if !seenExplicitContent {
+          answerText += transcriptChunk
+          emissions.append(.textDelta(transcriptChunk))
+        }
+      }
+    }
+
+    if let rawAnnotations = delta["annotations"]?.arrayValue, !rawAnnotations.isEmpty {
+      annotations.append(contentsOf: rawAnnotations)
+    }
   }
 
   private mutating func append(_ split: TaggedReasoningSplitter.Output, to emissions: inout [Emission]) {
@@ -649,33 +768,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
       append(taggedSplitter.feed(content), to: &emissions)
     }
 
-    if let audioObj = delta["audio"]?.objectValue {
-      if let id = audioObj["id"]?.stringValue, !id.isEmpty {
-        audioID = id
-      }
-      if let exp = audioObj["expires_at"]?.intValue {
-        audioExpiresAt = Int64(exp)
-      } else if let expDouble = audioObj["expires_at"]?.doubleValue, expDouble.isFinite,
-        let exact = Int64(exactly: expDouble.rounded(.towardZero))
-      {
-        audioExpiresAt = exact
-      }
-      if let chunk = audioObj["data"]?.stringValue, !chunk.isEmpty {
-        audioBuffer.append(chunk)
-      }
-      if let transcriptChunk = audioObj["transcript"]?.stringValue, !transcriptChunk.isEmpty {
-        audioTranscript += transcriptChunk
-        if !seenExplicitContent {
-          answerText += transcriptChunk
-          emissions.append(.textDelta(transcriptChunk))
-        }
-      }
-    }
-
-    if let rawAnnotations = delta["annotations"]?.arrayValue, !rawAnnotations.isEmpty {
-      annotations.append(contentsOf: rawAnnotations)
-    }
-
+    ingestAudioAndAnnotations(from: delta, into: &emissions)
     return emissions
   }
 }

@@ -63,6 +63,7 @@ extension OpenAIChatCompletionsModel {
       reasoningDialect: options.reasoningReplay.dialect,
       audioReplay: options.audioReplay,
       jsonObjectInstruction: jsonObjectInstruction,
+      wireExtension: configuration.wireExtension,
     )
     body["messages"] = .array(messages)
 
@@ -70,13 +71,14 @@ extension OpenAIChatCompletionsModel {
     let streamsResponse = activeAudio == nil || activeAudio?.format == .pcm16
     body["stream"] = .bool(streamsResponse)
 
-    if streamsResponse, options.compatibility.includesStreamUsage {
+    let usesExtension = configuration.wireExtension != nil
+    if streamsResponse, usesExtension || options.compatibility.includesStreamUsage {
       body["stream_options"] = .object(["include_usage": .bool(true)])
     }
 
     // Token limit
     if let maxTokens = bridged.options.maximumResponseTokens {
-      if options.compatibility.usesLegacyMaxTokens {
+      if !usesExtension && options.compatibility.usesLegacyMaxTokens {
         body["max_tokens"] = .integer(Int64(maxTokens))
       } else {
         body["max_completion_tokens"] = .integer(Int64(maxTokens))
@@ -108,7 +110,7 @@ extension OpenAIChatCompletionsModel {
         fnObj["name"] = .string(tool.name)
         fnObj["description"] = .string(tool.description)
         fnObj["parameters"] = .object(tool.parameters.wireSchema)
-        if options.tools.schema.strict {
+        if context.schemaPolicy.toolEncoding.requiresStrictObjects {
           fnObj["strict"] = .bool(true)
         }
         wireTools.append(
@@ -235,6 +237,7 @@ extension OpenAIChatCompletionsModel {
     reasoningDialect: ReasoningDialect?,
     audioReplay: AudioReplay,
     jsonObjectInstruction: String?,
+    wireExtension: AnyOpenAICompatibleExtension?,
   ) -> [JSONValue] {
     var messages: [JSONValue] = []
     messages.reserveCapacity(bridged.turns.count + (jsonObjectInstruction == nil ? 0 : 1))
@@ -257,7 +260,11 @@ extension OpenAIChatCompletionsModel {
 
       case .assistant(let assistantTurn):
         if let msg = encodeAssistantTurn(
-          assistantTurn, origin: origin, dialect: reasoningDialect, audioReplay: audioReplay,
+          assistantTurn,
+          origin: origin,
+          dialect: reasoningDialect,
+          audioReplay: audioReplay,
+          wireExtension: wireExtension,
         ) {
           messages.append(.object(msg))
         }
@@ -330,6 +337,7 @@ extension OpenAIChatCompletionsModel {
     origin: String,
     dialect: ReasoningDialect?,
     audioReplay: AudioReplay,
+    wireExtension: AnyOpenAICompatibleExtension?,
   ) -> JSONObject? {
     var joinedText = turn.joinedResponseText
     let toolCalls = turn.toolCalls
@@ -361,6 +369,17 @@ extension OpenAIChatCompletionsModel {
     // Filter reasoning entries strictly by `canonicalOrigin`.
     let matchingOriginReasoning = turn.reasonings.filter { entry in
       OpenAIReplayMetadata.matchesOrigin(entry.metadata, expectedOrigin: origin)
+    }
+
+    if let wireExtension {
+      return encodeAssistantTurnWithExtension(
+        turn: turn,
+        joinedText: joinedText,
+        replayedAudioID: replayedAudioID,
+        matchingOriginReasoning: matchingOriginReasoning,
+        origin: origin,
+        wireExtension: wireExtension,
+      )
     }
 
     var msg = JSONObject()
@@ -504,6 +523,100 @@ extension OpenAIChatCompletionsModel {
         encodedCalls.append(.object(callObj))
       }
       msg["tool_calls"] = .array(encodedCalls)
+    }
+
+    return msg
+  }
+
+  private static func encodeAssistantTurnWithExtension(
+    turn: BridgedGenerationRequest.AssistantTurn,
+    joinedText: String,
+    replayedAudioID: String?,
+    matchingOriginReasoning: [Transcript.Reasoning],
+    origin: String,
+    wireExtension: AnyOpenAICompatibleExtension,
+  ) -> JSONObject? {
+    let toolCalls = turn.toolCalls
+    var baseMsg = JSONObject()
+    baseMsg["role"] = .string("assistant")
+
+    var replayToolCalls: [OpenAIReplayToolCall] = []
+    if !toolCalls.isEmpty {
+      var encodedCalls: [JSONValue] = []
+      encodedCalls.reserveCapacity(toolCalls.count)
+      replayToolCalls.reserveCapacity(toolCalls.count)
+      for (idx, call) in toolCalls.enumerated() {
+        let sameOrigin = OpenAIReplayMetadata.matchesOrigin(call.metadata, expectedOrigin: origin)
+        let rawArgs: String
+        if sameOrigin,
+          let saved = OpenAIReplayMetadata.string(for: OpenAIReplayMetadata.rawArguments, in: call.metadata)
+        {
+          rawArgs = saved
+        } else {
+          rawArgs = call.arguments.jsonString
+        }
+        encodedCalls.append(
+          .object([
+            "id": .string(call.id),
+            "type": .string("function"),
+            "function": .object([
+              "name": .string(call.toolName),
+              "arguments": .string(rawArgs),
+            ]),
+          ]))
+        replayToolCalls.append(
+          OpenAIReplayToolCall(
+            index: idx,
+            callID: call.id,
+            toolName: call.toolName,
+            isSameOrigin: sameOrigin,
+            metadata: sameOrigin ? OpenAIReplayMetadata.stringValues(in: call.metadata) : [:],
+          ))
+      }
+      baseMsg["tool_calls"] = .array(encodedCalls)
+    }
+
+    let sameOriginReasonings = matchingOriginReasoning.map { entry in
+      let plainText = entry.segments.compactMap { segment -> String? in
+        if case .text(let part) = segment { return part.content }
+        return nil
+      }.joined()
+      return OpenAIReplayReasoningEntry(
+        plainText: plainText,
+        signature: entry.signature,
+        metadata: OpenAIReplayMetadata.stringValues(in: entry.metadata),
+      )
+    }
+
+    var payload = OpenAIReplayPayload(chatAssistantMessage: baseMsg)
+    let context = OpenAIReplayContext(
+      wireProtocol: .chatCompletions,
+      origin: origin,
+      allowsReasoningReplay: turn.allowsReasoningReplay,
+      sameOriginReasonings: sameOriginReasonings,
+      toolCalls: replayToolCalls,
+      hasReplayedAudioID: replayedAudioID != nil,
+    )
+    wireExtension.base.encodeReplay(&payload, context: context)
+
+    var msg = payload.chatAssistantMessage ?? baseMsg
+    let finalContent: String
+    if let prefix = payload.chatContentPrefix, !prefix.isEmpty {
+      finalContent = joinedText.isEmpty ? prefix : "\(prefix)\n\(joinedText)"
+    } else {
+      finalContent = joinedText
+    }
+
+    if let replayedAudioID, toolCalls.isEmpty {
+      msg["audio"] = .object(["id": .string(replayedAudioID)])
+    } else if finalContent.isEmpty && !toolCalls.isEmpty {
+      msg["content"] = .null
+    } else if !finalContent.isEmpty {
+      msg["content"] = .string(finalContent)
+    } else if !payload.hasReplayedReasoning && matchingOriginReasoning.isEmpty {
+      return nil
+    } else {
+      msg["content"] = .string("")
     }
 
     return msg

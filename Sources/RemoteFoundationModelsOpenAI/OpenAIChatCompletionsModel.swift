@@ -14,6 +14,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       let id: String
       let support: ModelSupport
       let options: Options
+      let wireExtension: AnyOpenAICompatibleExtension?
     }
 
     /// Concrete `LanguageModel` type served by this executor.
@@ -27,6 +28,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     ///   ``OpenAIChatCompletionsModel/id`` is empty or whitespace-only.
     public init(configuration: Configuration) throws {
       try EndpointURLResolver.validate(modelID: configuration.id)
+      try configuration.wireExtension?.base.validateConfiguration(modelID: configuration.id)
       self.configuration = configuration
     }
 
@@ -53,12 +55,14 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   /// Capabilities declared to `FoundationModels` by `ModelSupport`.
   public let capabilities: LanguageModelCapabilities
   private let tokenUsageObserver: TokenUsageObserver?
+  private let wireExtension: AnyOpenAICompatibleExtension?
+  private let responseMetadataObserver: OpenAIResponseMetadataObserver?
 
   /// Pure-value executor configuration required by `LanguageModel`.
   public var executorConfiguration: Executor.Configuration {
     Executor.Configuration(
       executorURL: endpoint.api.chatCompletions.executorURL, id: id,
-      support: support, options: options,
+      support: support, options: options, wireExtension: wireExtension,
     )
   }
 
@@ -75,12 +79,39 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     options: Options = .default,
     tokenUsageObserver: TokenUsageObserver? = nil,
   ) {
+    self.init(
+      id: id,
+      endpoint: endpoint,
+      support: support,
+      options: options,
+      tokenUsageObserver: tokenUsageObserver,
+      wireExtension: nil,
+      responseMetadataObserver: nil,
+    )
+  }
+
+  package init(
+    id: String,
+    endpoint: OpenAIEndpoint,
+    support: ModelSupport = .openAIChatCompletions,
+    options: Options = .default,
+    tokenUsageObserver: TokenUsageObserver? = nil,
+    wireExtension: AnyOpenAICompatibleExtension?,
+    responseMetadataObserver: OpenAIResponseMetadataObserver? = nil,
+  ) {
     self.id = id
     self.endpoint = endpoint
     self.support = support
     self.options = options
     self.capabilities = support.declaredCapabilities
     self.tokenUsageObserver = tokenUsageObserver
+    self.wireExtension = wireExtension
+    self.responseMetadataObserver = responseMetadataObserver
+  }
+
+  /// Returns the attached `OpenAICompatibleExtension` if it matches `type`, or `nil` on official instances.
+  package func compatibleExtension<E: OpenAICompatibleExtension>(as type: E.Type) -> E? {
+    wireExtension?.as(type)
   }
 
   /// Reports whether this type can be encoded in a Chat Completions prompt.
@@ -117,6 +148,8 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
         structuredOutput: options.structuredOutput,
         toolSchema: options.tools.schema,
         tokenUsageObserver: tokenUsageObserver,
+        wireExtension: configuration.wireExtension,
+        responseMetadataObserver: responseMetadataObserver,
       ),
       dialect: Dialect(configuration: configuration),
     )
@@ -127,6 +160,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     static let audioInputPolicy = BridgedGenerationRequest.AudioInputPolicy.openAIChat
     let configuration: Executor.Configuration
 
+    var wireProtocol: OpenAIWireProtocol { .chatCompletions }
     var protocolID: String { "chat_completions" }
     var roundPrefixTag: String { "c" }
 
@@ -139,12 +173,16 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
         extractsTaggedReasoning: configuration.options.compatibility.extractsTaggedReasoning,
         requestedAudio: configuration.options.audio,
         suppressesCitationOffsets: output != nil,
+        usesExtension: configuration.wireExtension != nil,
+        streamExtension: configuration.wireExtension?.base.makeStreamExtension(wireProtocol: .chatCompletions),
       )
     }
   }
 
   struct TurnDecoder: OpenAITurnDecoder {
     private var accumulator: OpenAIChatSSEAccumulator
+    private var streamExtension: (any OpenAIStreamExtension)?
+    private let usesExtension: Bool
     private let requestedAudio: AudioOutput?
     private let suppressesCitationOffsets: Bool
 
@@ -157,14 +195,21 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       extractsTaggedReasoning: Bool,
       requestedAudio: AudioOutput? = nil,
       suppressesCitationOffsets: Bool = false,
+      usesExtension: Bool = false,
+      streamExtension: (any OpenAIStreamExtension)? = nil,
     ) {
-      self.accumulator = OpenAIChatSSEAccumulator(extractsTaggedReasoning: extractsTaggedReasoning)
+      self.accumulator = OpenAIChatSSEAccumulator(
+        extractsTaggedReasoning: extractsTaggedReasoning,
+        delegatesReasoningToExtension: usesExtension,
+      )
+      self.streamExtension = streamExtension
+      self.usesExtension = usesExtension
       self.requestedAudio = requestedAudio
       self.suppressesCitationOffsets = suppressesCitationOffsets
     }
 
     mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
-      let emissions = accumulator.process(event: event)
+      let emissions = accumulator.process(event: event, streamExtension: &streamExtension)
       if let errorPayload = accumulator.wireErrorPayload {
         throw attempt.decodeEmbeddedError(from: errorPayload)
       }
@@ -172,11 +217,11 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     }
 
     mutating func finishSSE() -> [OpenAITurnDelta] {
-      Self.mapEmissions(accumulator.finish())
+      Self.mapEmissions(accumulator.finish(streamExtension: &streamExtension))
     }
 
     mutating func ingestUnaryJSON(_ root: JSONObject, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
-      let emissions = accumulator.ingestNonStreamingJSON(root)
+      let emissions = accumulator.ingestNonStreamingJSON(root, streamExtension: &streamExtension)
       if let errorPayload = accumulator.wireErrorPayload {
         throw attempt.decodeEmbeddedError(from: errorPayload)
       }
@@ -185,7 +230,8 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
 
     func finalize(
       isStreaming: Bool,
-      origin: String,
+      resolvedEndpoint: ResolvedInferenceEndpoint,
+      protocolID: String,
       roundPrefix: String,
       didEmitResponseText: Bool,
     ) -> OpenAINormalizedTurn {
@@ -194,30 +240,73 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
         ? "Chat Completions stream ended unexpectedly without [DONE] or finish_reason."
         : nil
 
-      let reasoningMeta = Self.buildReasoningMetadata(from: accumulator, origin: origin)
-      let signature = accumulator.messageGoogleThoughtSignature.flatMap { $0.isEmpty ? nil : Data($0.utf8) }
-      let reasoningItems: [OpenAINormalizedReasoningItem] =
-        (signature != nil || !reasoningMeta.isEmpty)
-        ? [
-          OpenAINormalizedReasoningItem(
-            entryKey: "reasoning",
-            visibleText: "",
-            signature: signature,
-            metadata: reasoningMeta,
-          )
-        ]
-        : []
+      let extResult = streamExtension?.finalize()
+      let effectiveOrigin: String
+      if let served = extResult?.servedModelID?.trimmingCharacters(in: .whitespacesAndNewlines), !served.isEmpty {
+        effectiveOrigin = EndpointURLResolver.makeCanonicalOrigin(
+          endpointURL: resolvedEndpoint.url,
+          protocolID: protocolID,
+          modelID: served,
+        )
+      } else {
+        effectiveOrigin = resolvedEndpoint.canonicalOrigin
+      }
+
+      let reasoningItems: [OpenAINormalizedReasoningItem]
+      if usesExtension {
+        var reasoningMeta: [String: any ConvertibleToGeneratedContent & Sendable] = [:]
+        if let extMeta = extResult?.reasoningReplayMetadata {
+          for (key, value) in extMeta where !value.isEmpty {
+            reasoningMeta[key] = value
+          }
+        }
+        let signature = extResult?.reasoningSignature.flatMap { $0.isEmpty ? nil : $0 }
+        if !reasoningMeta.isEmpty || signature != nil {
+          reasoningMeta[OpenAIReplayMetadata.origin] = effectiveOrigin
+          reasoningMeta[OpenAIReplayMetadata.wireKind] = "chat_reasoning"
+          reasoningItems = [
+            OpenAINormalizedReasoningItem(
+              entryKey: "reasoning",
+              visibleText: "",
+              signature: signature,
+              metadata: reasoningMeta,
+            )
+          ]
+        } else {
+          reasoningItems = []
+        }
+      } else {
+        let reasoningMeta = Self.buildReasoningMetadata(from: accumulator, origin: effectiveOrigin)
+        let signature = accumulator.messageGoogleThoughtSignature.flatMap { $0.isEmpty ? nil : Data($0.utf8) }
+        reasoningItems =
+          (signature != nil || !reasoningMeta.isEmpty)
+          ? [
+            OpenAINormalizedReasoningItem(
+              entryKey: "reasoning",
+              visibleText: "",
+              signature: signature,
+              metadata: reasoningMeta,
+            )
+          ]
+          : []
+      }
 
       let toolCalls = accumulator.toolCallAssembler.finalize().map { call in
         let arguments = call.arguments.trimmed
-        var callMeta: [String: any ConvertibleToGeneratedContent & Sendable] = [
-          OpenAIReplayMetadata.origin: origin,
-          OpenAIReplayMetadata.wireKind: "chat_tool_call",
-          OpenAIReplayMetadata.rawArguments: arguments,
-        ]
-        if let sig = call.googleThoughtSignature, !sig.isEmpty {
+        var callMeta: [String: any ConvertibleToGeneratedContent & Sendable] = [:]
+        if usesExtension {
+          let slot = OpenAIToolCallSlot(index: call.place.index, order: call.place.order)
+          if let extCallMeta = extResult?.toolCallReplayMetadata[slot] {
+            for (key, value) in extCallMeta where !value.isEmpty {
+              callMeta[key] = value
+            }
+          }
+        } else if let sig = call.googleThoughtSignature, !sig.isEmpty {
           callMeta[OpenAIReplayMetadata.googleThoughtSignature] = sig
         }
+        callMeta[OpenAIReplayMetadata.origin] = effectiveOrigin
+        callMeta[OpenAIReplayMetadata.wireKind] = "chat_tool_call"
+        callMeta[OpenAIReplayMetadata.rawArguments] = arguments
         return OpenAINormalizedToolCall(
           callID: call.id,
           name: call.name,
@@ -232,7 +321,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       if !audioBytes.isEmpty {
         let format = requestedAudio?.format.outputFormat ?? .wav
         var meta = JSONObject([
-          (OpenAIReplayMetadata.origin, .string(origin)),
+          (OpenAIReplayMetadata.origin, .string(effectiveOrigin)),
           (OpenAIReplayMetadata.wireKind, .string("chat_audio")),
         ])
         if !accumulator.audioTranscript.isEmpty {
@@ -282,6 +371,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
         refusalText: accumulator.refusalText.isEmpty ? nil : accumulator.refusalText,
         isContentFiltered: accumulator.finishReason == "content_filter",
         incompleteReason: accumulator.finishReason.flatMap { $0 == "length" || $0 == "incomplete" ? $0 : nil },
+        extensionResponseMetadata: extResult?.responseMetadata,
       )
     }
 

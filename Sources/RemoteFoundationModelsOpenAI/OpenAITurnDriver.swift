@@ -7,6 +7,7 @@ struct OpenAIRequestBuildContext: Sendable {
   let origin: String
   let bridged: BridgedGenerationRequest
   let preparedSchemas: PreparedTurnSchemas
+  let schemaPolicy: OpenAISchemaPolicy
 }
 
 /// Incremental delta yielded by an `OpenAITurnDecoder` during SSE or unary JSON ingestion.
@@ -58,6 +59,7 @@ struct OpenAINormalizedTurn: Sendable {
   var refusalText: String?
   var isContentFiltered: Bool
   var incompleteReason: String?
+  var extensionResponseMetadata: (any Sendable)?
 }
 
 /// Stateful per-attempt wire decoder turning SSE events or unary JSON into `OpenAITurnDelta`s
@@ -67,13 +69,18 @@ protocol OpenAITurnDecoder: Sendable {
   mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta]
   mutating func finishSSE() -> [OpenAITurnDelta]
   mutating func ingestUnaryJSON(_ root: JSONObject, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta]
-  func finalize(isStreaming: Bool, origin: String, roundPrefix: String, didEmitResponseText: Bool)
-    -> OpenAINormalizedTurn
+  func finalize(
+    isStreaming: Bool,
+    resolvedEndpoint: ResolvedInferenceEndpoint,
+    protocolID: String,
+    roundPrefix: String,
+    didEmitResponseText: Bool,
+  ) -> OpenAINormalizedTurn
 }
 
 /// Encoded request body paired with any per-turn local function allowlist from `TurnControls`.
 struct OpenAIBuiltRequest: Sendable {
-  let body: JSONObject
+  var body: JSONObject
   let allowedFunctionNames: Set<String>?
   var commitsOnServerAcceptance: Bool = false
 }
@@ -85,6 +92,7 @@ protocol OpenAIProtocolDialect: Sendable {
 
   static var supportsToolMedia: Bool { get }
   static var audioInputPolicy: BridgedGenerationRequest.AudioInputPolicy { get }
+  var wireProtocol: OpenAIWireProtocol { get }
   var protocolID: String { get }
   var roundPrefixTag: String { get }
 
@@ -105,6 +113,8 @@ struct OpenAITurnDriverConfiguration: Sendable {
   var structuredOutput: OpenAIStructuredOutput
   var toolSchema: OpenAIJSONSchemaOptions
   var tokenUsageObserver: TokenUsageObserver?
+  var wireExtension: AnyOpenAICompatibleExtension?
+  var responseMetadataObserver: OpenAIResponseMetadataObserver?
 }
 
 /// Deep shared execution driver for OpenAI Chat Completions and Responses protocols.
@@ -121,7 +131,8 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
   ) async throws {
     try Task.checkCancellation()
 
-    // 1. Validate and resolve inference endpoint + unified resolved-endpoint canonical origin once.
+    // 1. Validate extension config and resolve inference endpoint + canonical origin once.
+    try configuration.wireExtension?.base.validateConfiguration(modelID: configuration.modelID)
     let resolvedEndpoint = try EndpointURLResolver.resolveInference(
       executorURL: configuration.executorURL,
       runtimeURL: configuration.runtimeURL,
@@ -130,30 +141,54 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     )
 
     // 2. Normalize transcript, tool pairing, attachments, and options once per turn.
+    let effectiveReasoningScope: ReasoningReplayScope?
+    if let wireExtension = configuration.wireExtension {
+      effectiveReasoningScope = wireExtension.base.effectiveReasoningScope(base: configuration.reasoningScope)
+    } else {
+      effectiveReasoningScope = configuration.reasoningScope
+    }
     let bridged = try BridgedGenerationRequest(
       request,
       imageEncoding: configuration.imageEncoding,
       supportsToolMedia: Dialect.supportsToolMedia,
       support: configuration.support,
-      reasoningScope: configuration.reasoningScope,
+      reasoningScope: effectiveReasoningScope,
       audioPolicy: Dialect.audioInputPolicy,
     )
 
-    // 3. Prepare output and tool JSON Schemas once per turn.
-    let preparedSchemas = try PreparedTurnSchemas(
-      schema: bridged.schema,
-      tools: bridged.options.effectiveTools,
+    // 3. Prepare output and tool JSON Schemas once per turn via resolved schema policy.
+    let baseSchemaPolicy = OpenAISchemaPolicy(
       outputEncoding: configuration.structuredOutput.coreEncoding,
       toolEncoding: configuration.toolSchema.coreEncoding,
       wrapsNonObjectRoots: configuration.structuredOutput.wrapsNonObjectRoots,
+    )
+    let schemaPolicy = configuration.wireExtension?.base.schemaPolicy(for: baseSchemaPolicy) ?? baseSchemaPolicy
+    let preparedSchemas = try PreparedTurnSchemas(
+      schema: bridged.schema,
+      tools: bridged.options.effectiveTools,
+      outputEncoding: schemaPolicy.outputEncoding,
+      toolEncoding: schemaPolicy.toolEncoding,
+      wrapsNonObjectRoots: schemaPolicy.wrapsNonObjectRoots,
     )
 
     let buildContext = OpenAIRequestBuildContext(
       origin: resolvedEndpoint.canonicalOrigin,
       bridged: bridged,
       preparedSchemas: preparedSchemas,
+      schemaPolicy: schemaPolicy,
     )
-    let builtRequest = try dialect.buildRequest(context: buildContext)
+    var builtRequest = try dialect.buildRequest(context: buildContext)
+    if let wireExtension = configuration.wireExtension {
+      let prepContext = OpenAIRequestPreparationContext(
+        wireProtocol: dialect.wireProtocol,
+        modelID: configuration.modelID,
+        isStreaming: builtRequest.body["stream"]?.boolValue == true,
+        origin: resolvedEndpoint.canonicalOrigin,
+        hasStructuredOutput: preparedSchemas.output != nil,
+        hasTools: builtRequest.body["tools"] != nil,
+      )
+      try wireExtension.base.prepareRequest(&builtRequest.body, context: prepContext)
+    }
     let validationSchemas = preparedSchemas.restrictingValidation(to: builtRequest.allowedFunctionNames)
     let endpoint = configuration.endpoint
     let headers = try await endpoint.prepareHeaders(for: .inference)
@@ -184,7 +219,8 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
           delivery,
           attempt: attempt,
           roundPrefix: roundPrefix,
-          origin: resolvedEndpoint.canonicalOrigin,
+          resolvedEndpoint: resolvedEndpoint,
+          schemaPolicy: schemaPolicy,
           preparedSchemas: validationSchemas,
           sink: sink,
         )
@@ -200,28 +236,32 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
 
   private struct DeliveryEmissionState {
     let roundPrefix: String
-    let outputFormat: OpenAIStructuredOutput?
+    let hasStructuredOutput: Bool
+    let isJSONObjectOutput: Bool
     var envelope: OpenAIOutputEnvelope?
     var streamedJSON = ""
     var streamedReasoningKeys: Set<String> = []
     let sink: GenerationChannelSink
 
-    var structuredSegmentID: String? { outputFormat == nil ? nil : roundPrefix }
+    var structuredSegmentID: String? { hasStructuredOutput ? roundPrefix : nil }
   }
 
   private nonisolated(nonsending) func consumeDelivery(
     _ delivery: RemoteHTTPDelivery,
     attempt: RemoteHTTPAttempt,
     roundPrefix: String,
-    origin: String,
+    resolvedEndpoint: ResolvedInferenceEndpoint,
+    schemaPolicy: OpenAISchemaPolicy,
     preparedSchemas: PreparedTurnSchemas,
     sink: GenerationChannelSink,
   ) async throws {
-    let outputFormat = preparedSchemas.output == nil ? nil : configuration.structuredOutput
+    let hasStructuredOutput = preparedSchemas.output != nil
+    let isJSONObjectOutput = hasStructuredOutput && schemaPolicy.outputEncoding == .jsonObject
     var decoder = dialect.makeTurnDecoder(output: preparedSchemas.output)
     let isStreaming = delivery.isSSE
     var emission = DeliveryEmissionState(
-      roundPrefix: roundPrefix, outputFormat: outputFormat,
+      roundPrefix: roundPrefix, hasStructuredOutput: hasStructuredOutput,
+      isJSONObjectOutput: isJSONObjectOutput,
       envelope: preparedSchemas.output?.usesEnvelope == true ? OpenAIOutputEnvelope() : nil, sink: sink,
     )
 
@@ -254,7 +294,10 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     }
 
     let turn = decoder.finalize(
-      isStreaming: isStreaming, origin: origin, roundPrefix: roundPrefix,
+      isStreaming: isStreaming,
+      resolvedEndpoint: resolvedEndpoint,
+      protocolID: dialect.protocolID,
+      roundPrefix: roundPrefix,
       didEmitResponseText: sink.didEmitResponseText,
     )
     try await finalizeTurn(
@@ -278,10 +321,10 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
         try await state.sink.appendReasoningText(text, entryID: "\(state.roundPrefix)_\(entryKey)")
 
       case .text(let entryKey, let text):
-        guard state.outputFormat != .jsonObject, !text.isEmpty else { continue }
+        guard !state.isJSONObjectOutput, !text.isEmpty else { continue }
         let visible = state.envelope?.consume(text) ?? text
         guard !visible.isEmpty else { continue }
-        if state.outputFormat != nil { state.streamedJSON.append(visible) }
+        if state.hasStructuredOutput { state.streamedJSON.append(visible) }
         try await state.sink.appendResponseText(
           visible, entryID: "\(state.roundPrefix)_\(entryKey)", segmentID: state.structuredSegmentID,
         )
@@ -309,9 +352,14 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       throw RemoteModelError.streamInterrupted(message: prematureEOF)
     }
 
-    // 2. Report token usage before validation so observers see usage even if schema validation fails.
+    // 2. Report token usage and extension response metadata before validation so observers
+    //    see usage and routing metadata even if schema or tool validation fails.
     sink.notifyUsageObserver(turn.usage, observer: configuration.tokenUsageObserver)
     try sink.checkCancellation()
+    if let metadata = turn.extensionResponseMetadata {
+      configuration.responseMetadataObserver?(metadata)
+      try sink.checkCancellation()
+    }
 
     // A blocked or incomplete response must never authorize a tool invocation.
     let rawText = turn.messages.map(\.text).joined(separator: "\n")

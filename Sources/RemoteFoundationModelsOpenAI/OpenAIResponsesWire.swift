@@ -141,6 +141,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   private(set) var hasObservedContainerToolActivity: Bool = false
   private(set) var incompleteReason: String?
   private(set) var wireErrorPayload: JSONObject?
+  private(set) var lastValidPayload: JSONObject?
 
   init(
     suppressesCommentaryForStructuredOutput: Bool,
@@ -158,6 +159,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   ])
 
   mutating func process(event: SSEEvent) -> [Emission] {
+    lastValidPayload = nil
     let trimmed = event.data.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return [] }
     if event.isDoneSentinel {
@@ -195,6 +197,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       return []
     }
 
+    lastValidPayload = obj
     switch eventType {
     case "response.created", "response.in_progress":
       if let usageObj = obj["response"]?["usage"]?.objectValue {
@@ -451,6 +454,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   }
 
   mutating func ingestNonStreamingJSON(_ root: JSONObject) -> [Emission] {
+    lastValidPayload = nil
     if RemoteHTTPClient.hasCancellationStatus(in: root) {
       wireErrorPayload = Self.cancelledErrorPayload
       return []
@@ -462,6 +466,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       wireErrorPayload = root
       return []
     }
+    lastValidPayload = root
     return finishResponse(root, incompleteEvent: false)
   }
 

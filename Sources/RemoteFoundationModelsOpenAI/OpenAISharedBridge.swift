@@ -126,6 +126,16 @@ enum OpenAIReplayMetadata {
     return nil
   }
 
+  static func stringValues(in metadata: [String: GeneratedContent]) -> [String: String] {
+    var values: [String: String] = [:]
+    for (key, value) in metadata {
+      if let decoded = try? value.value(String.self), !decoded.isEmpty {
+        values[key] = decoded
+      }
+    }
+    return values
+  }
+
   /// Strict origin match: metadata with an absent or mismatched `rfm.origin` is NEVER replayed.
   static func matchesOrigin(
     _ metadata: [String: GeneratedContent],
