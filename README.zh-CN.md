@@ -15,7 +15,7 @@
 
 ## 安装
 
-**环境要求**：Swift 6.4+ · Xcode 27.0+（OS 27.2+ 文件/音频附件与数据条目需 Xcode 27.2+） · iOS 27.0+ · macOS 27.0+ · visionOS 27.0+ · watchOS 27.0+
+**环境要求**：Swift 6.4+ · Xcode 27.0+ · iOS 27.0+ · macOS 27.0+ · visionOS 27.0+ · watchOS 27.0+
 
 **Xcode**：打开 **File → Add Package Dependencies...**，输入 `https://github.com/gaojian1123/RemoteFoundationModels.git`，选择 **Branch**（`main`）。
 
@@ -86,8 +86,8 @@ let model = GeminiInteractionsModel(
 
 - [协议与端点](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md)：本地服务、网关、模型能力与模型发现。
 - [结构化输出与工具调用](Sources/RemoteFoundationModels/Documentation.docc/StructuredOutputAndTools.md)：`@Guide` 校验、`Tool` 示例与推理回放。
-- [Data Entry、托管工具与多模态输出](Sources/RemoteFoundationModels/Documentation.docc/DataEntriesAndHostedTools.md)：OS 27.2+ 图片/音频生成、引用来源、远端内置工具授权与每轮 `TurnControls`。
-- [图像与文件](Sources/RemoteFoundationModels/Documentation.docc/ImageAndFileAttachments.md)：在 OS 27.2+ 上自定义适配器的文件与音频输入预设，或传入 `support: .default` 禁用非图片文件。
+- [Data Entry、托管工具与多模态输出](Sources/RemoteFoundationModels/Documentation.docc/DataEntriesAndHostedTools.md)：OS 27.2+（Xcode 27.2+）图片/音频生成、引用来源、远端内置工具授权与每轮 `TurnControls`。
+- [图像与文件](Sources/RemoteFoundationModels/Documentation.docc/ImageAndFileAttachments.md)：在 OS 27.2+（Xcode 27.2+）上自定义适配器的文件与音频输入预设，或传入 `support: .default` 禁用非图片文件。
 - [认证与传输](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md)：凭据、隐私、Token 用量与自定义网络栈。
 - [错误处理与重试](Sources/RemoteFoundationModels/Documentation.docc/ErrorHandlingAndRetries.md)：限流、配额耗尽、超时与流式响应中断。
 
