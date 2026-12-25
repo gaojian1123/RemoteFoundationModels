@@ -433,20 +433,30 @@ def extract_pr_label_check_namespace(workflow_path: str):
     return namespace
 
 
-def extract_ci_xcode_selector_namespace(workflow_path: str):
+def extract_ci_xcode_selector_step(workflow_path: str):
     content = open(workflow_path, encoding="utf-8").read()
-    match = re.search(
-        r'^(?P<indent>[ \t]*)latest_xcode="\$\(python3 - <<\'PY\'\n(?P<body>.*?)\n(?P=indent)PY[ \t]*$',
+    step_match = re.search(
+        r"^(?P<indent>[ \t]*)- name: Select latest Xcode[^\n]*\n"
+        r"(?P=indent)  run: \|\n"
+        r"(?:(?:(?P=indent)    .*|[ \t]*)(?:\n|$))+",
         content,
+        re.MULTILINE,
+    )
+    if not step_match:
+        raise AssertionError(f"Could not extract Select latest Xcode step from {workflow_path}")
+    run_script = textwrap.dedent(step_match.group(0).split("run: |\n", 1)[1])
+    py_match = re.search(
+        r"^(?P<indent>[ \t]*)python3 - <<'PY'\n(?P<body>.*?)\n(?P=indent)PY[ \t]*$",
+        run_script,
         re.MULTILINE | re.DOTALL,
     )
-    if not match:
+    if not py_match:
         raise AssertionError(f"Could not extract Xcode selector Python script from {workflow_path}")
-    source = textwrap.dedent(match.group("body")) + "\n"
+    source = textwrap.dedent(py_match.group("body")) + "\n"
     tree = ast.parse(source, filename=workflow_path)
     namespace = {"__name__": "ci_xcode_selector_self_test"}
     exec(compile(tree, workflow_path, "exec"), namespace)
-    return namespace
+    return run_script, namespace
 
 
 def run_self_tests(root: str):
@@ -649,7 +659,13 @@ def run_self_tests(root: str):
 
     # Suite 6: .github/workflows/ci.yml Xcode selection (>= 27.3, prefer stable, fallback RC, exclude beta)
     ci_workflow_path = os.path.join(root, ".github", "workflows", "ci.yml")
-    ci_ns = extract_ci_xcode_selector_namespace(ci_workflow_path)
+    ci_run_script, ci_ns = extract_ci_xcode_selector_step(ci_workflow_path)
+    bash_bin = "/bin/bash" if os.path.isfile("/bin/bash") else "bash"
+    bash_res = subprocess.run([bash_bin, "-n"], input=ci_run_script, capture_output=True, text=True)
+    expect(
+        bash_res.returncode == 0,
+        f"ci.yml Select latest Xcode shell step must pass {bash_bin} -n: {(bash_res.stderr or bash_res.stdout).strip()}",
+    )
     select_xcode = ci_ns.get("select_xcode")
     expect(callable(select_xcode), "ci.yml Xcode selector must define select_xcode(applications_dir, min_version)")
 

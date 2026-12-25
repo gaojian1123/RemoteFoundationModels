@@ -94,7 +94,8 @@ jobs:
       - name: Select latest Xcode (>= 27.3)
         run: |
           set -euo pipefail
-          latest_xcode="$(python3 - <<'PY'
+          select_xcode_path() {
+          python3 - <<'PY'
           import glob, os, plistlib, re, sys
 
           BETA_RE = re.compile(r"(?<![a-z])beta(?![a-z])", re.IGNORECASE)
@@ -130,7 +131,7 @@ jobs:
                       stable_candidates.append((ver_tuple, real))
 
               # Prefer stable releases >= min_version; fall back to an RC (e.g., Xcode 27.3 GM kept under
-              # Xcode_27.3_Release_Candidate.app on GitHub's xcode-27 image) when no non-RC matches.
+              # Xcode_27.3_Release_Candidate.app on the GitHub xcode-27 image) when no non-RC matches.
               pool = stable_candidates or rc_candidates
               if not pool:
                   floor = ".".join(str(p) for p in min_version)
@@ -145,7 +146,8 @@ jobs:
           if __name__ == "__main__":
               print(select_xcode())
           PY
-          )"
+          }
+          latest_xcode="$(select_xcode_path)"
           echo "Selected Xcode: $latest_xcode"
           sudo xcode-select -s "$latest_xcode"
           sw_vers
