@@ -95,11 +95,7 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 - ``OpenAIResponsesModel/TurnControls``
 - ``OpenAIStructuredOutput``
 - ``OpenAIJSONSchemaOptions``
-- ``OpenAIConstraintEncoding``
 - ``OpenAIToolOptions``
-- ``OpenAIChatCompletionsModel/Compatibility``
-- ``OpenAIChatCompletionsModel/ReasoningReplay``
-- ``OpenAIChatCompletionsModel/ReasoningDialect``
 
 ### Gemini Options
 

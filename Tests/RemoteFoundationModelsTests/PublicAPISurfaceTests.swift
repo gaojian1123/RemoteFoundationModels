@@ -72,16 +72,30 @@ struct PublicAPISurfaceTests {
     #expect(
       OpenAIChatCompletionsModel(id: "sample", endpoint: first).executorConfiguration
         == OpenAIChatCompletionsModel(id: "sample", endpoint: second).executorConfiguration)
+    let chatVariants: [OpenAIChatCompletionsModel.Options] = [
+      .default,
+      .init(imageEncoding: .losslessPNG),
+      .init(structuredOutput: .jsonSchema(.init(strict: false))),
+      .init(structuredOutput: .jsonObject),
+      .init(tools: .init(schema: .init(strict: false))),
+      .init(tools: .init(parallelToolCalls: false)),
+      .init(audio: .init(voice: "alloy", format: .wav)),
+      .init(audioReplay: .serverIDWhenUnexpired),
+      .init(webSearch: .init()),
+    ]
+    let chatOptionConfigurations = chatVariants.map {
+      OpenAIChatCompletionsModel(id: "sample", endpoint: first, options: $0).executorConfiguration
+    }
+    #expect(Set(chatOptionConfigurations).count == chatVariants.count)
     #expect(a.executorConfiguration != OpenAIResponsesModel(id: "other", endpoint: first).executorConfiguration)
     let variants: [OpenAIResponsesModel.Options] = [
       .default,
       .init(imageEncoding: .losslessPNG),
       .init(structuredOutput: .jsonSchema(.init(strict: false))),
-      .init(structuredOutput: .jsonSchema(.init(constraintEncoding: .descriptionHints))),
-      .init(structuredOutput: .jsonSchema(.init(strict: false, constraintEncoding: .descriptionHints))),
       .init(structuredOutput: .jsonObject),
       .init(tools: .init(schema: .init(strict: false))),
-      .init(tools: .init(schema: .init(constraintEncoding: .descriptionHints))),
+      .init(tools: .init(parallelToolCalls: false)),
+      .init(reasoningScope: .allTurns),
       .init(maxToolCalls: 4),
     ]
     let optionConfigurations = variants.map {
@@ -151,6 +165,24 @@ struct PublicAPISurfaceTests {
         .executorConfiguration,
     ]
     #expect(Set(geminiConfigs).count == geminiConfigs.count)
+  }
+
+  @Test("Official OpenAI options expose only pure official protocol switches")
+  func officialOptionsExposeOnlyOfficialSwitches() {
+    let schemaFields = Set(Mirror(reflecting: OpenAIJSONSchemaOptions.default).children.compactMap(\.label))
+    #expect(schemaFields == ["strict"])
+
+    let chatFields = Set(Mirror(reflecting: OpenAIChatCompletionsModel.Options.default).children.compactMap(\.label))
+    #expect(
+      chatFields == [
+        "execution", "imageEncoding", "structuredOutput", "tools", "audio", "audioReplay", "webSearch",
+      ])
+
+    let responsesFields = Set(Mirror(reflecting: OpenAIResponsesModel.Options.default).children.compactMap(\.label))
+    #expect(
+      responsesFields == [
+        "execution", "imageEncoding", "structuredOutput", "tools", "reasoningScope", "maxToolCalls",
+      ])
   }
 
   @Test("Omitted support selects file inputs by adapter, including on a custom gateway")
@@ -292,17 +324,16 @@ struct PublicAPISurfaceTests {
       id: "gemini-2.5-flash", endpoint: geminiEndpoint,
       options: GeminiInteractionsModel.Options(imageEncoding: .losslessPNG),
     )
-    let local = OpenAIChatCompletionsModel(
-      id: "qwen3:8b",
-      endpoint: try .openAI(baseURL: #require(URL(string: "http://localhost:11434/v1")), authentication: .none),
+    let proxy = OpenAIChatCompletionsModel(
+      id: "gpt-4.1",
+      endpoint: try .openAI(baseURL: #require(URL(string: "https://proxy.example.test/v1")), authentication: .none),
       options: OpenAIChatCompletionsModel.Options(
-        structuredOutput: .jsonSchema(.init(constraintEncoding: .descriptionHints)),
-        tools: .init(schema: .init(strict: false)),
-        compatibility: .init(extractsTaggedReasoning: true),
+        structuredOutput: .jsonSchema(.init(strict: false)),
+        tools: .init(schema: .init(strict: false), parallelToolCalls: false),
       ),
     )
     #expect(gemini.endpointURL.absoluteString == "https://generativelanguage.googleapis.com/v1beta/interactions")
-    #expect(local.endpointURL.absoluteString == "http://localhost:11434/v1/chat/completions")
+    #expect(proxy.endpointURL.absoluteString == "https://proxy.example.test/v1/chat/completions")
     #expect(responses.support.fileInputs.contains(.document(.pdf)))
     #expect(gemini.options.imageEncoding == .losslessPNG)
     #expect(chat.capabilities.contains(.toolCalling))

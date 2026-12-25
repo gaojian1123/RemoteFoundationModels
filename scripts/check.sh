@@ -321,6 +321,15 @@ TESTABLE_ALLOWLIST = {
     "Tests/RemoteFoundationModelsTests/PreparedGenerationSchemaTests.swift",
     "Tests/RemoteFoundationModelsTests/Shared/RemoteHTTPClientTests.swift",
 }
+TESTABLE_ALLOWED_MODULE = "RemoteFoundationModelsCore"
+
+PACKAGE_VISIBILITY_ALLOWLIST_TARGETS = {
+    "RemoteFoundationModelsCore",
+    "RemoteFoundationModelsOpenAI",
+}
+TEST_SUPPORT_TARGETS = {
+    "RemoteFoundationModelsTestSupport",
+}
 
 TESTABLE_IMPORT_RE = re.compile(
     r'(?:^|[;{])[ \t]*'
@@ -328,7 +337,7 @@ TESTABLE_IMPORT_RE = re.compile(
     r'(@testable)\s+'
     r'(?:' + IMPORT_ATTR_OR_ACCESS + r'\s+)*'
     r'import\s+(?:' + IMPORT_KIND + r'\s+)?'
-    r'RemoteFoundationModels\b',
+    r'(RemoteFoundationModels[A-Za-z0-9_]*)\b',
     re.MULTILINE,
 )
 
@@ -367,22 +376,37 @@ def check_platform_isolation(raw: str, rel_path: str):
     return violations
 
 
-def find_testable_import_lines(raw: str):
+def find_testable_imports(raw: str):
     joined = "\n".join(code for _, code in strip_comments(raw, redact_strings=True))
-    return [joined[:match.start(1)].count("\n") + 1 for match in TESTABLE_IMPORT_RE.finditer(joined)]
+    return [
+        (joined[:match.start(1)].count("\n") + 1, match.group(2))
+        for match in TESTABLE_IMPORT_RE.finditer(joined)
+    ]
 
 
-def check_testable_seam(raw: str, rel_path: str, allowlist):
+def check_testable_seam(
+    raw: str,
+    rel_path: str,
+    allowlist,
+    allowed_module: str = TESTABLE_ALLOWED_MODULE,
+):
     violations = []
-    lines = find_testable_import_lines(raw)
-    for lineno in lines:
+    imports = find_testable_imports(raw)
+    allowed_hits = 0
+    for lineno, module in imports:
         if rel_path not in allowlist:
             violations.append(
-                f"[testable-seam-allowlist] {rel_path}:{lineno}: @testable import RemoteFoundationModels is restricted to the deep-module allowlist"
+                f"[testable-seam-allowlist] {rel_path}:{lineno}: @testable import {module} is restricted to the deep-module allowlist"
             )
-    if rel_path in allowlist and not lines:
+        elif module != allowed_module:
+            violations.append(
+                f"[testable-seam-allowlist] {rel_path}:{lineno}: allowlisted @testable imports must target {allowed_module}, not {module}"
+            )
+        else:
+            allowed_hits += 1
+    if rel_path in allowlist and allowed_hits == 0:
         violations.append(
-            f"[testable-seam-allowlist] {rel_path}: listed in allowlist but does not use @testable import RemoteFoundationModels"
+            f"[testable-seam-allowlist] {rel_path}: listed in allowlist but does not use @testable import {allowed_module}"
         )
     return violations
 
@@ -396,9 +420,24 @@ def find_package_visibility_lines(raw: str):
     return sorted(seen)
 
 
-def check_package_visibility(raw: str, rel_path: str):
+def target_name_for_source_path(rel_path: str):
+    parts = rel_path.replace("\\", "/").split("/")
+    if len(parts) >= 2 and parts[0] == "Sources":
+        return parts[1]
+    return None
+
+
+def check_package_visibility(
+    raw: str,
+    rel_path: str,
+    allowlisted_targets=PACKAGE_VISIBILITY_ALLOWLIST_TARGETS,
+):
+    target = target_name_for_source_path(rel_path)
+    if target in allowlisted_targets:
+        return []
+    allowed_display = ", ".join(sorted(allowlisted_targets))
     return [
-        f"[testable-seam-allowlist] {rel_path}:{lineno}: use internal instead of package visibility in Sources/RemoteFoundationModels"
+        f"[testable-seam-allowlist] {rel_path}:{lineno}: use internal instead of package visibility in {target or rel_path} (package is permitted exclusively in {allowed_display})"
         for lineno in find_package_visibility_lines(raw)
     ]
 
@@ -430,6 +469,31 @@ def extract_pr_label_check_namespace(workflow_path: str):
             tree.body.pop()
     namespace = {"__name__": "pr_label_check_self_test"}
     exec(compile(tree, workflow_path, "exec"), namespace)
+    return namespace
+
+
+def extract_ci_changes_classifier(workflow_path: str):
+    content = open(workflow_path, encoding="utf-8").read()
+    step_match = re.search(
+        r"^(?P<indent>[ \t]*)- name: Classify changed files[^\n]*\n"
+        r"(?:(?P=indent)  (?!run:)[^\n]*\n)*"
+        r"(?P=indent)  run: \|\n"
+        r"(?P<body>(?:(?:(?P=indent)    .*|[ \t]*)(?:\n|$))+)",
+        content,
+        re.MULTILINE,
+    )
+    if not step_match:
+        raise AssertionError(f"Could not extract Classify changed files step from {workflow_path}")
+    source = textwrap.dedent(step_match.group("body"))
+    # Keep only the pure verification_mode definition (skip git diff execution).
+    tree = ast.parse(source, filename=workflow_path)
+    kept = [
+        node for node in tree.body
+        if isinstance(node, (ast.Import, ast.ImportFrom, ast.FunctionDef))
+    ]
+    mod = ast.Module(body=kept, type_ignores=[])
+    namespace = {"__name__": "ci_changes_classifier_self_test"}
+    exec(compile(mod, workflow_path, "exec"), namespace)
     return namespace
 
 
@@ -489,31 +553,72 @@ def run_self_tests(root: str):
         f"platform-isolation mismatch: {iso_hits}",
     )
 
-    # 2. [testable-seam-allowlist] @testable detection & non-false-positives
-    testable_bad = "\n".join([
+    # 2. [testable-seam-allowlist] multi-target @testable detection, Core-only allowlist & non-false-positives
+    testable_core = "\n".join([
         "import RemoteFoundationModels",
-        "import struct RemoteFoundationModels.JSONObject",
+        "import struct RemoteFoundationModelsCore.JSONObject",
         "@testable import OtherModule",
-        "@testable import RemoteFoundationModels",
+        "@testable import RemoteFoundationModelsCore",
         "@testable",
-        "import RemoteFoundationModels",
-        "@testable import struct RemoteFoundationModels.PreparedGenerationSchema",
-        "@preconcurrency @testable internal import RemoteFoundationModels",
-        "// @testable import RemoteFoundationModels",
-        'let s = "@testable import RemoteFoundationModels"',
+        "import RemoteFoundationModelsCore",
+        "@testable import struct RemoteFoundationModelsCore.PreparedGenerationSchema",
+        "@preconcurrency @testable internal import RemoteFoundationModelsCore",
+        "// @testable import RemoteFoundationModelsCore",
+        'let s = "@testable import RemoteFoundationModelsOpenAI"',
     ])
-    testable_lines = find_testable_import_lines(testable_bad)
-    expect(testable_lines == [4, 5, 7, 8], f"@testable lines expected [4, 5, 7, 8], got {testable_lines}")
+    testable_core_hits = find_testable_imports(testable_core)
+    expect(
+        testable_core_hits
+        == [
+            (4, "RemoteFoundationModelsCore"),
+            (5, "RemoteFoundationModelsCore"),
+            (7, "RemoteFoundationModelsCore"),
+            (8, "RemoteFoundationModelsCore"),
+        ],
+        f"@testable core imports mismatch: {testable_core_hits}",
+    )
+
+    testable_other_targets = "\n".join([
+        "@testable import RemoteFoundationModels",
+        "@testable import RemoteFoundationModelsOpenAI",
+        "@testable import RemoteFoundationModelsGemini",
+        "@testable import RemoteFoundationModelsOpenAICompatible",
+    ])
+    other_target_hits = find_testable_imports(testable_other_targets)
+    expect(
+        other_target_hits
+        == [
+            (1, "RemoteFoundationModels"),
+            (2, "RemoteFoundationModelsOpenAI"),
+            (3, "RemoteFoundationModelsGemini"),
+            (4, "RemoteFoundationModelsOpenAICompatible"),
+        ],
+        f"@testable multi-target detection mismatch: {other_target_hits}",
+    )
 
     allowlist_sample = {"Tests/Allowed.swift"}
-    expect(len(check_testable_seam(testable_bad, "Tests/Forbidden.swift", allowlist_sample)) == 4, "forbidden @testable check")
-    expect(len(check_testable_seam(testable_bad, "Tests/Allowed.swift", allowlist_sample)) == 0, "allowed @testable check")
     expect(
-        len(check_testable_seam("import RemoteFoundationModels\n", "Tests/Allowed.swift", allowlist_sample)) == 1,
+        len(check_testable_seam(testable_core, "Tests/Forbidden.swift", allowlist_sample)) == 4,
+        "forbidden @testable Core check",
+    )
+    expect(
+        len(check_testable_seam(testable_other_targets, "Tests/Forbidden.swift", allowlist_sample)) == 4,
+        "forbidden @testable non-Core targets check",
+    )
+    expect(
+        len(check_testable_seam(testable_core, "Tests/Allowed.swift", allowlist_sample)) == 0,
+        "allowed @testable Core check",
+    )
+    expect(
+        len(check_testable_seam(testable_other_targets, "Tests/Allowed.swift", allowlist_sample)) == 5,
+        "allowlisted file must reject non-Core @testable targets and flag missing Core import",
+    )
+    expect(
+        len(check_testable_seam("import RemoteFoundationModelsCore\n", "Tests/Allowed.swift", allowlist_sample)) == 1,
         "stale allowlist entry check",
     )
 
-    # 3. [testable-seam-allowlist] zero `package` visibility detection & non-false-positives
+    # 3. [testable-seam-allowlist] two-target `package` allowlist vs leaf-target ban & non-false-positives
     package_sample = "\n".join([
         "package var topLevel = 1",
         "struct S {",
@@ -536,6 +641,21 @@ def run_self_tests(root: str):
         pkg_lines == [1, 3, 4, 5, 6, 7, 8, 9],
         f"package visibility lines expected [1, 3, 4, 5, 6, 7, 8, 9], got {pkg_lines}",
     )
+    expect(
+        len(check_package_visibility(package_sample, "Sources/RemoteFoundationModelsCore/Seam.swift")) == 0,
+        "RemoteFoundationModelsCore must permit package visibility",
+    )
+    expect(
+        len(check_package_visibility(package_sample, "Sources/RemoteFoundationModelsOpenAI/Seam.swift")) == 0,
+        "RemoteFoundationModelsOpenAI must permit package visibility",
+    )
+    for leaf_path in (
+        "Sources/RemoteFoundationModelsGemini/Leaf.swift",
+        "Sources/RemoteFoundationModels/Umbrella.swift",
+        "Sources/RemoteFoundationModelsOpenAICompatible/Leaf.swift",
+    ):
+        leaf_hits = check_package_visibility(package_sample, leaf_path)
+        expect(len(leaf_hits) == 8, f"leaf target {leaf_path} must reject package visibility: {leaf_hits}")
 
     # 4. .github/workflows/pr-label-check.yml embedded Python script
     workflow_path = os.path.join(root, ".github", "workflows", "pr-label-check.yml")
@@ -730,6 +850,31 @@ def run_self_tests(root: str):
             os.symlink(beta_27_3, os.path.join(apps_dir, "Xcode_27.3.app"))
             expect_rejected(apps_dir, "reject Xcode < 27.3 and 27.3 beta")
 
+    # Suite 7: .github/workflows/ci.yml change classifier covers both product DocC catalogs
+    changes_ns = extract_ci_changes_classifier(ci_workflow_path)
+    verification_mode = changes_ns.get("verification_mode")
+    expect(callable(verification_mode), "ci.yml Classify changed files must define verification_mode(paths)")
+    if callable(verification_mode):
+        expect(
+            verification_mode(["Sources/RemoteFoundationModels/Documentation.docc/Guide.md"]) == "docc",
+            "official DocC-only changes should select docc mode",
+        )
+        expect(
+            verification_mode(["Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/Guide.md"]) == "docc",
+            "OpenAICompatible DocC-only changes should select docc mode",
+        )
+        expect(
+            verification_mode([
+                "Sources/RemoteFoundationModels/Documentation.docc/Guide.md",
+                "Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/Guide.md",
+            ]) == "docc",
+            "combined DocC-only changes across both products should select docc mode",
+        )
+        expect(
+            verification_mode(["Sources/RemoteFoundationModelsOpenAICompatible/OpenAI.swift"]) == "full",
+            "OpenAICompatible source changes should select full mode",
+        )
+
     return failures
 
 
@@ -762,7 +907,7 @@ if self_test_errors:
     sys.exit(1)
 
 if run_mode == "self-test":
-    print(f"Static guardrail self-tests PASSED (6 suites, {self_test_ms:.1f}ms).")
+    print(f"Static guardrail self-tests PASSED (7 suites, {self_test_ms:.1f}ms).")
     sys.exit(0)
 
 errors = []
@@ -773,8 +918,9 @@ for path in all_swift:
     raw = open(path, encoding="utf-8").read()
     errors.extend(check_platform_isolation(raw, rel(path)))
 
-# 2. Testable-seam discipline: zero `package` declarations in production sources and
-#    `@testable import RemoteFoundationModels` restricted to the explicit deep-module allowlist.
+# 2. Testable-seam discipline: `package` declarations permitted exclusively in the designated seam
+#    targets (`RemoteFoundationModelsCore` and `RemoteFoundationModelsOpenAI`), leaf targets strictly
+#    `internal`, and `@testable import RemoteFoundationModelsCore` restricted to the 3-file allowlist.
 for allowed_rel in sorted(TESTABLE_ALLOWLIST):
     if not os.path.isfile(os.path.join(repo_root, allowed_rel)):
         errors.append(
@@ -785,12 +931,25 @@ for path in swift_files(["Tests"]):
     raw = open(path, encoding="utf-8").read()
     errors.extend(check_testable_seam(raw, rel(path), TESTABLE_ALLOWLIST))
 
-prod_swift = swift_files(["Sources/RemoteFoundationModels"])
-for path in prod_swift:
-    raw = open(path, encoding="utf-8").read()
-    errors.extend(check_package_visibility(raw, rel(path)))
+sources_root = os.path.join(repo_root, "Sources")
+for seam_target in sorted(PACKAGE_VISIBILITY_ALLOWLIST_TARGETS):
+    if not os.path.isdir(os.path.join(sources_root, seam_target)):
+        errors.append(
+            f"[testable-seam-allowlist] Allowlisted package-visibility target does not exist: Sources/{seam_target}"
+        )
 
-# 3. 800 effective-LOC ceiling (excluding comments and blank lines) for non-test production Swift files
+prod_target_dirs = [
+    os.path.join("Sources", name)
+    for name in sorted(os.listdir(sources_root))
+    if os.path.isdir(os.path.join(sources_root, name)) and name not in TEST_SUPPORT_TARGETS
+]
+prod_swift = swift_files(prod_target_dirs)
+
+for path in swift_files(["Sources"]):
+    raw = open(path, encoding="utf-8").read()
+    errors.extend(check_package_visibility(raw, rel(path), PACKAGE_VISIBILITY_ALLOWLIST_TARGETS))
+
+# 3. 800 effective-LOC ceiling (excluding comments and blank lines) for all production Swift targets
 for path in prod_swift:
     raw = open(path, encoding="utf-8").read()
     loc = effective_loc(raw)
@@ -943,7 +1102,7 @@ run_platform_builds() {
     (
       cd "$REPO_ROOT"
       xcodebuild build-for-testing \
-        -scheme RemoteFoundationModels \
+        -scheme RemoteFoundationModels-Package \
         -destination "generic/platform=$platform" \
         -derivedDataPath "$derived_dir" \
         CODE_SIGNING_ALLOWED=NO \
@@ -981,26 +1140,31 @@ run_docc() {
   docc_dir="$(mktemp -d -t rfm-docc-XXXXXX)"
   trap 'rm -rf "$docc_dir"' RETURN
 
-  echo "==> [docc] Running xcodebuild docbuild with --warnings-as-errors..."
-  set +e
-  (
-    cd "$REPO_ROOT"
-    xcodebuild docbuild \
-      -scheme RemoteFoundationModels \
-      -destination 'platform=macOS' \
-      -derivedDataPath "$docc_dir" \
-      -quiet \
-      OTHER_DOCC_FLAGS="--warnings-as-errors"
-  )
-  local rc=$?
-  set -e
+  local schemes=(RemoteFoundationModels RemoteFoundationModelsOpenAICompatible)
+  local scheme
+  for scheme in "${schemes[@]}"; do
+    echo "==> [docc/$scheme] Running xcodebuild docbuild with --warnings-as-errors..."
+    set +e
+    (
+      cd "$REPO_ROOT"
+      xcodebuild docbuild \
+        -scheme "$scheme" \
+        -destination 'platform=macOS' \
+        -derivedDataPath "$docc_dir/$scheme" \
+        -quiet \
+        OTHER_DOCC_FLAGS="--warnings-as-errors"
+    )
+    local rc=$?
+    set -e
 
-  if [[ $rc -ne 0 ]]; then
-    echo "FAILED [docc] (exit $rc)." >&2
-    return $rc
-  fi
+    if [[ $rc -ne 0 ]]; then
+      echo "FAILED [docc/$scheme] (exit $rc)." >&2
+      return $rc
+    fi
+    echo "==> [docc/$scheme] PASSED with zero warnings."
+  done
 
-  echo "==> [docc] PASSED with zero warnings."
+  echo "==> [docc] PASSED with zero warnings (${schemes[*]})."
 }
 
 case "$MODE" in

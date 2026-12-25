@@ -1,5 +1,5 @@
 public import Foundation
-public import RemoteFoundationModels
+public import RemoteFoundationModelsCore
 import Synchronization
 
 /// Errors thrown by `StubHTTPTransport` when its stub queue is exhausted.

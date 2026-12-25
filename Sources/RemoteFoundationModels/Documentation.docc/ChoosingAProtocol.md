@@ -70,60 +70,37 @@ The factories join paths at a slash, preserve encoded path components and routin
 
 Inspect the model's nonthrowing `endpointURL` before deploying. A prefix ending in `responses`, `models` or `v1` can be a legitimate proxy address and doesn't cause a configuration error.
 
-### Local and OpenAI-compatible servers
+### Reverse Proxies and Third-Party Gateways
 
-Only configure differences your server needs. The adapter doesn't infer capabilities from a model ID or retry HTTP 400 errors with fewer parameters.
-
-For a local server, use its full API prefix (for example, `http://localhost:11434/v1`) as `localAPIPrefix` and a model ID it serves, such as `qwen3:8b`. Use `.none` only if the server doesn't require authentication.
+For corporate reverse proxies serving the official OpenAI or Gemini wire contract, pass the proxy's full API prefix to `baseURL` on ``RemoteEndpoint/openAI(baseURL:authentication:extraHeaders:transport:)`` or ``RemoteEndpoint/gemini(baseURL:apiVersion:authentication:extraHeaders:transport:)``. For third-party gateways with non-official wire variations (such as OpenRouter, Azure OpenAI, DeepSeek, Ollama, vLLM, or Meta Responses), import the opt-in `RemoteFoundationModelsOpenAICompatible` library product.
 
 ```swift
-let local = try RemoteEndpoint.openAI(baseURL: localAPIPrefix, authentication: .none)
-let localModel = OpenAIChatCompletionsModel(
-  id: localModelID,
-  endpoint: local,
-  options: .init(
-    structuredOutput: .jsonSchema(.init(constraintEncoding: .descriptionHints)),
-    tools: .init(schema: .init(strict: false)),
-    compatibility: .init(extractsTaggedReasoning: true)
-  )
+let proxy = try RemoteEndpoint.openAI(baseURL: proxyAPIPrefix, authentication: .apiKey(proxyKey))
+let proxyChat = OpenAIChatCompletionsModel(
+  id: chatID,
+  endpoint: proxy,
+  options: .init(tools: .init(schema: .init(strict: false)))
 )
-```
-
-Here only output constraints move to descriptions. The non-strict tools keep their constraint keywords and allow optional parameters to be omitted. See <doc:StructuredOutputAndTools> for the independent output and tool settings.
-
-If the server also supports Responses, reuse the endpoint. Verify multi-turn reasoning and tool replay separately: a successful text prompt doesn't establish support for either.
-
-```swift
-let gatewayResponses = OpenAIResponsesModel(
-  id: localModelID, endpoint: local, options: .init(tools: .init(schema: .init(strict: false)))
+let proxyResponses = OpenAIResponsesModel(
+  id: responsesID,
+  endpoint: proxy,
+  options: .init(tools: .init(schema: .init(strict: false)))
 )
 ```
 
 Neither OpenAI protocol supports top-K sampling (`.random(top:seed:)`). Omit `samplingMode` or use `.random(probabilityThreshold: 0.9)` for top-P. Only Chat Completions accepts a seed with top-P, up to `Int64.max`. Both adapters reject unsupported requests with ``RemoteModelError/invalidRequest(message:)`` before credential lookup or HTTP. They don't convert top-K to top-P, drop a seed or clamp it to a different value.
 
-``OpenAIChatCompletionsModel/Compatibility/usesLegacyMaxTokens`` changes only the field name for a requested token limit. ``OpenAIChatCompletionsModel/Compatibility/includesStreamUsage`` requests a final usage frame by default. Disabling it omits `stream_options` but doesn't discard usage a server sends anyway.
-
-For gateways requiring a custom authentication header (such as Azure OpenAI's `api-key`), use ``RemoteAuthentication/headers(provider:)``:
+For proxies requiring a custom authentication header, use ``RemoteAuthentication/headers(provider:)``:
 
 ```swift
-let azure = try RemoteEndpoint.openAI(
-  baseURL: azureDeploymentBaseURL,
-  authentication: .headers { ["api-key": try await secretStore.loadAzureKey()] }
+let customAuth = try RemoteEndpoint.openAI(
+  baseURL: proxyAPIPrefix,
+  authentication: .headers { ["x-proxy-token": try await secretStore.loadProxyToken()] }
 )
-let azureModel = OpenAIChatCompletionsModel(id: deploymentName, endpoint: azure)
+let customAuthModel = OpenAIChatCompletionsModel(id: chatID, endpoint: customAuth)
 ```
 
-``OpenAIResponsesModel`` always sends `"store": false` and never emits `previous_response_id` or `conversation`. [OpenAI](https://developers.openai.com/api/docs/guides/reasoning#preserve-reasoning-without-stored-responses) returns encrypted reasoning items by default in stateless mode. [Meta's Responses API](https://dev.meta.ai/docs/protocols/responses#reasoning-items) requires `include: ["reasoning.encrypted_content"]` to return that state.
-
-Set ``OpenAIResponsesModel/Options/requestsEncryptedReasoning`` to `true` for endpoints that require this selector. The adapter sends it on every request, including tool rounds, without inspecting the host or model ID. ``OpenAIResponsesModel/Options/reasoningScope`` independently selects which returned items to replay.
-
-```swift
-let endpoint = try RemoteEndpoint.openAI(baseURL: gatewayPrefix, authentication: .apiKey(key))
-let model = OpenAIResponsesModel(
-  id: modelID, endpoint: endpoint,
-  options: .init(requestsEncryptedReasoning: true)
-)
-```
+``OpenAIResponsesModel`` always sends `"store": false` and never emits `previous_response_id` or `conversation`. [OpenAI](https://developers.openai.com/api/docs/guides/reasoning#preserve-reasoning-without-stored-responses) returns encrypted reasoning items by default in stateless mode, and ``OpenAIResponsesModel/Options/reasoningScope`` selects which same-origin items to replay.
 
 ### Gemini Interactions Options
 

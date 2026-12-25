@@ -21,17 +21,52 @@ let package = Package(
     .library(
       name: "RemoteFoundationModels",
       targets: ["RemoteFoundationModels"],
-    )
+    ),
+    .library(
+      name: "RemoteFoundationModelsOpenAICompatible",
+      targets: ["RemoteFoundationModelsOpenAICompatible"],
+    ),
   ],
   targets: [
     .target(
+      name: "RemoteFoundationModelsCore",
+      swiftSettings: sharedSwiftSettings,
+    ),
+    .target(
+      name: "RemoteFoundationModelsOpenAI",
+      dependencies: [
+        "RemoteFoundationModelsCore"
+      ],
+      swiftSettings: sharedSwiftSettings,
+    ),
+    .target(
+      name: "RemoteFoundationModelsGemini",
+      dependencies: [
+        "RemoteFoundationModelsCore"
+      ],
+      swiftSettings: sharedSwiftSettings,
+    ),
+    .target(
       name: "RemoteFoundationModels",
+      dependencies: [
+        "RemoteFoundationModelsCore",
+        "RemoteFoundationModelsOpenAI",
+        "RemoteFoundationModelsGemini",
+      ],
+      swiftSettings: sharedSwiftSettings,
+    ),
+    .target(
+      name: "RemoteFoundationModelsOpenAICompatible",
+      dependencies: [
+        "RemoteFoundationModelsCore",
+        "RemoteFoundationModelsOpenAI",
+      ],
       swiftSettings: sharedSwiftSettings,
     ),
     .target(
       name: "RemoteFoundationModelsTestSupport",
       dependencies: [
-        "RemoteFoundationModels"
+        "RemoteFoundationModelsCore"
       ],
       resources: [
         .copy("Fixtures")
@@ -42,6 +77,16 @@ let package = Package(
       name: "RemoteFoundationModelsTests",
       dependencies: [
         "RemoteFoundationModels",
+        "RemoteFoundationModelsCore",
+        "RemoteFoundationModelsOpenAI",
+        "RemoteFoundationModelsTestSupport",
+      ],
+      swiftSettings: sharedSwiftSettings,
+    ),
+    .testTarget(
+      name: "RemoteFoundationModelsOpenAICompatibleTests",
+      dependencies: [
+        "RemoteFoundationModelsOpenAICompatible",
         "RemoteFoundationModelsTestSupport",
       ],
       swiftSettings: sharedSwiftSettings,
