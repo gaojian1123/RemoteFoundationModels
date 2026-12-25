@@ -202,7 +202,7 @@ final class GenerationChannelSink: Sendable {
     #else
       if isFinalMedia {
         throw RemoteModelError.incompatibleEndpoint(
-          message: "Delivering generated media data entries requires OS 27.2 or later."
+          message: "Delivering generated media data entries requires rebuilding with Xcode 27.2 or later."
         )
       }
     #endif
