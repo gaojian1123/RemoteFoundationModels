@@ -4,7 +4,7 @@ import RemoteFoundationModelsTestSupport
 import Synchronization
 import Testing
 
-@testable import RemoteFoundationModels
+@testable import RemoteFoundationModelsCore
 
 private struct SampleDomainError: Error, Equatable, Sendable {
   var code: String

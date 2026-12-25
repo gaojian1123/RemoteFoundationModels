@@ -1,0 +1,462 @@
+import Foundation
+import FoundationModels
+import RemoteFoundationModelsCore
+
+/// Per-turn input to the dialect's request body encoder.
+struct OpenAIRequestBuildContext: Sendable {
+  let origin: String
+  let bridged: BridgedGenerationRequest
+  let preparedSchemas: PreparedTurnSchemas
+}
+
+/// Incremental delta yielded by an `OpenAITurnDecoder` during SSE or unary JSON ingestion.
+enum OpenAITurnDelta: Sendable, Equatable {
+  case reasoning(entryKey: String, text: String)
+  case text(entryKey: String, text: String)
+  case dataEntry(entryKey: String, entry: CapturedDataEntry)
+}
+
+/// Protocol-normalized reasoning item ready for channel finalization and replay metadata persistence.
+struct OpenAINormalizedReasoningItem: Sendable {
+  var entryKey: String
+  var visibleText: String
+  var signature: Data?
+  var metadata: [String: any ConvertibleToGeneratedContent & Sendable]
+}
+
+/// Protocol-normalized tool call ready for JSON validation and channel emission.
+struct OpenAINormalizedToolCall: Sendable {
+  var callID: String
+  var name: String
+  var arguments: String
+  var metadata: [String: any ConvertibleToGeneratedContent & Sendable]
+  var corruptionDetail: String?
+}
+
+struct OpenAINormalizedMessage: Sendable {
+  var entryKey: String
+  var text: String
+  var metadata: [String: any ConvertibleToGeneratedContent & Sendable] = [:]
+}
+
+/// Protocol-normalized top-level data entry ready for final channel upsert.
+struct OpenAINormalizedDataEntry: Sendable, Equatable {
+  var entryKey: String
+  var entry: CapturedDataEntry
+  var isFinalMedia: Bool = false
+}
+
+/// Protocol-normalized turn snapshot produced by `OpenAITurnDecoder`.
+struct OpenAINormalizedTurn: Sendable {
+  var prematureEOFMessage: String?
+  var usage: RemoteTokenUsage
+  var reasoningItems: [OpenAINormalizedReasoningItem]
+  var toolCalls: [OpenAINormalizedToolCall]
+  var messages: [OpenAINormalizedMessage]
+  var dataEntries: [OpenAINormalizedDataEntry] = []
+  var hasUnfinishedMedia: Bool = false
+  var refusalText: String?
+  var isContentFiltered: Bool
+  var incompleteReason: String?
+}
+
+/// Stateful per-attempt wire decoder turning SSE events or unary JSON into `OpenAITurnDelta`s
+/// and a final `OpenAINormalizedTurn`.
+protocol OpenAITurnDecoder: Sendable {
+  var isTerminal: Bool { get }
+  mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta]
+  mutating func finishSSE() -> [OpenAITurnDelta]
+  mutating func ingestUnaryJSON(_ root: JSONObject, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta]
+  func finalize(isStreaming: Bool, origin: String, roundPrefix: String, didEmitResponseText: Bool)
+    -> OpenAINormalizedTurn
+}
+
+/// Encoded request body paired with any per-turn local function allowlist from `TurnControls`.
+struct OpenAIBuiltRequest: Sendable {
+  let body: JSONObject
+  let allowedFunctionNames: Set<String>?
+  var commitsOnServerAcceptance: Bool = false
+}
+
+/// Minimal 2-operation protocol seam separating OpenAI Chat Completions and Responses dialects
+/// from the shared turn execution driver.
+protocol OpenAIProtocolDialect: Sendable {
+  associatedtype Decoder: OpenAITurnDecoder
+
+  static var supportsToolMedia: Bool { get }
+  static var audioInputPolicy: BridgedGenerationRequest.AudioInputPolicy { get }
+  var protocolID: String { get }
+  var roundPrefixTag: String { get }
+
+  func buildRequest(context: OpenAIRequestBuildContext) throws -> OpenAIBuiltRequest
+  func makeTurnDecoder(output: PreparedGenerationSchema?) -> Decoder
+}
+
+/// Configuration bundle driving a single `OpenAITurnDriver` execution.
+struct OpenAITurnDriverConfiguration: Sendable {
+  var executorURL: URL
+  var runtimeURL: URL
+  var modelID: String
+  var endpoint: OpenAIEndpoint
+  var support: ModelSupport
+  var execution: ExecutionPolicy
+  var imageEncoding: ImageEncoding
+  var reasoningScope: ReasoningReplayScope?
+  var structuredOutput: OpenAIStructuredOutput
+  var toolSchema: OpenAIJSONSchemaOptions
+  var tokenUsageObserver: TokenUsageObserver?
+}
+
+/// Deep shared execution driver for OpenAI Chat Completions and Responses protocols.
+///
+/// Prepares endpoint resolution, `BridgedGenerationRequest`, and `PreparedTurnSchemas` once per turn,
+/// then drives `RemoteHTTPClient`, `GenerationChannelSink`, and turn finalization.
+struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
+  let configuration: OpenAITurnDriverConfiguration
+  let dialect: Dialect
+
+  nonisolated(nonsending) func execute(
+    request: LanguageModelExecutorGenerationRequest,
+    streamingInto channel: LanguageModelExecutorGenerationChannel,
+  ) async throws {
+    try Task.checkCancellation()
+
+    // 1. Validate and resolve inference endpoint + unified resolved-endpoint canonical origin once.
+    let resolvedEndpoint = try EndpointURLResolver.resolveInference(
+      executorURL: configuration.executorURL,
+      runtimeURL: configuration.runtimeURL,
+      protocolID: dialect.protocolID,
+      modelID: configuration.modelID,
+    )
+
+    // 2. Normalize transcript, tool pairing, attachments, and options once per turn.
+    let bridged = try BridgedGenerationRequest(
+      request,
+      imageEncoding: configuration.imageEncoding,
+      supportsToolMedia: Dialect.supportsToolMedia,
+      support: configuration.support,
+      reasoningScope: configuration.reasoningScope,
+      audioPolicy: Dialect.audioInputPolicy,
+    )
+
+    // 3. Prepare output and tool JSON Schemas once per turn.
+    let preparedSchemas = try PreparedTurnSchemas(
+      schema: bridged.schema,
+      tools: bridged.options.effectiveTools,
+      outputEncoding: configuration.structuredOutput.coreEncoding,
+      toolEncoding: configuration.toolSchema.coreEncoding,
+      wrapsNonObjectRoots: configuration.structuredOutput.wrapsNonObjectRoots,
+    )
+
+    let buildContext = OpenAIRequestBuildContext(
+      origin: resolvedEndpoint.canonicalOrigin,
+      bridged: bridged,
+      preparedSchemas: preparedSchemas,
+    )
+    let builtRequest = try dialect.buildRequest(context: buildContext)
+    let validationSchemas = preparedSchemas.restrictingValidation(to: builtRequest.allowedFunctionNames)
+    let endpoint = configuration.endpoint
+    let headers = try await endpoint.prepareHeaders(for: .inference)
+    let httpClient = RemoteHTTPClient(
+      transport: endpoint.transport,
+      retryPolicy: configuration.execution.retryPolicy,
+    )
+    let sink = GenerationChannelSink(channel: channel)
+
+    let httpRequest = headers.makeRequest(
+      method: "POST", url: resolvedEndpoint.url, body: builtRequest.body.encodedData(),
+      timeout: configuration.execution.requestTimeout,
+    )
+    let roundPrefix =
+      "\(request.id.uuidString)_\(dialect.roundPrefixTag)\(request.transcript.count)_\(UUID().uuidString.prefix(8))"
+
+    do {
+      try await httpClient.stream(
+        httpRequest,
+        mode: .sseWithJSONFallback,
+        sseIdleTimeout: configuration.execution.sseIdleTimeout,
+      ) { delivery, attempt in
+        sink.bind(to: attempt)
+        if builtRequest.commitsOnServerAcceptance {
+          attempt.markCommitted()
+        }
+        try await consumeDelivery(
+          delivery,
+          attempt: attempt,
+          roundPrefix: roundPrefix,
+          origin: resolvedEndpoint.canonicalOrigin,
+          preparedSchemas: validationSchemas,
+          sink: sink,
+        )
+      }
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch let failure as RemoteHTTPFailure {
+      throw failure.toFoundationModelsError()
+    }
+  }
+
+  // MARK: - Delivery Consumption
+
+  private struct DeliveryEmissionState {
+    let roundPrefix: String
+    let outputFormat: OpenAIStructuredOutput?
+    var envelope: OpenAIOutputEnvelope?
+    var streamedJSON = ""
+    var streamedReasoningKeys: Set<String> = []
+    let sink: GenerationChannelSink
+
+    var structuredSegmentID: String? { outputFormat == nil ? nil : roundPrefix }
+  }
+
+  private nonisolated(nonsending) func consumeDelivery(
+    _ delivery: RemoteHTTPDelivery,
+    attempt: RemoteHTTPAttempt,
+    roundPrefix: String,
+    origin: String,
+    preparedSchemas: PreparedTurnSchemas,
+    sink: GenerationChannelSink,
+  ) async throws {
+    let outputFormat = preparedSchemas.output == nil ? nil : configuration.structuredOutput
+    var decoder = dialect.makeTurnDecoder(output: preparedSchemas.output)
+    let isStreaming = delivery.isSSE
+    var emission = DeliveryEmissionState(
+      roundPrefix: roundPrefix, outputFormat: outputFormat,
+      envelope: preparedSchemas.output?.usesEnvelope == true ? OpenAIOutputEnvelope() : nil, sink: sink,
+    )
+
+    switch delivery {
+    case .sse(let eventStream):
+      for try await event in eventStream {
+        try Task.checkCancellation()
+        let deltas = try decoder.ingestSSEEvent(event, attempt: attempt)
+        try await dispatchDeltas(deltas, state: &emission)
+        if decoder.isTerminal { break }
+      }
+      // Mandatory post-loop cancellation check before emitting trailing/final events.
+      try Task.checkCancellation()
+
+      try await dispatchDeltas(decoder.finishSSE(), state: &emission)
+
+    case .buffered(let response):
+      let root: JSONObject
+      do {
+        root = try JSONObject.parse(response.body)
+      } catch {
+        throw RemoteModelError.incompatibleEndpoint(
+          statusCode: response.statusCode,
+          message: "Expected JSON object in OpenAI response: \(error.localizedDescription)",
+        )
+      }
+
+      let deltas = try decoder.ingestUnaryJSON(root, attempt: attempt)
+      try await dispatchDeltas(deltas, state: &emission)
+    }
+
+    let turn = decoder.finalize(
+      isStreaming: isStreaming, origin: origin, roundPrefix: roundPrefix,
+      didEmitResponseText: sink.didEmitResponseText,
+    )
+    try await finalizeTurn(
+      turn,
+      isStreaming: isStreaming,
+      preparedSchemas: preparedSchemas,
+      emission: emission,
+    )
+  }
+
+  private nonisolated(nonsending) func dispatchDeltas(
+    _ deltas: [OpenAITurnDelta],
+    state: inout DeliveryEmissionState,
+  ) async throws {
+    for delta in deltas {
+      try Task.checkCancellation()
+      switch delta {
+      case .reasoning(let entryKey, let text):
+        guard !text.isEmpty else { continue }
+        state.streamedReasoningKeys.insert(entryKey)
+        try await state.sink.appendReasoningText(text, entryID: "\(state.roundPrefix)_\(entryKey)")
+
+      case .text(let entryKey, let text):
+        guard state.outputFormat != .jsonObject, !text.isEmpty else { continue }
+        let visible = state.envelope?.consume(text) ?? text
+        guard !visible.isEmpty else { continue }
+        if state.outputFormat != nil { state.streamedJSON.append(visible) }
+        try await state.sink.appendResponseText(
+          visible, entryID: "\(state.roundPrefix)_\(entryKey)", segmentID: state.structuredSegmentID,
+        )
+
+      case .dataEntry(let entryKey, let entry):
+        try await state.sink.updateDataEntry(entry, entryID: "\(state.roundPrefix)_\(entryKey)")
+      }
+    }
+  }
+
+  // MARK: - Unified Turn Finalization
+
+  private nonisolated(nonsending) func finalizeTurn(
+    _ turn: OpenAINormalizedTurn,
+    isStreaming: Bool,
+    preparedSchemas: PreparedTurnSchemas,
+    emission: DeliveryEmissionState,
+  ) async throws {
+    try Task.checkCancellation()
+    let sink = emission.sink
+    let roundPrefix = emission.roundPrefix
+
+    // 1. Premature EOF guard for streaming responses.
+    if isStreaming, let prematureEOF = turn.prematureEOFMessage {
+      throw RemoteModelError.streamInterrupted(message: prematureEOF)
+    }
+
+    // 2. Report token usage before validation so observers see usage even if schema validation fails.
+    sink.notifyUsageObserver(turn.usage, observer: configuration.tokenUsageObserver)
+    try sink.checkCancellation()
+
+    // A blocked or incomplete response must never authorize a tool invocation.
+    let rawText = turn.messages.map(\.text).joined(separator: "\n")
+    let answer = emission.envelope == nil ? rawText : OpenAIOutputEnvelope.completeValue(in: rawText)
+    let hasAnswer = answer?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    let hasFinalMedia = turn.dataEntries.contains(where: \.isFinalMedia)
+    if turn.isContentFiltered {
+      throw LanguageModelError.guardrailViolation(
+        .init(debugDescription: "Response blocked by content_filter.")
+      )
+    }
+    if let refusal = turn.refusalText, !refusal.isEmpty, (!hasAnswer && !hasFinalMedia) || !turn.toolCalls.isEmpty {
+      throw LanguageModelError.refusal(
+        .init(explanation: refusal, debugDescription: "The model refused to respond.")
+      )
+    }
+    if let reason = turn.incompleteReason {
+      if preparedSchemas.output != nil {
+        throw GeneratedContent.ParsingError(
+          rawContent: rawText,
+          debugDescription: "Structured output was incomplete.",
+        )
+      }
+      if !turn.toolCalls.isEmpty || turn.hasUnfinishedMedia
+        || (!hasAnswer && !sink.didEmitResponseText && !hasFinalMedia)
+      {
+        throw RemoteModelError.streamInterrupted(message: "Response output was incomplete (reason: \(reason)).")
+      }
+    } else if turn.hasUnfinishedMedia {
+      throw RemoteModelError.streamInterrupted(message: "Response image generation did not complete.")
+    }
+
+    // 3. Validate all assembled tool calls (wire integrity, JSON object syntax, and `@Guide` constraints).
+    if !turn.toolCalls.isEmpty {
+      for call in turn.toolCalls {
+        guard !call.callID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+          !call.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+          call.corruptionDetail == nil
+        else {
+          let detail = call.corruptionDetail.map { " (\($0))" } ?? ""
+          throw RemoteModelError.incompatibleEndpoint(
+            statusCode: sink.responseStatusCode,
+            message: "Invalid tool call wire frame\(detail).",
+          )
+        }
+        do {
+          _ = try JSONObject.parse(call.arguments)
+        } catch {
+          throw GeneratedContent.ParsingError(
+            rawContent: call.arguments,
+            underlyingError: error,
+            debugDescription: "Malformed JSON object in tool call arguments.",
+          )
+        }
+        guard (try? GeneratedContent(json: call.arguments)) != nil else {
+          throw GeneratedContent.ParsingError(
+            rawContent: call.arguments,
+            debugDescription: "Malformed JSON object in tool call arguments.",
+          )
+        }
+        try preparedSchemas.validateToolArguments(call.arguments, forToolNamed: call.name)
+      }
+    }
+
+    // 4. Backfill unstreamed reasoning text, signatures, and metadata.
+    var emittedReasoningKeys = emission.streamedReasoningKeys
+    for item in turn.reasoningItems {
+      let entryID = "\(roundPrefix)_\(item.entryKey)"
+      if !emittedReasoningKeys.contains(item.entryKey) && !item.visibleText.isEmpty {
+        emittedReasoningKeys.insert(item.entryKey)
+        try await sink.appendReasoningText(item.visibleText, entryID: entryID)
+      }
+      if let signature = item.signature, !signature.isEmpty {
+        try await sink.updateReasoningSignature(signature, entryID: entryID)
+      }
+      if !item.metadata.isEmpty {
+        try await sink.updateReasoningMetadata(Self.erasedMetadata(item.metadata), entryID: entryID)
+      }
+    }
+
+    // 5. Tool-only rounds need no answer. A malformed envelope may have emitted no fragments at all.
+    let streamed = sink.didEmitResponseText
+    var finalText = rawText
+    let expectsAnswer = turn.toolCalls.isEmpty || (emission.envelope != nil && !rawText.allSatisfy(\.isWhitespace))
+    if expectsAnswer {
+      guard let answer else {
+        throw GeneratedContent.ParsingError(
+          rawContent: rawText, debugDescription: "Expected a JSON object with exactly one 'value' field.",
+        )
+      }
+      finalText = try preparedSchemas.output?.validateOutput(answer) ?? answer
+    }
+    let tokenCount = max(1, turn.usage.outputTokens)
+    if !streamed, expectsAnswer, let last = turn.messages.last, !finalText.isEmpty {
+      try await sink.appendResponseText(
+        finalText, entryID: "\(roundPrefix)_\(last.entryKey)", tokenCount: tokenCount,
+      )
+    } else if streamed, let segmentID = emission.structuredSegmentID, finalText != emission.streamedJSON,
+      let entryID = sink.lastResponseEntryID
+    {
+      // A late snapshot can extend an earlier fragment after a later one has already streamed.
+      try await sink.replaceResponseText(finalText, entryID: entryID, segmentID: segmentID, tokenCount: tokenCount)
+    }
+
+    // 6. Emit final top-level data entries (overwriting any progressive previews by entryKey).
+    for item in turn.dataEntries {
+      try await sink.updateDataEntry(
+        item.entry, entryID: "\(roundPrefix)_\(item.entryKey)", isFinalMedia: item.isFinalMedia,
+      )
+    }
+
+    // 6b. Pure-media free-text turns require an empty response entry so FoundationModels succeeds and records usage.
+    if preparedSchemas.output == nil, turn.toolCalls.isEmpty, !sink.didEmitResponseText, hasFinalMedia {
+      try await sink.emitEmptyResponseText(entryID: "\(roundPrefix)_response")
+    }
+
+    // 7. A late delta can update an earlier entry. Bind each snapshot to its own channel key.
+    if sink.didEmitResponseText {
+      let messages = streamed ? turn.messages[...] : turn.messages.suffix(1)
+      for message in messages where !message.metadata.isEmpty {
+        try await sink.updateResponseMetadata(
+          Self.erasedMetadata(message.metadata), entryID: "\(roundPrefix)_\(message.entryKey)",
+        )
+      }
+    }
+
+    // 8. Emit the validated tool round and attach usage once.
+    if !turn.toolCalls.isEmpty {
+      let toolCallsEntryID = "\(roundPrefix)_tool_calls"
+      for call in turn.toolCalls {
+        try await sink.emitToolCall(
+          entryID: toolCallsEntryID,
+          callID: call.callID,
+          name: call.name,
+          arguments: call.arguments,
+          metadata: Self.erasedMetadata(call.metadata),
+        )
+      }
+    }
+    try await sink.attachUsage(turn.usage, preferToolCalls: !turn.toolCalls.isEmpty)
+  }
+
+  private static func erasedMetadata(
+    _ metadata: [String: any ConvertibleToGeneratedContent & Sendable]
+  ) -> [String: any ConvertibleToGeneratedContent] {
+    metadata.mapValues { $0 }
+  }
+}

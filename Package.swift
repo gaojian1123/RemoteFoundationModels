@@ -25,13 +25,36 @@ let package = Package(
   ],
   targets: [
     .target(
+      name: "RemoteFoundationModelsCore",
+      swiftSettings: sharedSwiftSettings,
+    ),
+    .target(
+      name: "RemoteFoundationModelsOpenAI",
+      dependencies: [
+        "RemoteFoundationModelsCore"
+      ],
+      swiftSettings: sharedSwiftSettings,
+    ),
+    .target(
+      name: "RemoteFoundationModelsGemini",
+      dependencies: [
+        "RemoteFoundationModelsCore"
+      ],
+      swiftSettings: sharedSwiftSettings,
+    ),
+    .target(
       name: "RemoteFoundationModels",
+      dependencies: [
+        "RemoteFoundationModelsCore",
+        "RemoteFoundationModelsOpenAI",
+        "RemoteFoundationModelsGemini",
+      ],
       swiftSettings: sharedSwiftSettings,
     ),
     .target(
       name: "RemoteFoundationModelsTestSupport",
       dependencies: [
-        "RemoteFoundationModels"
+        "RemoteFoundationModelsCore"
       ],
       resources: [
         .copy("Fixtures")
@@ -42,6 +65,7 @@ let package = Package(
       name: "RemoteFoundationModelsTests",
       dependencies: [
         "RemoteFoundationModels",
+        "RemoteFoundationModelsCore",
         "RemoteFoundationModelsTestSupport",
       ],
       swiftSettings: sharedSwiftSettings,

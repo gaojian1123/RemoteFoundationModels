@@ -1,5 +1,5 @@
 ---
-applyTo: "Sources/RemoteFoundationModels/OpenAI/**/*.swift,Sources/RemoteFoundationModels/Gemini/**/*.swift,Sources/RemoteFoundationModels/Shared/RemoteHTTPClient*.swift"
+applyTo: "Sources/RemoteFoundationModelsOpenAI/**/*.swift,Sources/RemoteFoundationModelsGemini/**/*.swift,Sources/RemoteFoundationModelsCore/Shared/RemoteHTTPClient*.swift"
 excludeAgent: "cloud-agent"
 ---
 
