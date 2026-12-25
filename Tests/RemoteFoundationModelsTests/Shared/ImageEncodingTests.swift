@@ -257,17 +257,19 @@ struct ImageEncodingTests {
     }
 
     // Additional OS 27.2+ coverage via Transcript.DataAttachment.
-    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
-      let encoded = try await captureEncodedImage(
-        segment: .init(content: .data(.init(contentType: .jpeg, content: dirtyJPEG))),
-        encoding: encoding,
-      )
-      #expect(encoded.mimeType == "image/jpeg")
-      #expect(encoded.pixelWidth == 80)
-      #expect(encoded.pixelHeight == 160)
-      #expect(encoded.dataURI.hasPrefix("data:image/jpeg;base64,"))
-      try assertMetadataStripped(from: encoded.data)
-    }
+    #if canImport(FoundationModels, _version: 2.1.14)
+      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+        let encoded = try await captureEncodedImage(
+          segment: .init(content: .data(.init(contentType: .jpeg, content: dirtyJPEG))),
+          encoding: encoding,
+        )
+        #expect(encoded.mimeType == "image/jpeg")
+        #expect(encoded.pixelWidth == 80)
+        #expect(encoded.pixelHeight == 160)
+        #expect(encoded.dataURI.hasPrefix("data:image/jpeg;base64,"))
+        try assertMetadataStripped(from: encoded.data)
+      }
+    #endif
   }
 
   @Test(
@@ -297,12 +299,14 @@ struct ImageEncodingTests {
         width: longEdge, height: shortEdge,
       )
     }
-    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
-      try await expectBlueImage(
-        .init(content: .data(.init(contentType: .heic, content: heic))),
-        width: shortEdge, height: longEdge,
-      )
-    }
+    #if canImport(FoundationModels, _version: 2.1.14)
+      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+        try await expectBlueImage(
+          .init(content: .data(.init(contentType: .heic, content: heic))),
+          width: shortEdge, height: longEdge,
+        )
+      }
+    #endif
   }
 
   @Test("Flattens transparent CGImage onto opaque white sRGB without upscaling small images")
@@ -444,19 +448,21 @@ struct ImageEncodingTests {
     }
 
     // Additional OS 27.2+ coverage via Transcript.DataAttachment.
-    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
-      let pngFromDirty = try await captureEncodedImage(
-        segment: .init(content: .data(.init(contentType: .jpeg, content: dirtyJPEG))),
-        encoding: .losslessPNG,
-      )
-      try assertMetadataStripped(from: pngFromDirty.data)
+    #if canImport(FoundationModels, _version: 2.1.14)
+      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+        let pngFromDirty = try await captureEncodedImage(
+          segment: .init(content: .data(.init(contentType: .jpeg, content: dirtyJPEG))),
+          encoding: .losslessPNG,
+        )
+        try assertMetadataStripped(from: pngFromDirty.data)
 
-      let stripped = try await captureEncodedImage(
-        segment: .init(content: .data(.init(contentType: .png, content: annotatedPNG))),
-        encoding: pngEncoding,
-      )
-      try assertPNGTextMetadataStripped(from: stripped.data)
-    }
+        let stripped = try await captureEncodedImage(
+          segment: .init(content: .data(.init(contentType: .png, content: annotatedPNG))),
+          encoding: pngEncoding,
+        )
+        try assertPNGTextMetadataStripped(from: stripped.data)
+      }
+    #endif
   }
 
   @Test("maxLongEdge nil disables downscaling while still baking EXIF orientation upright")
@@ -484,15 +490,17 @@ struct ImageEncodingTests {
       #expect(fileEncoded.pixelHeight == 260)
     }
 
-    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
-      let dataEncoded = try await captureEncodedImage(
-        segment: .init(content: .data(.init(contentType: .jpeg, content: dirtyJPEG))),
-        encoding: unscaled,
-      )
-      #expect(dataEncoded.mimeType == "image/png")
-      #expect(dataEncoded.pixelWidth == 100)
-      #expect(dataEncoded.pixelHeight == 260)
-    }
+    #if canImport(FoundationModels, _version: 2.1.14)
+      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+        let dataEncoded = try await captureEncodedImage(
+          segment: .init(content: .data(.init(contentType: .jpeg, content: dirtyJPEG))),
+          encoding: unscaled,
+        )
+        #expect(dataEncoded.mimeType == "image/png")
+        #expect(dataEncoded.pixelWidth == 100)
+        #expect(dataEncoded.pixelHeight == 260)
+      }
+    #endif
   }
 
   @Test("ImageEncoding clamps invalid bounds across init, mutation, and Codable")
@@ -569,27 +577,29 @@ struct ImageEncodingTests {
       #expect(error.errorDescription?.isEmpty == false)
     }
 
-    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
-      for encoding in [ImageEncoding.default, ImageEncoding(format: .png, maxLongEdge: nil)] {
-        for badBytes in [Data(), Data("not-an-image".utf8)] {
-          let transport = StubHTTPTransport()
-          let model = OpenAIResponsesModel(
-            id: "gpt-5",
-            endpoint: .openAI(
-              authentication: .apiKey("sk-test"), transport: transport,
-            ),
-            options: .init(imageEncoding: encoding),
-          )
-          let session = LanguageModelSession(model: model)
-          let badPrompt = Prompt {
-            Attachment(data: badBytes, contentType: .jpeg)
+    #if canImport(FoundationModels, _version: 2.1.14)
+      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+        for encoding in [ImageEncoding.default, ImageEncoding(format: .png, maxLongEdge: nil)] {
+          for badBytes in [Data(), Data("not-an-image".utf8)] {
+            let transport = StubHTTPTransport()
+            let model = OpenAIResponsesModel(
+              id: "gpt-5",
+              endpoint: .openAI(
+                authentication: .apiKey("sk-test"), transport: transport,
+              ),
+              options: .init(imageEncoding: encoding),
+            )
+            let session = LanguageModelSession(model: model)
+            let badPrompt = Prompt {
+              Attachment(data: badBytes, contentType: .jpeg)
+            }
+            await #expect(throws: ImageEncodingError.unreadableImageData) {
+              try await session.respond(to: badPrompt)
+            }
+            #expect(transport.recordedRequests.isEmpty)
           }
-          await #expect(throws: ImageEncodingError.unreadableImageData) {
-            try await session.respond(to: badPrompt)
-          }
-          #expect(transport.recordedRequests.isEmpty)
         }
       }
-    }
+    #endif
   }
 }

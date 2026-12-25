@@ -175,29 +175,37 @@ final class GenerationChannelSink: Sendable {
   // MARK: - Data Entry Events
 
   func updateDataEntry(_ entry: CapturedDataEntry, entryID: String, isFinalMedia: Bool = false) async throws {
-    guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+    #if canImport(FoundationModels, _version: 2.1.14)
+      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+        if isFinalMedia {
+          throw RemoteModelError.incompatibleEndpoint(
+            message: "Delivering generated media data entries requires OS 27.2 or later."
+          )
+        }
+        return
+      }
+      guard let contentType = entry.resolvedContentType else {
+        if isFinalMedia {
+          throw RemoteModelError.incompatibleEndpoint(
+            message: "Unsupported media content type for transcript data entry."
+          )
+        }
+        return
+      }
+      let metadata = (try? GeneratedContent(json: entry.metadataJSON)) ?? GeneratedContent(properties: [:])
+      try await send(
+        .data(
+          entryID: entryID,
+          action: .update(contentType: contentType, content: entry.content, metadata: metadata),
+        )
+      )
+    #else
       if isFinalMedia {
         throw RemoteModelError.incompatibleEndpoint(
           message: "Delivering generated media data entries requires OS 27.2 or later."
         )
       }
-      return
-    }
-    guard let contentType = entry.resolvedContentType else {
-      if isFinalMedia {
-        throw RemoteModelError.incompatibleEndpoint(
-          message: "Unsupported media content type for transcript data entry."
-        )
-      }
-      return
-    }
-    let metadata = (try? GeneratedContent(json: entry.metadataJSON)) ?? GeneratedContent(properties: [:])
-    try await send(
-      .data(
-        entryID: entryID,
-        action: .update(contentType: contentType, content: entry.content, metadata: metadata),
-      )
-    )
+    #endif
   }
 
   // MARK: - Tool Call Events

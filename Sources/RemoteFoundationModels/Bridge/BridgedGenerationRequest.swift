@@ -165,14 +165,19 @@ struct BridgedGenerationRequest: Sendable {
       case .response(let response, _, _): unsupported = [.response(response)]
       case .toolCall(let call, _, _): unsupported = [.toolCalls(.init([call]))]
       case .data(let captured, _):
-        if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *),
-          let type = captured.resolvedContentType
-        {
-          let meta = (try? GeneratedContent(json: captured.metadataJSON)) ?? GeneratedContent(properties: [:])
-          unsupported = [
-            .data(Transcript.DataEntry(id: captured.id, contentType: type, content: captured.content, metadata: meta))
-          ]
-        }
+        #if canImport(FoundationModels, _version: 2.1.14)
+          if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *),
+            let type = captured.resolvedContentType
+          {
+            let meta = (try? GeneratedContent(json: captured.metadataJSON)) ?? GeneratedContent(properties: [:])
+            unsupported = [
+              .data(
+                Transcript.DataEntry(id: captured.id, contentType: type, content: captured.content, metadata: meta))
+            ]
+          }
+        #else
+          _ = captured
+        #endif
       }
       throw LanguageModelError.unsupportedTranscriptContent(
         .init(
@@ -345,9 +350,9 @@ struct BridgedGenerationRequest: Sendable {
             pairedCalls[call.entry, default: []].insert(call.offset)
             pairedOutputs.insert(index)
           }
-        case .instructions, .response, .reasoning, .data:
+        case .instructions, .response, .reasoning:
           break
-        @unknown default:
+        default:
           break
         }
       }
@@ -436,12 +441,14 @@ struct BridgedGenerationRequest: Sendable {
         let content = try attachmentEncoder.encodeContent(from: output.segments, sourceEntry: entry)
         turns.append(.toolOutput(id: output.id, toolName: output.toolName, content: content))
 
-      case .data(let dataEntry):
-        if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
-          pendingAssistantItems.append(.data(CapturedDataEntry(dataEntry), transcriptIndex: index))
-        }
-
-      @unknown default:
+      default:
+        #if canImport(FoundationModels, _version: 2.1.14)
+          if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *),
+            case .data(let dataEntry) = entry
+          {
+            pendingAssistantItems.append(.data(CapturedDataEntry(dataEntry), transcriptIndex: index))
+          }
+        #endif
         continue
       }
     }
@@ -647,92 +654,88 @@ struct BridgedGenerationRequest: Sendable {
         }
         return .image(encoded, label: label)
 
-      case .data(let dataAttachment):
-        if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
-          let kind = try resolve(dataAttachment.contentType, in: sourceEntry)
-          let data = dataAttachment.content
-          switch kind {
-          case .image:
-            let encoded = try imageEncoding.encode(imageData: data)
-            return .image(encoded, label: label)
-          case .audio(let format):
-            guard format.hasValidHeader(data) else {
-              throw LanguageModelError.unsupportedTranscriptContent(
-                .init(
-                  unsupportedContent: [sourceEntry],
-                  debugDescription: "Invalid \(format.rawValue) audio attachment header or alignment.",
-                )
-              )
-            }
-            let meta = try? JSONObject.parse(dataAttachment.metadata.jsonString)
-            let sampleRate = meta?["sampleRate"]?.intValue
-            if let sampleRate, sampleRate <= 0 {
-              throw LanguageModelError.unsupportedTranscriptContent(
-                .init(
-                  unsupportedContent: [sourceEntry],
-                  debugDescription: "Audio sampleRate must be positive.",
-                )
-              )
-            }
-            if format == .linearPCM {
-              if let channels = meta?["channels"]?.intValue, channels != 1 {
+      default:
+        #if canImport(FoundationModels, _version: 2.1.14)
+          if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *),
+            case .data(let dataAttachment) = attachmentSegment.content
+          {
+            let kind = try resolve(dataAttachment.contentType, in: sourceEntry)
+            let data = dataAttachment.content
+            switch kind {
+            case .image:
+              let encoded = try imageEncoding.encode(imageData: data)
+              return .image(encoded, label: label)
+            case .audio(let format):
+              guard format.hasValidHeader(data) else {
                 throw LanguageModelError.unsupportedTranscriptContent(
                   .init(
                     unsupportedContent: [sourceEntry],
-                    debugDescription: "Linear PCM audio input must be mono (1 channel).",
+                    debugDescription: "Invalid \(format.rawValue) audio attachment header or alignment.",
                   )
                 )
               }
-              if let bitsPerSample = meta?["bitsPerSample"]?.intValue, bitsPerSample != 16 {
+              let meta = try? JSONObject.parse(dataAttachment.metadata.jsonString)
+              let sampleRate = meta?["sampleRate"]?.intValue
+              if let sampleRate, sampleRate <= 0 {
                 throw LanguageModelError.unsupportedTranscriptContent(
                   .init(
                     unsupportedContent: [sourceEntry],
-                    debugDescription: "Linear PCM audio input must be signed 16-bit.",
+                    debugDescription: "Audio sampleRate must be positive.",
                   )
                 )
               }
-              if audioPolicy.requiresPCMSampleRate {
-                guard let sampleRate, (8_000...48_000).contains(sampleRate) else {
+              if format == .linearPCM {
+                if let channels = meta?["channels"]?.intValue, channels != 1 {
                   throw LanguageModelError.unsupportedTranscriptContent(
                     .init(
                       unsupportedContent: [sourceEntry],
-                      debugDescription: "Linear PCM audio input requires a sampleRate between 8000 and 48000 Hz.",
+                      debugDescription: "Linear PCM audio input must be mono (1 channel).",
                     )
                   )
                 }
+                if let bitsPerSample = meta?["bitsPerSample"]?.intValue, bitsPerSample != 16 {
+                  throw LanguageModelError.unsupportedTranscriptContent(
+                    .init(
+                      unsupportedContent: [sourceEntry],
+                      debugDescription: "Linear PCM audio input must be signed 16-bit.",
+                    )
+                  )
+                }
+                if audioPolicy.requiresPCMSampleRate {
+                  guard let sampleRate, (8_000...48_000).contains(sampleRate) else {
+                    throw LanguageModelError.unsupportedTranscriptContent(
+                      .init(
+                        unsupportedContent: [sourceEntry],
+                        debugDescription: "Linear PCM audio input requires a sampleRate between 8000 and 48000 Hz.",
+                      )
+                    )
+                  }
+                }
               }
-            }
-            return .audio(InlineAudio(format: format, data: data, sampleRate: sampleRate), label: label)
-          case .document(let format):
-            guard data.starts(with: format.header) else {
-              throw LanguageModelError.unsupportedTranscriptContent(
-                .init(
-                  unsupportedContent: [sourceEntry],
-                  debugDescription: "Invalid \(format.rawValue) attachment header.",
+              return .audio(InlineAudio(format: format, data: data, sampleRate: sampleRate), label: label)
+            case .document(let format):
+              guard data.starts(with: format.header) else {
+                throw LanguageModelError.unsupportedTranscriptContent(
+                  .init(
+                    unsupportedContent: [sourceEntry],
+                    debugDescription: "Invalid \(format.rawValue) attachment header.",
+                  )
                 )
-              )
-            }
-            return .document(InlineDocument(format: format, data: data), label: label)
-          case .text:
-            guard !data.isEmpty, !data.contains(0), let value = String(validating: data, as: UTF8.self) else {
-              throw LanguageModelError.unsupportedTranscriptContent(
-                .init(
-                  unsupportedContent: [sourceEntry],
-                  debugDescription: "Text attachments require nonempty UTF-8 without NULs.",
+              }
+              return .document(InlineDocument(format: format, data: data), label: label)
+            case .text:
+              guard !data.isEmpty, !data.contains(0), let value = String(validating: data, as: UTF8.self) else {
+                throw LanguageModelError.unsupportedTranscriptContent(
+                  .init(
+                    unsupportedContent: [sourceEntry],
+                    debugDescription: "Text attachments require nonempty UTF-8 without NULs.",
+                  )
                 )
-              )
+              }
+              return .textAttachment(value, label: label)
             }
-            return .textAttachment(value, label: label)
           }
-        }
-        throw LanguageModelError.unsupportedTranscriptContent(
-          .init(
-            unsupportedContent: [sourceEntry],
-            debugDescription: "Data attachments require OS 27.2 or later.",
-          )
-        )
-
-      @unknown default:
+        #endif
         throw LanguageModelError.unsupportedTranscriptContent(
           .init(
             unsupportedContent: [sourceEntry],

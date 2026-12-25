@@ -15,7 +15,7 @@ Each adapter conforms to `FoundationModels.LanguageModel` and supports streaming
 
 ## Installation
 
-**Requirements:** Swift 6.4+ · Xcode 27.2+ · iOS 27.0+ · macOS 27.0+ · visionOS 27.0+ · watchOS 27.0+
+**Requirements:** Swift 6.4+ · Xcode 27.0+ (Xcode 27.2+ for OS 27.2+ file/audio attachments and data entries) · iOS 27.0+ · macOS 27.0+ · visionOS 27.0+ · watchOS 27.0+
 
 **Xcode:** Choose **File → Add Package Dependencies...**, enter `https://github.com/gaojian1123/RemoteFoundationModels.git`, and select **Branch** (`main`).
 

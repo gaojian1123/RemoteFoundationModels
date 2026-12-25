@@ -241,7 +241,7 @@ enum OpenAIResponsesDataEntryBuilder {
           outputs: outputs,
         )),
     )
-    return CapturedDataEntry(output.transcriptRepresentation)
+    return output.capturedDataEntry
   }
 
   static func makeHostedToolOutput(outputIndex: Int, item: JSONObject) -> CapturedDataEntry? {
@@ -361,7 +361,7 @@ enum OpenAIResponsesDataEntryBuilder {
       isError: isError,
       kind: kind,
     )
-    return CapturedDataEntry(output.transcriptRepresentation)
+    return output.capturedDataEntry
   }
 
   private static func nonEmptyString(_ value: JSONValue?) -> String? {
@@ -484,6 +484,6 @@ enum OpenAIResponsesDataEntryBuilder {
       responseEntryID: responseEntryID,
       citations: citations,
     )
-    return CapturedDataEntry(entry.transcriptRepresentation)
+    return entry.capturedDataEntry
   }
 }

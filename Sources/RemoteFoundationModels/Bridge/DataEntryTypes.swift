@@ -1,6 +1,11 @@
 public import Foundation
-public import FoundationModels
 public import UniformTypeIdentifiers
+
+#if canImport(FoundationModels, _version: 2.1.14)
+  public import FoundationModels
+#else
+  import FoundationModels
+#endif
 
 @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
 extension UTType {
@@ -104,13 +109,15 @@ struct CapturedDataEntry: Sendable, Equatable {
     self.metadataJSON = metadataJSON
   }
 
-  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
-  init(_ entry: Transcript.DataEntry) {
-    self.id = entry.id
-    self.contentTypeIdentifier = entry.contentType.identifier
-    self.content = entry.content
-    self.metadataJSON = entry.metadata.jsonString
-  }
+  #if canImport(FoundationModels, _version: 2.1.14)
+    @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+    init(_ entry: Transcript.DataEntry) {
+      self.id = entry.id
+      self.contentTypeIdentifier = entry.contentType.identifier
+      self.content = entry.content
+      self.metadataJSON = entry.metadata.jsonString
+    }
+  #endif
 
   @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
   var resolvedContentType: UTType? {
@@ -136,7 +143,7 @@ struct CapturedDataEntry: Sendable, Equatable {
 /// Stores verbatim image bytes under a standard image `UTType` (`.png`, `.jpeg`, `.webP`, `.gif`,
 /// or `.svg`) so consumers can decode `data` directly or inspect typed generation metadata.
 @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
-public struct GeneratedImage: DataEntryRepresentable, Equatable {
+public struct GeneratedImage: Sendable, Equatable {
   /// Where the image originated during the inference turn.
   public enum Source: String, Sendable, Hashable, Codable {
     /// Produced by an image-generation hosted tool (for example OpenAI Responses `image_generation`).
@@ -200,32 +207,6 @@ public struct GeneratedImage: DataEntryRepresentable, Equatable {
     self.preservedInternalMetadata = JSONObject()
   }
 
-  /// Rehydrates a generated image from a `Transcript.DataEntry`.
-  public init(_ entry: Transcript.DataEntry) throws {
-    guard entry.contentType.conforms(to: .image) else {
-      throw DataEntryDecodingError.unexpectedContentType(
-        expected: "public.image",
-        actual: entry.contentType.identifier,
-      )
-    }
-    guard !entry.content.isEmpty else {
-      throw DataEntryDecodingError.invalidPayload("Image data entry content is empty.")
-    }
-    let meta = (try? JSONObject.parse(entry.metadata.jsonString)) ?? JSONObject()
-    self.id = entry.id
-    self.contentType = entry.contentType
-    self.data = entry.content
-    self.revisedPrompt = meta["revisedPrompt"]?.stringValue
-    self.isPartial = meta["isPartial"]?.boolValue ?? false
-    self.partialIndex = meta["partialIndex"]?.intValue
-    self.size = meta["size"]?.stringValue
-    self.quality = meta["quality"]?.stringValue
-    self.background = meta["background"]?.stringValue
-    self.action = meta["action"]?.stringValue
-    self.source = meta["source"]?.stringValue.flatMap(Source.init(rawValue:))
-    self.preservedInternalMetadata = DataEntryMetadataCodec.extractInternalKeys(from: meta)
-  }
-
   /// Compares public image fields, ignoring hidden internal replay metadata.
   public static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.id == rhs.id
@@ -240,33 +221,64 @@ public struct GeneratedImage: DataEntryRepresentable, Equatable {
       && lhs.action == rhs.action
       && lhs.source == rhs.source
   }
-
-  /// Transcript representation preserving verbatim image bytes and metadata.
-  public var transcriptRepresentation: Transcript.DataEntry {
-    var meta = preservedInternalMetadata
-    if let revisedPrompt, !revisedPrompt.isEmpty { meta["revisedPrompt"] = .string(revisedPrompt) }
-    if isPartial { meta["isPartial"] = .bool(true) }
-    if let partialIndex { meta["partialIndex"] = .integer(Int64(partialIndex)) }
-    if let size, !size.isEmpty { meta["size"] = .string(size) }
-    if let quality, !quality.isEmpty { meta["quality"] = .string(quality) }
-    if let background, !background.isEmpty { meta["background"] = .string(background) }
-    if let action, !action.isEmpty { meta["action"] = .string(action) }
-    if let source { meta["source"] = .string(source.rawValue) }
-    return Transcript.DataEntry(
-      id: id,
-      contentType: contentType,
-      content: data,
-      metadata: DataEntryMetadataCodec.generatedContent(from: meta),
-    )
-  }
 }
+
+#if canImport(FoundationModels, _version: 2.1.14)
+  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  extension GeneratedImage: DataEntryRepresentable {
+    /// Rehydrates a generated image from a `Transcript.DataEntry`.
+    public init(_ entry: Transcript.DataEntry) throws {
+      guard entry.contentType.conforms(to: .image) else {
+        throw DataEntryDecodingError.unexpectedContentType(
+          expected: "public.image",
+          actual: entry.contentType.identifier,
+        )
+      }
+      guard !entry.content.isEmpty else {
+        throw DataEntryDecodingError.invalidPayload("Image data entry content is empty.")
+      }
+      let meta = (try? JSONObject.parse(entry.metadata.jsonString)) ?? JSONObject()
+      self.id = entry.id
+      self.contentType = entry.contentType
+      self.data = entry.content
+      self.revisedPrompt = meta["revisedPrompt"]?.stringValue
+      self.isPartial = meta["isPartial"]?.boolValue ?? false
+      self.partialIndex = meta["partialIndex"]?.intValue
+      self.size = meta["size"]?.stringValue
+      self.quality = meta["quality"]?.stringValue
+      self.background = meta["background"]?.stringValue
+      self.action = meta["action"]?.stringValue
+      self.source = meta["source"]?.stringValue.flatMap(Source.init(rawValue:))
+      self.preservedInternalMetadata = DataEntryMetadataCodec.extractInternalKeys(from: meta)
+    }
+
+    /// Transcript representation preserving verbatim image bytes and metadata.
+    public var transcriptRepresentation: Transcript.DataEntry {
+      var meta = preservedInternalMetadata
+      if let revisedPrompt, !revisedPrompt.isEmpty { meta["revisedPrompt"] = .string(revisedPrompt) }
+      if isPartial { meta["isPartial"] = .bool(true) }
+      if let partialIndex { meta["partialIndex"] = .integer(Int64(partialIndex)) }
+      if let size, !size.isEmpty { meta["size"] = .string(size) }
+      if let quality, !quality.isEmpty { meta["quality"] = .string(quality) }
+      if let background, !background.isEmpty { meta["background"] = .string(background) }
+      if let action, !action.isEmpty { meta["action"] = .string(action) }
+      if let source { meta["source"] = .string(source.rawValue) }
+      return Transcript.DataEntry(
+        id: id,
+        contentType: contentType,
+        content: data,
+        metadata: DataEntryMetadataCodec.generatedContent(from: meta),
+      )
+    }
+  }
+#endif
 
 /// A model-generated audio payload delivered through `Transcript.DataEntry`.
 ///
 /// Stores verbatim audio bytes under a standard audio `UTType` (`.wav`, `.mp3`, FLAC, Ogg/Opus,
 /// `.mpeg4Audio`, or `.aac`), or ``linearPCMContentType`` for uncontainerized linear PCM.
 @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
-public struct GeneratedAudio: DataEntryRepresentable, Equatable {
+public struct GeneratedAudio: Sendable, Equatable {
   /// Dedicated `UTType` used for uncontainerized linear PCM audio entries.
   public static let linearPCMContentType: UTType = .remoteLinearPCM
 
@@ -319,41 +331,6 @@ public struct GeneratedAudio: DataEntryRepresentable, Equatable {
     self.preservedInternalMetadata = JSONObject()
   }
 
-  /// Rehydrates a generated audio payload from a `Transcript.DataEntry`.
-  public init(_ entry: Transcript.DataEntry) throws {
-    let mime = entry.contentType.preferredMIMEType?.lowercased()
-    let isAudio =
-      entry.contentType == .remoteLinearPCM
-      || entry.contentType.conforms(to: .audio)
-      || entry.contentType.identifier == "org.webmproject.webm"
-      || (mime?.hasPrefix("audio/") == true)
-    guard isAudio else {
-      throw DataEntryDecodingError.unexpectedContentType(
-        expected: "public.audio or \(UTType.remoteLinearPCM.identifier)",
-        actual: entry.contentType.identifier,
-      )
-    }
-    guard !entry.content.isEmpty else {
-      throw DataEntryDecodingError.invalidPayload("Audio data entry content is empty.")
-    }
-    let meta = (try? JSONObject.parse(entry.metadata.jsonString)) ?? JSONObject()
-    self.id = entry.id
-    self.contentType = entry.contentType
-    self.data = entry.content
-    self.transcript = meta["transcript"]?.stringValue
-    self.sampleRate = meta["sampleRate"]?.intValue
-    self.channels = meta["channels"]?.intValue
-    self.bitsPerSample = meta["bitsPerSample"]?.intValue
-    self.audioID = meta["audioID"]?.stringValue
-    if let epoch = meta["expiresAt"]?.doubleValue, epoch.isFinite {
-      self.expiresAt = Date(timeIntervalSince1970: epoch)
-    } else {
-      self.expiresAt = nil
-    }
-    self.voice = meta["voice"]?.stringValue
-    self.preservedInternalMetadata = DataEntryMetadataCodec.extractInternalKeys(from: meta)
-  }
-
   /// Compares public audio fields, ignoring hidden internal replay metadata.
   public static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.id == rhs.id
@@ -366,29 +343,6 @@ public struct GeneratedAudio: DataEntryRepresentable, Equatable {
       && lhs.audioID == rhs.audioID
       && lhs.expiresAt == rhs.expiresAt
       && lhs.voice == rhs.voice
-  }
-
-  /// Transcript representation preserving verbatim audio bytes and metadata.
-  public var transcriptRepresentation: Transcript.DataEntry {
-    var meta = preservedInternalMetadata
-    if let transcript, !transcript.isEmpty { meta["transcript"] = .string(transcript) }
-    if let sampleRate { meta["sampleRate"] = .integer(Int64(sampleRate)) }
-    if let channels { meta["channels"] = .integer(Int64(channels)) }
-    if let bitsPerSample { meta["bitsPerSample"] = .integer(Int64(bitsPerSample)) }
-    if let audioID, !audioID.isEmpty { meta["audioID"] = .string(audioID) }
-    if let expiresAt {
-      let epoch = expiresAt.timeIntervalSince1970
-      if epoch.isFinite, let exactEpoch = Int64(exactly: epoch.rounded(.towardZero)) {
-        meta["expiresAt"] = .integer(exactEpoch)
-      }
-    }
-    if let voice, !voice.isEmpty { meta["voice"] = .string(voice) }
-    return Transcript.DataEntry(
-      id: id,
-      contentType: contentType,
-      content: data,
-      metadata: DataEntryMetadataCodec.generatedContent(from: meta),
-    )
   }
 
   /// Returns WAV-containerized bytes for playback without modifying ``data``.
@@ -452,10 +406,73 @@ public struct GeneratedAudio: DataEntryRepresentable, Equatable {
   }
 }
 
+#if canImport(FoundationModels, _version: 2.1.14)
+  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  extension GeneratedAudio: DataEntryRepresentable {
+    /// Rehydrates a generated audio payload from a `Transcript.DataEntry`.
+    public init(_ entry: Transcript.DataEntry) throws {
+      let mime = entry.contentType.preferredMIMEType?.lowercased()
+      let isAudio =
+        entry.contentType == .remoteLinearPCM
+        || entry.contentType.conforms(to: .audio)
+        || entry.contentType.identifier == "org.webmproject.webm"
+        || (mime?.hasPrefix("audio/") == true)
+      guard isAudio else {
+        throw DataEntryDecodingError.unexpectedContentType(
+          expected: "public.audio or \(UTType.remoteLinearPCM.identifier)",
+          actual: entry.contentType.identifier,
+        )
+      }
+      guard !entry.content.isEmpty else {
+        throw DataEntryDecodingError.invalidPayload("Audio data entry content is empty.")
+      }
+      let meta = (try? JSONObject.parse(entry.metadata.jsonString)) ?? JSONObject()
+      self.id = entry.id
+      self.contentType = entry.contentType
+      self.data = entry.content
+      self.transcript = meta["transcript"]?.stringValue
+      self.sampleRate = meta["sampleRate"]?.intValue
+      self.channels = meta["channels"]?.intValue
+      self.bitsPerSample = meta["bitsPerSample"]?.intValue
+      self.audioID = meta["audioID"]?.stringValue
+      if let epoch = meta["expiresAt"]?.doubleValue, epoch.isFinite {
+        self.expiresAt = Date(timeIntervalSince1970: epoch)
+      } else {
+        self.expiresAt = nil
+      }
+      self.voice = meta["voice"]?.stringValue
+      self.preservedInternalMetadata = DataEntryMetadataCodec.extractInternalKeys(from: meta)
+    }
+
+    /// Transcript representation preserving verbatim audio bytes and metadata.
+    public var transcriptRepresentation: Transcript.DataEntry {
+      var meta = preservedInternalMetadata
+      if let transcript, !transcript.isEmpty { meta["transcript"] = .string(transcript) }
+      if let sampleRate { meta["sampleRate"] = .integer(Int64(sampleRate)) }
+      if let channels { meta["channels"] = .integer(Int64(channels)) }
+      if let bitsPerSample { meta["bitsPerSample"] = .integer(Int64(bitsPerSample)) }
+      if let audioID, !audioID.isEmpty { meta["audioID"] = .string(audioID) }
+      if let expiresAt {
+        let epoch = expiresAt.timeIntervalSince1970
+        if epoch.isFinite, let exactEpoch = Int64(exactly: epoch.rounded(.towardZero)) {
+          meta["expiresAt"] = .integer(exactEpoch)
+        }
+      }
+      if let voice, !voice.isEmpty { meta["voice"] = .string(voice) }
+      return Transcript.DataEntry(
+        id: id,
+        contentType: contentType,
+        content: data,
+        metadata: DataEntryMetadataCodec.generatedContent(from: meta),
+      )
+    }
+  }
+#endif
+
 /// Citations and annotations associated with a remote model response, aggregated into one
 /// `Transcript.DataEntry`.
 @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
-public struct ResponseCitations: DataEntryRepresentable, Equatable {
+public struct ResponseCitations: Sendable, Equatable {
   /// Dedicated `UTType` identifying serialized ``ResponseCitations`` entries.
   public static let contentType: UTType = .remoteResponseCitations
 
@@ -546,27 +563,7 @@ public struct ResponseCitations: DataEntryRepresentable, Equatable {
     self.citations = citations
   }
 
-  /// Rehydrates citations from a `Transcript.DataEntry`.
-  public init(_ entry: Transcript.DataEntry) throws {
-    guard entry.contentType == Self.contentType else {
-      throw DataEntryDecodingError.unexpectedContentType(
-        expected: Self.contentType.identifier,
-        actual: entry.contentType.identifier,
-      )
-    }
-    let payload: Payload
-    do {
-      payload = try JSONDecoder().decode(Payload.self, from: entry.content)
-    } catch {
-      throw DataEntryDecodingError.invalidPayload("Failed to decode ResponseCitations JSON.")
-    }
-    self.id = entry.id
-    self.responseEntryID = payload.responseEntryID
-    self.citations = payload.citations
-  }
-
-  /// Transcript representation encoding citations as portable JSON.
-  public var transcriptRepresentation: Transcript.DataEntry {
+  var capturedDataEntry: CapturedDataEntry {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     let payload = Payload(responseEntryID: responseEntryID, citations: citations)
@@ -576,14 +573,50 @@ public struct ResponseCitations: DataEntryRepresentable, Equatable {
       meta["responseEntryID"] = .string(responseEntryID)
     }
     meta["count"] = .integer(Int64(citations.count))
-    return Transcript.DataEntry(
+    return CapturedDataEntry(
       id: id,
-      contentType: Self.contentType,
+      contentTypeIdentifier: Self.contentType.identifier,
       content: encoded,
-      metadata: DataEntryMetadataCodec.generatedContent(from: meta),
+      metadataJSON: meta.encodedString(),
     )
   }
 }
+
+#if canImport(FoundationModels, _version: 2.1.14)
+  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  extension ResponseCitations: DataEntryRepresentable {
+    /// Rehydrates citations from a `Transcript.DataEntry`.
+    public init(_ entry: Transcript.DataEntry) throws {
+      guard entry.contentType == Self.contentType else {
+        throw DataEntryDecodingError.unexpectedContentType(
+          expected: Self.contentType.identifier,
+          actual: entry.contentType.identifier,
+        )
+      }
+      let payload: Payload
+      do {
+        payload = try JSONDecoder().decode(Payload.self, from: entry.content)
+      } catch {
+        throw DataEntryDecodingError.invalidPayload("Failed to decode ResponseCitations JSON.")
+      }
+      self.id = entry.id
+      self.responseEntryID = payload.responseEntryID
+      self.citations = payload.citations
+    }
+
+    /// Transcript representation encoding citations as portable JSON.
+    public var transcriptRepresentation: Transcript.DataEntry {
+      let captured = capturedDataEntry
+      let meta = (try? GeneratedContent(json: captured.metadataJSON)) ?? GeneratedContent(properties: [:])
+      return Transcript.DataEntry(
+        id: captured.id,
+        contentType: Self.contentType,
+        content: captured.content,
+        metadata: meta,
+      )
+    }
+  }
+#endif
 
 /// Shared internal helpers for `DataEntry` metadata separation and citation offset conversion.
 enum DataEntryMetadataCodec {

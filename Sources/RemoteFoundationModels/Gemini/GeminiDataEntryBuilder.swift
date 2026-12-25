@@ -1,5 +1,4 @@
 import Foundation
-import FoundationModels
 import UniformTypeIdentifiers
 
 enum GeminiMediaStepMetadata {
@@ -348,7 +347,7 @@ enum GeminiDataEntryBuilder {
       responseEntryID: responseEntryID,
       citations: citations,
     )
-    return CapturedDataEntry(entry.transcriptRepresentation)
+    return entry.capturedDataEntry
   }
 
   static func makeHostedToolOutput(
@@ -517,8 +516,8 @@ enum GeminiDataEntryBuilder {
       isError: isError,
       kind: kind,
     )
-    let base = output.transcriptRepresentation
-    var metaObj = (try? JSONObject.parse(base.metadata.jsonString)) ?? JSONObject()
+    let base = output.capturedDataEntry
+    var metaObj = (try? JSONObject.parse(base.metadataJSON)) ?? JSONObject()
     if !replaySteps.isEmpty {
       metaObj[GeminiStepMetadata.key] = .object(
         JSONObject([
@@ -529,7 +528,7 @@ enum GeminiDataEntryBuilder {
     }
     let entry = CapturedDataEntry(
       id: base.id,
-      contentTypeIdentifier: base.contentType.identifier,
+      contentTypeIdentifier: base.contentTypeIdentifier,
       content: base.content,
       metadataJSON: metaObj.encodedString(),
     )
