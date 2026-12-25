@@ -575,6 +575,7 @@ struct ImageEncodingTests {
     #expect(errors.count == 3)
     for error in errors {
       #expect(error.errorDescription?.isEmpty == false)
+      #expect(String(describing: error) == error.errorDescription)
     }
 
     #if canImport(FoundationModels, _version: 2.1.14)

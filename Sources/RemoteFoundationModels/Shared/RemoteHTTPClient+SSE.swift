@@ -448,14 +448,16 @@ extension RemoteHTTPClient {
       }
       if controller.didTimeOut, var failure = error as? RemoteHTTPFailure {
         failure.hadCommittedOutput = attempt.isCommitted
-        if case .timeout(_, let message) = failure.classification,
+        if case .timeout(let timeoutStatus, _, let code, let message) = failure.classification,
           let retryAfter = Self.extractRetryAfter(
             headers: streamResponse.headers,
             rpcRetryDelay: nil,
             now: clock.now(),
           )
         {
-          failure.classification = .timeout(retryAfter: retryAfter, message: message)
+          failure.classification = .timeout(
+            statusCode: timeoutStatus, retryAfter: retryAfter, providerCode: code, message: message,
+          )
         }
         throw failure
       }

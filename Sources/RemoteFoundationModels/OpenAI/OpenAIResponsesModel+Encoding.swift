@@ -13,7 +13,7 @@ extension OpenAIResponsesModel {
     let turnControls = try TurnControls.decode(from: bridged.requestMetadata)
 
     if let maxToolCalls = options.maxToolCalls, maxToolCalls < 1 {
-      throw RemoteModelError.incompatibleEndpoint(
+      throw RemoteModelError.invalidConfiguration(
         message: "OpenAIResponsesModel.Options.maxToolCalls must be at least 1."
       )
     }
@@ -22,7 +22,7 @@ extension OpenAIResponsesModel {
     var orderedAuthorizedKinds: [HostedToolKind] = []
     for tool in configuration.hostedTools {
       guard authorizedHosted[tool.kind] == nil else {
-        throw RemoteModelError.incompatibleEndpoint(
+        throw RemoteModelError.invalidConfiguration(
           message: "Duplicate hosted tool kind '\(tool.kind.rawValue)' in OpenAI Responses hostedTools."
         )
       }
@@ -33,7 +33,7 @@ extension OpenAIResponsesModel {
 
     if let turnControls {
       for disabled in turnControls.disabledHostedTools where authorizedHosted[disabled] == nil {
-        throw RemoteModelError.incompatibleEndpoint(
+        throw RemoteModelError.invalidRequest(
           message: "TurnControls disabled unauthorized hosted tool '\(disabled.rawValue)'."
         )
       }
@@ -62,7 +62,7 @@ extension OpenAIResponsesModel {
       guard activeHostedTools.contains(where: { $0.kind == .imageGeneration }),
         effectiveChoice != .disallowed
       else {
-        throw RemoteModelError.incompatibleEndpoint(
+        throw RemoteModelError.invalidRequest(
           message: "imageGenerationMask requires an authorized, active imageGeneration hosted tool."
         )
       }
@@ -212,31 +212,13 @@ extension OpenAIResponsesModel {
   ) throws -> TurnControls.ToolChoice {
     if let turnChoice {
       // Enforce strict consistency with any explicit GenerationOptions.toolCallingMode.
-      switch (explicitMode, turnChoice) {
-      case (nil, _):
-        break
-      case (.disallowed, .disallowed):
-        break
-      case (.disallowed, _):
-        throw RemoteModelError.incompatibleEndpoint(
-          message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (.disallowed)."
-        )
-      case (.required, .required), (.required, .function), (.required, .hostedTool),
-        (.required, .allowedTools(mode: .required, _)):
-        break
-      case (.required, _):
-        throw RemoteModelError.incompatibleEndpoint(
-          message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (.required)."
-        )
-      case (.allowed, .auto), (.allowed, .allowedTools(mode: .auto, _)):
-        break
-      case (.allowed, _):
-        throw RemoteModelError.incompatibleEndpoint(
-          message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (.allowed)."
-        )
-      @unknown default:
-        break
-      }
+      let choiceMode: GenerationOptions.ToolCallingMode.Kind =
+        switch turnChoice {
+        case .disallowed: .disallowed
+        case .required, .function, .hostedTool, .allowedTools(mode: .required, _): .required
+        case .auto, .allowedTools(mode: .auto, _): .allowed
+        }
+      try TurnControls.validateToolChoiceCompatibility(explicitMode: explicitMode, choiceMode: choiceMode)
 
       let activeHostedCount = authorizedHosted.keys.count(where: { !disabledHosted.contains($0) })
       let totalActiveTools = enabledFunctions.count + activeHostedCount
@@ -246,25 +228,25 @@ extension OpenAIResponsesModel {
         break
       case .required:
         guard totalActiveTools > 0 else {
-          throw RemoteModelError.incompatibleEndpoint(
+          throw RemoteModelError.invalidRequest(
             message: "TurnControls.toolChoice (.required) requires at least one enabled local or hosted tool."
           )
         }
       case .function(let name):
         guard enabledFunctions.contains(name) else {
-          throw RemoteModelError.incompatibleEndpoint(
+          throw RemoteModelError.invalidRequest(
             message: "TurnControls.toolChoice references an unenabled local function tool."
           )
         }
       case .hostedTool(let kind):
         guard authorizedHosted[kind] != nil, !disabledHosted.contains(kind) else {
-          throw RemoteModelError.incompatibleEndpoint(
+          throw RemoteModelError.invalidRequest(
             message: "TurnControls.toolChoice references an unauthorized or disabled hosted tool."
           )
         }
       case .allowedTools(_, let references):
         guard !references.isEmpty else {
-          throw RemoteModelError.incompatibleEndpoint(
+          throw RemoteModelError.invalidRequest(
             message: "TurnControls.toolChoice (.allowedTools) requires at least one tool reference."
           )
         }
@@ -272,13 +254,13 @@ extension OpenAIResponsesModel {
           switch ref {
           case .function(let name):
             guard enabledFunctions.contains(name) else {
-              throw RemoteModelError.incompatibleEndpoint(
+              throw RemoteModelError.invalidRequest(
                 message: "TurnControls.toolChoice (.allowedTools) references an unenabled local function tool."
               )
             }
           case .hostedTool(let kind):
             guard authorizedHosted[kind] != nil, !disabledHosted.contains(kind) else {
-              throw RemoteModelError.incompatibleEndpoint(
+              throw RemoteModelError.invalidRequest(
                 message: "TurnControls.toolChoice (.allowedTools) references an unauthorized or disabled hosted tool."
               )
             }
@@ -294,7 +276,7 @@ extension OpenAIResponsesModel {
     case .required:
       let activeHostedCount = authorizedHosted.keys.count(where: { !disabledHosted.contains($0) })
       if !disabledHosted.isEmpty && enabledFunctions.isEmpty && activeHostedCount == 0 {
-        throw RemoteModelError.incompatibleEndpoint(
+        throw RemoteModelError.invalidRequest(
           message:
             "TurnControls.disabledHostedTools leaves no active tools for GenerationOptions.toolCallingMode (.required)."
         )

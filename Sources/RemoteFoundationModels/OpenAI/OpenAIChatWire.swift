@@ -227,7 +227,7 @@ struct OpenAIChatToolCallAssembler: Sendable {
     slots.isEmpty
   }
 
-  mutating func ingest(deltaToolCall obj: JSONObject) {
+  mutating func ingest(deltaToolCall obj: JSONObject, isFinal: Bool = false) {
     let incomingIndex = obj["index"]?.intValue
     let incomingID = obj["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let functionObj = obj["function"]?.objectValue
@@ -257,7 +257,11 @@ struct OpenAIChatToolCallAssembler: Sendable {
         slot.name += incomingName
       }
     }
-    slot.arguments.append(incomingArgs)
+    if isFinal {
+      slot.arguments.mergeFinal(incomingArgs)
+    } else {
+      slot.arguments.append(incomingArgs)
+    }
     if let thoughtSig, !thoughtSig.isEmpty {
       slot.googleThoughtSignature = thoughtSig
     }
@@ -568,7 +572,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
     }
     let delta = streaming ? choice?["delta"]?.objectValue : nil
     guard let message = delta ?? choice?["message"]?.objectValue else { return [] }
-    return ingestMessageOrDelta(message)
+    return ingestMessageOrDelta(message, isFinal: delta == nil)
   }
 
   mutating func finish() -> [Emission] {
@@ -587,7 +591,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
     }
   }
 
-  private mutating func ingestMessageOrDelta(_ delta: JSONObject) -> [Emission] {
+  private mutating func ingestMessageOrDelta(_ delta: JSONObject, isFinal: Bool) -> [Emission] {
     var emissions: [Emission] = []
 
     // Structured reasoning fields (DeepSeek `reasoning_content`, Groq/Ollama/vLLM `reasoning`, OpenRouter `reasoning_details`)
@@ -634,7 +638,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
     if let toolCalls = delta["tool_calls"]?.arrayValue {
       for rawCall in toolCalls {
         if case .object(let callObj) = rawCall {
-          toolCallAssembler.ingest(deltaToolCall: callObj)
+          toolCallAssembler.ingest(deltaToolCall: callObj, isFinal: isFinal)
         }
       }
     }

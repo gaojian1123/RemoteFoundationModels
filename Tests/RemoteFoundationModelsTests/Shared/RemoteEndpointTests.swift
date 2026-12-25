@@ -53,11 +53,17 @@ struct RemoteEndpointTests {
     }
     for base in ["ftp://api.example.com", "https:///v1", "relative/path"] {
       let url = try #require(URL(string: base))
-      #expect(throws: RemoteModelError.self) {
-        try RemoteEndpoint.openAI(baseURL: url, authentication: auth, transport: transport)
+      do {
+        _ = try RemoteEndpoint.openAI(baseURL: url, authentication: auth, transport: transport)
+        Issue.record("Expected invalidConfiguration for \(base)")
+      } catch RemoteModelError.invalidConfiguration {
+        // expected
       }
-      #expect(throws: RemoteModelError.self) {
-        try RemoteEndpoint.gemini(baseURL: url, authentication: auth, transport: transport)
+      do {
+        _ = try RemoteEndpoint.gemini(baseURL: url, authentication: auth, transport: transport)
+        Issue.record("Expected invalidConfiguration for \(base)")
+      } catch RemoteModelError.invalidConfiguration {
+        // expected
       }
     }
     #expect(lookups.withLock { $0 } == 0)
@@ -462,7 +468,8 @@ struct RemoteEndpointTests {
       _ = try await endpoint.listModels()
       Issue.record("Expected invalid JSON to fail")
     } catch let error as RemoteModelError {
-      guard case .incompatibleEndpoint = error else { throw error }
+      guard case .incompatibleEndpoint(let status, _, _) = error else { throw error }
+      #expect(status == 200)
     }
   }
 
@@ -688,12 +695,13 @@ struct RemoteEndpointTests {
     )
     do {
       _ = try await conflict.listModels(retryPolicy: .disabled)
-      Issue.record("Expected RemoteModelError.incompatibleEndpoint for conflicting extraHeaders")
+      Issue.record("Expected RemoteModelError.invalidConfiguration for conflicting extraHeaders")
     } catch let error as RemoteModelError {
-      if case .incompatibleEndpoint = error {
-        // expected
+      if case .invalidConfiguration = error {
+        #expect(error.statusCode == nil)
+        #expect(!error.isRetryable)
       } else {
-        Issue.record("Expected incompatibleEndpoint, got \(error)")
+        Issue.record("Expected invalidConfiguration, got \(error)")
       }
     }
     #expect(conflictTransport.recordedRequests.isEmpty)
@@ -741,5 +749,42 @@ struct RemoteEndpointTests {
     let models = try await retry.listModels()
     #expect(models.map(\.id) == ["recovered-model"])
     #expect(retryTransport.recordedRequests.count == 2)
+  }
+
+  @Test("Model discovery preserves HTTP 408 and 504 timeout metadata as RemoteModelError")
+  func discoveryPreservesHTTPTimeoutMetadata() async throws {
+    let t408 = StubHTTPTransport([
+      .json(
+        statusCode: 408, headers: ["Retry-After": "3"],
+        body: #"{"error":{"code":"request_timeout","message":"Slow request"}}"#,
+      )
+    ])
+    let endpoint408 = RemoteEndpoint.openAI(authentication: .none, transport: t408)
+    do {
+      _ = try await endpoint408.listModels(retryPolicy: .disabled)
+      Issue.record("Expected RemoteModelError.httpError(408)")
+    } catch let error as RemoteModelError {
+      guard case .httpError(408, let code, let retryAfter, _) = error else { throw error }
+      #expect(code == "request_timeout")
+      #expect(retryAfter == .seconds(3))
+      #expect(error.isRetryable)
+    }
+
+    let t504 = StubHTTPTransport([
+      .json(
+        statusCode: 504, headers: ["Retry-After": "6"],
+        body: #"{"error":{"code":"deadline_exceeded","message":"Gateway timeout"}}"#,
+      )
+    ])
+    let endpoint504 = RemoteEndpoint.openAI(authentication: .none, transport: t504)
+    do {
+      _ = try await endpoint504.listModels(retryPolicy: .disabled)
+      Issue.record("Expected RemoteModelError.serverError(504)")
+    } catch let error as RemoteModelError {
+      guard case .serverError(504, let code, let retryAfter, _) = error else { throw error }
+      #expect(code == "deadline_exceeded")
+      #expect(retryAfter == .seconds(6))
+      #expect(error.isRetryable)
+    }
   }
 }

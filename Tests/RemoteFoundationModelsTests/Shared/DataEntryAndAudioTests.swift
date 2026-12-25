@@ -212,13 +212,21 @@
       #expect(
         decodedLegacyFS.kind == .fileSearch(.init(queries: ["q"], results: [.init(fileID: "f1", attributes: [:])])))
 
-      // Wrong UTType fails decoding cleanly with content-free default description.
+      // Wrong UTType fails decoding cleanly with content-free default description and CustomStringConvertible.
       do {
         _ = try GeneratedImage(d1)
         Issue.record("Expected unexpectedContentType error")
       } catch let error as DataEntryDecodingError {
         let desc = error.errorDescription ?? ""
+        #expect(String(describing: error) == desc)
         #expect(!desc.contains(d1.contentType.identifier))
+      }
+      for sample in [
+        DataEntryDecodingError.invalidPayload(message: "private-token"),
+        DataEntryDecodingError.unsupportedWAVConversion(contentType: "com.private.codec"),
+      ] {
+        #expect(String(describing: sample) == sample.errorDescription)
+        #expect(!String(describing: sample).contains("private"))
       }
       #expect(throws: DataEntryDecodingError.self) {
         _ = try ResponseCitations(d0)

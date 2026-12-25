@@ -149,54 +149,37 @@ extension OpenAIChatCompletionsModel {
     enabledFunctions: Set<String>,
   ) throws -> TurnControls.ToolChoice {
     if let turnChoice {
-      switch (explicitMode, turnChoice) {
-      case (nil, _):
-        break
-      case (.disallowed, .disallowed):
-        break
-      case (.disallowed, _):
-        throw RemoteModelError.incompatibleEndpoint(
-          message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (.disallowed)."
-        )
-      case (.required, .required), (.required, .function), (.required, .allowedTools(mode: .required, _)):
-        break
-      case (.required, _):
-        throw RemoteModelError.incompatibleEndpoint(
-          message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (.required)."
-        )
-      case (.allowed, .auto), (.allowed, .allowedTools(mode: .auto, _)):
-        break
-      case (.allowed, _):
-        throw RemoteModelError.incompatibleEndpoint(
-          message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (.allowed)."
-        )
-      @unknown default:
-        break
-      }
+      let choiceMode: GenerationOptions.ToolCallingMode.Kind =
+        switch turnChoice {
+        case .disallowed: .disallowed
+        case .required, .function, .allowedTools(mode: .required, _): .required
+        case .auto, .allowedTools(mode: .auto, _): .allowed
+        }
+      try TurnControls.validateToolChoiceCompatibility(explicitMode: explicitMode, choiceMode: choiceMode)
 
       switch turnChoice {
       case .auto, .disallowed:
         break
       case .required:
         guard !enabledFunctions.isEmpty else {
-          throw RemoteModelError.incompatibleEndpoint(
+          throw RemoteModelError.invalidRequest(
             message: "TurnControls.toolChoice (.required) requires at least one enabled function tool."
           )
         }
       case .function(let name):
         guard enabledFunctions.contains(name) else {
-          throw RemoteModelError.incompatibleEndpoint(
+          throw RemoteModelError.invalidRequest(
             message: "TurnControls.toolChoice references an unenabled function tool."
           )
         }
       case .allowedTools(_, let functions):
         guard !functions.isEmpty else {
-          throw RemoteModelError.incompatibleEndpoint(
+          throw RemoteModelError.invalidRequest(
             message: "TurnControls.toolChoice (.allowedTools) requires at least one function name."
           )
         }
         for name in functions where !enabledFunctions.contains(name) {
-          throw RemoteModelError.incompatibleEndpoint(
+          throw RemoteModelError.invalidRequest(
             message: "TurnControls.toolChoice (.allowedTools) references an unenabled function tool."
           )
         }

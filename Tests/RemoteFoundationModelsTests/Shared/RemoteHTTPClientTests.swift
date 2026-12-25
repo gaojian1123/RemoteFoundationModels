@@ -978,7 +978,7 @@ struct RemoteHTTPClientTests {
       Issue.record("Expected RemoteModelError.httpError(429)")
     }
 
-    // timeout
+    // timeout (statusless/watchdog vs HTTP 408 / 504)
     let timeoutFailure = RemoteHTTPFailure(classification: .timeout(message: "Idle"), message: "Idle")
     if case LanguageModelError.timeout(let details) = timeoutFailure.toFoundationModelsError() {
       #expect(!details.debugDescription.contains("Idle"))
@@ -989,6 +989,59 @@ struct RemoteHTTPClientTests {
       #expect(urlError.code == .timedOut)
     } else {
       Issue.record("Expected URLError.timedOut")
+    }
+
+    let http408Failure = RemoteHTTPFailure(
+      classification: .timeout(statusCode: 408, retryAfter: .seconds(2), providerCode: "timeout", message: "Slow"),
+      statusCode: 408,
+      providerCode: "timeout",
+      message: "Slow",
+    )
+    #expect(http408Failure.toFoundationModelsError() is LanguageModelError)
+    if case RemoteModelError.httpError(let status, let code, let retryAfter, let msg) = http408Failure.toRemoteError() {
+      #expect(status == 408)
+      #expect(code == "timeout")
+      #expect(retryAfter == .seconds(2))
+      #expect(msg == "Slow")
+      #expect(
+        RemoteModelError.httpError(statusCode: status, providerCode: code, retryAfter: retryAfter, message: msg)
+          .isRetryable)
+    } else {
+      Issue.record("Expected RemoteModelError.httpError(408) from toRemoteError")
+    }
+
+    let http504Failure = RemoteHTTPFailure(
+      classification: .timeout(
+        statusCode: 504, retryAfter: .seconds(7), providerCode: "deadline_exceeded", message: "Gateway",
+      ),
+      statusCode: 504,
+      providerCode: "deadline_exceeded",
+      message: "Gateway",
+    )
+    #expect(http504Failure.toFoundationModelsError() is LanguageModelError)
+    if case RemoteModelError.serverError(let status, let code, let retryAfter, let msg) =
+      http504Failure.toRemoteError()
+    {
+      #expect(status == 504)
+      #expect(code == "deadline_exceeded")
+      #expect(retryAfter == .seconds(7))
+      #expect(msg == "Gateway")
+    } else {
+      Issue.record("Expected RemoteModelError.serverError(504) from toRemoteError")
+    }
+
+    // Non-408 4xx timeout falls back to URLError.timedOut rather than returning a non-retryable httpError.
+    let http400Timeout = RemoteHTTPFailure(
+      classification: .timeout(statusCode: 400, providerCode: "deadline_exceeded", message: "Timed out"),
+      statusCode: 400,
+      providerCode: "deadline_exceeded",
+      message: "Timed out",
+    )
+    #expect(http400Timeout.toFoundationModelsError() is LanguageModelError)
+    if let urlError = http400Timeout.toRemoteError() as? URLError {
+      #expect(urlError.code == .timedOut)
+    } else {
+      Issue.record("Expected URLError.timedOut for non-408 4xx timeout")
     }
 
     // remote (quotaExceeded)
@@ -1656,16 +1709,86 @@ struct RemoteHTTPClientTests {
     #expect(tChallenge.recordedRequests.count == 1)
     #expect(clock.retrySleeps.isEmpty)
 
-    let tUserCancelledAuth = StubHTTPTransport([.error(URLError(.userCancelledAuthentication))])
+    let tUserCancelledAuth = StubHTTPTransport([
+      .error(URLError(.userCancelledAuthentication)),
+      .error(
+        URLError(
+          .userCancelledAuthentication,
+          userInfo: [
+            NSURLErrorFailingURLErrorKey: URL(string: "https://user:secret@api.example.com/v1?token=1")!
+          ],
+        )),
+    ])
     let cUserCancelledAuth = RemoteHTTPClient(transport: tUserCancelledAuth, retryPolicy: .default, clock: clock.clock)
     do {
       _ = try await cUserCancelledAuth.data(for: makeRequest())
       Issue.record("Expected userCancelledAuthentication failure")
     } catch let failure as RemoteHTTPFailure {
       #expect(failure.classification.isRetryable == false)
+      #expect(
+        failure.classification
+          == .remote(.authenticationChallengeCancelled(authenticationMethod: nil, host: nil)))
     }
-    #expect(tUserCancelledAuth.recordedRequests.count == 1)
+    do {
+      _ = try await cUserCancelledAuth.data(for: makeRequest())
+      Issue.record("Expected userCancelledAuthentication failure with host")
+    } catch let failure as RemoteHTTPFailure {
+      #expect(failure.classification.isRetryable == false)
+      #expect(
+        failure.classification
+          == .remote(.authenticationChallengeCancelled(authenticationMethod: nil, host: "api.example.com")))
+    }
+    #expect(tUserCancelledAuth.recordedRequests.count == 2)
     #expect(clock.retrySleeps.isEmpty)
+  }
+
+  @Test("Classifies HTTP 410 and 415 as incompatibleEndpoint and validates new local RemoteModelError cases")
+  func endpointStatusAndLocalErrorCases() async throws {
+    let clock = VirtualHTTPClock()
+    for status in [410, 415] {
+      let transport = StubHTTPTransport([
+        .json(statusCode: status, body: #"{"error":{"code":"unsupported","message":"Bad target"}}"#)
+      ])
+      let client = RemoteHTTPClient(transport: transport, retryPolicy: .default, clock: clock.clock)
+      do {
+        _ = try await client.data(for: makeRequest())
+        Issue.record("Expected incompatibleEndpoint for HTTP \(status)")
+      } catch let failure as RemoteHTTPFailure {
+        if case .remote(.incompatibleEndpoint(let codeStatus, let providerCode, _)) = failure.classification {
+          #expect(codeStatus == status)
+          #expect(providerCode == "unsupported")
+          #expect(!failure.classification.isRetryable)
+        } else {
+          Issue.record("Expected incompatibleEndpoint, got \(failure.classification)")
+        }
+      }
+      #expect(transport.recordedRequests.count == 1)
+    }
+
+    let localCases: [(RemoteModelError, String)] = [
+      (.invalidConfiguration(message: "secret https://u:p@example.test/v1?k=1"), "Invalid configuration"),
+      (.invalidRequest(message: "secret https://u:p@example.test/v1?k=1"), "Invalid request"),
+      (.unsupportedEnvironment(message: "secret https://u:p@example.test/v1?k=1"), "Unsupported environment"),
+    ]
+    for (error, expectedSummary) in localCases {
+      #expect(error.statusCode == nil)
+      #expect(error.providerCode == nil)
+      #expect(error.retryAfter == nil)
+      #expect(!error.isRetryable)
+      #expect(!error.isQuotaExhausted)
+      #expect(error.description == expectedSummary)
+      #expect(error.errorDescription == expectedSummary)
+      #expect(!String(describing: error).contains("secret"))
+      let redacted = error.redactingDetails(EndpointURLResolver.redactingURLs(in:))
+      let detail =
+        switch redacted {
+        case .invalidConfiguration(let msg), .invalidRequest(let msg), .unsupportedEnvironment(let msg): msg
+        default: ""
+        }
+      #expect(!detail.contains("u:p"))
+      #expect(!detail.contains("k=1"))
+      #expect(detail.contains("https://example.test/v1"))
+    }
   }
 
   @Test("Detached watchdog triggers cleanly when stream is initiated from @MainActor")
@@ -1991,7 +2114,12 @@ struct RemoteHTTPClientTests {
       if let errorValue = obj["error"], !errorValue.isNull {
         let failure = attempt.decodeEmbeddedError(from: obj)
         #expect(failure.statusCode == nil)
-        #expect(failure.classification == .timeout(retryAfter: .milliseconds(2500), message: "Timed out"))
+        #expect(
+          failure.classification
+            == .timeout(
+              statusCode: nil, retryAfter: .milliseconds(2500), providerCode: "deadline_exceeded",
+              message: "Timed out",
+            ))
         #expect(failure.classification.retryAfter == .milliseconds(2500))
         throw failure
       }
@@ -2016,7 +2144,9 @@ struct RemoteHTTPClientTests {
       Issue.record("Expected HTTP 504 timeout to fail fast when Retry-After exceeds longestServerWait")
     } catch let failure as RemoteHTTPFailure {
       #expect(failure.statusCode == 504)
-      #expect(failure.classification == .timeout(retryAfter: .seconds(10), message: "Gateway timeout"))
+      #expect(
+        failure.classification
+          == .timeout(statusCode: 504, retryAfter: .seconds(10), providerCode: nil, message: "Gateway timeout"))
       #expect(failure.classification.retryAfter == .seconds(10))
     }
     #expect(t504FastFail.recordedRequests.count == 1)

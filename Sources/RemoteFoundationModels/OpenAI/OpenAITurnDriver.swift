@@ -241,7 +241,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
         root = try JSONObject.parse(response.body)
       } catch {
         throw RemoteModelError.incompatibleEndpoint(
-          statusCode: 200,
+          statusCode: response.statusCode,
           message: "Expected JSON object in OpenAI response: \(error.localizedDescription)",
         )
       }
@@ -341,19 +341,32 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       throw RemoteModelError.streamInterrupted(message: "Response image generation did not complete.")
     }
 
-    // 3. Validate all assembled tool calls (syntax + client-side `@Guide` constraints) before emitting events.
+    // 3. Validate all assembled tool calls (wire integrity, JSON object syntax, and `@Guide` constraints).
     if !turn.toolCalls.isEmpty {
       for call in turn.toolCalls {
-        let isValid =
-          !call.callID.isEmpty
-          && !call.name.isEmpty
-          && call.corruptionDetail == nil
-          && JSONObject.isValidJSONObjectString(call.arguments)
-          && (try? GeneratedContent(json: call.arguments)) != nil
-        guard isValid else {
+        guard !call.callID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+          !call.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+          call.corruptionDetail == nil
+        else {
           let detail = call.corruptionDetail.map { " (\($0))" } ?? ""
           throw RemoteModelError.incompatibleEndpoint(
-            statusCode: 200, message: "Invalid tool call identifier, name, or JSON object arguments\(detail).",
+            statusCode: sink.responseStatusCode,
+            message: "Invalid tool call wire frame\(detail).",
+          )
+        }
+        do {
+          _ = try JSONObject.parse(call.arguments)
+        } catch {
+          throw GeneratedContent.ParsingError(
+            rawContent: call.arguments,
+            underlyingError: error,
+            debugDescription: "Malformed JSON object in tool call arguments.",
+          )
+        }
+        guard (try? GeneratedContent(json: call.arguments)) != nil else {
+          throw GeneratedContent.ParsingError(
+            rawContent: call.arguments,
+            debugDescription: "Malformed JSON object in tool call arguments.",
           )
         }
         try preparedSchemas.validateToolArguments(call.arguments, forToolNamed: call.name)

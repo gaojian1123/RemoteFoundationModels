@@ -598,6 +598,49 @@ struct GeminiInteractionsToolsAndReasoningTests {
     #expect(counter.count == 0)
   }
 
+  @Test("Non-string Gemini arguments_delta and missing tool name throw incompatibleEndpoint with HTTP status")
+  func wireCorruptedGeminiToolFrames() async throws {
+    let nonStringDeltaSSE = """
+      data: {"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call","name":"get_forecast"}}
+
+      data: {"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":{"days":2}}}
+
+      data: {"event_type":"interaction.completed","interaction":{"status":"requires_action","usage":{"total_input_tokens":15}}}
+
+      """
+    let missingNameSSE = """
+      data: {"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call","arguments":{"days":2}}}
+
+      data: {"event_type":"interaction.completed","interaction":{"status":"requires_action","usage":{"total_input_tokens":15}}}
+
+      """
+    let whitespaceNameSSE = """
+      data: {"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call","name":"   ","arguments":{"days":2}}}
+
+      data: {"event_type":"interaction.completed","interaction":{"status":"requires_action","usage":{"total_input_tokens":15}}}
+
+      """
+    for sse in [nonStringDeltaSSE, missingNameSSE, whitespaceNameSSE] {
+      let transport = StubHTTPTransport([.stream(chunks: [Data(sse.utf8)])])
+      let usage = Mutex<[Int]>([])
+      let counter = ForecastCallCounter()
+      let model = GeminiInteractionsModel(
+        id: "test", endpoint: .gemini(authentication: .none, transport: transport),
+        tokenUsageObserver: { value in usage.withLock { $0.append(value.inputTokens) } },
+      )
+      do {
+        try await LanguageModelSession(model: model, tools: [OptionalForecastTool(counter: counter)]).respond(
+          to: "Weather"
+        )
+        Issue.record("Expected incompatibleEndpoint")
+      } catch RemoteModelError.incompatibleEndpoint(let status, _, _) {
+        #expect(status == 200)
+      }
+      #expect(counter.count == 0)
+      #expect(usage.withLock { $0 } == [15])
+    }
+  }
+
   @Test(
     "An unsuccessful outer Gemini status suppresses usage even after a tool validation error",
     arguments: ["failed", "cancelled"],

@@ -928,4 +928,23 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     }
     #expect(flatStatusTransport.recordedRequests.count == 2)
   }
+
+  @Test(
+    "Unary Gemini 2xx non-JSON or non-object payloads throw incompatibleEndpoint with the HTTP status",
+    arguments: [(200, "not-json"), (201, "[1, 2]"), (200, "\"plain\"")],
+  )
+  func unaryMalformedJSONThrowsIncompatibleEndpoint(_ sample: (status: Int, body: String)) async throws {
+    let transport = StubHTTPTransport([.json(statusCode: sample.status, body: sample.body)])
+    let model = GeminiInteractionsModel(
+      id: "gemini-2.5-flash",
+      endpoint: .gemini(authentication: .none, transport: transport),
+      options: .init(execution: .init(retryPolicy: .disabled)),
+    )
+    do {
+      try await LanguageModelSession(model: model).respond(to: Prompt("Hi"))
+      Issue.record("Expected RemoteModelError.incompatibleEndpoint")
+    } catch RemoteModelError.incompatibleEndpoint(let status, _, _) {
+      #expect(status == sample.status)
+    }
+  }
 }

@@ -53,7 +53,7 @@ private typealias NormalizedHeaders = [String: (name: String, value: String)]
 private func normalizedHeaders(
   _ source: [String: String],
   sourceDescription: String,
-  errorFactory: (String) -> RemoteModelError = { .incompatibleEndpoint(message: $0) },
+  errorFactory: (String) -> RemoteModelError = { .invalidConfiguration(message: $0) },
 ) throws -> NormalizedHeaders {
   var normalized: NormalizedHeaders = [:]
   for (rawName, rawValue) in source.sorted(by: { $0.key < $1.key }) {

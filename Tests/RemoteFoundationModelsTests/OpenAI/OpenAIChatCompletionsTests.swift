@@ -277,12 +277,12 @@ struct OpenAIChatCompletionsTests {
         endpoint: .openAI(authentication: .none),
       )
       _ = try OpenAIChatCompletionsModel.Executor(configuration: blankModel.executorConfiguration)
-      Issue.record("Expected incompatibleEndpoint for blank modelID")
+      Issue.record("Expected invalidConfiguration for blank modelID")
     } catch let error as RemoteModelError {
-      if case .incompatibleEndpoint = error {
+      if case .invalidConfiguration = error {
         // expected
       } else {
-        Issue.record("Expected incompatibleEndpoint, got \(error)")
+        Issue.record("Expected invalidConfiguration, got \(error)")
       }
     }
   }

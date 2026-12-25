@@ -134,7 +134,7 @@ final class GeminiStreamTranslator {
       case .sse(let events):
         return try await processSSEEvents(events, attempt: attempt)
       case .buffered(let response):
-        return try await processUnaryJSON(response.body, attempt: attempt)
+        return try await processUnaryJSON(response, attempt: attempt)
       }
     } catch {
       // Only successful continuation hops may contribute to a retry's transcript.
@@ -170,15 +170,16 @@ final class GeminiStreamTranslator {
   }
 
   private func processUnaryJSON(
-    _ data: Data,
+    _ response: BufferedHTTPResponse,
     attempt: RemoteHTTPAttempt,
   ) async throws -> HopOutcome {
     let parsed: JSONValue
     do {
-      parsed = try JSONValue.parse(data)
+      parsed = try JSONValue.parse(response.body)
     } catch {
-      throw RemoteModelError.streamInterrupted(
-        message: "Failed to parse unary Gemini Interactions JSON response: \(error.localizedDescription)"
+      throw RemoteModelError.incompatibleEndpoint(
+        statusCode: response.statusCode,
+        message: "Failed to parse unary Gemini Interactions JSON response: \(error.localizedDescription)",
       )
     }
 
@@ -190,12 +191,14 @@ final class GeminiStreamTranslator {
       if let firstObj = items.first?.objectValue, RemoteHTTPClient.hasExplicitEmbeddedError(in: firstObj) {
         throw attempt.decodeEmbeddedError(from: firstObj)
       }
-      throw RemoteModelError.streamInterrupted(
-        message: "Failed to parse unary Gemini Interactions JSON response: expected JSON object."
+      throw RemoteModelError.incompatibleEndpoint(
+        statusCode: response.statusCode,
+        message: "Failed to parse unary Gemini Interactions JSON response: expected JSON object.",
       )
     default:
-      throw RemoteModelError.streamInterrupted(
-        message: "Failed to parse unary Gemini Interactions JSON response: expected JSON object."
+      throw RemoteModelError.incompatibleEndpoint(
+        statusCode: response.statusCode,
+        message: "Failed to parse unary Gemini Interactions JSON response: expected JSON object.",
       )
     }
 
@@ -471,15 +474,18 @@ final class GeminiStreamTranslator {
       .functionCall(let globalIndex, let rawStep, let callID, var name, let initialObj, var buffer),
       "arguments_delta",
     ):
-      if let deltaName = delta["name"]?.stringValue, !deltaName.isEmpty, name.isEmpty {
+      if let deltaName = delta["name"]?.stringValue,
+        !deltaName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      {
         name = deltaName
       }
       let arguments = delta["arguments"].flatMap { $0.isNull ? nil : $0 } ?? delta["delta"]
       if let arguments, !arguments.isNull {
         guard let chunk = arguments.stringValue else {
-          stepValidationError = GeneratedContent.ParsingError(
-            rawContent: arguments.encodedString(),
-            debugDescription: "Expected string fragments for Gemini tool arguments.",
+          stepValidationError = RemoteModelError.incompatibleEndpoint(
+            statusCode: sink.responseStatusCode,
+            message: "Expected string fragments for Gemini function_call arguments.",
           )
           return
         }
@@ -628,6 +634,13 @@ final class GeminiStreamTranslator {
       }
 
     case .functionCall(let globalIndex, let rawStep, let callID, let name, let initialObj, let buffer):
+      guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        stepValidationError = RemoteModelError.incompatibleEndpoint(
+          statusCode: sink.responseStatusCode,
+          message: "Gemini function_call step omitted its tool name.",
+        )
+        return
+      }
       let argsObject: JSONObject
       do {
         if buffer.isEmpty, let initialObj {

@@ -33,7 +33,7 @@ enum GeminiTranscriptEncoder {
     var orderedAuthorizedKinds: [GeminiInteractionsModel.HostedToolKind] = []
     for tool in configuration.hostedTools {
       guard authorizedHosted[tool.kind] == nil else {
-        throw RemoteModelError.incompatibleEndpoint(
+        throw RemoteModelError.invalidConfiguration(
           message: "Duplicate hosted tool kind '\(tool.kind.rawValue)' in Gemini Interactions hostedTools."
         )
       }
@@ -43,20 +43,20 @@ enum GeminiTranscriptEncoder {
 
     if let turnControls {
       for disabled in turnControls.disabledHostedTools where authorizedHosted[disabled] == nil {
-        throw RemoteModelError.incompatibleEndpoint(
+        throw RemoteModelError.invalidRequest(
           message: "TurnControls disabled unauthorized Gemini hosted tool '\(disabled.rawValue)'."
         )
       }
       if let requestedFormats = turnControls.responseFormats {
         guard !requestedFormats.isEmpty else {
-          throw RemoteModelError.incompatibleEndpoint(
+          throw RemoteModelError.invalidRequest(
             message: "TurnControls.responseFormats must not be empty when specified."
           )
         }
         let authorizedModalities = Set(options.responseFormats.map(\.modalityTag))
         for format in requestedFormats where !format.isText {
           guard authorizedModalities.contains(format.modalityTag) else {
-            throw RemoteModelError.incompatibleEndpoint(
+            throw RemoteModelError.invalidRequest(
               message: "TurnControls.responseFormats requested unauthorized modality '\(format.modalityTag)'."
             )
           }
@@ -76,7 +76,7 @@ enum GeminiTranscriptEncoder {
     }
 
     if options.functionCallArguments == .streamingPreview, !activeHostedTools.isEmpty {
-      throw RemoteModelError.incompatibleEndpoint(
+      throw RemoteModelError.invalidRequest(
         message: "Gemini function argument streaming preview cannot be combined with hosted tools."
       )
     }
@@ -221,46 +221,31 @@ enum GeminiTranscriptEncoder {
     disabledHostedKinds: Set<GeminiInteractionsModel.HostedToolKind>,
   ) throws -> GeminiInteractionsModel.TurnControls.ToolChoice? {
     if let turnChoice {
-      switch (explicitMode, turnChoice) {
-      case (nil, _):
-        break
-      case (.disallowed, .disallowed):
-        break
-      case (.disallowed, _):
-        throw RemoteModelError.incompatibleEndpoint(
-          message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (.disallowed)."
-        )
-      case (.required, .any), (.required, .allowedTools(mode: .any, _)):
-        break
-      case (.required, _):
-        throw RemoteModelError.incompatibleEndpoint(
-          message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (.required)."
-        )
-      case (.allowed, .auto), (.allowed, .validated),
-        (.allowed, .allowedTools(mode: .auto, _)), (.allowed, .allowedTools(mode: .validated, _)):
-        break
-      case (.allowed, _):
-        throw RemoteModelError.incompatibleEndpoint(
-          message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (.allowed)."
-        )
-      @unknown default:
-        break
-      }
+      let choiceMode: GenerationOptions.ToolCallingMode.Kind? =
+        switch turnChoice {
+        case .disallowed: .disallowed
+        case .any, .allowedTools(mode: .any, _): .required
+        case .auto, .validated, .allowedTools(mode: .auto, _), .allowedTools(mode: .validated, _): .allowed
+        case .allowedTools(mode: .disallowed, _): nil
+        }
+      try GeminiInteractionsModel.TurnControls.validateToolChoiceCompatibility(
+        explicitMode: explicitMode, choiceMode: choiceMode,
+      )
 
       if case .allowedTools(_, let names) = turnChoice {
         guard !names.isEmpty else {
-          throw RemoteModelError.incompatibleEndpoint(
+          throw RemoteModelError.invalidRequest(
             message: "TurnControls.toolChoice (.allowedTools) requires at least one tool name."
           )
         }
         let validNames = enabledFunctions.union(activeHostedKinds.map(\.rawValue))
         for name in names where !validNames.contains(name) {
-          throw RemoteModelError.incompatibleEndpoint(
+          throw RemoteModelError.invalidRequest(
             message: "TurnControls.toolChoice (.allowedTools) references an unenabled or unauthorized tool."
           )
         }
       } else if case .any = turnChoice, enabledFunctions.isEmpty && activeHostedKinds.isEmpty {
-        throw RemoteModelError.incompatibleEndpoint(
+        throw RemoteModelError.invalidRequest(
           message: "TurnControls.toolChoice (.any) requires at least one active tool."
         )
       }
@@ -272,7 +257,7 @@ enum GeminiTranscriptEncoder {
       return nil
     case .required:
       if !disabledHostedKinds.isEmpty && enabledFunctions.isEmpty && activeHostedKinds.isEmpty {
-        throw RemoteModelError.incompatibleEndpoint(
+        throw RemoteModelError.invalidRequest(
           message:
             "TurnControls.disabledHostedTools leaves no active tools for GenerationOptions.toolCallingMode (.required)."
         )
@@ -303,7 +288,7 @@ enum GeminiTranscriptEncoder {
         return .object(schemaObj)
       }
       guard effectiveFormats.contains(where: \.isText) else {
-        throw RemoteModelError.incompatibleEndpoint(
+        throw RemoteModelError.invalidRequest(
           message: "Structured output requires a text response format modality."
         )
       }

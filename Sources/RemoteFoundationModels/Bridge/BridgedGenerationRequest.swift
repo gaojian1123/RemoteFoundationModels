@@ -302,12 +302,12 @@ struct BridgedGenerationRequest: Sendable {
           topP = threshold
           if let rawSeed {
             guard let exactSeed = Int64(exactly: rawSeed) else {
-              throw RemoteModelError.incompatibleEndpoint(message: "The sampling seed must fit in Int64.")
+              throw RemoteModelError.invalidRequest(message: "The sampling seed must fit in Int64.")
             }
             seed = exactSeed
           }
         case .randomTopK:
-          throw RemoteModelError.incompatibleEndpoint(
+          throw RemoteModelError.invalidRequest(
             message: "This adapter doesn't support top-K sampling. Omit samplingMode or use a probability threshold."
           )
         @unknown default:

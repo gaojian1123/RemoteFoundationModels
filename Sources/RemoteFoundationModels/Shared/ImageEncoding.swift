@@ -4,7 +4,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 /// Errors thrown while decoding, normalizing, or encoding an image attachment.
-public enum ImageEncodingError: Error, LocalizedError, Sendable, Hashable {
+public enum ImageEncodingError: Error, LocalizedError, CustomStringConvertible, Sendable, Hashable {
   /// The supplied image bytes, file, or `CGImage` could not be decoded.
   case unreadableImageData
   /// Creating the sRGB bitmap graphics context failed.
@@ -13,7 +13,10 @@ public enum ImageEncodingError: Error, LocalizedError, Sendable, Hashable {
   case encodingFailed(mimeType: String)
 
   /// Localized human-readable description of the image-encoding failure.
-  public var errorDescription: String? {
+  public var errorDescription: String? { description }
+
+  /// Diagnostic summary of the image-encoding failure.
+  public var description: String {
     switch self {
     case .unreadableImageData:
       "Unable to decode image source data."

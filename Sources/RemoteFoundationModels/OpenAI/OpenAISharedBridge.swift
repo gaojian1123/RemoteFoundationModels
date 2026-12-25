@@ -21,11 +21,20 @@ struct OpenAIToolArguments: Sendable, Equatable {
 
   mutating func mergeFinal(_ value: JSONValue?) {
     guard let value else { return }
-    guard let final = value.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !final.isEmpty else {
-      corruptionDetail = "empty or non-string final arguments"
+    guard let raw = value.stringValue else {
+      corruptionDetail = "non-string final arguments"
       return
     }
+    let final = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     let streamed = trimmed
+    if final.isEmpty {
+      if !streamed.isEmpty {
+        corruptionDetail = "conflicting done arguments"
+      } else {
+        text = ""
+      }
+      return
+    }
     if !streamed.isEmpty && streamed != final {
       guard let earlier = try? JSONValue.parse(streamed), let later = try? JSONValue.parse(final),
         earlier.isJSONSchemaEqual(to: later)

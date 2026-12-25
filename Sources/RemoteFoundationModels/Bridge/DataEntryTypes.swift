@@ -30,16 +30,19 @@ extension UTType {
 
 /// Errors thrown when decoding a `Transcript.DataEntry` or converting generated media.
 @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
-public enum DataEntryDecodingError: Error, LocalizedError, Sendable, Hashable {
+public enum DataEntryDecodingError: Error, LocalizedError, CustomStringConvertible, Sendable, Hashable {
   /// The entry's `UTType` didn't match the expected type family.
   case unexpectedContentType(expected: String, actual: String)
   /// The entry's binary content or metadata couldn't be decoded.
-  case invalidPayload(String)
+  case invalidPayload(message: String)
   /// The audio content type can't be wrapped in a WAV container without transcoding.
-  case unsupportedWAVConversion(String)
+  case unsupportedWAVConversion(contentType: String)
 
-  /// Human-readable, content-free description of the decoding or conversion failure.
-  public var errorDescription: String? {
+  /// Localized human-readable, content-free description of the decoding or conversion failure.
+  public var errorDescription: String? { description }
+
+  /// Content-free diagnostic summary of the decoding or conversion failure.
+  public var description: String {
     switch self {
     case .unexpectedContentType:
       "Unexpected transcript data entry content type."
@@ -84,8 +87,29 @@ extension TurnControlsCoding {
     do {
       return try JSONDecoder().decode(Self.self, from: Data(jsonString.utf8))
     } catch {
-      throw RemoteModelError.incompatibleEndpoint(message: Self.invalidPayloadMessage)
+      throw RemoteModelError.invalidRequest(message: Self.invalidPayloadMessage)
     }
+  }
+
+  static func validateToolChoiceCompatibility(
+    explicitMode: GenerationOptions.ToolCallingMode.Kind?,
+    choiceMode: GenerationOptions.ToolCallingMode.Kind?,
+  ) throws {
+    guard let explicitMode, explicitMode != choiceMode else { return }
+    let label: String
+    switch explicitMode {
+    case .disallowed:
+      label = ".disallowed"
+    case .required:
+      label = ".required"
+    case .allowed:
+      label = ".allowed"
+    @unknown default:
+      return
+    }
+    throw RemoteModelError.invalidRequest(
+      message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (\(label))."
+    )
   }
 }
 
@@ -235,7 +259,7 @@ public struct GeneratedImage: Sendable, Equatable {
         )
       }
       guard !entry.content.isEmpty else {
-        throw DataEntryDecodingError.invalidPayload("Image data entry content is empty.")
+        throw DataEntryDecodingError.invalidPayload(message: "Image data entry content is empty.")
       }
       let meta = (try? JSONObject.parse(entry.metadata.jsonString)) ?? JSONObject()
       self.id = entry.id
@@ -356,7 +380,7 @@ public struct GeneratedAudio: Sendable, Equatable {
       return data
     }
     guard contentType == .remoteLinearPCM else {
-      throw DataEntryDecodingError.unsupportedWAVConversion(contentType.identifier)
+      throw DataEntryDecodingError.unsupportedWAVConversion(contentType: contentType.identifier)
     }
     let rawRate = sampleRate ?? 24_000
     let rawChannels = channels ?? 1
@@ -365,26 +389,26 @@ public struct GeneratedAudio: Sendable, Equatable {
       rawChannels > 0, let channelCount = UInt16(exactly: rawChannels),
       rawBitDepth >= 8, rawBitDepth.isMultiple(of: 8), let bitDepth = UInt16(exactly: rawBitDepth)
     else {
-      throw DataEntryDecodingError.invalidPayload("Invalid PCM parameters for WAV header.")
+      throw DataEntryDecodingError.invalidPayload(message: "Invalid PCM parameters for WAV header.")
     }
     let bytesPerSample = bitDepth / 8
     let blockAlignResult = channelCount.multipliedReportingOverflow(by: bytesPerSample)
     guard !blockAlignResult.overflow else {
-      throw DataEntryDecodingError.invalidPayload("PCM block alignment exceeds WAV limits.")
+      throw DataEntryDecodingError.invalidPayload(message: "PCM block alignment exceeds WAV limits.")
     }
     let blockAlign = blockAlignResult.partialValue
     guard data.count.isMultiple(of: Int(blockAlign)) else {
-      throw DataEntryDecodingError.invalidPayload("PCM audio length is not aligned to whole sample frames.")
+      throw DataEntryDecodingError.invalidPayload(message: "PCM audio length is not aligned to whole sample frames.")
     }
     let byteRateResult = rate.multipliedReportingOverflow(by: UInt32(blockAlign))
     guard !byteRateResult.overflow else {
-      throw DataEntryDecodingError.invalidPayload("PCM byte rate exceeds WAV limits.")
+      throw DataEntryDecodingError.invalidPayload(message: "PCM byte rate exceeds WAV limits.")
     }
     let byteRate = byteRateResult.partialValue
     guard let payloadSize = UInt32(exactly: data.count),
       let riffSize = payloadSize.addingReportingOverflow(36).overflow ? nil : payloadSize + 36
     else {
-      throw DataEntryDecodingError.invalidPayload("PCM audio exceeds WAV 32-bit size limit.")
+      throw DataEntryDecodingError.invalidPayload(message: "PCM audio exceeds WAV 32-bit size limit.")
     }
 
     var wav = Data(capacity: 44 + data.count)
@@ -424,7 +448,7 @@ public struct GeneratedAudio: Sendable, Equatable {
         )
       }
       guard !entry.content.isEmpty else {
-        throw DataEntryDecodingError.invalidPayload("Audio data entry content is empty.")
+        throw DataEntryDecodingError.invalidPayload(message: "Audio data entry content is empty.")
       }
       let meta = (try? JSONObject.parse(entry.metadata.jsonString)) ?? JSONObject()
       self.id = entry.id
@@ -597,7 +621,7 @@ public struct ResponseCitations: Sendable, Equatable {
       do {
         payload = try JSONDecoder().decode(Payload.self, from: entry.content)
       } catch {
-        throw DataEntryDecodingError.invalidPayload("Failed to decode ResponseCitations JSON.")
+        throw DataEntryDecodingError.invalidPayload(message: "Failed to decode ResponseCitations JSON.")
       }
       self.id = entry.id
       self.responseEntryID = payload.responseEntryID

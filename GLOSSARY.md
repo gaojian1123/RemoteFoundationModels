@@ -61,7 +61,7 @@ Provider data attached to a conversation entry to reconstruct it for a later **I
 _Avoid_: Diagnostics, log data
 
 **Committed Output Barrier**:
-The irreversible point in an **Inference Turn** at which visible assistant output, reasoning, **Data Outputs**, or tool calls have been emitted to the caller, ending eligibility for automatic transient retries.
+The irreversible point in an **Inference Turn** at which visible assistant output, reasoning, **Data Outputs**, or tool calls have been emitted to the caller—or a side-effect-capable hosted container tool (`shell` or `code_interpreter` using an existing container or allowlist network policy, or observed container tool activity) has committed the attempt—ending eligibility for automatic transient retries.
 _Avoid_: First byte, streaming started, response received
 
 **Tool Pairing**:

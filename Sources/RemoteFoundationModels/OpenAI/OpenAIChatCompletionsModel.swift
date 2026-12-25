@@ -22,7 +22,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
 
     /// Creates and validates an executor from a model's opaque configuration.
     ///
-    /// - Throws: ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` if
+    /// - Throws: ``RemoteModelError/invalidConfiguration(message:)`` if
     ///   ``OpenAIChatCompletionsModel/id`` is empty or whitespace-only.
     public init(configuration: Configuration) throws {
       try EndpointURLResolver.validate(modelID: configuration.id)

@@ -16,7 +16,7 @@ let available = try await endpoint.listModels()
 let model = OpenAIResponsesModel(id: "gpt-6.2-sol", endpoint: endpoint)
 ```
 
-Executor configurations are opaque `Hashable & Sendable` values. The operation address (including the native Gemini version), model ID, ``ModelSupport``, and model options determine executor identity. Credentials, additional headers, transports, callbacks, and URL user information, query, and fragment do not. Routing queries such as `api-version` come from the runtime endpoint only when the operation paths match. A direct executor call rejects a model with a different scheme, host, or effective port before looking up credentials. Store application preferences separately from model options.
+Executor configurations are opaque `Hashable & Sendable` values. The operation address (including the native Gemini version), model ID, ``ModelSupport``, and model options determine executor identity. Credentials, additional headers, transports, callbacks, and URL user information, query, and fragment do not. Routing queries such as `api-version` come from the runtime endpoint only when the operation paths match. A direct executor call rejects a model with a different scheme, host, or effective port with ``RemoteModelError/invalidConfiguration(message:)`` before looking up credentials. Store application preferences separately from model options.
 
 ### Authentication
 
@@ -37,7 +37,7 @@ let gateway = RemoteAuthentication.headers {
 let local = RemoteAuthentication.none
 ```
 
-The endpoint marks authentication headers as sensitive. Use `extraHeaders` only for nonsecret metadata. Header names are case-insensitive: authentication takes precedence over required protocol headers, then extra headers, then defaults. Blank credentials and conflicting authentication header values fail before dispatch.
+The endpoint marks authentication headers as sensitive. Use `extraHeaders` only for nonsecret metadata. Header names are case-insensitive: authentication takes precedence over required protocol headers, then extra headers, then defaults. Blank credentials and conflicting authentication header values fail before dispatch with ``RemoteModelError/missingCredentials(message:)``, while conflicting `extraHeaders` values fail with ``RemoteModelError/invalidConfiguration(message:)``.
 
 ### Usage and privacy
 

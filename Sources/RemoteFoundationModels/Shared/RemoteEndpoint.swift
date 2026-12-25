@@ -48,7 +48,7 @@ extension RemoteEndpoint where API == OpenAICompatible {
   /// Supply the complete API prefix for a custom server, including any version segment.
   /// The endpoint only appends `models`, `chat/completions` or `responses`.
   ///
-  /// - Throws: `RemoteModelError.incompatibleEndpoint` for an invalid HTTP(S) address.
+  /// - Throws: ``RemoteModelError/invalidConfiguration(message:)`` for an invalid HTTP(S) address.
   public static func openAI(
     baseURL: URL,
     authentication: RemoteAuthentication,
@@ -109,7 +109,7 @@ extension RemoteEndpoint where API == GeminiNative {
   /// Supply a service root or proxy prefix. The endpoint always appends the version,
   /// then `models` or `interactions`, even if the prefix already contains these segments.
   ///
-  /// - Throws: `RemoteModelError.incompatibleEndpoint` for an invalid HTTP(S) address.
+  /// - Throws: ``RemoteModelError/invalidConfiguration(message:)`` for an invalid HTTP(S) address.
   public static func gemini(
     baseURL: URL,
     apiVersion: GeminiAPIVersion = .v1beta,
@@ -121,13 +121,13 @@ extension RemoteEndpoint where API == GeminiNative {
       .appending(path: apiVersion.rawValue, directoryHint: .notDirectory)
     let models = prefix.appending(path: "models", directoryHint: .notDirectory)
     guard var components = URLComponents(url: models, resolvingAgainstBaseURL: true) else {
-      throw RemoteModelError.incompatibleEndpoint(message: "Invalid Gemini catalog address.")
+      throw RemoteModelError.invalidConfiguration(message: "Invalid Gemini catalog address.")
     }
     EndpointURLResolver.setPaginationItem(
       URLQueryItem(name: "pageSize", value: "1000"), in: &components, removing: ["pageToken"],
     )
     guard let catalogURL = components.url else {
-      throw RemoteModelError.incompatibleEndpoint(message: "Unable to construct the Gemini catalog address.")
+      throw RemoteModelError.invalidConfiguration(message: "Unable to construct the Gemini catalog address.")
     }
     return try Self(
       baseURL: baseURL,
@@ -213,7 +213,10 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
             preconditionFailure("Buffered delivery mode must always yield `.buffered`.")
           }
           guard EndpointURLResolver.isSameOrigin(url, response.finalURL) else {
-            throw RemoteModelError.incompatibleEndpoint(message: "The catalog response changed HTTP origin.")
+            throw RemoteModelError.incompatibleEndpoint(
+              statusCode: response.statusCode,
+              message: "The catalog response changed HTTP origin.",
+            )
           }
           return try Self.parsePage(from: response, resourcePrefix: catalog.resourcePrefix, attempt: attempt)
         }
@@ -289,7 +292,8 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
       root = try JSONValue.parse(response.body)
     } catch {
       throw RemoteModelError.incompatibleEndpoint(
-        message: "Model discovery endpoint returned non-JSON response: \(error.localizedDescription)"
+        statusCode: response.statusCode,
+        message: "Model discovery endpoint returned non-JSON response: \(error.localizedDescription)",
       )
     }
 
@@ -331,7 +335,8 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
 
     default:
       throw RemoteModelError.incompatibleEndpoint(
-        message: "Unexpected JSON root returned from model discovery endpoint."
+        statusCode: response.statusCode,
+        message: "Unexpected JSON root returned from model discovery endpoint.",
       )
     }
 

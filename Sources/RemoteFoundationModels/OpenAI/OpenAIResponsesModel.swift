@@ -23,7 +23,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
     /// Creates and validates an executor from a model's opaque configuration.
     ///
-    /// - Throws: ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` if
+    /// - Throws: ``RemoteModelError/invalidConfiguration(message:)`` if
     ///   ``OpenAIResponsesModel/id`` is empty or whitespace-only.
     public init(configuration: Configuration) throws {
       try EndpointURLResolver.validate(modelID: configuration.id)
@@ -40,7 +40,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     ) async throws {
       if case .randomProbabilityThreshold(_, .some) = request.generationOptions.samplingMode?.kind {
         try Task.checkCancellation()
-        throw RemoteModelError.incompatibleEndpoint(message: "OpenAI Responses doesn't support a sampling seed.")
+        throw RemoteModelError.invalidRequest(message: "OpenAI Responses doesn't support a sampling seed.")
       }
       try await model.turnDriver(using: configuration).execute(request: request, streamingInto: channel)
     }

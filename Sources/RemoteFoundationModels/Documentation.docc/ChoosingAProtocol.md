@@ -52,7 +52,7 @@ The executor captures both `support` and `options` when configured. Supplying an
 
 ### Supply an opaque path prefix
 
-Omit `baseURL` to use the official endpoint without `try`, including when selecting a Gemini version. Passing `baseURL` explicitly selects the throwing overload, even if the URL happens to be the official address. It requires an HTTP(S) address with a host and throws ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` at creation, before credentials are resolved.
+Omit `baseURL` to use the official endpoint without `try`, including when selecting a Gemini version. Passing `baseURL` explicitly selects the throwing overload, even if the URL happens to be the official address. It requires an HTTP(S) address with a host and throws ``RemoteModelError/invalidConfiguration(message:)`` at creation, before credentials are resolved.
 
 The factories join paths at a slash, preserve encoded path components and routing queries, and drop the fragment. They **never** infer a version from a host or path, or remove a version or operation suffix.
 
@@ -99,7 +99,7 @@ let gatewayResponses = OpenAIResponsesModel(
 )
 ```
 
-Neither OpenAI protocol supports top-K sampling (`.random(top:seed:)`). Omit `samplingMode` or use `.random(probabilityThreshold: 0.9)` for top-P. Only Chat Completions accepts a seed with top-P, up to `Int64.max`. Both adapters reject unsupported requests with `RemoteModelError.incompatibleEndpoint` before credential lookup or HTTP. They don't convert top-K to top-P, drop a seed or clamp it to a different value.
+Neither OpenAI protocol supports top-K sampling (`.random(top:seed:)`). Omit `samplingMode` or use `.random(probabilityThreshold: 0.9)` for top-P. Only Chat Completions accepts a seed with top-P, up to `Int64.max`. Both adapters reject unsupported requests with ``RemoteModelError/invalidRequest(message:)`` before credential lookup or HTTP. They don't convert top-K to top-P, drop a seed or clamp it to a different value.
 
 ``OpenAIChatCompletionsModel/Compatibility/usesLegacyMaxTokens`` changes only the field name for a requested token limit. ``OpenAIChatCompletionsModel/Compatibility/includesStreamUsage`` requests a final usage frame by default. Disabling it omits `stream_options` but doesn't discard usage a server sends anyway.
 
@@ -139,10 +139,10 @@ let response = try await session.respond(
 
 - ``GeminiInteractionsModel/Options/cacheWrites`` defaults to `.providerDefault`; `.off` requests no new implicit cache writes, not removal of existing entries or disabling cached reads.
 - ``GeminiInteractionsModel/Options/thinkingSummaries`` controls summary emission independently of reasoning effort.
-- ``GeminiInteractionsModel/Options/functionCallArguments`` defaults to `.providerDefault`. The [streaming preview](https://aistudio.google.com/docs/function-calling#stream-function-call-arguments) requires `v1beta` and a supporting model. Selecting it on `v1` fails at executor creation. With no active functions the adapter omits the field, even on `v1beta`.
+- ``GeminiInteractionsModel/Options/functionCallArguments`` defaults to `.providerDefault`. The [streaming preview](https://aistudio.google.com/docs/function-calling#stream-function-call-arguments) requires `v1beta` and a supporting model. Selecting it on `v1` fails at executor creation with ``RemoteModelError/invalidConfiguration(message:)``. With no active functions the adapter omits the field, even on `v1beta`.
 - ``GeminiInteractionsModel/Options/maxContinuations``: bounds automatic intra-turn `requires_continuation` hops (default `4`; set `0` to disable).
 
-Setting `temperature` or `samplingMode` explicitly, including greedy or random modes, throws `RemoteModelError.incompatibleEndpoint` before credential lookup or network I/O. This adapter policy avoids silently changing the caller's intent on models that [ignore or reject sampling parameters](https://aistudio.google.com/docs/whats-new-gemini-3.6#sampling-parameter-deprecation). You can still set `maximumResponseTokens`, `toolCallingMode`, and `ContextOptions.reasoningLevel`.
+Setting `temperature` or `samplingMode` explicitly, including greedy or random modes, throws ``RemoteModelError/invalidRequest(message:)`` before credential lookup or network I/O. This adapter policy avoids silently changing the caller's intent on models that [ignore or reject sampling parameters](https://aistudio.google.com/docs/whats-new-gemini-3.6#sampling-parameter-deprecation). You can still set `maximumResponseTokens`, `toolCallingMode`, and `ContextOptions.reasoningLevel`.
 
 ### Dynamic Model Discovery
 

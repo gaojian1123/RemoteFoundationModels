@@ -14,7 +14,7 @@ struct InferenceRoute: Sendable {
   init(prefix: URL, path: String) throws {
     url = prefix.appending(path: path, directoryHint: .notDirectory)
     guard let address = EndpointURLResolver.credentialFreeComponents(url)?.url else {
-      throw RemoteModelError.incompatibleEndpoint(message: "Unable to construct the inference address.")
+      throw RemoteModelError.invalidConfiguration(message: "Unable to construct the inference address.")
     }
     executorURL = address
   }
@@ -66,24 +66,20 @@ enum EndpointURLResolver {
       let scheme = components.scheme?.lowercased(), scheme == "https" || scheme == "http",
       let host = components.host, !host.isEmpty
     else {
-      throw RemoteModelError.incompatibleEndpoint(
-        statusCode: nil,
-        message: "Invalid base URL '\(redactedURLDescription(baseURL))': expected http or https URL with host.",
+      throw RemoteModelError.invalidConfiguration(
+        message: "Invalid base URL '\(redactedURLDescription(baseURL))': expected http or https URL with host."
       )
     }
     components.fragment = nil
     guard let prefix = components.url else {
-      throw RemoteModelError.incompatibleEndpoint(message: "Unable to construct the request prefix.")
+      throw RemoteModelError.invalidConfiguration(message: "Unable to construct the request prefix.")
     }
     return prefix
   }
 
   static func validate(modelID: String) throws {
     guard !modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-      throw RemoteModelError.incompatibleEndpoint(
-        statusCode: nil,
-        message: "Model ID must not be empty.",
-      )
+      throw RemoteModelError.invalidConfiguration(message: "Model ID must not be empty.")
     }
   }
 
@@ -95,7 +91,7 @@ enum EndpointURLResolver {
     modelID: String,
   ) throws -> ResolvedInferenceEndpoint {
     guard isSameOrigin(executorURL, runtimeURL) else {
-      throw RemoteModelError.incompatibleEndpoint(message: "The model and executor must use the same HTTP origin.")
+      throw RemoteModelError.invalidConfiguration(message: "The model and executor must use the same HTTP origin.")
     }
     let resolvedURL = isSamePath(executorURL, runtimeURL) ? runtimeURL : executorURL
     let origin = makeCanonicalOrigin(

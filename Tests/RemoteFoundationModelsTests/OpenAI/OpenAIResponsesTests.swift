@@ -1365,15 +1365,17 @@ struct OpenAIResponsesTests {
         baseURL: #require(URL(string: "ftp://alice:top-secret@api.openai.com/v1?api_key=leak-me")),
         authentication: .none,
       )
-      Issue.record("Expected incompatibleEndpoint for non-http(s) scheme")
+      Issue.record("Expected invalidConfiguration for non-http(s) scheme")
     } catch let error as RemoteModelError {
-      if case .incompatibleEndpoint(_, _, let message) = error {
+      if case .invalidConfiguration(let message) = error {
         #expect(!message.contains("alice"))
         #expect(!message.contains("top-secret"))
         #expect(!message.contains("leak-me"))
         #expect(message.contains("ftp://api.openai.com/v1"))
+        #expect(error.statusCode == nil)
+        #expect(!error.isRetryable)
       } else {
-        Issue.record("Expected incompatibleEndpoint, got \(error)")
+        Issue.record("Expected invalidConfiguration, got \(error)")
       }
     }
 
@@ -1384,12 +1386,12 @@ struct OpenAIResponsesTests {
         endpoint: .openAI(authentication: .none),
       )
       _ = try OpenAIResponsesModel.Executor(configuration: blankModel.executorConfiguration)
-      Issue.record("Expected incompatibleEndpoint for blank modelID")
+      Issue.record("Expected invalidConfiguration for blank modelID")
     } catch let error as RemoteModelError {
-      if case .incompatibleEndpoint = error {
+      if case .invalidConfiguration = error {
         // expected
       } else {
-        Issue.record("Expected incompatibleEndpoint, got \(error)")
+        Issue.record("Expected invalidConfiguration, got \(error)")
       }
     }
   }

@@ -21,7 +21,7 @@ extension OpenAIResponsesModel.HostedTool {
 
       func validate() throws {
         if case .double(let value) = self, !value.isFinite {
-          throw RemoteModelError.incompatibleEndpoint(
+          throw RemoteModelError.invalidConfiguration(
             message: "FileSearch filter numeric value must be finite."
           )
         }
@@ -69,7 +69,7 @@ extension OpenAIResponsesModel.HostedTool {
           .lessThan(let key, let value), .lessThanOrEqual(let key, let value):
           try Self.validateKey(key)
           guard !value.isBool else {
-            throw RemoteModelError.incompatibleEndpoint(
+            throw RemoteModelError.invalidConfiguration(
               message: "FileSearch ordered comparison filters do not accept boolean values."
             )
           }
@@ -77,13 +77,13 @@ extension OpenAIResponsesModel.HostedTool {
         case .in(let key, let values), .notIn(let key, let values):
           try Self.validateKey(key)
           guard !values.isEmpty else {
-            throw RemoteModelError.incompatibleEndpoint(
+            throw RemoteModelError.invalidConfiguration(
               message: "FileSearch membership filters require at least one value."
             )
           }
           for value in values {
             guard !value.isBool else {
-              throw RemoteModelError.incompatibleEndpoint(
+              throw RemoteModelError.invalidConfiguration(
                 message: "FileSearch membership filters accept only string or numeric values."
               )
             }
@@ -91,7 +91,7 @@ extension OpenAIResponsesModel.HostedTool {
           }
         case .and(let filters), .or(let filters):
           guard !filters.isEmpty else {
-            throw RemoteModelError.incompatibleEndpoint(
+            throw RemoteModelError.invalidConfiguration(
               message: "FileSearch compound filters require at least one child filter."
             )
           }
@@ -103,7 +103,7 @@ extension OpenAIResponsesModel.HostedTool {
 
       private static func validateKey(_ key: String) throws {
         guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-          throw RemoteModelError.incompatibleEndpoint(
+          throw RemoteModelError.invalidConfiguration(
             message: "FileSearch filter key must not be empty."
           )
         }
@@ -175,7 +175,7 @@ extension OpenAIResponsesModel.HostedTool {
           embeddingWeight >= 0, textWeight >= 0,
           embeddingWeight > 0 || textWeight > 0
         else {
-          throw RemoteModelError.incompatibleEndpoint(
+          throw RemoteModelError.invalidConfiguration(
             message: "FileSearch hybridSearch weights must be finite, nonnegative, and not both zero."
           )
         }
@@ -270,7 +270,7 @@ extension OpenAIResponsesModel.HostedTool {
       guard !vectorStoreIDs.isEmpty,
         vectorStoreIDs.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
       else {
-        throw RemoteModelError.incompatibleEndpoint(
+        throw RemoteModelError.invalidConfiguration(
           message: "FileSearch requires at least one non-empty vectorStoreID."
         )
       }

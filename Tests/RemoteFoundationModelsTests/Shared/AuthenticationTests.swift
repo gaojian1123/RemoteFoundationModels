@@ -299,17 +299,26 @@ struct AuthenticationTests {
     let chat = OpenAIChatCompletionsModel(id: "chat", endpoint: otherHost)
     let responses = OpenAIResponsesModel(id: "responses", endpoint: otherPort)
     let gemini = GeminiInteractionsModel(id: "gemini", endpoint: otherScheme)
-    await #expect(throws: RemoteModelError.self) {
+    do {
       try await OpenAIChatCompletionsModel.Executor(configuration: chat.executorConfiguration)
         .respond(to: request, model: .init(id: chat.id, endpoint: endpoint), streamingInto: .init())
+      Issue.record("Expected invalidConfiguration for mismatched Chat origin")
+    } catch RemoteModelError.invalidConfiguration {
+      // expected
     }
-    await #expect(throws: RemoteModelError.self) {
+    do {
       try await OpenAIResponsesModel.Executor(configuration: responses.executorConfiguration)
         .respond(to: request, model: .init(id: responses.id, endpoint: endpoint), streamingInto: .init())
+      Issue.record("Expected invalidConfiguration for mismatched Responses origin")
+    } catch RemoteModelError.invalidConfiguration {
+      // expected
     }
-    await #expect(throws: RemoteModelError.self) {
+    do {
       try await GeminiInteractionsModel.Executor(configuration: gemini.executorConfiguration)
         .respond(to: request, model: .init(id: gemini.id, endpoint: native), streamingInto: .init())
+      Issue.record("Expected invalidConfiguration for mismatched Gemini origin")
+    } catch RemoteModelError.invalidConfiguration {
+      // expected
     }
     #expect(lookups.withLock { $0 } == 0)
     #expect(transport.recordedRequests.isEmpty)
