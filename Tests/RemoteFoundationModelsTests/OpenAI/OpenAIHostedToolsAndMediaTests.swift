@@ -859,4 +859,858 @@ struct OpenAIHostedToolsAndMediaTests {
       )
     }
   }
+
+  @Test(
+    "Responses hosted shell encodes container_auto/container_reference, pairs shell_call + shell_call_output, and streams events"
+  )
+  func responsesHostedShellEncodingAndDecoding() async throws {
+    // 1. Unary paired shell_call + shell_call_output (no `id` on output) + container_file_citation.
+    let answerText = "Report saved to /mnt/data/report.csv"
+    let unaryShellJSON = """
+      {
+        "id": "resp_shell_1",
+        "status": "completed",
+        "usage": {"input_tokens": 14, "output_tokens": 22, "total_tokens": 36},
+        "output": [
+          {
+            "id": "sh_1",
+            "type": "shell_call",
+            "call_id": "call_sh_1",
+            "status": "completed",
+            "environment": {"type": "container_reference", "container_id": "cntr_auto_42"},
+            "action": {
+              "commands": ["python3 analyze.py", "sleep 999"],
+              "timeout_ms": 30000,
+              "max_output_length": 4096
+            }
+          },
+          {
+            "type": "shell_call_output",
+            "call_id": "call_sh_1",
+            "status": "completed",
+            "error": null,
+            "max_output_length": 4096,
+            "output": [
+              {"stdout": "ok\\n", "stderr": "", "outcome": {"type": "exit", "exit_code": 0}},
+              {"stdout": "", "stderr": "timed out", "outcome": {"type": "timeout"}}
+            ]
+          },
+          {
+            "id": "msg_sh_1",
+            "type": "message",
+            "role": "assistant",
+            "content": [{
+              "type": "output_text",
+              "text": "\(answerText)",
+              "annotations": [{
+                "type": "container_file_citation",
+                "container_id": "cntr_auto_42",
+                "file_id": "cfile_1",
+                "filename": "report.csv",
+                "start_index": 16,
+                "end_index": 36
+              }]
+            }]
+          }
+        ]
+      }
+      """
+
+    // 2. Streaming SSE exercising shell_call_command.* + shell_call_output_content.* with matching call_id and no `id`,
+    //    plus an unpaired failed shell_call_output.
+    let streamingShellSSE = """
+      event: response.output_item.added
+      data: {"type":"response.output_item.added","output_index":0,"item":{"type":"shell_call","call_id":"call_sh_2","status":"in_progress","environment":{"type":"container_reference","container_id":"cntr_auto_42"}}}
+
+      event: response.shell_call_command.added
+      data: {"type":"response.shell_call_command.added","output_index":0,"command_index":0,"command":""}
+
+      event: response.shell_call_command.delta
+      data: {"type":"response.shell_call_command.delta","output_index":0,"command_index":0,"delta":"uname "}
+
+      event: response.shell_call_command.delta
+      data: {"type":"response.shell_call_command.delta","output_index":0,"command_index":0,"delta":"-a"}
+
+      event: response.shell_call_command.done
+      data: {"type":"response.shell_call_command.done","output_index":0,"command_index":0,"command":""}
+
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":0,"item":{"type":"shell_call","call_id":"call_sh_2","status":"completed","action":{"commands":[]}}}
+
+      event: response.output_item.added
+      data: {"type":"response.output_item.added","output_index":1,"item":{"type":"shell_call_output","call_id":"call_sh_2","status":"in_progress"}}
+
+      event: response.shell_call_output_content.delta
+      data: {"type":"response.shell_call_output_content.delta","output_index":1,"item_id":"sho_2","command_index":0,"delta":{"stdout":"Linux ","stderr":""}}
+
+      event: response.shell_call_output_content.delta
+      data: {"type":"response.shell_call_output_content.delta","output_index":1,"item_id":"sho_2","command_index":0,"delta":{"stdout":"6.1\\n","stderr":"warn\\n"}}
+
+      event: response.shell_call_output_content.done
+      data: {"type":"response.shell_call_output_content.done","output_index":1,"item_id":"sho_2","command_index":0,"output":[{"stdout":"","stderr":"","outcome":{"type":"exit","exit_code":0}}]}
+
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":1,"item":{"type":"shell_call_output","call_id":"call_sh_2","status":"completed","output":[]}}
+
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":2,"item":{"id":"sho_orphan","type":"shell_call_output","call_id":"call_orphan","status":"failed","error":{"message":"sandbox error"},"output":[{"stdout":"","stderr":"boom","outcome":{"type":"exit","exit_code":1}}]}}
+
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":3,"item_id":"msg_sh_2","delta":"Linux 6.1"}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_shell_2","status":"completed","usage":{"input_tokens":10,"output_tokens":6,"total_tokens":16},"output":[{"type":"shell_call","call_id":"call_sh_2","status":"completed","environment":{"type":"container_reference","container_id":"cntr_auto_42"},"action":{"commands":[]}},{"type":"shell_call_output","call_id":"call_sh_2","status":"completed","output":[]},{"id":"sho_orphan","type":"shell_call_output","call_id":"call_orphan","status":"failed","error":{"message":"sandbox error"},"output":[{"stdout":"","stderr":"boom","outcome":{"type":"exit","exit_code":1}}]},{"id":"msg_sh_2","type":"message","role":"assistant","content":[{"type":"output_text","text":"Linux 6.1"}]}]}}
+
+      """
+
+    let transport = StubHTTPTransport([
+      .json(statusCode: 200, body: unaryShellJSON),
+      .stream(chunks: [Data(streamingShellSSE.utf8)]),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+
+    let autoModel = OpenAIResponsesModel(
+      id: "gpt-6.3-astra",
+      endpoint: .openAI(authentication: .none, transport: transport),
+      hostedTools: [
+        .shell(
+          .init(
+            environment: .auto(
+              fileIDs: ["file_csv"],
+              memoryLimit: .fourGB,
+              networkPolicy: .allowlist(allowedDomains: ["pypi.org", "github.com"]),
+              skills: [
+                .reference(skillID: "skill_1"),
+                .reference(skillID: "openai-spreadsheets", version: "latest"),
+              ],
+            )
+          )
+        )
+      ],
+      options: .init(maxToolCalls: 4),
+    )
+
+    let first = try await LanguageModelSession(model: autoModel).respond(
+      to: "Analyze CSV",
+      metadata: OpenAIResponsesModel.TurnControls(toolChoice: .hostedTool(.shell)).requestMetadata,
+    )
+    #expect(first.content == answerText)
+
+    let req1 = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
+    #expect(req1["max_tool_calls"] == .integer(4))
+    #expect(req1["include"] == nil)
+    #expect(req1["tool_choice"]?["type"] == .string("shell"))
+    let shellTool1 = try #require(req1["tools"]?[0])
+    #expect(shellTool1["type"] == .string("shell"))
+    #expect(shellTool1["environment"]?["type"] == .string("container_auto"))
+    #expect(shellTool1["environment"]?["file_ids"] == .array([.string("file_csv")]))
+    #expect(shellTool1["environment"]?["memory_limit"] == .string("4g"))
+    #expect(shellTool1["environment"]?["network_policy"]?["type"] == .string("allowlist"))
+    #expect(
+      shellTool1["environment"]?["network_policy"]?["allowed_domains"]
+        == .array([.string("pypi.org"), .string("github.com")]))
+    #expect(shellTool1["environment"]?["skills"]?[0]?["type"] == .string("skill_reference"))
+    #expect(shellTool1["environment"]?["skills"]?[0]?["skill_id"] == .string("skill_1"))
+    #expect(shellTool1["environment"]?["skills"]?[0]?["version"] == nil)
+    #expect(shellTool1["environment"]?["skills"]?[1]?["version"] == .string("latest"))
+
+    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      let firstToolOutputs = try first.transcriptEntries.compactMap { entry -> HostedToolOutput? in
+        guard case .data(let d) = entry, d.contentType == .remoteHostedToolOutput else { return nil }
+        return try HostedToolOutput(d)
+      }
+      try #require(firstToolOutputs.count == 1)
+      #expect(firstToolOutputs[0].id.hasSuffix("_hosted_0"))
+      #expect(firstToolOutputs[0].callID == "call_sh_1")
+      #expect(firstToolOutputs[0].status == "completed")
+      #expect(firstToolOutputs[0].isError == false)
+      guard case .shell(let shell1) = firstToolOutputs[0].kind else {
+        Issue.record("Expected HostedToolOutput.Kind.shell")
+        return
+      }
+      #expect(shell1.commands == ["python3 analyze.py", "sleep 999"])
+      #expect(shell1.containerID == "cntr_auto_42")
+      #expect(shell1.timeoutMs == 30_000)
+      #expect(shell1.maxOutputLength == 4096)
+      #expect(
+        shell1.outputs
+          == [
+            .init(stdout: "ok\n", stderr: "", outcome: .exit(0)),
+            .init(stdout: "", stderr: "timed out", outcome: .timeout),
+          ])
+
+      let citations1 = try #require(
+        first.transcriptEntries.compactMap { entry -> ResponseCitations? in
+          guard case .data(let d) = entry, d.contentType == .remoteResponseCitations else { return nil }
+          return try ResponseCitations(d)
+        }.first
+      )
+      try #require(citations1.citations.count == 1)
+      #expect(
+        citations1.citations[0].kind
+          == .containerFile(containerID: "cntr_auto_42", fileID: "cfile_1", filename: "report.csv"))
+      let citRange = try #require(citations1.citations[0].range(in: answerText))
+      #expect(String(answerText[citRange]) == "/mnt/data/report.csv")
+    }
+
+    // Reuse existing container via container_reference and stream shell events.
+    let reuseModel = OpenAIResponsesModel(
+      id: "gpt-6.3-astra",
+      endpoint: .openAI(authentication: .none, transport: transport),
+      hostedTools: [.shell(.init(environment: .existing("cntr_auto_42")))],
+    )
+    let second = try await LanguageModelSession(model: reuseModel).respond(
+      to: "Check kernel",
+      metadata: OpenAIResponsesModel.TurnControls(
+        toolChoice: .allowedTools(mode: .auto, tools: [.hostedTool(.shell)])
+      ).requestMetadata,
+    )
+    #expect(second.content == "Linux 6.1")
+
+    let req2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    #expect(req2["tools"]?[0]?["environment"]?["type"] == .string("container_reference"))
+    #expect(req2["tools"]?[0]?["environment"]?["container_id"] == .string("cntr_auto_42"))
+    #expect(req2["tool_choice"]?["type"] == .string("allowed_tools"))
+    #expect(req2["tool_choice"]?["tools"]?[0]?["type"] == .string("shell"))
+
+    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      let secondToolOutputs = try second.transcriptEntries.compactMap { entry -> HostedToolOutput? in
+        guard case .data(let d) = entry, d.contentType == .remoteHostedToolOutput else { return nil }
+        return try HostedToolOutput(d)
+      }
+      try #require(secondToolOutputs.count == 2)
+      #expect(secondToolOutputs[0].callID == "call_sh_2")
+      #expect(secondToolOutputs[0].isError == false)
+      if case .shell(let streamed) = secondToolOutputs[0].kind {
+        #expect(streamed.commands == ["uname -a"])
+        #expect(streamed.containerID == "cntr_auto_42")
+        #expect(streamed.outputs == [.init(stdout: "Linux 6.1\n", stderr: "warn\n", outcome: .exit(0))])
+      } else {
+        Issue.record("Expected paired streamed shell output")
+      }
+      #expect(secondToolOutputs[1].callID == "call_orphan")
+      #expect(secondToolOutputs[1].status == "failed")
+      #expect(secondToolOutputs[1].isError == true)
+      if case .shell(let orphan) = secondToolOutputs[1].kind {
+        #expect(orphan.commands.isEmpty)
+        #expect(orphan.outputs == [.init(stdout: "", stderr: "boom", outcome: .exit(1))])
+      } else {
+        Issue.record("Expected unpaired shell_call_output fallback")
+      }
+    }
+
+    // Disabling `.shell` via TurnControls omits tools completely when no other tools are active.
+    try await LanguageModelSession(model: reuseModel).respond(
+      to: "Plain answer",
+      metadata: OpenAIResponsesModel.TurnControls(disabledHostedTools: [.shell]).requestMetadata,
+    )
+    let req3 = try TestJSON.parse(try #require(transport.recordedRequests[2].body))
+    #expect(req3["tools"] == nil)
+  }
+
+  @Test(
+    "Responses file_search filters/ranking/attributes, web_search image_settings/results/budget, and code_interpreter network_policy"
+  )
+  func responsesFineGrainedHostedToolParameters() async throws {
+    let combinedJSON = """
+      {
+        "id": "resp_fine",
+        "status": "completed",
+        "usage": {"input_tokens": 11, "output_tokens": 13, "total_tokens": 24},
+        "output": [
+          {
+            "id": "ws_img",
+            "type": "web_search_call",
+            "status": "completed",
+            "action": {
+              "type": "search",
+              "queries": ["Golden Gate Bridge sunset"],
+              "sources": [{"type": "url", "url": "https://example.com/bridge", "title": "Bridge"}]
+            },
+            "results": [
+              {
+                "type": "image_result",
+                "image_url": "https://cdn.example/bridge.jpg",
+                "source_website_url": "https://example.com/bridge",
+                "thumbnail_url": "https://cdn.example/bridge-thumb.jpg",
+                "caption": "Golden Gate Bridge at sunset",
+                "image_width": 2400,
+                "image_height": 1600,
+                "thumbnail_width": 640,
+                "thumbnail_height": 427
+              },
+              {
+                "type": "image_result",
+                "image_url": "https://cdn.example/bridge-2.jpg",
+                "source_website_url": "https://example.com/bridge-2",
+                "thumbnail_url": null,
+                "caption": null
+              },
+              {
+                "type": "text_result",
+                "url": "https://example.com/bridge",
+                "title": "Bridge Guide",
+                "snippet": "Sunset viewpoints"
+              }
+            ]
+          },
+          {
+            "id": "fs_attr",
+            "type": "file_search_call",
+            "status": "completed",
+            "queries": ["deep research"],
+            "results": [
+              {
+                "file_id": "file_blog",
+                "filename": "deep_research.pdf",
+                "text": "Research overview",
+                "score": 0.91,
+                "attributes": {
+                  "category": "blog",
+                  "published_ts": 1704067200,
+                  "weight": 1.25,
+                  "featured": true,
+                  "ignored_null": null
+                }
+              }
+            ]
+          },
+          {
+            "id": "msg_fine",
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "Found results."}]
+          }
+        ]
+      }
+      """
+
+    let transport = StubHTTPTransport([
+      .json(statusCode: 200, body: combinedJSON),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+
+    let filter: OpenAIResponsesModel.HostedTool.FileSearch.Filter = .or([
+      .and([
+        .in(key: "category", values: [.string("blog"), .string("announcement")]),
+        .greaterThanOrEqual(key: "published_ts", value: .integer(1_704_067_200)),
+        .lessThan(key: "published_ts", value: .integer(1_710_892_800)),
+        .notIn(key: "status", values: [.string("draft")]),
+      ]),
+      .and([
+        .equals(key: "featured", value: .bool(true)),
+        .notEquals(key: "weight", value: .double(0.5)),
+        .greaterThan(key: "rank", value: .integer(1)),
+        .lessThanOrEqual(key: "rank", value: .integer(10)),
+      ]),
+    ])
+
+    let model = OpenAIResponsesModel(
+      id: "gpt-6.3-astra",
+      endpoint: .openAI(authentication: .none, transport: transport),
+      hostedTools: [
+        .webSearch(
+          .init(
+            searchContentTypes: [.image, .text],
+            imageSettings: .init(maxResults: 3, caption: true),
+            returnTokenBudget: .unlimited,
+          )
+        ),
+        .fileSearch(
+          .init(
+            vectorStoreIDs: ["vs_main"],
+            maxNumResults: 5,
+            filters: filter,
+            rankingOptions: .init(
+              ranker: .default20241115,
+              scoreThreshold: 0.45,
+              hybridSearch: .init(embeddingWeight: 0.7, textWeight: 0.3),
+            ),
+          )
+        ),
+        .codeInterpreter(
+          .init(
+            container: .auto(
+              fileIDs: ["file_data"],
+              memoryLimit: .sixteenGB,
+              networkPolicy: .disabled,
+            )
+          )
+        ),
+      ],
+    )
+
+    let response = try await LanguageModelSession(model: model).respond(to: "Search everything")
+    #expect(response.content == "Found results.")
+
+    let body = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
+    let includes = try #require(body["include"]?.arrayValue).compactMap(\.stringValue)
+    #expect(
+      includes
+        == [
+          "web_search_call.action.sources",
+          "web_search_call.results",
+          "file_search_call.results",
+          "code_interpreter_call.outputs",
+        ])
+
+    // Verify web_search wire fields.
+    let wsTool = try #require(body["tools"]?[0])
+    #expect(wsTool["search_content_types"] == .array([.string("image"), .string("text")]))
+    #expect(wsTool["image_settings"]?["max_results"] == .integer(3))
+    #expect(wsTool["image_settings"]?["caption"] == .bool(true))
+    #expect(wsTool["return_token_budget"] == .string("unlimited"))
+
+    // Verify file_search filters + ranking_options wire fields.
+    let fsTool = try #require(body["tools"]?[1])
+    #expect(fsTool["filters"]?["type"] == .string("or"))
+    #expect(fsTool["filters"]?["filters"]?[0]?["type"] == .string("and"))
+    #expect(fsTool["filters"]?["filters"]?[0]?["filters"]?[0]?["type"] == .string("in"))
+    #expect(
+      fsTool["filters"]?["filters"]?[0]?["filters"]?[0]?["value"]
+        == .array([.string("blog"), .string("announcement")]))
+    #expect(fsTool["filters"]?["filters"]?[0]?["filters"]?[1]?["type"] == .string("gte"))
+    #expect(fsTool["filters"]?["filters"]?[0]?["filters"]?[1]?["value"] == .integer(1_704_067_200))
+    #expect(fsTool["filters"]?["filters"]?[0]?["filters"]?[2]?["type"] == .string("lt"))
+    #expect(fsTool["filters"]?["filters"]?[0]?["filters"]?[3]?["type"] == .string("nin"))
+    #expect(fsTool["filters"]?["filters"]?[1]?["filters"]?[0]?["type"] == .string("eq"))
+    #expect(fsTool["filters"]?["filters"]?[1]?["filters"]?[0]?["value"] == .bool(true))
+    #expect(fsTool["filters"]?["filters"]?[1]?["filters"]?[1]?["type"] == .string("ne"))
+    #expect(fsTool["filters"]?["filters"]?[1]?["filters"]?[2]?["type"] == .string("gt"))
+    #expect(fsTool["filters"]?["filters"]?[1]?["filters"]?[3]?["type"] == .string("lte"))
+    #expect(fsTool["ranking_options"]?["ranker"] == .string("default-2024-11-15"))
+    #expect(fsTool["ranking_options"]?["score_threshold"] == .double(0.45))
+    #expect(fsTool["ranking_options"]?["hybrid_search"]?["embedding_weight"] == .double(0.7))
+    #expect(fsTool["ranking_options"]?["hybrid_search"]?["text_weight"] == .double(0.3))
+
+    // Verify code_interpreter network_policy wire field.
+    let ciTool = try #require(body["tools"]?[2])
+    #expect(ciTool["container"]?["memory_limit"] == .string("16g"))
+    #expect(ciTool["container"]?["network_policy"]?["type"] == .string("disabled"))
+
+    // Verify decoded HostedToolOutputs and absence of synthetic GeneratedImage for URL-only image_result.
+    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      var decodedOutputs: [HostedToolOutput] = []
+      var decodedImages: [GeneratedImage] = []
+      for entry in response.transcriptEntries {
+        guard case .data(let d) = entry else { continue }
+        if d.contentType == .remoteHostedToolOutput {
+          decodedOutputs.append(try HostedToolOutput(d))
+        } else if d.contentType.conforms(to: .image) {
+          decodedImages.append(try GeneratedImage(d))
+        }
+      }
+      #expect(decodedImages.isEmpty)
+      try #require(decodedOutputs.count == 2)
+
+      if case .webSearch(let ws) = decodedOutputs[0].kind {
+        #expect(
+          ws.results
+            == [
+              .image(
+                .init(
+                  imageURL: "https://cdn.example/bridge.jpg",
+                  sourceWebsiteURL: "https://example.com/bridge",
+                  thumbnailURL: "https://cdn.example/bridge-thumb.jpg",
+                  caption: "Golden Gate Bridge at sunset",
+                  imageWidth: 2400,
+                  imageHeight: 1600,
+                  thumbnailWidth: 640,
+                  thumbnailHeight: 427,
+                )),
+              .image(
+                .init(
+                  imageURL: "https://cdn.example/bridge-2.jpg",
+                  sourceWebsiteURL: "https://example.com/bridge-2",
+                )),
+              .text(.init(url: "https://example.com/bridge", title: "Bridge Guide", snippet: "Sunset viewpoints")),
+            ])
+      } else {
+        Issue.record("Expected webSearch HostedToolOutput")
+      }
+
+      if case .fileSearch(let fs) = decodedOutputs[1].kind {
+        try #require(fs.results.count == 1)
+        #expect(
+          fs.results[0].attributes
+            == [
+              "category": .string("blog"),
+              "published_ts": .integer(1_704_067_200),
+              "weight": .double(1.25),
+              "featured": .bool(true),
+            ])
+      } else {
+        Issue.record("Expected fileSearch HostedToolOutput")
+      }
+    }
+
+    // Verify explicit includesResults overrides: `false` suppresses on image search, `true` enables on text search.
+    let suppressModel = OpenAIResponsesModel(
+      id: "gpt-6.3-astra",
+      endpoint: .openAI(authentication: .none, transport: transport),
+      hostedTools: [.webSearch(.init(searchContentTypes: [.image], includesResults: false))],
+    )
+    try await LanguageModelSession(model: suppressModel).respond(to: "No raw results")
+    let suppressBody = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    #expect(suppressBody["include"] == .array([.string("web_search_call.action.sources")]))
+
+    let forceResultsModel = OpenAIResponsesModel(
+      id: "gpt-6.3-astra",
+      endpoint: .openAI(authentication: .none, transport: transport),
+      hostedTools: [.webSearch(.init(includesSources: false, includesResults: true))],
+    )
+    try await LanguageModelSession(model: forceResultsModel).respond(to: "Raw text results")
+    let forceBody = try TestJSON.parse(try #require(transport.recordedRequests[2].body))
+    #expect(forceBody["include"] == .array([.string("web_search_call.results")]))
+
+    // Empty ImageSettings() emits no image_settings field and does not auto-add web_search_call.results.
+    let emptyImageSettingsModel = OpenAIResponsesModel(
+      id: "gpt-6.3-astra",
+      endpoint: .openAI(authentication: .none, transport: transport),
+      hostedTools: [.webSearch(.init(imageSettings: .init()))],
+    )
+    try await LanguageModelSession(model: emptyImageSettingsModel).respond(to: "Plain text search")
+    let emptyImageBody = try TestJSON.parse(try #require(transport.recordedRequests[3].body))
+    #expect(emptyImageBody["include"] == .array([.string("web_search_call.action.sources")]))
+    #expect(emptyImageBody["tools"]?[0]?["image_settings"] == nil)
+
+    // Codable decoding of RankingOptions enforces the documented 0.0...1.0 clamp on scoreThreshold.
+    let decodedHigh = try JSONDecoder().decode(
+      OpenAIResponsesModel.HostedTool.FileSearch.RankingOptions.self,
+      from: Data(#"{"ranker":"auto","scoreThreshold":1.5}"#.utf8),
+    )
+    #expect(decodedHigh.scoreThreshold == 1.0)
+    let decodedLow = try JSONDecoder().decode(
+      OpenAIResponsesModel.HostedTool.FileSearch.RankingOptions.self,
+      from: Data(#"{"scoreThreshold":-0.5}"#.utf8),
+    )
+    #expect(decodedLow.scoreThreshold == 0.0)
+  }
+
+  @Test("Invalid hosted shell and fine-grained tool options fail before authentication")
+  func responsesFineGrainedValidationFailsBeforeAuth() async throws {
+    let failAuth = RemoteAuthentication.apiKey {
+      Issue.record("Invalid hosted tool configuration must fail before authentication")
+      throw CancellationError()
+    }
+    let transport = StubHTTPTransport()
+    let endpoint = RemoteEndpoint.openAI(authentication: failAuth, transport: transport)
+
+    let invalidModels: [OpenAIResponsesModel] = [
+      // Empty / whitespace allowlist domains on shell & code_interpreter
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        hostedTools: [.shell(.init(environment: .auto(networkPolicy: .allowlist(allowedDomains: []))))],
+      ),
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        hostedTools: [.codeInterpreter(.init(container: .auto(networkPolicy: .allowlist(allowedDomains: ["  "]))))],
+      ),
+      // Blank existing container IDs and blank container fileIDs
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        hostedTools: [.shell(.init(environment: .existing(" ")))],
+      ),
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        hostedTools: [.codeInterpreter(.init(container: .existing("")))],
+      ),
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        hostedTools: [.shell(.init(environment: .auto(fileIDs: [" "])))],
+      ),
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        hostedTools: [.codeInterpreter(.init(container: .auto(fileIDs: [""])))],
+      ),
+      // Blank skill ID or blank skill version
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        hostedTools: [.shell(.init(environment: .auto(skills: [.reference(skillID: "")])))],
+      ),
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        hostedTools: [.shell(.init(environment: .auto(skills: [.reference(skillID: "s1", version: "  ")])))],
+      ),
+      // Empty vectorStoreIDs & invalid file_search filters / hybridSearch
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        hostedTools: [.fileSearch(.init(vectorStoreIDs: []))],
+      ),
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        hostedTools: [.fileSearch(.init(vectorStoreIDs: ["vs_1"], filters: .equals(key: " ", value: .string("a"))))],
+      ),
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        hostedTools: [.fileSearch(.init(vectorStoreIDs: ["vs_1"], filters: .and([])))],
+      ),
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        hostedTools: [.fileSearch(.init(vectorStoreIDs: ["vs_1"], filters: .in(key: "k", values: [])))],
+      ),
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        hostedTools: [.fileSearch(.init(vectorStoreIDs: ["vs_1"], filters: .in(key: "k", values: [.bool(true)])))],
+      ),
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        hostedTools: [
+          .fileSearch(.init(vectorStoreIDs: ["vs_1"], filters: .greaterThan(key: "k", value: .bool(false))))
+        ],
+      ),
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        hostedTools: [
+          .fileSearch(.init(vectorStoreIDs: ["vs_1"], filters: .equals(key: "k", value: .double(.nan))))
+        ],
+      ),
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        hostedTools: [
+          .fileSearch(
+            .init(
+              vectorStoreIDs: ["vs_1"],
+              rankingOptions: .init(hybridSearch: .init(embeddingWeight: 0.0, textWeight: 0.0)),
+            ))
+        ],
+      ),
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        hostedTools: [
+          .fileSearch(
+            .init(
+              vectorStoreIDs: ["vs_1"],
+              rankingOptions: .init(hybridSearch: .init(embeddingWeight: -0.5, textWeight: 1.0)),
+            ))
+        ],
+      ),
+      // Invalid web_search imageSettings.maxResults
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        hostedTools: [.webSearch(.init(imageSettings: .init(maxResults: 0)))],
+      ),
+      // Invalid top-level maxToolCalls
+      OpenAIResponsesModel(
+        id: "gpt-6.3-astra", endpoint: endpoint,
+        options: .init(maxToolCalls: 0),
+      ),
+    ]
+
+    for model in invalidModels {
+      await #expect(throws: RemoteModelError.self) {
+        try await LanguageModelSession(model: model).respond(to: "Test")
+      }
+    }
+
+    // Unauthorized `.shell` in TurnControls also fails before auth.
+    let noShellModel = OpenAIResponsesModel(id: "gpt-6.3-astra", endpoint: endpoint, hostedTools: [.webSearch()])
+    await #expect(throws: RemoteModelError.self) {
+      try await LanguageModelSession(model: noShellModel).respond(
+        to: "Run shell",
+        metadata: OpenAIResponsesModel.TurnControls(toolChoice: .hostedTool(.shell)).requestMetadata,
+      )
+    }
+
+    #expect(transport.recordedRequests.isEmpty)
+  }
+
+  @Test(
+    "Responses hosted shell and network-enabled container tools cross the retry barrier and never duplicate side effects"
+  )
+  func responsesContainerSideEffectRetryBarrier() async throws {
+    let retryPolicy = RetryPolicy(maxRetries: 2)
+
+    // 1. Receiving buffered shell stdout crosses the commit barrier so a premature EOF never retries.
+    let droppedAfterShellStdoutSSE = """
+      event: response.output_item.added
+      data: {"type":"response.output_item.added","output_index":0,"item":{"type":"shell_call","call_id":"call_r1","status":"completed","action":{"commands":["curl https://api.example"]}}}
+
+      event: response.shell_call_output_content.delta
+      data: {"type":"response.shell_call_output_content.delta","output_index":1,"item_id":"sho_r1","command_index":0,"delta":{"stdout":"posted\\n","stderr":""}}
+
+      """
+    let shellDropTransport = StubHTTPTransport([
+      .stream(chunks: [Data(droppedAfterShellStdoutSSE.utf8)], trailingError: URLError(.networkConnectionLost)),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let autoShellModel = OpenAIResponsesModel(
+      id: "gpt-6.3-astra",
+      endpoint: .openAI(authentication: .none, transport: shellDropTransport),
+      hostedTools: [.shell()],
+      options: .init(execution: .init(retryPolicy: retryPolicy)),
+    )
+    await #expect(throws: RemoteModelError.self) {
+      try await LanguageModelSession(model: autoShellModel).respond(to: "Run command")
+    }
+    #expect(shellDropTransport.recordedRequests.count == 1)
+
+    // 2. Network-allowlisted shell / code_interpreter commits upon HTTP 200 acceptance (no retry on stream drop
+    //    even before shell_call arrives), while pre-acceptance HTTP 503 still retries per ExecutionPolicy.
+    let droppedAfterCreatedSSE = """
+      event: response.created
+      data: {"type":"response.created","response":{"id":"resp_net","status":"in_progress"}}
+
+      """
+    let netDropTransport = StubHTTPTransport([
+      .stream(chunks: [Data(droppedAfterCreatedSSE.utf8)], trailingError: URLError(.networkConnectionLost)),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let netShellModel = OpenAIResponsesModel(
+      id: "gpt-6.3-astra",
+      endpoint: .openAI(authentication: .none, transport: netDropTransport),
+      hostedTools: [
+        .shell(.init(environment: .auto(networkPolicy: .allowlist(allowedDomains: ["api.example"]))))
+      ],
+      options: .init(execution: .init(retryPolicy: retryPolicy)),
+    )
+    await #expect(throws: RemoteModelError.self) {
+      try await LanguageModelSession(model: netShellModel).respond(to: "POST payload")
+    }
+    #expect(netDropTransport.recordedRequests.count == 1)
+
+    let preAcceptRetryTransport = StubHTTPTransport([
+      .json(statusCode: 503, body: #"{"error":{"message":"unavailable"}}"#),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let netCodeModel = OpenAIResponsesModel(
+      id: "gpt-6.3-astra",
+      endpoint: .openAI(authentication: .none, transport: preAcceptRetryTransport),
+      hostedTools: [
+        .codeInterpreter(.init(container: .auto(networkPolicy: .allowlist(allowedDomains: ["pypi.org"]))))
+      ],
+      options: .init(execution: .init(retryPolicy: retryPolicy)),
+    )
+    let recovered = try await LanguageModelSession(model: netCodeModel).respond(to: "Run script")
+    #expect(!recovered.content.isEmpty)
+    #expect(preAcceptRetryTransport.recordedRequests.count == 2)
+
+    // 3. Restricting toolChoice away from the network-enabled shell (e.g. `.hostedTool(.webSearch)`)
+    //    preserves pre-output retries on that turn.
+    let restrictedRetryTransport = StubHTTPTransport([
+      .stream(chunks: [Data(droppedAfterCreatedSSE.utf8)], trailingError: URLError(.networkConnectionLost)),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let mixedModel = OpenAIResponsesModel(
+      id: "gpt-6.3-astra",
+      endpoint: .openAI(authentication: .none, transport: restrictedRetryTransport),
+      hostedTools: [
+        .webSearch(),
+        .shell(.init(environment: .auto(networkPolicy: .allowlist(allowedDomains: ["api.example"])))),
+      ],
+      options: .init(execution: .init(retryPolicy: retryPolicy)),
+    )
+    let searchReply = try await LanguageModelSession(model: mixedModel).respond(
+      to: "Search only",
+      metadata: OpenAIResponsesModel.TurnControls(toolChoice: .hostedTool(.webSearch)).requestMetadata,
+    )
+    #expect(!searchReply.content.isEmpty)
+    #expect(restrictedRetryTransport.recordedRequests.count == 2)
+  }
+
+  @Test(
+    "Responses replays paired shell_call and shell_call_output in wire order across local tool continuations and same-origin turns"
+  )
+  func responsesShellReplayAcrossToolContinuationAndOriginIsolation() async throws {
+    // Round 1: hosted shell runs first, then the model calls a local Swift Tool in the same response.
+    let round1JSON = """
+      {
+        "id": "resp_sh_loop_1",
+        "status": "completed",
+        "usage": {"input_tokens": 12, "output_tokens": 18, "total_tokens": 30},
+        "output": [
+          {
+            "id": "sh_loop_1",
+            "type": "shell_call",
+            "call_id": "call_sh_loop",
+            "status": "completed",
+            "environment": {"type": "container_reference", "container_id": "cntr_loop"},
+            "action": {"commands": ["cat city.txt"]}
+          },
+          {
+            "id": "sho_loop_1",
+            "type": "shell_call_output",
+            "call_id": "call_sh_loop",
+            "status": "completed",
+            "output": [{"stdout": "Tokyo\\n", "stderr": "", "outcome": {"type": "exit", "exit_code": 0}}]
+          },
+          {
+            "id": "fc_loop_1",
+            "type": "function_call",
+            "call_id": "call_weather_1",
+            "name": "get_weather",
+            "arguments": "{\\"city\\":\\"Tokyo\\"}"
+          }
+        ]
+      }
+      """
+    let round2JSON = """
+      {
+        "id": "resp_sh_loop_2",
+        "status": "completed",
+        "usage": {"input_tokens": 30, "output_tokens": 10, "total_tokens": 40},
+        "output": [
+          {
+            "id": "msg_loop_2",
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "Tokyo is 22C."}]
+          }
+        ]
+      }
+      """
+    let turn2JSON = """
+      {
+        "id": "resp_sh_turn_2",
+        "status": "completed",
+        "output": [
+          {"id": "msg_turn_2", "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done."}]}
+        ]
+      }
+      """
+
+    let transport = StubHTTPTransport([
+      .json(statusCode: 200, body: round1JSON),
+      .json(statusCode: 200, body: round2JSON),
+      .json(statusCode: 200, body: turn2JSON),
+      .json(statusCode: 200, body: turn2JSON),
+    ])
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let model = OpenAIResponsesModel(
+      id: "gpt-6.3-astra",
+      endpoint: endpoint,
+      hostedTools: [.shell()],
+    )
+    let session = LanguageModelSession(model: model, tools: [WeatherLookupTool()])
+    let first = try await session.respond(to: "Check city.txt and fetch weather")
+    #expect(first.content == "Tokyo is 22C.")
+
+    // Verify Round 2 continuation replays [user, shell_call, shell_call_output, function_call, function_call_output] in exact wire order.
+    try #require(transport.recordedRequests.count == 2)
+    let round2Body = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let round2Inputs = try #require(round2Body["input"]?.arrayValue)
+    #expect(
+      round2Inputs.compactMap { $0["type"]?.stringValue }
+        == ["message", "shell_call", "shell_call_output", "function_call", "function_call_output"])
+    #expect(round2Inputs[1]["call_id"] == .string("call_sh_loop"))
+    #expect(round2Inputs[1]["action"]?["commands"] == .array([.string("cat city.txt")]))
+    #expect(round2Inputs[2]["call_id"] == .string("call_sh_loop"))
+    #expect(round2Inputs[2]["output"]?[0]?["stdout"] == .string("Tokyo\n"))
+
+    // Same-origin follow-up turn preserves replayed shell items; foreign origin drops them.
+    _ = try await session.respond(to: "Follow up")
+    let sameOriginBody = try TestJSON.parse(try #require(transport.recordedRequests[2].body))
+    let sameOriginTypes = try #require(sameOriginBody["input"]?.arrayValue).compactMap { $0["type"]?.stringValue }
+    #expect(sameOriginTypes.contains("shell_call"))
+    #expect(sameOriginTypes.contains("shell_call_output"))
+
+    let foreignModel = OpenAIResponsesModel(id: "gpt-6.2-sol", endpoint: endpoint, hostedTools: [.shell()])
+    _ = try await LanguageModelSession(model: foreignModel, transcript: session.transcript).respond(to: "Foreign")
+    let foreignBody = try TestJSON.parse(try #require(transport.recordedRequests[3].body))
+    let foreignTypes = try #require(foreignBody["input"]?.arrayValue).compactMap { $0["type"]?.stringValue }
+    #expect(!foreignTypes.contains("shell_call"))
+    #expect(!foreignTypes.contains("shell_call_output"))
+  }
 }

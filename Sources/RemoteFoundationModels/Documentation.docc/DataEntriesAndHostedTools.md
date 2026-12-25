@@ -13,7 +13,7 @@ On OS 27.2 and later, `FoundationModels` delivers non-text model outputs as top-
 - ``GeneratedImage`` — verbatim image bytes under standard image `UTType`s (`.png`, `.jpeg`, `.webP`, `.gif`, `.svg`).
 - ``GeneratedAudio`` — verbatim audio bytes under standard audio `UTType`s or `UTType.remoteLinearPCM`, with ``GeneratedAudio/wavData()`` for lossless PCM-to-WAV wrapping.
 - ``ResponseCitations`` — aggregated citations for a response under `UTType.remoteResponseCitations`, with lossless UTF-8 byte ranges and ``ResponseCitations/Citation/range(in:)``.
-- ``HostedToolOutput`` — server-executed tool activity and results (`.webSearch`, `.urlContext`, `.codeExecution`, `.fileSearch`, `.googleMaps`) under `UTType.remoteHostedToolOutput`.
+- ``HostedToolOutput`` — server-executed tool activity and results (`.webSearch`, `.urlContext`, `.codeExecution`, `.fileSearch`, `.shell`, `.googleMaps`) under `UTType.remoteHostedToolOutput`.
 
 ### Declare accepted data outputs
 
@@ -60,6 +60,13 @@ let response = try await session.respond(
 
 Referencing an unauthorized hosted tool or contradicting an explicit
 `GenerationOptions.toolCallingMode` fails before authentication and network dispatch.
+
+### OpenAI Responses hosted shell and fine-grained tool options
+
+- **Hosted `shell`**: Authorize `.shell(.init(environment: .auto(fileIDs:memoryLimit:networkPolicy:skills:)))` for auto-provisioned Linux containers (`container_auto`) or `.shell(.init(environment: .existing(containerID)))` to reuse a container (`container_reference`). Both `shell` and `code_interpreter` share ``OpenAIResponsesModel/HostedTool/ContainerMemoryLimit`` and keyless ``OpenAIResponsesModel/HostedTool/ContainerNetworkPolicy`` (`.disabled` or `.allowlist(allowedDomains:)`). Paired `shell_call` and `shell_call_output` items merge into one ``HostedToolOutput/Kind/shell(_:)`` entry, and artifacts written under `/mnt/data` appear as ``ResponseCitations/Citation/Kind/containerFile(containerID:fileID:filename:)`` citations.
+- **File search filters and ranking**: Narrow vector-store matches with ``OpenAIResponsesModel/HostedTool/FileSearch/Filter`` (comparison operators and recursive `.and` / `.or` groups) and tune scoring with ``OpenAIResponsesModel/HostedTool/FileSearch/RankingOptions`` (`ranker`, `scoreThreshold`, and `hybridSearch` weights). Matched file attributes decode into ``HostedToolOutput/FileSearch/Result/attributes``.
+- **Web image search and token budget**: Enable image results with `searchContentTypes: [.image, .text]` and ``OpenAIResponsesModel/HostedTool/WebSearch/ImageSettings``, or request extended reasoning research runs with ``OpenAIResponsesModel/HostedTool/WebSearch/ReturnTokenBudget/unlimited``. When `.image` or `imageSettings` is configured, `"web_search_call.results"` is automatically included (override with `includesResults`), and raw text/image results decode into ``HostedToolOutput/WebSearch/results`` without hidden downloads.
+- **Built-in tool call cap**: Set ``OpenAIResponsesModel/Options/maxToolCalls`` (`max_tool_calls`) to cap total server-executed tool calls across all built-in tools in one response.
 
 ### Progressive previews and pure-media turns
 

@@ -38,7 +38,18 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     case partialImage(entryKey: String, entry: CapturedDataEntry)
   }
 
-  private struct ItemSlot: Sendable {
+  struct TypedCallKey: Sendable, Hashable {
+    var type: String
+    var callID: String
+  }
+
+  struct StreamedShellOutput: Sendable {
+    var stdout: String = ""
+    var stderr: String = ""
+    var doneOutputs: [JSONValue] = []
+  }
+
+  struct ItemSlot: Sendable {
     var outputIndex: Int
     var type: String = ""
     var itemID: String?
@@ -52,6 +63,8 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     var refusal: String = ""
     var encryptedContent: String?
     var codeText: String = ""
+    var shellCommands: [Int: String] = [:]
+    var shellOutputChunks: [Int: StreamedShellOutput] = [:]
     var emittedPartialImage = false
     var streamedAnnotations: [JSONValue] = []
     var doneItem: JSONObject?
@@ -103,27 +116,28 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     }
   }
 
-  private let suppressesCommentaryForStructuredOutput: Bool
+  let suppressesCommentaryForStructuredOutput: Bool
   let usesEnvelope: Bool
   private let defaultImageFormat: ModelSupport.ImageOutputFormat
   private var pendingEnvelopeIndices: Set<Int> = []
-  private var itemsByIndex: [Int: ItemSlot] = [:]
-  private var indexByItemID: [String: Int] = [:]
-  private var indexByCallID: [String: Int] = [:]
-  private var replayPositions: [Int: Int] = [:]
+  var itemsByIndex: [Int: ItemSlot] = [:]
+  var indexByItemID: [String: Int] = [:]
+  var indexByCallID: [TypedCallKey: Int] = [:]
+  var replayPositions: [Int: Int] = [:]
 
   func replayOrder(for outputIndex: Int) -> Int {
     replayPositions[outputIndex] ?? outputIndex
   }
 
-  private var orderedIndices: [Int] {
+  var orderedIndices: [Int] {
     itemsByIndex.keys.sorted { replayOrder(for: $0) < replayOrder(for: $1) }
   }
 
   private(set) var usage: RemoteTokenUsage = .zero
-  private(set) var fallbackOutputText: String = ""
+  var fallbackOutputText: String = ""
   private(set) var seenCompleted: Bool = false
   private(set) var seenDoneSentinel: Bool = false
+  private(set) var hasObservedContainerToolActivity: Bool = false
   private(set) var incompleteReason: String?
   private(set) var wireErrorPayload: JSONObject?
 
@@ -276,7 +290,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       }
       if let callID = obj["call_id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !callID.isEmpty {
         slot.callID = callID
-        indexByCallID[callID] = outputIndex
+        indexByCallID[TypedCallKey(type: slot.type, callID: callID)] = outputIndex
       }
       if let name = obj["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
         slot.name = name
@@ -346,6 +360,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       return []
 
     case "response.code_interpreter_call_code.delta", "response.code_interpreter_call_code.done":
+      hasObservedContainerToolActivity = true
       let outputIndex = resolveOutputIndex(from: obj)
       var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "code_interpreter_call")
       if slot.type.isEmpty { slot.type = "code_interpreter_call" }
@@ -357,6 +372,51 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
         slot.codeText += delta
       } else if let code = obj["code"]?.stringValue, !code.isEmpty {
         slot.codeText = code
+      }
+      itemsByIndex[outputIndex] = slot
+      return []
+
+    case "response.shell_call_command.added",
+      "response.shell_call_command.delta",
+      "response.shell_call_command.done":
+      hasObservedContainerToolActivity = true
+      let outputIndex = resolveOutputIndex(from: obj)
+      var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "shell_call")
+      if slot.type.isEmpty { slot.type = "shell_call" }
+      if let itemID = obj["item_id"]?.stringValue, !itemID.isEmpty {
+        slot.itemID = itemID
+        indexByItemID[itemID] = outputIndex
+      }
+      if let cmdIndex = obj["command_index"]?.intValue, cmdIndex >= 0 {
+        if eventType.hasSuffix(".delta"), let delta = obj["delta"]?.stringValue {
+          slot.shellCommands[cmdIndex, default: ""] += delta
+        } else if eventType.hasSuffix(".added"), let command = obj["command"]?.stringValue {
+          slot.shellCommands[cmdIndex] = command
+        } else if let command = obj["command"]?.stringValue, !command.isEmpty {
+          slot.shellCommands[cmdIndex] = command
+        }
+      }
+      itemsByIndex[outputIndex] = slot
+      return []
+
+    case "response.shell_call_output_content.delta", "response.shell_call_output_content.done":
+      hasObservedContainerToolActivity = true
+      let outputIndex = resolveOutputIndex(from: obj)
+      var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "shell_call_output")
+      if slot.type.isEmpty { slot.type = "shell_call_output" }
+      if let itemID = obj["item_id"]?.stringValue, !itemID.isEmpty {
+        slot.itemID = itemID
+        indexByItemID[itemID] = outputIndex
+      }
+      if let cmdIndex = obj["command_index"]?.intValue, cmdIndex >= 0 {
+        var chunk = slot.shellOutputChunks[cmdIndex] ?? StreamedShellOutput()
+        if eventType.hasSuffix(".delta"), let deltaObj = obj["delta"]?.objectValue {
+          if let stdout = deltaObj["stdout"]?.stringValue { chunk.stdout += stdout }
+          if let stderr = deltaObj["stderr"]?.stringValue { chunk.stderr += stderr }
+        } else if let outputs = obj["output"]?.arrayValue, !outputs.isEmpty {
+          chunk.doneOutputs = outputs
+        }
+        slot.shellOutputChunks[cmdIndex] = chunk
       }
       itemsByIndex[outputIndex] = slot
       return []
@@ -534,15 +594,60 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     orderedIndices.compactMap { idx in
       guard let slot = itemsByIndex[idx] else { return nil }
       switch slot.type {
-      case "image_generation_call", "web_search_call", "code_interpreter_call", "file_search_call":
+      case "image_generation_call", "web_search_call", "code_interpreter_call", "file_search_call",
+        "shell_call", "shell_call_output":
         var item = slot.doneItem ?? JSONObject()
         item["type"] = .string(slot.type)
         if let id = slot.itemID, !id.isEmpty { item["id"] = .string(id) }
+        if let callID = slot.callID, !callID.isEmpty, item["call_id"]?.stringValue?.isEmpty != false {
+          item["call_id"] = .string(callID)
+        }
         if let status = slot.status, !status.isEmpty { item["status"] = .string(status) }
         if slot.type == "code_interpreter_call", item["code"]?.stringValue?.isEmpty != false,
           !slot.codeText.isEmpty
         {
           item["code"] = .string(slot.codeText)
+        }
+        if slot.type == "shell_call", !slot.shellCommands.isEmpty,
+          item["action"]?["commands"]?.arrayValue?.isEmpty != false
+        {
+          var action = item["action"]?.objectValue ?? JSONObject()
+          let commands = slot.shellCommands.keys.sorted().compactMap { slot.shellCommands[$0] }
+          action["commands"] = .array(commands.map(JSONValue.string))
+          item["action"] = .object(action)
+        }
+        if slot.type == "shell_call_output", !slot.shellOutputChunks.isEmpty,
+          item["output"]?.arrayValue?.isEmpty != false
+        {
+          var outputs: [JSONValue] = []
+          for cmdIndex in slot.shellOutputChunks.keys.sorted() {
+            guard let chunk = slot.shellOutputChunks[cmdIndex] else { continue }
+            if !chunk.doneOutputs.isEmpty {
+              for (pos, rawOutput) in chunk.doneOutputs.enumerated() {
+                if pos == 0, chunk.doneOutputs.count == 1, var outputObj = rawOutput.objectValue {
+                  if outputObj["stdout"]?.stringValue?.isEmpty != false, !chunk.stdout.isEmpty {
+                    outputObj["stdout"] = .string(chunk.stdout)
+                  }
+                  if outputObj["stderr"]?.stringValue?.isEmpty != false, !chunk.stderr.isEmpty {
+                    outputObj["stderr"] = .string(chunk.stderr)
+                  }
+                  outputs.append(.object(outputObj))
+                } else {
+                  outputs.append(rawOutput)
+                }
+              }
+            } else {
+              outputs.append(
+                .object(
+                  JSONObject([
+                    ("stdout", .string(chunk.stdout)),
+                    ("stderr", .string(chunk.stderr)),
+                  ])))
+            }
+          }
+          if !outputs.isEmpty {
+            item["output"] = .array(outputs)
+          }
         }
         return DecodedHostedToolItem(outputIndex: slot.outputIndex, type: slot.type, item: item)
       default:
@@ -569,13 +674,13 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
   // MARK: - Internal Helpers
 
-  private func shouldSuppressText(for slot: ItemSlot) -> Bool {
+  func shouldSuppressText(for slot: ItemSlot) -> Bool {
     guard suppressesCommentaryForStructuredOutput else { return false }
     guard let phase = slot.phase?.lowercased(), !phase.isEmpty else { return false }
     return phase != "final_answer"
   }
 
-  private mutating func publishText(at index: Int) -> [Emission] {
+  mutating func publishText(at index: Int) -> [Emission] {
     guard let slot = itemsByIndex[index], slot.type == "message" else { return [] }
     guard usesEnvelope else {
       if suppressesCommentaryForStructuredOutput, slot.phase == nil { return [] }
@@ -595,7 +700,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     return emissions
   }
 
-  private mutating func emitText(at index: Int) -> [Emission] {
+  mutating func emitText(at index: Int) -> [Emission] {
     guard var slot = itemsByIndex[index], slot.type == "message",
       slot.text.utf8.count > slot.emittedTextBytes, !shouldSuppressText(for: slot)
     else { return [] }
@@ -620,6 +725,9 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     if let type = item["type"]?.stringValue, !type.isEmpty {
       slot.type = type
     }
+    if slot.type == "shell_call" || slot.type == "shell_call_output" || slot.type == "code_interpreter_call" {
+      hasObservedContainerToolActivity = true
+    }
     if let id = item["id"]?.stringValue, !id.isEmpty {
       slot.itemID = id
     }
@@ -634,7 +742,9 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     }
     if let callID = item["call_id"]?.stringValue, !callID.isEmpty {
       slot.callID = callID
-      indexByCallID[callID] = slot.outputIndex
+      if !slot.type.isEmpty {
+        indexByCallID[TypedCallKey(type: slot.type, callID: callID)] = slot.outputIndex
+      }
     }
     if let name = item["name"]?.stringValue, !name.isEmpty {
       slot.name = name
@@ -647,7 +757,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     }
   }
 
-  private mutating func applyDoneItem(_ item: JSONObject, to slot: inout ItemSlot) -> [Emission] {
+  mutating func applyDoneItem(_ item: JSONObject, to slot: inout ItemSlot) -> [Emission] {
     applyAddedItem(item, to: &slot)
     var snapshot = slot.doneItem ?? JSONObject()
     for (key, value) in item where !value.isNull {
@@ -686,210 +796,10 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     return emissions
   }
 
-  private static func messageText(_ content: [JSONValue]) -> String {
+  static func messageText(_ content: [JSONValue]) -> String {
     content.compactMap { part in
       let type = part["type"]?.stringValue
       return type == "output_text" || type == "text" ? part["text"]?.stringValue : nil
     }.joined()
-  }
-
-  private func knownIndex(for item: JSONObject) -> Int? {
-    item["id"]?.stringValue.flatMap { indexByItemID[$0] }
-      ?? item["call_id"]?.stringValue.flatMap { indexByCallID[$0] }
-  }
-
-  private struct TerminalMessage {
-    let position: Int
-    let id: String?
-    let phase: String?
-    let text: String
-
-    func completes(_ slot: ItemSlot) -> Bool {
-      if id != nil && slot.itemID != nil { return false }
-      if let phase, let previous = slot.phase, phase != previous { return false }
-      return text.utf8.starts(with: slot.text.utf8)
-    }
-  }
-
-  private func terminalMatches(_ output: [JSONValue]) -> [Int: Int] {
-    guard !itemsByIndex.isEmpty, !output.isEmpty else { return [:] }
-    var matches: [Int: Int] = [:]
-    var messages: [TerminalMessage] = []
-    for (position, item) in output.enumerated() {
-      if let object = item.objectValue, let index = knownIndex(for: object) {
-        matches[position] = index
-      } else if item["type"]?.stringValue == "message", let content = item["content"]?.arrayValue {
-        messages.append(
-          TerminalMessage(
-            position: position, id: item["id"]?.stringValue, phase: item["phase"]?.stringValue,
-            text: Self.messageText(content),
-          ))
-      }
-    }
-
-    // Reserve explicit IDs. Newly inserted reasoning can shift message indices
-    // without changing their relative order, even when several prefixes overlap.
-    guard !messages.isEmpty else { return matches }
-    let reserved = Set(matches.values)
-    var candidates = itemsByIndex.values.filter {
-      $0.type == "message" && $0.refusal.isEmpty && !reserved.contains($0.outputIndex)
-    }.sorted { $0.outputIndex < $1.outputIndex }
-    guard !candidates.isEmpty else { return matches }
-
-    // A partial snapshot can omit streamed messages or add terminal-only ones.
-    var ordered: [Int: Int] = [:]
-    var nextMessage = 0
-    var nextSlot = 0
-    while nextMessage < messages.count, nextSlot < candidates.count {
-      let message = messages[nextMessage]
-      let slot = candidates[nextSlot]
-      if message.completes(slot) {
-        ordered[message.position] = slot.outputIndex
-        nextMessage += 1
-        nextSlot += 1
-      } else if messages.count > candidates.count {
-        nextMessage += 1
-      } else {
-        nextSlot += 1
-      }
-    }
-    if ordered.count == min(messages.count, candidates.count) {
-      for (position, index) in ordered { matches[position] = index }
-      return matches
-    }
-
-    // For partial or reordered snapshots, give the least ambiguous matches first choice.
-    var ranked = messages.map { message in
-      (message: message, count: candidates.count(where: message.completes))
-    }
-    ranked.sort { $0.count < $1.count }
-    for (message, count) in ranked where count > 0 {
-      if let index = candidates.firstIndex(where: message.completes) {
-        matches[message.position] = candidates.remove(at: index).outputIndex
-      }
-    }
-    return matches
-  }
-
-  private mutating func mergeReplayOrder(streamed: [Int], terminal: [Int]) {
-    guard !streamed.isEmpty, itemsByIndex.count > streamed.count else { return }
-    let existing = Set(streamed)
-    let matched = terminal.filter(existing.contains)
-    if matched == streamed {
-      // A complete snapshot consistent with the stream already specifies the full order.
-      for (position, index) in terminal.enumerated() { replayPositions[index] = position }
-      return
-    }
-    // A reordered snapshot can identify the anchors but cannot reorder the
-    // original stream. Consume them in wire order so their gaps remain available.
-    var anchors = matched.sorted()[...]
-    var remaining = streamed[...]
-    var pending: [Int] = []
-    var order: [Int] = []
-    var waitingForReasoning: Int?
-
-    // Fill gaps in the original stream first. Extra items precede the next
-    // matched anchor; their temporary storage keys never determine replay order.
-    func flush(before anchor: Int?) {
-      var deferredCalls: [Int] = []
-      for inserted in pending {
-        while let first = remaining.first, first != anchor, first <= order.count {
-          order.append(remaining.removeFirst())
-        }
-        if let anchor, anchor <= order.count,
-          itemsByIndex[anchor]?.type == "function_call", itemsByIndex[inserted]?.type == "function_call"
-        {
-          // Only a conflicting call yields its position to an already streamed call.
-          deferredCalls.append(inserted)
-        } else {
-          order.append(inserted)
-        }
-      }
-      pending = deferredCalls
-    }
-
-    for index in terminal {
-      if existing.contains(index) {
-        let anchor = anchors.removeFirst()
-        if waitingForReasoning == nil { flush(before: anchor) }
-        while let next = remaining.first, next <= anchor { order.append(remaining.removeFirst()) }
-        // Keep a displaced reasoning item and its supplements together, before
-        // any subsequent streamed call omitted from the terminal snapshot.
-        if anchor == waitingForReasoning {
-          order.append(contentsOf: pending)
-          pending.removeAll(keepingCapacity: true)
-          waitingForReasoning = nil
-        }
-        if index > anchor, itemsByIndex[index]?.type == "reasoning" {
-          waitingForReasoning = max(waitingForReasoning ?? index, index)
-        }
-      } else {
-        pending.append(index)
-      }
-    }
-    flush(before: nil)
-    order.append(contentsOf: remaining)
-    for (position, index) in order.enumerated() { replayPositions[index] = position }
-  }
-
-  private mutating func backfillOutput(from responseObj: JSONObject) -> [Emission] {
-    let output = responseObj["output"]?.arrayValue ?? []
-    var emissions: [Emission] = []
-    let matches = terminalMatches(output)
-    let claimed = Set(matches.values)
-    var nextFree = max(output.count, itemsByIndex.count)
-    let streamed = itemsByIndex.keys.sorted()
-    var terminal: [Int] = []
-    var seen: Set<Int> = []
-    for (position, rawItem) in output.enumerated() {
-      guard case .object(let item) = rawItem else { continue }
-      let id = item["id"]?.stringValue
-      let callID = item["call_id"]?.stringValue
-      let idx: Int
-      if let known = matches[position] ?? knownIndex(for: item) {
-        idx = known
-      } else if let existing = itemsByIndex[position],
-        claimed.contains(position) || (item["type"]?.stringValue.map { $0 != existing.type } ?? false)
-          || (id != nil && existing.itemID != nil) || (callID != nil && existing.callID != nil)
-      {
-        // A terminal-only item cannot replace a different item that already streamed.
-        while itemsByIndex[nextFree] != nil { nextFree += 1 }
-        idx = nextFree
-      } else {
-        idx = position
-      }
-      if seen.insert(idx).inserted { terminal.append(idx) }
-      var slot = itemsByIndex[idx] ?? ItemSlot(outputIndex: idx)
-      emissions.append(contentsOf: applyDoneItem(item, to: &slot))
-      itemsByIndex[idx] = slot
-      // For envelopes, wait for the reconciled order below before emitting terminal text.
-      if !usesEnvelope { emissions.append(contentsOf: publishText(at: idx)) }
-      if let itemID = slot.itemID, !itemID.isEmpty {
-        indexByItemID[itemID] = idx
-      }
-    }
-    mergeReplayOrder(streamed: streamed, terminal: terminal)
-    if !fallbackOutputText.isEmpty {
-      let slots = orderedIndices.compactMap { itemsByIndex[$0] }
-      let messages = slots.filter { $0.type == "message" }
-      let visible = messages.filter { !shouldSuppressText(for: $0) }
-      // A gateway may concatenate just the commentary or include blank message slots too.
-      if usesEnvelope, slots.contains(where: { $0.type == "function_call" }),
-        visible.allSatisfy({ $0.text.allSatisfy(\.isWhitespace) }),
-        messages.map(\.text).joined() == fallbackOutputText
-          || messages.filter({ shouldSuppressText(for: $0) }).map(\.text).joined() == fallbackOutputText
-      {
-        fallbackOutputText = ""
-      } else if visible.count == 1, var slot = visible.first {
-        slot.mergeText(fallbackOutputText)
-        itemsByIndex[slot.outputIndex] = slot
-      }
-    }
-    if suppressesCommentaryForStructuredOutput || !fallbackOutputText.isEmpty {
-      for index in orderedIndices {
-        emissions.append(contentsOf: emitText(at: index))
-      }
-    }
-    return emissions
   }
 }

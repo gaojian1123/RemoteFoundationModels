@@ -467,7 +467,7 @@ public struct ResponseCitations: DataEntryRepresentable, Equatable {
       case url(url: String, title: String? = nil, imageURL: String? = nil)
       /// A file citation referencing a provider file identifier.
       case file(fileID: String, filename: String? = nil)
-      /// A citation referencing a file inside a hosted code-interpreter container.
+      /// A citation referencing a file inside a hosted container (for example OpenAI `code_interpreter` or `shell`).
       case containerFile(containerID: String, fileID: String, filename: String? = nil)
       /// A geographic place citation (for example Google Maps grounding).
       case place(title: String? = nil, url: String? = nil, placeID: String? = nil)

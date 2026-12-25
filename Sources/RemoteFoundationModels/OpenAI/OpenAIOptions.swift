@@ -189,6 +189,10 @@ extension OpenAIResponsesModel {
     /// Defaults to `false` (omit `include`). Enable for servers that require the selector.
     /// This doesn't change which returned reasoning items are replayed; see ``reasoningScope``.
     public var requestsEncryptedReasoning: Bool
+    /// Maximum total built-in tool calls processed in a single response (`max_tool_calls`), if specified.
+    ///
+    /// Must be at least `1` when set. Applies across all built-in tools rather than per tool.
+    public var maxToolCalls: Int?
 
     /// Default Responses API options.
     public static let `default` = Options()
@@ -201,6 +205,7 @@ extension OpenAIResponsesModel {
       tools: OpenAIToolOptions = .default,
       reasoningScope: ReasoningReplayScope = .currentTurn,
       requestsEncryptedReasoning: Bool = false,
+      maxToolCalls: Int? = nil,
     ) {
       self.execution = execution
       self.imageEncoding = imageEncoding
@@ -208,6 +213,7 @@ extension OpenAIResponsesModel {
       self.tools = tools
       self.reasoningScope = reasoningScope
       self.requestsEncryptedReasoning = requestsEncryptedReasoning
+      self.maxToolCalls = maxToolCalls
     }
   }
 }

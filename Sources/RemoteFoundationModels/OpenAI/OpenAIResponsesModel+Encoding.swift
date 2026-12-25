@@ -12,6 +12,12 @@ extension OpenAIResponsesModel {
     let bridged = context.bridged
     let turnControls = try TurnControls.decode(from: bridged.requestMetadata)
 
+    if let maxToolCalls = options.maxToolCalls, maxToolCalls < 1 {
+      throw RemoteModelError.incompatibleEndpoint(
+        message: "OpenAIResponsesModel.Options.maxToolCalls must be at least 1."
+      )
+    }
+
     var authorizedHosted: [HostedToolKind: HostedTool] = [:]
     var orderedAuthorizedKinds: [HostedToolKind] = []
     for tool in configuration.hostedTools {
@@ -20,6 +26,7 @@ extension OpenAIResponsesModel {
           message: "Duplicate hosted tool kind '\(tool.kind.rawValue)' in OpenAI Responses hostedTools."
         )
       }
+      try tool.validate()
       authorizedHosted[tool.kind] = tool
       orderedAuthorizedKinds.append(tool.kind)
     }
@@ -71,7 +78,7 @@ extension OpenAIResponsesModel {
     }
     if effectiveChoice != .disallowed {
       for tool in activeHostedTools {
-        if let selector = tool.autoIncludeSelector, !includeSelectors.contains(selector) {
+        for selector in tool.autoIncludeSelectors where !includeSelectors.contains(selector) {
           includeSelectors.append(selector)
         }
       }
@@ -113,6 +120,9 @@ extension OpenAIResponsesModel {
     if let maxTokens = bridged.options.maximumResponseTokens {
       body["max_output_tokens"] = .integer(Int64(maxTokens))
     }
+    if let maxToolCalls = options.maxToolCalls {
+      body["max_tool_calls"] = .integer(Int64(maxToolCalls))
+    }
 
     if let temperature = bridged.options.sampling.temperature {
       body["temperature"] = .double(temperature)
@@ -140,16 +150,7 @@ extension OpenAIResponsesModel {
         wireTools.append(.object(toolObj))
       }
       for hosted in activeHostedTools {
-        switch hosted {
-        case .imageGeneration(let config):
-          wireTools.append(.object(config.encodeWire(mask: turnControls?.imageGenerationMask)))
-        case .webSearch(let config):
-          wireTools.append(.object(config.encodeWire()))
-        case .codeInterpreter(let config):
-          wireTools.append(.object(config.encodeWire()))
-        case .fileSearch(let config):
-          wireTools.append(.object(config.encodeWire()))
-        }
+        wireTools.append(.object(hosted.encodeWire(imageGenerationMask: turnControls?.imageGenerationMask)))
       }
 
       if !wireTools.isEmpty {
@@ -161,10 +162,28 @@ extension OpenAIResponsesModel {
       }
     }
 
+    let commitsOnServerAcceptance = activeHostedTools.contains { tool in
+      tool.hasSideEffectCapableContainer && isHostedToolPermitted(tool.kind, by: effectiveChoice)
+    }
+
     return OpenAIBuiltRequest(
       body: body,
       allowedFunctionNames: allowedFunctionNames(for: effectiveChoice),
+      commitsOnServerAcceptance: commitsOnServerAcceptance,
     )
+  }
+
+  private static func isHostedToolPermitted(_ kind: HostedToolKind, by choice: TurnControls.ToolChoice) -> Bool {
+    switch choice {
+    case .auto, .required:
+      true
+    case .disallowed, .function:
+      false
+    case .hostedTool(let chosen):
+      chosen == kind
+    case .allowedTools(_, let references):
+      references.contains(.hostedTool(kind))
+    }
   }
 
   private static func allowedFunctionNames(for choice: TurnControls.ToolChoice) -> Set<String>? {

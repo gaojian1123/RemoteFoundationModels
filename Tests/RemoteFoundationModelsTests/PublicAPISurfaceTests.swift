@@ -82,6 +82,7 @@ struct PublicAPISurfaceTests {
       .init(structuredOutput: .jsonObject),
       .init(tools: .init(schema: .init(strict: false))),
       .init(tools: .init(schema: .init(constraintEncoding: .descriptionHints))),
+      .init(maxToolCalls: 4),
     ]
     let optionConfigurations = variants.map {
       OpenAIResponsesModel(id: "sample", endpoint: first, options: $0).executorConfiguration
@@ -93,6 +94,44 @@ struct PublicAPISurfaceTests {
       responsesWithSearch.executorConfiguration,
       OpenAIResponsesModel(
         id: "sample", endpoint: first, hostedTools: [.imageGeneration(.init(partialImages: 2))],
+      ).executorConfiguration,
+      OpenAIResponsesModel(
+        id: "sample", endpoint: first,
+        hostedTools: [
+          .shell(
+            .init(
+              environment: .auto(
+                memoryLimit: .fourGB,
+                networkPolicy: .allowlist(allowedDomains: ["pypi.org"]),
+                skills: [.reference(skillID: "skill_1")],
+              )))
+        ],
+      ).executorConfiguration,
+      OpenAIResponsesModel(
+        id: "sample", endpoint: first,
+        hostedTools: [.codeInterpreter(.init(container: .auto(networkPolicy: .disabled)))],
+      ).executorConfiguration,
+      OpenAIResponsesModel(
+        id: "sample", endpoint: first,
+        hostedTools: [
+          .fileSearch(
+            .init(
+              vectorStoreIDs: ["vs_1"],
+              filters: .equals(key: "category", value: .string("blog")),
+              rankingOptions: .init(ranker: .auto, scoreThreshold: 0.5),
+            ))
+        ],
+      ).executorConfiguration,
+      OpenAIResponsesModel(
+        id: "sample", endpoint: first,
+        hostedTools: [
+          .webSearch(
+            .init(
+              searchContentTypes: [.image, .text],
+              imageSettings: .init(maxResults: 3, caption: true),
+              returnTokenBudget: .unlimited,
+            ))
+        ],
       ).executorConfiguration,
     ]
     #expect(
