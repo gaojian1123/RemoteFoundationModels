@@ -1,5 +1,5 @@
 import Foundation
-import RemoteFoundationModelsCore
+public import RemoteFoundationModelsCore
 
 /// OpenRouter routing variant suffixes appended to a model identifier.
 public enum OpenRouterRoutingVariant: String, Sendable, Hashable, Codable, CaseIterable {
@@ -484,6 +484,22 @@ public struct OpenRouterProviderPreferences: Sendable, Hashable {
 /// OpenRouter routing and fallback configuration for `OpenAIChatCompletionsModel` and
 /// `OpenAIResponsesModel`.
 public struct OpenRouterOptions: Sendable, Hashable {
+  /// Controls opaque reasoning replay across turns on OpenRouter-configured models.
+  public enum ReasoningReplay: Sendable, Hashable {
+    /// Replay same-origin reasoning on pinned single models (using the dialect's configured
+    /// scope, defaulting to `.currentTurn`), and disable opaque reasoning signature replay
+    /// automatically when cross-model fallbacks (`models` / `fallbacks`) or dynamic router
+    /// aliases (`openrouter/auto`, `openrouter/free`) are active.
+    case automatic
+    /// Never replay opaque reasoning signatures or `reasoning_details` across turns.
+    case disabled
+    /// Replay same-origin reasoning in the given scope (`.currentTurn` or `.allTurns`).
+    ///
+    /// Served-model Canonical Origin isolation still prevents signatures produced by one
+    /// served model from being replayed to a different upstream model.
+    case replay(scope: ReasoningReplayScope = .currentTurn)
+  }
+
   /// Maximum number of backup models permitted in ``fallbacks`` by OpenRouter.
   public static let maxFallbacksCount = 3
 
@@ -499,6 +515,8 @@ public struct OpenRouterOptions: Sendable, Hashable {
   /// Mutually exclusive with ``models``. When non-`nil`, must contain between 1 and
   /// ``maxFallbacksCount`` (3) non-blank model identifiers.
   public var fallbacks: [String]?
+  /// Opaque reasoning replay policy across turns (defaults to ``ReasoningReplay/automatic``).
+  public var reasoningReplay: ReasoningReplay
 
   /// Default OpenRouter options with no provider routing or fallback overrides.
   public static let `default` = Self()
@@ -508,10 +526,12 @@ public struct OpenRouterOptions: Sendable, Hashable {
     provider: OpenRouterProviderPreferences? = nil,
     models: [String]? = nil,
     fallbacks: [String]? = nil,
+    reasoningReplay: ReasoningReplay = .automatic,
   ) {
     self.provider = provider
     self.models = models
     self.fallbacks = fallbacks
+    self.reasoningReplay = reasoningReplay
   }
 
   var hasCrossModelFallbacks: Bool {

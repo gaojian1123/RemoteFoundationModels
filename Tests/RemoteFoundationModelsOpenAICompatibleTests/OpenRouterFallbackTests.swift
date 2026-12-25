@@ -332,6 +332,9 @@ struct OpenRouterFallbackTests {
       .init(provider: .init(maxPrice: .init(prompt: 1.0))),
       .init(models: ["openai/gpt-5.2"]),
       .init(fallbacks: ["openai/gpt-5.2"]),
+      .init(reasoningReplay: .disabled),
+      .init(reasoningReplay: .replay(scope: .currentTurn)),
+      .init(reasoningReplay: .replay(scope: .allTurns)),
     ]
 
     let chatConfigs =
