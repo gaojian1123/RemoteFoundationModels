@@ -1,25 +1,25 @@
-#if canImport(FoundationModels, _version: 2.1.14)
-  import Foundation
-  import FoundationModels
-  import RemoteFoundationModels
-  import RemoteFoundationModelsTestSupport
-  import Testing
-  import UniformTypeIdentifiers
+import Foundation
+import FoundationModels
+import RemoteFoundationModels
+import RemoteFoundationModelsTestSupport
+import Testing
+import UniformTypeIdentifiers
 
-  @Generable
-  private struct GeminiGroundedReport {
-    var title: String
-  }
+@Generable
+private struct GeminiGroundedReport {
+  var title: String
+}
 
-  private struct GeminiCalendarTool: Tool {
-    let name = "get_calendar"
-    let description = "Fetch calendar events."
-    @Generable struct Arguments { var day: String }
-    func call(arguments: Arguments) async throws -> String { "No events on \(arguments.day)" }
-  }
+private struct GeminiCalendarTool: Tool {
+  let name = "get_calendar"
+  let description = "Fetch calendar events."
+  @Generable struct Arguments { var day: String }
+  func call(arguments: Arguments) async throws -> String { "No events on \(arguments.day)" }
+}
 
-  @Suite("Gemini Hosted Tools, Native Modalities & Zero-Duplicate Replay")
-  struct GeminiHostedToolsAndMediaTests {
+@Suite("Gemini Hosted Tools, Native Modalities & Zero-Duplicate Replay")
+struct GeminiHostedToolsAndMediaTests {
+  #if canImport(FoundationModels, _version: 2.1.14)
     @Test(
       "Gemini stateless multi-turn image editing replays thought + coalesced text/image step without duplicating bytes in Transcript"
     )
@@ -447,125 +447,127 @@
         try await LanguageModelSession(model: noVision, transcript: session.transcript).respond(to: "No vision")
       }
     }
+  #endif
 
-    @Test("Gemini TurnControls validate conflicts/authorization and omit dangling tool_choice on OS 27.0+")
-    func geminiTurnControlsAndRetryRollback() async throws {
-      let failAuth = RemoteAuthentication.apiKey {
-        Issue.record("Invalid Gemini TurnControls must fail before auth")
-        throw CancellationError()
-      }
-      let restricted = GeminiInteractionsModel(
-        id: "gemini-3.5-flash",
-        endpoint: .gemini(authentication: failAuth, transport: StubHTTPTransport()),
-        hostedTools: [.googleSearch()],
-        options: .init(responseFormats: [.text]),
+  @Test("Gemini TurnControls validate conflicts/authorization and omit dangling tool_choice on OS 27.0+")
+  func geminiTurnControlsAndRetryRollback() async throws {
+    let failAuth = RemoteAuthentication.apiKey {
+      Issue.record("Invalid Gemini TurnControls must fail before auth")
+      throw CancellationError()
+    }
+    let restricted = GeminiInteractionsModel(
+      id: "gemini-3.5-flash",
+      endpoint: .gemini(authentication: failAuth, transport: StubHTTPTransport()),
+      hostedTools: [.googleSearch()],
+      options: .init(responseFormats: [.text]),
+    )
+    // Unauthorized responseFormats modality rejected before auth.
+    await #expect(throws: RemoteModelError.self) {
+      try await LanguageModelSession(model: restricted).respond(
+        to: "Draw",
+        metadata: GeminiInteractionsModel.TurnControls(responseFormats: [.image()]).requestMetadata,
       )
-      // Unauthorized responseFormats modality rejected before auth.
-      await #expect(throws: RemoteModelError.self) {
-        try await LanguageModelSession(model: restricted).respond(
-          to: "Draw",
-          metadata: GeminiInteractionsModel.TurnControls(responseFormats: [.image()]).requestMetadata,
-        )
-      }
-      // Disabling all authorized hosted tools contradicts explicit `.required`.
-      await #expect(throws: RemoteModelError.self) {
-        try await LanguageModelSession(model: restricted).respond(
-          to: "Search",
-          options: GenerationOptions(toolCallingMode: .required),
-          metadata: GeminiInteractionsModel.TurnControls(disabledHostedTools: [.googleSearch]).requestMetadata,
-        )
-      }
+    }
+    // Disabling all authorized hosted tools contradicts explicit `.required`.
+    await #expect(throws: RemoteModelError.self) {
+      try await LanguageModelSession(model: restricted).respond(
+        to: "Search",
+        options: GenerationOptions(toolCallingMode: .required),
+        metadata: GeminiInteractionsModel.TurnControls(disabledHostedTools: [.googleSearch]).requestMetadata,
+      )
+    }
 
-      // Disallowed + TurnControls(toolChoice: .disallowed) omits BOTH `tools` and `generation_config.tool_choice`.
-      let cleanTransport = StubHTTPTransport([
-        try .sseFixture(named: "gemini-text-streaming.sse"),
-        try .sseFixture(named: "gemini-text-streaming.sse"),
-        try .sseFixture(named: "gemini-text-streaming.sse"),
+    // Disallowed + TurnControls(toolChoice: .disallowed) omits BOTH `tools` and `generation_config.tool_choice`.
+    let cleanTransport = StubHTTPTransport([
+      try .sseFixture(named: "gemini-text-streaming.sse"),
+      try .sseFixture(named: "gemini-text-streaming.sse"),
+      try .sseFixture(named: "gemini-text-streaming.sse"),
+    ])
+    let model = GeminiInteractionsModel(
+      id: "gemini-3.5-flash",
+      endpoint: .gemini(authentication: .none, transport: cleanTransport),
+      hostedTools: [.googleSearch()],
+    )
+    let session = LanguageModelSession(model: model, tools: [GeminiCalendarTool()])
+    try await session.respond(
+      to: "No tools",
+      options: GenerationOptions(toolCallingMode: .disallowed),
+      metadata: GeminiInteractionsModel.TurnControls(toolChoice: .disallowed).requestMetadata,
+    )
+    let bodyNone = try TestJSON.parse(try #require(cleanTransport.recordedRequests[0].body))
+    #expect(bodyNone["tools"] == nil)
+    #expect(bodyNone["generation_config"]?["tool_choice"] == nil)
+
+    // Explicit `toolCallingMode: .allowed` with local + hosted tools also omits `tool_choice` (server `"validated"`).
+    try await session.respond(
+      to: "Allowed combo",
+      options: GenerationOptions(toolCallingMode: .allowed),
+    )
+    let bodyAllowedCombo = try TestJSON.parse(try #require(cleanTransport.recordedRequests[1].body))
+    #expect(bodyAllowedCombo["generation_config"]?["tool_choice"] == nil)
+
+    // Explicit `.allowedTools` encodes cleanly.
+    try await session.respond(
+      to: "Allowed",
+      metadata: GeminiInteractionsModel.TurnControls(
+        toolChoice: .allowedTools(mode: .validated, tools: ["get_calendar", "google_search"])
+      ).requestMetadata,
+    )
+    let bodyAllowed = try TestJSON.parse(try #require(cleanTransport.recordedRequests[2].body))
+    #expect(bodyAllowed["generation_config"]?["tool_choice"]?["allowed_tools"]?["mode"] == .string("validated"))
+
+    // Pre-commit retry rollback discards failed attempt's pending hosted calls & annotations.
+    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      let failedAttemptSSE = """
+        event: step.start
+        data: {"event_type":"step.start","index":0,"step":{"id":"stale_call","type":"google_search_call","arguments":{"queries":["stale"]}}}
+
+        event: step.stop
+        data: {"event_type":"step.stop","index":0}
+
+        event: interaction.completed
+        data: {"event_type":"interaction.completed","interaction":{"status":"failed"}}
+
+        """
+      let goodAttemptSSE = """
+        event: step.start
+        data: {"event_type":"step.start","index":0,"step":{"type":"model_output"}}
+
+        event: step.delta
+        data: {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"First "}}
+
+        event: step.stop
+        data: {"event_type":"step.stop","index":0}
+
+        event: step.start
+        data: {"event_type":"step.start","index":1,"step":{"type":"model_output"}}
+
+        event: step.delta
+        data: {"event_type":"step.delta","index":1,"delta":{"type":"text","text":"Second"}}
+
+        event: step.delta
+        data: {"event_type":"step.delta","index":1,"delta":{"type":"text_annotation_delta","annotations":[{"type":"url_citation","url":"https://second.example","title":"Second","start_index":0,"end_index":6}]}}
+
+        event: step.stop
+        data: {"event_type":"step.stop","index":1}
+
+        event: interaction.completed
+        data: {"event_type":"interaction.completed","interaction":{"status":"completed"}}
+
+        """
+      let retryTransport = StubHTTPTransport([
+        .stream(chunks: [Data(failedAttemptSSE.utf8)]),
+        .stream(chunks: [Data(goodAttemptSSE.utf8)]),
       ])
-      let model = GeminiInteractionsModel(
+      let retryModel = GeminiInteractionsModel(
         id: "gemini-3.5-flash",
-        endpoint: .gemini(authentication: .none, transport: cleanTransport),
+        endpoint: .gemini(authentication: .none, transport: retryTransport),
         hostedTools: [.googleSearch()],
+        options: .init(execution: .init(retryPolicy: .init(maxRetries: 1))),
       )
-      let session = LanguageModelSession(model: model, tools: [GeminiCalendarTool()])
-      try await session.respond(
-        to: "No tools",
-        options: GenerationOptions(toolCallingMode: .disallowed),
-        metadata: GeminiInteractionsModel.TurnControls(toolChoice: .disallowed).requestMetadata,
-      )
-      let bodyNone = try TestJSON.parse(try #require(cleanTransport.recordedRequests[0].body))
-      #expect(bodyNone["tools"] == nil)
-      #expect(bodyNone["generation_config"]?["tool_choice"] == nil)
-
-      // Explicit `toolCallingMode: .allowed` with local + hosted tools also omits `tool_choice` (server `"validated"`).
-      try await session.respond(
-        to: "Allowed combo",
-        options: GenerationOptions(toolCallingMode: .allowed),
-      )
-      let bodyAllowedCombo = try TestJSON.parse(try #require(cleanTransport.recordedRequests[1].body))
-      #expect(bodyAllowedCombo["generation_config"]?["tool_choice"] == nil)
-
-      // Explicit `.allowedTools` encodes cleanly.
-      try await session.respond(
-        to: "Allowed",
-        metadata: GeminiInteractionsModel.TurnControls(
-          toolChoice: .allowedTools(mode: .validated, tools: ["get_calendar", "google_search"])
-        ).requestMetadata,
-      )
-      let bodyAllowed = try TestJSON.parse(try #require(cleanTransport.recordedRequests[2].body))
-      #expect(bodyAllowed["generation_config"]?["tool_choice"]?["allowed_tools"]?["mode"] == .string("validated"))
-
-      // Pre-commit retry rollback discards failed attempt's pending hosted calls & annotations.
-      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
-        let failedAttemptSSE = """
-          event: step.start
-          data: {"event_type":"step.start","index":0,"step":{"id":"stale_call","type":"google_search_call","arguments":{"queries":["stale"]}}}
-
-          event: step.stop
-          data: {"event_type":"step.stop","index":0}
-
-          event: interaction.completed
-          data: {"event_type":"interaction.completed","interaction":{"status":"failed"}}
-
-          """
-        let goodAttemptSSE = """
-          event: step.start
-          data: {"event_type":"step.start","index":0,"step":{"type":"model_output"}}
-
-          event: step.delta
-          data: {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"First "}}
-
-          event: step.stop
-          data: {"event_type":"step.stop","index":0}
-
-          event: step.start
-          data: {"event_type":"step.start","index":1,"step":{"type":"model_output"}}
-
-          event: step.delta
-          data: {"event_type":"step.delta","index":1,"delta":{"type":"text","text":"Second"}}
-
-          event: step.delta
-          data: {"event_type":"step.delta","index":1,"delta":{"type":"text_annotation_delta","annotations":[{"type":"url_citation","url":"https://second.example","title":"Second","start_index":0,"end_index":6}]}}
-
-          event: step.stop
-          data: {"event_type":"step.stop","index":1}
-
-          event: interaction.completed
-          data: {"event_type":"interaction.completed","interaction":{"status":"completed"}}
-
-          """
-        let retryTransport = StubHTTPTransport([
-          .stream(chunks: [Data(failedAttemptSSE.utf8)]),
-          .stream(chunks: [Data(goodAttemptSSE.utf8)]),
-        ])
-        let retryModel = GeminiInteractionsModel(
-          id: "gemini-3.5-flash",
-          endpoint: .gemini(authentication: .none, transport: retryTransport),
-          hostedTools: [.googleSearch()],
-          options: .init(execution: .init(retryPolicy: .init(maxRetries: 1))),
-        )
-        let resp = try await LanguageModelSession(model: retryModel).respond(to: "Go")
-        #expect(resp.content == "First Second")
+      let resp = try await LanguageModelSession(model: retryModel).respond(to: "Go")
+      #expect(resp.content == "First Second")
+      #if canImport(FoundationModels, _version: 2.1.14)
         let hostedCount = resp.transcriptEntries.count { entry in
           if case .data(let d) = entry, d.contentType == .remoteHostedToolOutput { return true }
           return false
@@ -579,72 +581,72 @@
         )
         let span = try #require(citEntry.citations.first?.range(in: resp.content))
         #expect(String(resp.content[span]) == "Second")
+      #endif
 
-        // Failing continuation hop after structured annotation replacement rolls back cleanly without trapping.
-        let hop1SSE = """
-          event: step.start
-          data: {"event_type":"step.start","index":0,"step":{"type":"model_output"}}
+      // Failing continuation hop after structured annotation replacement rolls back cleanly without trapping.
+      let hop1SSE = """
+        event: step.start
+        data: {"event_type":"step.start","index":0,"step":{"type":"model_output"}}
 
-          event: step.delta
-          data: {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"{\\"title\\":\\"Hop1\\"}"}}
+        event: step.delta
+        data: {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"{\\"title\\":\\"Hop1\\"}"}}
 
-          event: step.delta
-          data: {"event_type":"step.delta","index":0,"delta":{"type":"text_annotation_delta","annotations":[{"type":"url_citation","url":"https://hop1.example","title":"Hop1","start_index":0,"end_index":4}]}}
+        event: step.delta
+        data: {"event_type":"step.delta","index":0,"delta":{"type":"text_annotation_delta","annotations":[{"type":"url_citation","url":"https://hop1.example","title":"Hop1","start_index":0,"end_index":4}]}}
 
-          event: step.stop
-          data: {"event_type":"step.stop","index":0}
+        event: step.stop
+        data: {"event_type":"step.stop","index":0}
 
-          event: interaction.completed
-          data: {"event_type":"interaction.completed","interaction":{"status":"requires_continuation","continuation_token":"tok_2"}}
+        event: interaction.completed
+        data: {"event_type":"interaction.completed","interaction":{"status":"requires_continuation","continuation_token":"tok_2"}}
 
-          """
-        let hop2FailSSE = """
-          event: step.start
-          data: {"event_type":"step.start","index":0,"step":{"type":"model_output"}}
+        """
+      let hop2FailSSE = """
+        event: step.start
+        data: {"event_type":"step.start","index":0,"step":{"type":"model_output"}}
 
-          event: step.delta
-          data: {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"{\\"title\\":\\"Hop2\\"}"}}
+        event: step.delta
+        data: {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"{\\"title\\":\\"Hop2\\"}"}}
 
-          event: step.stop
-          data: {"event_type":"step.stop","index":0}
+        event: step.stop
+        data: {"event_type":"step.stop","index":0}
 
-          event: error
-          data: {"event_type":"error","error":{"code":"internal","message":"boom"}}
+        event: error
+        data: {"event_type":"error","error":{"code":"internal","message":"boom"}}
 
-          """
-        let hopFailTransport = StubHTTPTransport([
-          .stream(chunks: [Data(hop1SSE.utf8)]),
-          .stream(chunks: [Data(hop2FailSSE.utf8)]),
-        ])
-        let hopFailModel = GeminiInteractionsModel(
-          id: "gemini-3.5-flash",
-          endpoint: .gemini(authentication: .none, transport: hopFailTransport),
-          options: .init(execution: .init(retryPolicy: .disabled), maxContinuations: 2),
+        """
+      let hopFailTransport = StubHTTPTransport([
+        .stream(chunks: [Data(hop1SSE.utf8)]),
+        .stream(chunks: [Data(hop2FailSSE.utf8)]),
+      ])
+      let hopFailModel = GeminiInteractionsModel(
+        id: "gemini-3.5-flash",
+        endpoint: .gemini(authentication: .none, transport: hopFailTransport),
+        options: .init(execution: .init(retryPolicy: .disabled), maxContinuations: 2),
+      )
+      await #expect(throws: RemoteModelError.self) {
+        try await LanguageModelSession(model: hopFailModel).respond(
+          to: "Report", generating: GeminiGroundedReport.self,
         )
-        await #expect(throws: RemoteModelError.self) {
-          try await LanguageModelSession(model: hopFailModel).respond(
-            to: "Report", generating: GeminiGroundedReport.self,
-          )
-        }
+      }
 
-        // Gemini response validation rejects function calls excluded by TurnControls before Tool.call runs.
-        let forbiddenGeminiJSON = """
-          {"interaction":{"status":"requires_action","steps":[{"type":"function_call","id":"fc_g1","name":"get_calendar","arguments":{"day":"today"}}]}}
-          """
-        let forbidGeminiModel = GeminiInteractionsModel(
-          id: "gemini-3.5-flash",
-          endpoint: .gemini(authentication: .none, transport: StubHTTPTransport([.json(body: forbiddenGeminiJSON)])),
-          hostedTools: [.googleSearch()],
+      // Gemini response validation rejects function calls excluded by TurnControls before Tool.call runs.
+      let forbiddenGeminiJSON = """
+        {"interaction":{"status":"requires_action","steps":[{"type":"function_call","id":"fc_g1","name":"get_calendar","arguments":{"day":"today"}}]}}
+        """
+      let forbidGeminiModel = GeminiInteractionsModel(
+        id: "gemini-3.5-flash",
+        endpoint: .gemini(authentication: .none, transport: StubHTTPTransport([.json(body: forbiddenGeminiJSON)])),
+        hostedTools: [.googleSearch()],
+      )
+      await #expect(throws: GeneratedContent.ParsingError.self) {
+        try await LanguageModelSession(model: forbidGeminiModel, tools: [GeminiCalendarTool()]).respond(
+          to: "Only search",
+          metadata: GeminiInteractionsModel.TurnControls(
+            toolChoice: .allowedTools(mode: .validated, tools: ["google_search"])
+          ).requestMetadata,
         )
-        await #expect(throws: GeneratedContent.ParsingError.self) {
-          try await LanguageModelSession(model: forbidGeminiModel, tools: [GeminiCalendarTool()]).respond(
-            to: "Only search",
-            metadata: GeminiInteractionsModel.TurnControls(
-              toolChoice: .allowedTools(mode: .validated, tools: ["google_search"])
-            ).requestMetadata,
-          )
-        }
       }
     }
   }
-#endif
+}
