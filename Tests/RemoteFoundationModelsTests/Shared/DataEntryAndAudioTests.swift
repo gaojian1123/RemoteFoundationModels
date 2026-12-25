@@ -31,7 +31,7 @@
     @Test(
       "GeneratedImage, GeneratedAudio, ResponseCitations and HostedToolOutput round-trip through Transcript Codable")
     func dataEntryTypesRoundTrip() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
       let image = GeneratedImage(
@@ -268,7 +268,7 @@
 
     @Test("ModelSupport presets drive supportsDataEntryType and reject undeclared outputs")
     func dataEntryTypeSupport() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let openAI = RemoteEndpoint.openAI(authentication: .none)
       let responses = OpenAIResponsesModel(id: "gpt-5", endpoint: openAI)
@@ -301,7 +301,7 @@
 
     @Test("Inline audio inputs encode per dialect in prompts and tool results, and validate headers/PCM before auth")
     func audioInputAcrossDialects() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let wav = Self.sampleWAVData()
       let pcm = Data([0x10, 0x00, 0x20, 0x00, 0x30, 0x00, 0x40, 0x00])
@@ -369,7 +369,7 @@
 
     @Test("Corrupted audio headers, out-of-range Responses PCM rates, and Chat tool audio fail before authentication")
     func audioValidationFailFast() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let failAuth = RemoteAuthentication.apiKey {
         Issue.record("Invalid audio attachment must fail before authentication")

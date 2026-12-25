@@ -165,7 +165,7 @@ struct PublicAPISurfaceTests {
     #expect(chat.support == .openAIChatCompletions)
     #expect(responses.support == .openAIResponses)
     #expect(gemini.support == .geminiInteractions)
-    guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+    guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
     let models: [any LanguageModel] = [chat, responses, gemini]
     for model in models {
       #expect(try await model.supportsDataAttachmentType(.plainText))
@@ -200,7 +200,7 @@ struct PublicAPISurfaceTests {
     #expect(files.executorConfiguration == reordered.executorConfiguration)
     #expect(!noFeatures.capabilities.contains(.vision))
     #expect(textFiles.capabilities.contains(.vision))
-    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+    if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
       #expect(try await standard.supportsDataAttachmentType(.plainText))
       #expect(try await noFeatures.supportsDataAttachmentType(.plainText) == false)
       #expect(try await textFiles.supportsDataAttachmentType(.plainText))
@@ -232,7 +232,7 @@ struct PublicAPISurfaceTests {
       #expect(!model.capabilities.contains(.guidedGeneration))
       #expect(model.capabilities.contains(.reasoning))
       #expect(model.capabilities.contains(.toolCalling))
-      if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
         #expect(try await model.supportsDataAttachmentType(.png) == false)
         #expect(try await model.supportsDataAttachmentType(.pdf) == pdfEnabled)
       }

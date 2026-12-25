@@ -5,7 +5,7 @@
 ## Verification
 
 - **Format** Swift sources before committing: `./scripts/format.sh`
-- **Verify** full suite (static lint + self-tests, strict `swift format`, offline tests, Release, DocC `--warnings-as-errors`): `./scripts/check.sh`
+- **Verify** full suite (static lint + self-tests, strict `swift format`, offline tests, Release, Apple platform test builds, DocC `--warnings-as-errors`): `./scripts/check.sh`
 - **Cross-platform fast check** (static lint + self-tests + strict `swift format`): `./scripts/check.sh --lint`
 
 ## Context Pointers

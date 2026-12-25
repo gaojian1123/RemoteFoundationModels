@@ -42,7 +42,7 @@
     }
 
     private func readReferences(model: some LanguageModel, includeDocument: Bool) async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let prompt = try Prompt {
         "Return only the reference codes in the supplied text and any attached document, separated by spaces."
         Attachment(data: Data("Text reference: COAST4826".utf8), contentType: .plainText)

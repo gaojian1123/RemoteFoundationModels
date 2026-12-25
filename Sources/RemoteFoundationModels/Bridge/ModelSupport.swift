@@ -112,7 +112,7 @@ public struct ModelSupport: Sendable, Hashable {
     }
 
     /// Resolves a `UTType` into a known audio output format.
-    @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+    @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
     static func resolve(_ type: UTType) -> Self? {
       if type == .remoteLinearPCM { return .linearPCM }
       if type.conforms(to: .wav) { return .wav }
@@ -227,7 +227,7 @@ public struct ModelSupport: Sendable, Hashable {
   }
 
   /// Reports whether this declared support permits emitting a `Transcript.DataEntry` of `type`.
-  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
   func supportsDataEntryType(_ type: UTType) -> Bool {
     if type == .remoteResponseCitations {
       return dataOutputs.contains(.citations)

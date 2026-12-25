@@ -176,7 +176,7 @@ final class GenerationChannelSink: Sendable {
 
   func updateDataEntry(_ entry: CapturedDataEntry, entryID: String, isFinalMedia: Bool = false) async throws {
     #if canImport(FoundationModels, _version: 2.1.14)
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
         if isFinalMedia {
           throw RemoteModelError.incompatibleEndpoint(
             message: "Delivering generated media data entries requires OS 27.2 or later."

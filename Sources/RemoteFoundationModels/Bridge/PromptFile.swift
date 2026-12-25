@@ -8,7 +8,7 @@
   ///
   /// `Attachment(data:contentType:)` and `Attachment(fileURL:)` create this value for you.
   /// The adapter checks ``ModelSupport`` and the message role before sending the file.
-  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
   public struct PromptFile: DataAttachmentRepresentable {
     /// The file as represented in the session transcript.
     public let transcriptRepresentation: Transcript.DataAttachment
@@ -19,7 +19,7 @@
     }
   }
 
-  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
   extension Attachment where Content == PromptFile {
     /// Creates a data attachment from raw bytes and their declared content type.
     public init(data: Data, contentType: UTType) {

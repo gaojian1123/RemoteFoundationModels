@@ -519,7 +519,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
       #expect(rejectTransport.recordedRequests.isEmpty)
     }
 
-    if #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+    if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
       #expect(try await model.supportsDataAttachmentType(.jpeg) == true)
       #expect(try await model.supportsDataAttachmentType(.pdf))
     }
@@ -528,7 +528,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
   #if canImport(FoundationModels, _version: 2.1.14)
     @Test("Encodes declared PDFs as Chat Completions file parts with or without vision")
     func supportsPDFAttachments() async throws {
-      guard #available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
         return
       }
 
