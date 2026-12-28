@@ -274,7 +274,11 @@ extension OpenAIResponsesSSEAccumulator {
     if includeFinish, let finished = streamExtension?.finish(), !finished.isEmpty {
       extDeltas.append(contentsOf: finished)
     }
-    if handled {
+    let hasNonEmptyExtText = extDeltas.contains {
+      if case .text(let text) = $0 { return !text.isEmpty }
+      return false
+    }
+    if handled, !streaming || hasNonEmptyExtText {
       hasRewrittenSnapshotText = true
     }
     let keptCore =
@@ -293,7 +297,7 @@ extension OpenAIResponsesSSEAccumulator {
 
   mutating func finish(streamExtension: inout (any OpenAIStreamExtension)?) -> [Emission] {
     guard let deltas = streamExtension?.finish(), !deltas.isEmpty else { return [] }
-    if let slotIndex = lastRewrittenTextSlotIndex, var slot = itemsByIndex[slotIndex] {
+    if !hasRewrittenSnapshotText, let slotIndex = lastRewrittenTextSlotIndex, var slot = itemsByIndex[slotIndex] {
       var emissions: [Emission] = []
       var appendedText = false
       for delta in deltas {

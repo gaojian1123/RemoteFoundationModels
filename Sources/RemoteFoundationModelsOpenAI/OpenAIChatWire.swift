@@ -197,6 +197,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
     case textDelta(String)
   }
 
+  private let isStructuredOutput: Bool
   private(set) var answerText: String = ""
   private(set) var refusalText: String = ""
   private(set) var finishReason: String?
@@ -221,7 +222,9 @@ struct OpenAIChatSSEAccumulator: Sendable {
     audioBuffer.finalize()
   }
 
-  init() {}
+  init(isStructuredOutput: Bool = false) {
+    self.isStructuredOutput = isStructuredOutput
+  }
 
   mutating func process(
     event: SSEEvent,
@@ -246,11 +249,23 @@ struct OpenAIChatSSEAccumulator: Sendable {
     return ingest(obj, streaming: true, streamExtension: &streamExtension)
   }
 
+  var allowsTerminalFlush: Bool {
+    guard wireErrorPayload == nil, finishReason != "content_filter" else { return false }
+    if isStructuredOutput, finishReason == "length" || finishReason == "incomplete" {
+      return false
+    }
+    return true
+  }
+
   mutating func ingestNonStreamingJSON(
     _ root: JSONObject,
     streamExtension: inout (any OpenAIStreamExtension)?,
   ) -> [Emission] {
-    ingest(root, streaming: false, streamExtension: &streamExtension) + finish(streamExtension: &streamExtension)
+    var emissions = ingest(root, streaming: false, streamExtension: &streamExtension)
+    if allowsTerminalFlush {
+      emissions.append(contentsOf: finish(streamExtension: &streamExtension))
+    }
+    return emissions
   }
 
   private mutating func ingest(
@@ -363,10 +378,6 @@ struct OpenAIChatSSEAccumulator: Sendable {
     for delta in deltas {
       switch delta {
       case .reasoning(let text) where !text.isEmpty:
-        if handledContent, !pendingRawContent.isEmpty {
-          hasRewrittenContent = true
-          pendingRawContent = ""
-        }
         emissions.append(.reasoningDelta(text))
       case .text(let text) where !text.isEmpty:
         if handledContent, !hasRewrittenContent {

@@ -538,6 +538,10 @@ struct OpenAICompatibleExtensionSeamTests {
             handledMessageContent: true,
           )
         }
+        // Empty-delta handledMessageContent: true on response.completed must keep prior delta-rewritten slot text.
+        if container["vendor_ack_handled"]?.boolValue == true {
+          return OpenAIStreamExtensionUpdate(deltas: [], handledMessageContent: true)
+        }
 
         // Case C: handledMessageContent == false emits text from custom vendor_text field.
         if let vendorText = container["vendor_text"]?.stringValue, !vendorText.isEmpty {
@@ -584,7 +588,7 @@ struct OpenAICompatibleExtensionSeamTests {
       data: {"type":"response.output_text.delta","output_index":0,"item_id":"m1","delta":"7}"}
 
       event: response.completed
-      data: {"type":"response.completed","response":{"id":"r_ok","status":"completed","output":[{"type":"message","id":"m1","role":"assistant","content":[{"type":"output_text","text":"RAW_PREFIX{\\"score\\":7}"}]}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}}
+      data: {"type":"response.completed","response":{"id":"r_ok","status":"completed","vendor_ack_handled":true,"output":[{"type":"message","id":"m1","role":"assistant","content":[{"type":"output_text","text":"RAW_PREFIX{\\"score\\":7}"}]}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}}
 
       """
     // 1a. Unphased structured output with untouched prefix chunk 1 + rewritten chunk 2 keeps full JSON

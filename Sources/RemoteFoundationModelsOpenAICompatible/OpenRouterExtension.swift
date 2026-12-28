@@ -335,8 +335,7 @@ struct OpenRouterStreamExtension: OpenAIStreamExtension {
     }
     if let attempts = routerMetadata["attempts"]?.arrayValue {
       for attempt in attempts.reversed() {
-        let errorValue = attempt["error"]
-        let hasError = errorValue != nil && errorValue?.isNull == false
+        let hasError = RemoteHTTPClient.isNonEmptyErrorValue(attempt["error"])
         if !hasError, let name = trimmedNonEmpty(attempt["provider"]) {
           return name
         }

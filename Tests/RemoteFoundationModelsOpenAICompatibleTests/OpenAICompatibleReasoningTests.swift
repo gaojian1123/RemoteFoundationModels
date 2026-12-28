@@ -485,9 +485,13 @@ struct OpenAICompatibleReasoningTests {
       data: [DONE]
 
       """
+    // Combined structured reasoning + untouched content in one frame also preserves citation offsets.
+    let structuredPlusContentResponse =
+      #"{"choices":[{"message":{"reasoning_content":"Checked docs.","content":"Swift 6.4 ships cleanly.","annotations":[{"type":"url_citation","url_citation":{"url":"https://swift.org","title":"Swift","start_index":0,"end_index":9}}]},"finish_reason":"stop"}]}"#
     let transport = StubHTTPTransport([
       .json(body: rewrittenResponse),
       .stream(chunks: [Data(prefixBufferedSSE.utf8)]),
+      .json(body: structuredPlusContentResponse),
     ])
     let model = OpenAIChatCompletionsModel.compatible(
       id: "search-think-model",
@@ -501,6 +505,10 @@ struct OpenAICompatibleReasoningTests {
     let unmodifiedSession = LanguageModelSession(model: model)
     let unmodifiedReply = try await unmodifiedSession.respond(to: "Latency?")
     #expect(unmodifiedReply.content == "< 5ms latency")
+
+    let combinedSession = LanguageModelSession(model: model)
+    let combinedReply = try await combinedSession.respond(to: "Docs?")
+    #expect(combinedReply.content == "Swift 6.4 ships cleanly.")
 
     #if canImport(FoundationModels, _version: 2.1.14)
       if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
@@ -526,28 +534,66 @@ struct OpenAICompatibleReasoningTests {
         try #require(unmodifiedCitations[0].citations.count == 1)
         #expect(unmodifiedCitations[0].citations[0].utf8StartIndex == 0)
         #expect(unmodifiedCitations[0].citations[0].utf8EndIndex == 5)
+
+        let combinedCitations = try combinedSession.transcript.compactMap { entry -> ResponseCitations? in
+          guard case .data(let dataEntry) = entry, dataEntry.contentType == ResponseCitations.contentType else {
+            return nil
+          }
+          return try ResponseCitations(dataEntry)
+        }
+        try #require(combinedCitations.count == 1)
+        try #require(combinedCitations[0].citations.count == 1)
+        #expect(combinedCitations[0].citations[0].utf8StartIndex == 0)
+        #expect(combinedCitations[0].citations[0].utf8EndIndex == 9)
       }
     #endif
   }
 
-  @Test("Premature clean EOF does not flush buffered tagged-reasoning prefix before throwing streamInterrupted")
+  @Test(
+    "Terminal flush policy withholds buffered prefix on premature EOF and content_filter while preserving length-limited plain text"
+  )
   func prematureEOFDoesNotFlushBufferedTagPrefix() async throws {
     let truncatedSSE = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"<thi\"},\"finish_reason\":null}]}\n\n"
-    let transport = StubHTTPTransport([.stream(chunks: [Data(truncatedSSE.utf8)])])
+    let lengthLimitedPlainSSE = """
+      data: {"choices":[{"index":0,"delta":{"content":"<thi"},"finish_reason":"length"}]}
+
+      data: [DONE]
+
+      """
+    let filteredUnary = #"{"choices":[{"message":{"content":"<thi"},"finish_reason":"content_filter"}]}"#
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(truncatedSSE.utf8)]),
+      .stream(chunks: [Data(lengthLimitedPlainSSE.utf8)]),
+      .json(body: filteredUnary),
+    ])
     let model = OpenAIChatCompletionsModel.compatible(
       id: "tag-model",
       endpoint: .openAI(authentication: .none, transport: transport),
       options: .init(execution: .init(retryPolicy: .disabled)),
       compatible: .init(extractsTaggedReasoning: true),
     )
-    let session = LanguageModelSession(model: model)
+
     var yieldedChunks: [String] = []
     do {
-      for try await snapshot in session.streamResponse(to: "Test premature EOF") where !snapshot.content.isEmpty {
+      for try await snapshot in LanguageModelSession(model: model).streamResponse(to: "Test premature EOF")
+      where !snapshot.content.isEmpty {
         yieldedChunks.append(snapshot.content)
       }
       Issue.record("Expected RemoteModelError.streamInterrupted")
     } catch RemoteModelError.streamInterrupted {}
     #expect(yieldedChunks.isEmpty)
+
+    let partialReply = try await LanguageModelSession(model: model).respond(to: "Short reply")
+    #expect(partialReply.content == "<thi")
+
+    var filteredChunks: [String] = []
+    do {
+      for try await snapshot in LanguageModelSession(model: model).streamResponse(to: "Blocked")
+      where !snapshot.content.isEmpty {
+        filteredChunks.append(snapshot.content)
+      }
+      Issue.record("Expected LanguageModelError.guardrailViolation")
+    } catch LanguageModelError.guardrailViolation {}
+    #expect(filteredChunks.isEmpty)
   }
 }

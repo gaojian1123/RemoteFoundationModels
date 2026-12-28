@@ -972,6 +972,82 @@ struct OpenRouterReasoningReplayTests {
     #expect(details[1]["signature"] == .string("sig-second"))
   }
 
+  @Test(
+    "OpenRouter deduplicates reasoning metadata when reasoning_details arrives alongside plain reasoning and falls back to plain reasoning_content"
+  )
+  func openRouterDeduplicatesReasoningDetailsAndFallsBackToPlainReasoningContent() async throws {
+    // 1. Both `reasoning` and `reasoning_details` arrive -> persist only `rfm.reasoning_details_json` (no duplicate copies, no doubled UI text).
+    let mixedRound1 = """
+      data: {"model":"anthropic/claude-sonnet-4","provider":"Anthropic","choices":[{"index":0,"delta":{"reasoning":"Mixed thought","reasoning_details":[{"type":"reasoning.text","index":0,"id":"r_mix","format":"anthropic-claude-v1","text":"Mixed thought","signature":"sig-mix"}],"tool_calls":[{"index":0,"id":"call_mix","type":"function","function":{"name":"lookup_price","arguments":"{\\"item\\":\\"mocha\\"}"}}]},"finish_reason":"tool_calls"}]}
+
+      data: [DONE]
+
+      """
+    let mixedRound2 = """
+      data: {"model":"anthropic/claude-sonnet-4","provider":"Anthropic","choices":[{"index":0,"delta":{"content":"Mocha is 5."},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let mixedTransport = StubHTTPTransport([
+      .stream(chunks: [Data(mixedRound1.utf8)]),
+      .stream(chunks: [Data(mixedRound2.utf8)]),
+    ])
+    let mixedModel = OpenAIChatCompletionsModel.openRouter(
+      id: "anthropic/claude-sonnet-4",
+      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: mixedTransport),
+    )
+    let mixedSession = LanguageModelSession(model: mixedModel, tools: [OpenRouterPriceTool()])
+    let mixedReply = try await mixedSession.respond(to: "Mocha?")
+    #expect(mixedReply.content == "Mocha is 5.")
+
+    let reasoningEntry = try #require(
+      mixedSession.transcript.compactMap { entry -> Transcript.Reasoning? in
+        guard case .reasoning(let reasoning) = entry else { return nil }
+        return reasoning
+      }.first
+    )
+    let visibleText = reasoningEntry.segments.compactMap { segment -> String? in
+      if case .text(let part) = segment { return part.content }
+      return nil
+    }.joined()
+    #expect(visibleText == "Mixed thought")
+    #expect(reasoningEntry.metadata["rfm.reasoning_details_json"] != nil)
+    #expect(reasoningEntry.metadata["rfm.reasoning_text"] == nil)
+    #expect(reasoningEntry.metadata["rfm.reasoning_content"] == nil)
+
+    // 2. Plain `reasoning_content` without `reasoning_details` falls back cleanly and replays on the next tool round.
+    let plainRound1 = """
+      data: {"model":"deepseek/deepseek-r1","provider":"DeepSeek","choices":[{"index":0,"delta":{"reasoning_content":"Plain RC thought","tool_calls":[{"index":0,"id":"call_rc","type":"function","function":{"name":"lookup_price","arguments":"{\\"item\\":\\"tea\\"}"}}]},"finish_reason":"tool_calls"}]}
+
+      data: [DONE]
+
+      """
+    let plainRound2 = """
+      data: {"model":"deepseek/deepseek-r1","provider":"DeepSeek","choices":[{"index":0,"delta":{"content":"Tea is 5."},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let plainTransport = StubHTTPTransport([
+      .stream(chunks: [Data(plainRound1.utf8)]),
+      .stream(chunks: [Data(plainRound2.utf8)]),
+    ])
+    let plainModel = OpenAIChatCompletionsModel.openRouter(
+      id: "deepseek/deepseek-r1",
+      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: plainTransport),
+    )
+    let plainReply = try await LanguageModelSession(model: plainModel, tools: [OpenRouterPriceTool()]).respond(
+      to: "Tea?"
+    )
+    #expect(plainReply.content == "Tea is 5.")
+
+    let plainReq2 = try TestJSON.parse(try #require(plainTransport.recordedRequests[1].body))
+    let plainAssistant = try #require(plainReq2["messages"]?.arrayValue?.first { $0["role"] == .string("assistant") })
+    #expect(plainAssistant["reasoning_content"] == .string("Plain RC thought"))
+    #expect(plainAssistant["reasoning_details"] == nil)
+  }
+
   private func makeTestImage() throws -> CGImage {
     let colorSpace = CGColorSpaceCreateDeviceRGB()
     let context = try #require(

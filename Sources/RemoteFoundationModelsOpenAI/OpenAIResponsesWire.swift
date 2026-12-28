@@ -496,6 +496,14 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     }
   }
 
+  var allowsTerminalFlush: Bool {
+    guard wireErrorPayload == nil, incompleteReason != "content_filter" else { return false }
+    if suppressesCommentaryForStructuredOutput, incompleteReason != nil {
+      return false
+    }
+    return seenCompleted || incompleteReason != nil
+  }
+
   mutating func ingestNonStreamingJSON(
     _ root: JSONObject,
     streamExtension: inout (any OpenAIStreamExtension)?,
@@ -521,7 +529,8 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     }
     return applyStreamExtension(
       payload: root, streaming: false, toolCalls: toolCallDeltas,
-      coreEmissions: coreEmissions, includeFinish: true, streamExtension: &streamExtension,
+      coreEmissions: coreEmissions, includeFinish: allowsTerminalFlush,
+      streamExtension: &streamExtension,
     )
   }
 

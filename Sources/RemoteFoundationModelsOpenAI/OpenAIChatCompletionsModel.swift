@@ -12,7 +12,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     public struct Configuration: Sendable, Hashable {
       let executorURL: URL
       let id: String
-      let boundDeployment: String?
+      let boundModelID: String?
       let support: ModelSupport
       let options: Options
       let wireExtension: AnyOpenAICompatibleExtension?
@@ -27,15 +27,15 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     ///
     /// - Throws: `RemoteModelError.invalidConfiguration(message:)` if
     ///   ``OpenAIChatCompletionsModel/id`` is empty or whitespace-only, or conflicts with a
-    ///   deployment-bound endpoint.
+    ///   model-bound endpoint.
     public init(configuration: Configuration) throws {
       try EndpointURLResolver.validate(modelID: configuration.id)
-      if let bound = configuration.boundDeployment,
+      if let bound = configuration.boundModelID,
         bound != configuration.id.trimmingCharacters(in: .whitespacesAndNewlines)
       {
         throw RemoteModelError.invalidConfiguration(
           message:
-            "This Chat Completions endpoint is bound to a single deployment and cannot target a different deployment."
+            "This Chat Completions endpoint is bound to a single model identifier and cannot target a different model."
         )
       }
       try configuration.wireExtension?.base.validateConfiguration(modelID: configuration.id)
@@ -72,7 +72,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   public var executorConfiguration: Executor.Configuration {
     Executor.Configuration(
       executorURL: endpoint.api.chatCompletions.executorURL, id: id,
-      boundDeployment: endpoint.api.boundChatDeployment,
+      boundModelID: endpoint.api.boundChatModelID,
       support: support, options: options, wireExtension: wireExtension,
     )
   }
@@ -188,7 +188,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   }
 
   struct TurnDecoder: OpenAITurnDecoder {
-    private var accumulator = OpenAIChatSSEAccumulator()
+    private var accumulator: OpenAIChatSSEAccumulator
     private var streamExtension: (any OpenAIStreamExtension)?
     private let requestedAudio: AudioOutput?
     private let suppressesCitationOffsets: Bool
@@ -199,10 +199,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     }
 
     var isCompletedForFlush: Bool {
-      (accumulator.seenDoneSentinel || accumulator.finishReason != nil)
-        && accumulator.finishReason != "content_filter"
-        && accumulator.finishReason != "length"
-        && accumulator.finishReason != "incomplete"
+      (accumulator.seenDoneSentinel || accumulator.finishReason != nil) && accumulator.allowsTerminalFlush
     }
 
     init(
@@ -210,6 +207,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       suppressesCitationOffsets: Bool = false,
       streamExtension: (any OpenAIStreamExtension)? = nil,
     ) {
+      self.accumulator = OpenAIChatSSEAccumulator(isStructuredOutput: suppressesCitationOffsets)
       self.streamExtension = streamExtension
       self.requestedAudio = requestedAudio
       self.suppressesCitationOffsets = suppressesCitationOffsets

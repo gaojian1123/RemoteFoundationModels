@@ -56,7 +56,7 @@ extension RemoteEndpoint where API == OpenAICompatible {
       catalogURL: catalogURL,
       authentication: authentication,
       authStyle: .azureAPIKey,
-      boundChatDeployment: validatedDeployment,
+      boundChatModelID: validatedDeployment,
       extraHeaders: extraHeaders,
       transport: transport,
     )

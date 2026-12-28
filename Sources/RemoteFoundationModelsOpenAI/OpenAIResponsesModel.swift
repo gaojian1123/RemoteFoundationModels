@@ -210,7 +210,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     }
 
     var isCompletedForFlush: Bool {
-      accumulator.seenCompleted && accumulator.incompleteReason == nil
+      accumulator.allowsTerminalFlush
     }
 
     init(

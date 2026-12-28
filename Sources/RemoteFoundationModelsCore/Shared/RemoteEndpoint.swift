@@ -4,16 +4,16 @@ public import Foundation
 public struct OpenAICompatible: Sendable {
   package let chatCompletions: InferenceRoute
   package let responses: InferenceRoute
-  package let boundChatDeployment: String?
+  package let boundChatModelID: String?
 
   package init(
     chatCompletions: InferenceRoute,
     responses: InferenceRoute,
-    boundChatDeployment: String? = nil,
+    boundChatModelID: String? = nil,
   ) {
     self.chatCompletions = chatCompletions
     self.responses = responses
-    self.boundChatDeployment = boundChatDeployment
+    self.boundChatModelID = boundChatModelID
   }
 }
 
@@ -98,7 +98,7 @@ extension RemoteEndpoint where API == OpenAICompatible {
     catalogURL: URL,
     authentication: RemoteAuthentication,
     authStyle: ProtocolAuthHeaderStyle = .bearer,
-    boundChatDeployment: String? = nil,
+    boundChatModelID: String? = nil,
     extraHeaders: [String: String] = [:],
     transport: any HTTPTransport = HTTPTransports.shared,
   ) throws -> Self {
@@ -108,7 +108,7 @@ extension RemoteEndpoint where API == OpenAICompatible {
       api: OpenAICompatible(
         chatCompletions: InferenceRoute(url: chatCompletionsURL),
         responses: InferenceRoute(url: responsesURL),
-        boundChatDeployment: boundChatDeployment,
+        boundChatModelID: boundChatModelID,
       ),
       authentication: authentication,
       authStyle: authStyle,
