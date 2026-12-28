@@ -91,9 +91,9 @@ RFM_LIVE_TESTS=1 \
 RFM_LIVE_DEEPSEEK_API_KEY="$DEEPSEEK_API_KEY" \
 swift test --filter DeepSeekLiveSmokeTests
 
-# Azure OpenAI (classic deployment and/or GA v1; supports API key or Entra ID bearer token)
+# Azure OpenAI v1 via official RemoteEndpoint.openAI (full .../openai/v1 prefix; API key or Entra ID bearer token)
 RFM_LIVE_TESTS=1 \
-RFM_LIVE_AZURE_BASE_URL="https://<resource>.openai.azure.com" \
+RFM_LIVE_AZURE_BASE_URL="https://<resource>.openai.azure.com/openai/v1" \
 RFM_LIVE_AZURE_DEPLOYMENT="<deployment>" \
 RFM_LIVE_AZURE_API_KEY="$AZURE_OPENAI_API_KEY" \
 swift test --filter AzureOpenAILiveSmokeTests
@@ -109,7 +109,7 @@ RFM_LIVE_TESTS=1 RFM_LIVE_VLLM_MODEL="Qwen/Qwen3-8B" swift test --filter VLLMLiv
 - **Responses gateway**: Both `RFM_LIVE_RESPONSES_BASE_URL` (full API prefix) and `RFM_LIVE_RESPONSES_MODEL` are required. Set `RFM_LIVE_RESPONSES_API_KEY` only if the gateway needs authentication. A missing or blank key selects `.none`; the suite never falls back to `RFM_LIVE_OPENAI_API_KEY`.
 - **OpenRouter (`RemoteFoundationModelsOpenAICompatibleTests/Live`)**: Requires `RFM_LIVE_OPENROUTER_API_KEY`. Optional overrides: `RFM_LIVE_OPENROUTER_MODEL` (default `openai/gpt-4o-mini`), `RFM_LIVE_OPENROUTER_FALLBACK_MODEL` (default `google/gemini-2.5-flash`), `RFM_LIVE_OPENROUTER_REGION` (`global` | `eu` | `us`), `RFM_LIVE_OPENROUTER_BASE_URL` (custom proxy prefix), `RFM_LIVE_OPENROUTER_REFERER`, `RFM_LIVE_OPENROUTER_TITLE`, and `RFM_LIVE_OPENROUTER_REASONING_MODEL` (enables the pinned multi-turn `reasoning_details` tool replay check).
 - **DeepSeek (`RemoteFoundationModelsOpenAICompatibleTests/Live`)**: Requires `RFM_LIVE_DEEPSEEK_API_KEY`. Optional overrides: `RFM_LIVE_DEEPSEEK_BASE_URL` (default `https://api.deepseek.com`), `RFM_LIVE_DEEPSEEK_MODEL` (default `deepseek-chat`), `RFM_LIVE_DEEPSEEK_REASONER_MODEL` (default `deepseek-reasoner`), and `RFM_LIVE_DEEPSEEK_RUN_RESPONSES=1` (enables the DeepSeek Responses `reasoning_text` tool loop check).
-- **Azure OpenAI (`RemoteFoundationModelsOpenAICompatibleTests/Live`)**: Requires `RFM_LIVE_AZURE_BASE_URL`, `RFM_LIVE_AZURE_DEPLOYMENT`, and either `RFM_LIVE_AZURE_API_KEY` or `RFM_LIVE_AZURE_BEARER_TOKEN` (Entra ID). Optional overrides: `RFM_LIVE_AZURE_MODE` (`classic` | `v1` | `both`, default `classic`), `RFM_LIVE_AZURE_API_VERSION` (default `2024-10-21`), `RFM_LIVE_AZURE_RESPONSES_API_VERSION` (for example `2025-03-01-preview` to enable classic pre-v1 Responses), and `RFM_LIVE_AZURE_V1_API_VERSION`.
+- **Azure OpenAI v1 (`RemoteFoundationModelsTests/Live`)**: Uses official `RemoteEndpoint.openAI(baseURL:)` directly. Requires `RFM_LIVE_AZURE_BASE_URL` (full `https://<resource>.openai.azure.com/openai/v1` prefix), `RFM_LIVE_AZURE_DEPLOYMENT`, and either `RFM_LIVE_AZURE_API_KEY` (tested with both Bearer `.apiKey` and `.headers(["api-key": ...])`) or `RFM_LIVE_AZURE_BEARER_TOKEN` (Entra ID).
 - **Ollama & vLLM (`RemoteFoundationModelsOpenAICompatibleTests/Live`)**: Require `RFM_LIVE_OLLAMA_MODEL` or `RFM_LIVE_VLLM_MODEL`. Optional overrides: `RFM_LIVE_OLLAMA_BASE_URL` / `RFM_LIVE_VLLM_BASE_URL` and `RFM_LIVE_OLLAMA_API_KEY` / `RFM_LIVE_VLLM_API_KEY` (blank selects `.none`). Each suite never falls back to another provider's API key.
 
 ## Versioning & API Stability

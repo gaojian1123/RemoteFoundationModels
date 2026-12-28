@@ -1,66 +1,12 @@
 # Configuring Third-Party Gateways and Presets
 
-Use typed presets for Azure OpenAI, DeepSeek, Ollama, and vLLM, or configure custom OpenAI-compatible gateways with explicit wire and schema variations.
+Use typed presets for DeepSeek, Ollama, and vLLM, or configure custom OpenAI-compatible gateways with explicit wire and schema variations.
 
 ## Overview
 
 All third-party gateway presets and generic `.compatible(...)` factories in `RemoteFoundationModelsOpenAICompatible` return concrete, non-generic ``OpenAIChatCompletionsModel`` or ``OpenAIResponsesModel`` values. Every wire difference is declared explicitly up front—no adapter sniffs hostnames, strips parameters after HTTP 400, or relaxes local validation against the original `GenerationSchema`.
 
-### Azure OpenAI
-
-`RemoteFoundationModelsOpenAICompatible` supports both classic deployment-based Azure OpenAI routes and the Azure OpenAI GA v1 API (`/openai/v1/...`) without inspecting hostnames:
-
-```swift
-import FoundationModels
-import RemoteFoundationModelsOpenAICompatible
-
-// Classic deployment-based Chat Completions:
-// <baseURL>/openai/deployments/<deployment>/chat/completions?api-version=2024-10-21
-let azureChat = try OpenAIChatCompletionsModel.azureOpenAI(
-  deployment: "gpt-4o-prod",
-  baseURL: azureResourceURL,
-  authentication: .apiKey(azureAPIKey)
-)
-
-// Azure OpenAI v1 Responses:
-// <baseURL>/openai/v1/responses
-let azureResponses = try OpenAIResponsesModel.azureOpenAI(
-  deployment: "gpt-6.2-sol",
-  baseURL: azureResourceURL,
-  authentication: .apiKey(azureAPIKey)
-)
-```
-
-Share one endpoint across discovery and multiple models when targeting the Azure OpenAI v1 API, or construct a classic deployment endpoint when targeting pre-v1 Responses (`<baseURL>/openai/responses?api-version=...`):
-
-```swift
-// Shared v1 endpoint (pass apiVersion: "preview" only if required)
-let azureV1 = try RemoteEndpoint.azureOpenAI(
-  baseURL: azureResourceURL,
-  authentication: .headers {
-    ["Authorization": "Bearer \(try await entraTokenProvider.accessToken())"]
-  }
-)
-let models = try await azureV1.listModels()
-let v1Chat = OpenAIChatCompletionsModel.azureOpenAI(deployment: "chat-prod", endpoint: azureV1)
-let v1Responses = OpenAIResponsesModel.azureOpenAI(deployment: "responses-prod", endpoint: azureV1)
-
-// Classic pre-v1 Azure Responses endpoint (requires a Responses-capable api-version)
-let azureClassic = try RemoteEndpoint.azureOpenAI(
-  baseURL: azureResourceURL,
-  deployment: "responses-classic",
-  apiVersion: "2025-03-01-preview",
-  authentication: .apiKey(azureAPIKey)
-)
-let classicResponses = OpenAIResponsesModel.azureOpenAI(
-  deployment: "responses-classic",
-  endpoint: azureClassic
-)
-```
-
-- **Authentication**: `.apiKey(_:)` and `.apiKey(provider:)` emit Azure's `api-key` header automatically on `RemoteEndpoint.azureOpenAI(...)`. Use `.headers(...)` or `.headers(provider:)` for Microsoft Entra ID bearer tokens.
-- **Validation**: Blank or invalid `baseURL`, deployment path segments containing whitespace or URL delimiters, mismatched deployment IDs on classic deployment-bound Chat Completions endpoints, or malformed `apiVersion` strings throw ``RemoteModelError/invalidConfiguration(message:)`` before credential lookup or network I/O.
-- **Pagination**: Configured `api-version` query parameters are preserved automatically across same-path `listModels()` pagination links.
+> Note: Services that already implement the official OpenAI v1 wire contract—such as **Azure OpenAI v1** (`https://<resource>.openai.azure.com/openai/v1`)—work directly with ``RemoteEndpoint/openAI(baseURL:authentication:extraHeaders:transport:)`` and official ``OpenAIResponsesModel`` / ``OpenAIChatCompletionsModel`` (using `.apiKey(_:)` for Bearer keys, or `.headers(...)` for `api-key` or Microsoft Entra ID tokens).
 
 ### DeepSeek
 

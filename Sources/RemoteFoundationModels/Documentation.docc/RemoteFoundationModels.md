@@ -12,7 +12,7 @@ Three protocol adapters conform directly to `LanguageModel` and plug into `Langu
 - ``OpenAIChatCompletionsModel`` for the official OpenAI Chat Completions API.
 - ``GeminiInteractionsModel`` for the native Google Gemini Interactions `steps` SSE protocol.
 
-> Tip: To connect to OpenRouter, Azure OpenAI, DeepSeek, Ollama, vLLM, Meta Responses, Gemini's OpenAI-compatible route, or other third-party gateways with non-official wire variations, add the opt-in `RemoteFoundationModelsOpenAICompatible` library product. It extends the same non-generic ``OpenAIResponsesModel``, ``OpenAIChatCompletionsModel``, and ``RemoteEndpoint`` types alongside all shared core types.
+> Tip: To connect to OpenRouter, DeepSeek, Ollama, vLLM, Meta Responses, Gemini's OpenAI-compatible route, or other third-party gateways with non-official wire variations, add the opt-in `RemoteFoundationModelsOpenAICompatible` library product. It extends the same non-generic ``OpenAIResponsesModel``, ``OpenAIChatCompletionsModel``, and ``RemoteEndpoint`` types alongside all shared core types. Endpoints serving the official OpenAI v1 wire contract (such as Azure OpenAI v1 `/openai/v1` or corporate reverse proxies) work directly with ``RemoteEndpoint/openAI(baseURL:authentication:extraHeaders:transport:)`` in `RemoteFoundationModels`.
 
 ### Quick Start
 

@@ -9,7 +9,7 @@
 
 [English](README.md) | 简体中文
 
-用 Apple 的 `LanguageModelSession` 调用官方 OpenAI 与 Google Gemini API，以及 OpenRouter、Azure OpenAI、DeepSeek、Ollama、vLLM 等兼容 OpenAI 协议的第三方与本地网关。
+用 Apple 的 `LanguageModelSession` 调用官方 OpenAI（含 Azure OpenAI v1）与 Google Gemini API，以及 OpenRouter、DeepSeek、Ollama、vLLM 等兼容 OpenAI 协议的第三方与本地网关。
 
 所有适配器都遵循 `FoundationModels.LanguageModel`，支持流式响应、`@Generable` 结构化输出、工具调用、推理、图像与文件附件。本包无外部依赖，也不导入 `UIKit` 或 `AppKit`。
 
@@ -19,8 +19,8 @@
 
 | 产品 | 适用场景 |
 | --- | --- |
-| `RemoteFoundationModels` | 官方 OpenAI Responses、OpenAI Chat Completions 和 Google Gemini Interactions（以及忠实转发官方协议的反向代理）。 |
-| `RemoteFoundationModelsOpenAICompatible` | 第三方与本地 OpenAI 兼容网关——OpenRouter、Azure OpenAI、DeepSeek、Ollama、vLLM、Meta Responses、Gemini 的 OpenAI 兼容入口及自定义网关——不引入 Gemini 依赖。 |
+| `RemoteFoundationModels` | 官方 OpenAI Responses、OpenAI Chat Completions 和 Google Gemini Interactions（以及 Azure OpenAI v1 `/openai/v1` 等忠实提供官方协议的端点与反向代理）。 |
+| `RemoteFoundationModelsOpenAICompatible` | 第三方与本地 OpenAI 兼容网关——OpenRouter、DeepSeek、Ollama、vLLM、Meta Responses、Gemini 的 OpenAI 兼容入口及自定义网关——不引入 Gemini 依赖。 |
 
 ## 安装
 
@@ -39,7 +39,7 @@ targets: [
     name: "MyApp",
     dependencies: [
       .product(name: "RemoteFoundationModels", package: "RemoteFoundationModels"),
-      // 可选：接入 OpenRouter、Azure OpenAI、DeepSeek、Ollama、vLLM 或自定义网关时添加。
+      // 可选：接入 OpenRouter、DeepSeek、Ollama、vLLM 或自定义网关时添加。
       .product(name: "RemoteFoundationModelsOpenAICompatible", package: "RemoteFoundationModels"),
     ]
   ),
@@ -92,7 +92,7 @@ let model = GeminiInteractionsModel(
 
 ### OpenRouter 与第三方网关（`RemoteFoundationModelsOpenAICompatible`）
 
-导入 `RemoteFoundationModelsOpenAICompatible` 后，直接在相同的非泛型 `OpenAIResponsesModel` 和 `OpenAIChatCompletionsModel` 上配置 OpenRouter、Azure OpenAI、DeepSeek、Ollama、vLLM 或自定义网关：
+导入 `RemoteFoundationModelsOpenAICompatible` 后，直接在相同的非泛型 `OpenAIResponsesModel` 和 `OpenAIChatCompletionsModel` 上配置 OpenRouter、DeepSeek、Ollama、vLLM 或自定义网关：
 
 ```swift
 import FoundationModels
@@ -113,12 +113,7 @@ let routedModel = OpenAIResponsesModel.openRouter(
   }
 )
 
-// Azure OpenAI、DeepSeek 与本地 Ollama / vLLM 预设
-let azureChat = try OpenAIChatCompletionsModel.azureOpenAI(
-  deployment: "my-deployment",
-  baseURL: azureResourceURL,
-  authentication: .apiKey(azureKey)
-)
+// DeepSeek 与本地 Ollama / vLLM 预设
 let deepSeek = OpenAIChatCompletionsModel.deepSeek(
   id: "deepseek-reasoner",
   authentication: .apiKey(deepSeekKey)
@@ -134,7 +129,7 @@ let ollama = OpenAIChatCompletionsModel.ollama(id: "qwen3:8b")
 **中文指南**
 
 - [官方核心中文进阶指南（`RemoteFoundationModels`）](Sources/RemoteFoundationModels/Documentation.docc/ChineseGuide.md)：从一张订单出发，配置官方端点或后端代理、提取结构化数据、调用工具查询库存，并按需发送 PDF。
-- [OpenRouter 与第三方网关中文指南（`RemoteFoundationModelsOpenAICompatible`）](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/ChineseGatewayGuide.md)：OpenRouter 路由与回退、Azure OpenAI、DeepSeek、Ollama/vLLM 与通用 `.compatible(...)` 线缆变体配置。
+- [OpenRouter 与第三方网关中文指南（`RemoteFoundationModelsOpenAICompatible`）](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/ChineseGatewayGuide.md)：OpenRouter 路由与回退、DeepSeek、Ollama/vLLM 与通用 `.compatible(...)` 线缆变体配置。
 
 **英文专题（`RemoteFoundationModels`）**
 
@@ -148,7 +143,7 @@ let ollama = OpenAIChatCompletionsModel.ollama(id: "qwen3:8b")
 **英文专题（`RemoteFoundationModelsOpenAICompatible`）**
 
 - [OpenRouter 路由、回退与元数据](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/OpenRouterGuide.md)：区域端点、来源标头、供应商路由偏好、路由变体、跨模型回退、费用/实际服务模型观察与推理回放安全。
-- [第三方网关与预设](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/ThirdPartyGateways.md)：Azure OpenAI（经典部署与 GA v1）、DeepSeek、Ollama、vLLM、Meta Responses、Gemini OpenAI 兼容入口与通用 `.compatible(...)` 选项。
+- [第三方网关与预设](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/ThirdPartyGateways.md)：DeepSeek、Ollama、vLLM、Meta Responses、Gemini OpenAI 兼容入口与通用 `.compatible(...)` 选项。
 
 [在 Swift Package Index 查看两个产品的英文 API 参考文档](https://swiftpackageindex.com/gaojian1123/RemoteFoundationModels/documentation)。
 

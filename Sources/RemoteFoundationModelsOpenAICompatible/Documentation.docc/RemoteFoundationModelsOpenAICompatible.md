@@ -7,7 +7,7 @@ Third-party OpenAI-compatible gateway and OpenRouter extensions for ``OpenAIChat
 `RemoteFoundationModelsOpenAICompatible` is the opt-in library product for connecting Apple's OS 27 `LanguageModelSession` to third-party and local OpenAI-compatible gateways without pulling in Gemini:
 
 - **OpenRouter**: regional endpoints (global, EU, US), `HTTP-Referer` and `X-OpenRouter-Title` attribution headers, typed upstream provider routing preferences, `:nitro` / `:floor` / `:exacto` variant helpers, `openrouter/auto` and `openrouter/free` router aliases, cross-model `models` / `fallbacks`, single-pass cost/provider/served-model metadata observation, and served-model canonical-origin reasoning replay safety.
-- **Built-in gateway presets**: Azure OpenAI (classic deployment routing and GA v1 `/openai/v1/...`), DeepSeek, local or hosted Ollama, and vLLM.
+- **Built-in gateway presets**: DeepSeek, local or hosted Ollama, and vLLM.
 - **Generic `.compatible(...)` gateways**: explicit wire variations for legacy `max_tokens`, optional `stream_options`, incremental `<think>` / `<thinking>` splitting, Chat Completions reasoning dialects (`reasoning_content`, `reasoning`, Gemini `extra_content.google.thought_signature`), Meta Responses `requestsEncryptedReasoning`, `descriptionHints` constraint encoding, and bare strict non-object roots—all with zero runtime host sniffing or HTTP 400 fallback, and full local validation against the original `GenerationSchema`.
 
 Instead of introducing separate per-vendor model classes or generic model parameters, `RemoteFoundationModelsOpenAICompatible` re-exports all shared core types and official OpenAI models and extends the exact same concrete ``OpenAIResponsesModel`` and ``OpenAIChatCompletionsModel`` types. Official and gateway-configured OpenAI models share the same types, transcripts, `ModelSupport`, `DataEntryRepresentable` payloads, ``RemoteTokenUsage``, and ``RemoteModelError`` taxonomy.
@@ -36,13 +36,6 @@ let openRouterModel = OpenAIResponsesModel.openRouter(
   }
 )
 
-// Azure OpenAI (classic deployment or GA v1)
-let azureModel = try OpenAIChatCompletionsModel.azureOpenAI(
-  deployment: "my-deployment",
-  baseURL: azureResourceURL,
-  authentication: .apiKey(azureKey)
-)
-
 // DeepSeek thinking mode & local Ollama
 let deepSeekModel = OpenAIChatCompletionsModel.deepSeek(
   id: "deepseek-reasoner",
@@ -51,7 +44,7 @@ let deepSeekModel = OpenAIChatCompletionsModel.deepSeek(
 let ollamaModel = OpenAIChatCompletionsModel.ollama(id: "qwen3:8b")
 ```
 
-All four values above have concrete type ``OpenAIResponsesModel`` or ``OpenAIChatCompletionsModel`` and work directly with `LanguageModelSession`.
+All three values above have concrete type ``OpenAIResponsesModel`` or ``OpenAIChatCompletionsModel`` and work directly with `LanguageModelSession`.
 
 ## Topics
 

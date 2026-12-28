@@ -23,7 +23,8 @@ let session = LanguageModelSession(model: model)
 
 - **官方 OpenAI Chat Completions**：复用同一个 `OpenAIEndpoint`，改为构造 `OpenAIChatCompletionsModel(id: modelID, endpoint: endpoint)`。
 - **官方原生 Gemini Interactions**：使用 `GeminiInteractionsModel` 和 `RemoteEndpoint.gemini`。自定义地址只填服务根地址或代理前缀，版本由 `apiVersion` 指定。
-- **OpenRouter 与第三方/本地兼容网关**：如需接入 OpenRouter、Azure OpenAI、DeepSeek、Ollama、vLLM 或自定义 OpenAI 兼容网关，请引入可选产品 `RemoteFoundationModelsOpenAICompatible`，在相同的非泛型 `OpenAIResponsesModel` 和 `OpenAIChatCompletionsModel` 上调用 `.openRouter(...)`、`.azureOpenAI(...)`、`.deepSeek(...)`、`.ollama(...)`、`.vLLM(...)` 或 `.compatible(...)`。
+- **Azure OpenAI v1 与官方协议反向代理**：直接将完整前缀（如 `https://<resource>.openai.azure.com/openai/v1`）传给 `RemoteEndpoint.openAI(baseURL:authentication:)`，使用 `.apiKey(...)` 或 `.headers(...)`（如 Entra ID 令牌或 `api-key` 请求头），无需引入扩展包。
+- **OpenRouter 与第三方/本地兼容网关**：如需接入 OpenRouter、DeepSeek、Ollama、vLLM 或自定义 OpenAI 兼容网关，请引入可选产品 `RemoteFoundationModelsOpenAICompatible`，在相同的非泛型 `OpenAIResponsesModel` 和 `OpenAIChatCompletionsModel` 上调用 `.openRouter(...)`、`.deepSeek(...)`、`.ollama(...)`、`.vLLM(...)` 或 `.compatible(...)`。
 
 不知道模型 ID 时，可用 `try await endpoint.listModels()` 查询，选用结果的 `id` 而非显示名称。查询结果不会自动配置模型。用 ``ModelSupport`` 声明模型支持的能力，下面的示例分别需要 `.guidedGeneration` 和 `.toolCalling`。详见[协议选择与模型发现](doc:ChoosingAProtocol)。
 

@@ -14,7 +14,7 @@ Choose an official protocol family, configure the endpoint prefix, declare model
 
 The generic parameter of ``RemoteEndpoint`` identifies a protocol family, not a provider. Swift infers the type from the factory. For stored properties and return types use ``OpenAIEndpoint`` (`RemoteEndpoint<OpenAICompatible>`) or ``GeminiEndpoint`` (`RemoteEndpoint<GeminiNative>`). The two OpenAI models accept the former; native Interactions accepts only the latter.
 
-> Note: For third-party or local OpenAI-compatible gateways—including OpenRouter, Azure OpenAI, DeepSeek, Ollama, vLLM, Meta Responses, and Gemini's OpenAI-compatible route—link the opt-in `RemoteFoundationModelsOpenAICompatible` library product. It adds typed endpoint factories and explicit wire variations directly on ``RemoteEndpoint``, ``OpenAIChatCompletionsModel``, and ``OpenAIResponsesModel``.
+> Note: For third-party or local OpenAI-compatible gateways—including OpenRouter, DeepSeek, Ollama, vLLM, Meta Responses, and Gemini's OpenAI-compatible route—link the opt-in `RemoteFoundationModelsOpenAICompatible` library product. It adds typed endpoint factories and explicit wire variations directly on ``RemoteEndpoint``, ``OpenAIChatCompletionsModel``, and ``OpenAIResponsesModel``. Endpoints serving the official OpenAI v1 wire contract (such as Azure OpenAI v1 `https://<resource>.openai.azure.com/openai/v1`) connect directly through ``RemoteEndpoint/openAI(baseURL:authentication:extraHeaders:transport:)`` in `RemoteFoundationModels`.
 
 ```swift
 let openAI = RemoteEndpoint.openAI(authentication: .apiKey(openAIKey))
@@ -74,7 +74,7 @@ Inspect the model's nonthrowing `endpointURL` before deploying. A prefix ending 
 
 ### Reverse Proxies and Third-Party Gateways
 
-For corporate reverse proxies serving the official OpenAI or Gemini wire contract, pass the proxy's full API prefix to `baseURL` on ``RemoteEndpoint/openAI(baseURL:authentication:extraHeaders:transport:)`` or ``RemoteEndpoint/gemini(baseURL:apiVersion:authentication:extraHeaders:transport:)``. For third-party gateways with non-official wire variations (such as OpenRouter, Azure OpenAI, DeepSeek, Ollama, vLLM, or Meta Responses), import the opt-in `RemoteFoundationModelsOpenAICompatible` library product.
+For corporate reverse proxies or OpenAI v1-conformant services (such as Azure OpenAI v1 `https://<resource>.openai.azure.com/openai/v1`) serving the official OpenAI or Gemini wire contract, pass the full API prefix to `baseURL` on ``RemoteEndpoint/openAI(baseURL:authentication:extraHeaders:transport:)`` or ``RemoteEndpoint/gemini(baseURL:apiVersion:authentication:extraHeaders:transport:)``—use `.apiKey(_:)` for Bearer keys, or `.headers(...)` for `api-key` or Microsoft Entra ID tokens. For third-party gateways with non-official wire variations (such as OpenRouter, DeepSeek, Ollama, vLLM, or Meta Responses), import the opt-in `RemoteFoundationModelsOpenAICompatible` library product.
 
 ```swift
 let proxy = try RemoteEndpoint.openAI(baseURL: proxyAPIPrefix, authentication: .apiKey(proxyKey))

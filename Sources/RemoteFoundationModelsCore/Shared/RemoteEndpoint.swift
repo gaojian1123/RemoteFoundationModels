@@ -4,16 +4,10 @@ public import Foundation
 public struct OpenAICompatible: Sendable {
   package let chatCompletions: InferenceRoute
   package let responses: InferenceRoute
-  package let boundChatModelID: String?
 
-  package init(
-    chatCompletions: InferenceRoute,
-    responses: InferenceRoute,
-    boundChatModelID: String? = nil,
-  ) {
+  package init(chatCompletions: InferenceRoute, responses: InferenceRoute) {
     self.chatCompletions = chatCompletions
     self.responses = responses
-    self.boundChatModelID = boundChatModelID
   }
 }
 
@@ -86,35 +80,6 @@ extension RemoteEndpoint where API == OpenAICompatible {
         url: prefix.appending(path: "models", directoryHint: .notDirectory),
         pageTokenName: "page_token", resourcePrefix: nil,
       ),
-    )
-  }
-
-  /// Constructs an OpenAI-compatible endpoint with explicit inference and discovery URLs,
-  /// routing query parameters, and protocol-native API key header style.
-  package static func makeOpenAICompatible(
-    baseURL: URL,
-    chatCompletionsURL: URL,
-    responsesURL: URL,
-    catalogURL: URL,
-    authentication: RemoteAuthentication,
-    authStyle: ProtocolAuthHeaderStyle = .bearer,
-    boundChatModelID: String? = nil,
-    extraHeaders: [String: String] = [:],
-    transport: any HTTPTransport = HTTPTransports.shared,
-  ) throws -> Self {
-    let validatedCatalog = try EndpointURLResolver.requestPrefix(catalogURL)
-    return try Self(
-      baseURL: baseURL,
-      api: OpenAICompatible(
-        chatCompletions: InferenceRoute(url: chatCompletionsURL),
-        responses: InferenceRoute(url: responsesURL),
-        boundChatModelID: boundChatModelID,
-      ),
-      authentication: authentication,
-      authStyle: authStyle,
-      extraHeaders: extraHeaders,
-      transport: transport,
-      catalog: Catalog(url: validatedCatalog, pageTokenName: "page_token", resourcePrefix: nil),
     )
   }
 }
@@ -336,7 +301,7 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
       else { return nil }
       destination.fragment = nil
       if EndpointURLResolver.isSamePath(currentURL, next),
-        let configured = URLComponents(url: catalog.url, resolvingAgainstBaseURL: true)?.percentEncodedQueryItems
+        let configured = URLComponents(url: baseURL, resolvingAgainstBaseURL: true)?.percentEncodedQueryItems
       {
         let supplied = Set((destination.queryItems ?? []).map(\.name)).union([pageTokenName, "pageSize", "after_id"])
         let route = configured.filter { !supplied.contains($0.name.removingPercentEncoding ?? $0.name) }

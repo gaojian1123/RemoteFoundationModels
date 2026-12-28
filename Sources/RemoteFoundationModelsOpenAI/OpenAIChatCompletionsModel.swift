@@ -12,7 +12,6 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     public struct Configuration: Sendable, Hashable {
       let executorURL: URL
       let id: String
-      let boundModelID: String?
       let support: ModelSupport
       let options: Options
       let wireExtension: AnyOpenAICompatibleExtension?
@@ -26,18 +25,9 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     /// Creates and validates an executor from a model's opaque configuration.
     ///
     /// - Throws: `RemoteModelError.invalidConfiguration(message:)` if
-    ///   ``OpenAIChatCompletionsModel/id`` is empty or whitespace-only, or conflicts with a
-    ///   model-bound endpoint.
+    ///   ``OpenAIChatCompletionsModel/id`` is empty or whitespace-only.
     public init(configuration: Configuration) throws {
       try EndpointURLResolver.validate(modelID: configuration.id)
-      if let bound = configuration.boundModelID,
-        bound != configuration.id.trimmingCharacters(in: .whitespacesAndNewlines)
-      {
-        throw RemoteModelError.invalidConfiguration(
-          message:
-            "This Chat Completions endpoint is bound to a single model identifier and cannot target a different model."
-        )
-      }
       try configuration.wireExtension?.base.validateConfiguration(modelID: configuration.id)
       self.configuration = configuration
     }
@@ -72,7 +62,6 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   public var executorConfiguration: Executor.Configuration {
     Executor.Configuration(
       executorURL: endpoint.api.chatCompletions.executorURL, id: id,
-      boundModelID: endpoint.api.boundChatModelID,
       support: support, options: options, wireExtension: wireExtension,
     )
   }

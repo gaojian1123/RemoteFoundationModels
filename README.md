@@ -9,7 +9,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Use Apple's `LanguageModelSession` with official OpenAI and Google Gemini APIs, plus OpenRouter, Azure OpenAI, DeepSeek, Ollama, vLLM, and custom OpenAI-compatible gateways.
+Use Apple's `LanguageModelSession` with official OpenAI (including Azure OpenAI v1) and Google Gemini APIs, plus OpenRouter, DeepSeek, Ollama, vLLM, and custom OpenAI-compatible gateways.
 
 Each adapter conforms to `FoundationModels.LanguageModel` and supports streaming, `@Generable` structured output, tool calling, reasoning, and image and file attachments. The package has no external dependencies and imports neither `UIKit` nor `AppKit`.
 
@@ -19,8 +19,8 @@ The package provides two SwiftPM library products built on the same shared core 
 
 | Product | Use for |
 | --- | --- |
-| `RemoteFoundationModels` | Official OpenAI Responses, OpenAI Chat Completions, and Google Gemini Interactions (including reverse proxies serving the official wire contracts). |
-| `RemoteFoundationModelsOpenAICompatible` | Third-party and local OpenAI-compatible gateways—OpenRouter, Azure OpenAI, DeepSeek, Ollama, vLLM, Meta Responses, Gemini's OpenAI-compatible route, and custom gateways—without depending on Gemini. |
+| `RemoteFoundationModels` | Official OpenAI Responses, OpenAI Chat Completions, and Google Gemini Interactions (including Azure OpenAI v1 `/openai/v1` and reverse proxies serving the official wire contracts). |
+| `RemoteFoundationModelsOpenAICompatible` | Third-party and local OpenAI-compatible gateways—OpenRouter, DeepSeek, Ollama, vLLM, Meta Responses, Gemini's OpenAI-compatible route, and custom gateways—without depending on Gemini. |
 
 ## Installation
 
@@ -39,7 +39,7 @@ targets: [
     name: "MyApp",
     dependencies: [
       .product(name: "RemoteFoundationModels", package: "RemoteFoundationModels"),
-      // Optional: add for OpenRouter, Azure OpenAI, DeepSeek, Ollama, vLLM, and custom gateways.
+      // Optional: add for OpenRouter, DeepSeek, Ollama, vLLM, and custom gateways.
       .product(name: "RemoteFoundationModelsOpenAICompatible", package: "RemoteFoundationModels"),
     ]
   ),
@@ -92,7 +92,7 @@ let model = GeminiInteractionsModel(
 
 ### OpenRouter & Third-Party Gateways (`RemoteFoundationModelsOpenAICompatible`)
 
-Import `RemoteFoundationModelsOpenAICompatible` to configure OpenRouter, Azure OpenAI, DeepSeek, Ollama, vLLM, or custom gateways using the exact same concrete `OpenAIResponsesModel` and `OpenAIChatCompletionsModel` types:
+Import `RemoteFoundationModelsOpenAICompatible` to configure OpenRouter, DeepSeek, Ollama, vLLM, or custom gateways using the exact same concrete `OpenAIResponsesModel` and `OpenAIChatCompletionsModel` types:
 
 ```swift
 import FoundationModels
@@ -113,12 +113,7 @@ let routedModel = OpenAIResponsesModel.openRouter(
   }
 )
 
-// Azure OpenAI, DeepSeek, and local Ollama / vLLM presets
-let azureChat = try OpenAIChatCompletionsModel.azureOpenAI(
-  deployment: "my-deployment",
-  baseURL: azureResourceURL,
-  authentication: .apiKey(azureKey)
-)
+// DeepSeek and local Ollama / vLLM presets
 let deepSeek = OpenAIChatCompletionsModel.deepSeek(
   id: "deepseek-reasoner",
   authentication: .apiKey(deepSeekKey)
@@ -143,7 +138,7 @@ let ollama = OpenAIChatCompletionsModel.ollama(id: "qwen3:8b")
 ### `RemoteFoundationModelsOpenAICompatible` (OpenRouter & Third-Party Gateways)
 
 - [OpenRouter routing, fallbacks, and metadata](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/OpenRouterGuide.md): regional endpoints, attribution headers, provider preferences, routing variants, cross-model fallbacks, cost/provider/served-model observation, and reasoning replay safety.
-- [Third-party gateways and presets](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/ThirdPartyGateways.md): Azure OpenAI (classic deployment & GA v1), DeepSeek, Ollama, vLLM, Meta Responses, Gemini's OpenAI-compatible endpoint, and generic `.compatible(...)` wire and schema variations.
+- [Third-party gateways and presets](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/ThirdPartyGateways.md): DeepSeek, Ollama, vLLM, Meta Responses, Gemini's OpenAI-compatible endpoint, and generic `.compatible(...)` wire and schema variations.
 
 [Browse the API reference for both products on Swift Package Index](https://swiftpackageindex.com/gaojian1123/RemoteFoundationModels/documentation).
 
