@@ -1,6 +1,6 @@
 # OpenRouter 与第三方网关中文指南
 
-使用 `RemoteFoundationModelsOpenAICompatible` 在非泛型 `OpenAIResponsesModel` 和 `OpenAIChatCompletionsModel` 上接入 OpenRouter、DeepSeek、Ollama、vLLM 与自定义 OpenAI 兼容网关。
+使用 `RemoteFoundationModelsOpenAICompatible` 在 `OpenAIResponsesModel` 和 `OpenAIChatCompletionsModel` 上接入 OpenRouter、DeepSeek、Ollama、vLLM 与自定义 OpenAI 兼容网关。
 
 ## 概述
 

@@ -33,7 +33,7 @@ extension OpenAIResponsesModel {
     }
   }
 
-  /// Generic gateway options attached to this model, or `nil` for official or non-generic instances.
+  /// Generic gateway options attached to this model, or `nil` for official or OpenRouter instances.
   public var compatibleOptions: CompatibleOptions? {
     compatibleExtension(as: GenericResponsesCompatibleExtension.self)?.options
   }

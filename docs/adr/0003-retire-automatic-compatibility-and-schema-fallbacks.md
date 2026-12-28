@@ -2,7 +2,7 @@
 
 `RemoteFoundationModels` exists primarily as a deterministic protocol adapter mapping Apple `FoundationModels` semantics onto remote wire protocols rather than a black-box gateway compatibility layer. We retire OpenAI's `.adaptive` runtime compatibility mode (L1/L2/L3 parameter stripping, non-streaming tool fallback, `deferReasoning`, shared mutable `OpenAIAdaptiveStateBox` latches, and `CompatibilityEventObserver`) as well as automatic HTTP 400 structured-output degradation (`PreparedGenerationSchema.classifyRejection`, `allowsPortableSchemaFallback`, and `allowsJSONObjectFallback`), replacing them with explicit, stateless protocol options.
 
-With the two-product split ([ADR 0011](0011-split-official-core-and-openai-compatible-dialect-extensions.md)), the official `RemoteFoundationModels` library product exposes only official OpenAI and Google Gemini protocol options. Explicit third-party **Wire Variations**, gateway presets, and vendor routing live in the opt-in `RemoteFoundationModelsOpenAICompatible` product as **Dialect Extensions** on the non-generic `OpenAIChatCompletionsModel` and `OpenAIResponsesModel` types, preserving the exact same zero-probing, zero-fallback invariant.
+With the two-product split ([ADR 0011](0011-split-official-core-and-openai-compatible-dialect-extensions.md)), the official `RemoteFoundationModels` library product exposes only official OpenAI and Google Gemini protocol options. Explicit third-party **Wire Variations**, gateway presets, and vendor routing live in the opt-in `RemoteFoundationModelsOpenAICompatible` product as **Dialect Extensions** on `OpenAIChatCompletionsModel` and `OpenAIResponsesModel`, preserving the exact same zero-probing, zero-fallback invariant.
 
 ## Considered Options
 

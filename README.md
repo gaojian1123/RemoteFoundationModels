@@ -15,7 +15,7 @@ Each adapter conforms to `FoundationModels.LanguageModel` and supports streaming
 
 ## Products
 
-The package provides two SwiftPM library products built on the same shared core types and non-generic OpenAI model types (`OpenAIResponsesModel` and `OpenAIChatCompletionsModel`):
+The package provides two SwiftPM library products built on the same shared core types and OpenAI model types (`OpenAIResponsesModel` and `OpenAIChatCompletionsModel`):
 
 | Product | Use for |
 | --- | --- |

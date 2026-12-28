@@ -15,7 +15,7 @@
 
 ## 产品架构
 
-本包提供两个 SwiftPM 库产品，共享同一套核心类型与非泛型 OpenAI 模型类型（`OpenAIResponsesModel` 和 `OpenAIChatCompletionsModel`）：
+本包提供两个 SwiftPM 库产品，共享同一套核心类型与 OpenAI 模型类型（`OpenAIResponsesModel` 和 `OpenAIChatCompletionsModel`）：
 
 | 产品 | 适用场景 |
 | --- | --- |
@@ -92,7 +92,7 @@ let model = GeminiInteractionsModel(
 
 ### OpenRouter 与第三方网关（`RemoteFoundationModelsOpenAICompatible`）
 
-导入 `RemoteFoundationModelsOpenAICompatible` 后，直接在相同的非泛型 `OpenAIResponsesModel` 和 `OpenAIChatCompletionsModel` 上配置 OpenRouter、DeepSeek、Ollama、vLLM 或自定义网关：
+导入 `RemoteFoundationModelsOpenAICompatible` 后，直接在相同的 `OpenAIResponsesModel` 和 `OpenAIChatCompletionsModel` 上配置 OpenRouter、DeepSeek、Ollama、vLLM 或自定义网关：
 
 ```swift
 import FoundationModels
