@@ -669,5 +669,17 @@ struct OpenAICompatiblePresetsTests {
         #expect(error.description.contains("RFM_LIVE_DEEPSEEK_BASE_URL"))
       }
     }
+
+    #expect(try CompatibleLiveEnv.parseOpenRouterRegion(nil, key: "RFM_LIVE_OPENROUTER_REGION") == .global)
+    #expect(try CompatibleLiveEnv.parseOpenRouterRegion(" EU ", key: "RFM_LIVE_OPENROUTER_REGION") == .eu)
+    #expect(try CompatibleLiveEnv.parseOpenRouterRegion("us", key: "RFM_LIVE_OPENROUTER_REGION") == .us)
+    do {
+      _ = try CompatibleLiveEnv.parseOpenRouterRegion("eu-west-secret", key: "RFM_LIVE_OPENROUTER_REGION")
+      Issue.record("Expected invalidOpenRouterRegion for unrecognized region value")
+    } catch let error as CompatibleLiveEnvError {
+      #expect(error == .invalidOpenRouterRegion(key: "RFM_LIVE_OPENROUTER_REGION"))
+      #expect(!error.description.contains("eu-west-secret"))
+      #expect(error.description.contains("RFM_LIVE_OPENROUTER_REGION"))
+    }
   }
 }

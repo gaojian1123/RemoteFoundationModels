@@ -14,12 +14,8 @@ private enum OpenRouterLiveEnv {
     CompatibleLiveEnv.trimmed("RFM_LIVE_OPENROUTER_API_KEY")
   }
 
-  static var region: OpenRouterRegion {
-    switch CompatibleLiveEnv.trimmed("RFM_LIVE_OPENROUTER_REGION")?.lowercased() {
-    case "eu": .eu
-    case "us": .us
-    default: .global
-    }
+  static func region() throws -> OpenRouterRegion {
+    try CompatibleLiveEnv.openRouterRegion("RFM_LIVE_OPENROUTER_REGION")
   }
 
   static func optionalBaseURL() throws -> URL? {
@@ -67,7 +63,7 @@ private enum OpenRouterLiveEnv {
       )
     }
     return RemoteEndpoint.openRouter(
-      region: region,
+      region: try region(),
       authentication: .apiKey(key),
       referer: referer,
       title: title,

@@ -11,11 +11,14 @@ extension Tag {
 
 enum CompatibleLiveEnvError: Error, Equatable, CustomStringConvertible {
   case invalidBaseURL(key: String)
+  case invalidOpenRouterRegion(key: String)
 
   var description: String {
     switch self {
     case .invalidBaseURL(let key):
       "Environment variable \(key) must be a valid HTTP(S) URL with a non-empty host."
+    case .invalidOpenRouterRegion(let key):
+      "Environment variable \(key) must be one of: global, eu, us."
     }
   }
 }
@@ -51,6 +54,23 @@ enum CompatibleLiveEnv {
 
   static func optionalHTTPURL(_ key: String) throws -> URL? {
     try parseOptionalHTTPURL(ProcessInfo.processInfo.environment[key], key: key)
+  }
+
+  /// Parses an optional OpenRouter region from a raw environment value.
+  ///
+  /// Returns `.global` when unset or blank, and throws a sanitized error when explicitly set
+  /// to an unrecognized value so EU/US routing tests never silently fall back to `.global`.
+  static func parseOpenRouterRegion(_ raw: String?, key: String) throws -> OpenRouterRegion {
+    let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !trimmed.isEmpty else { return .global }
+    guard let region = OpenRouterRegion(rawValue: trimmed) else {
+      throw CompatibleLiveEnvError.invalidOpenRouterRegion(key: key)
+    }
+    return region
+  }
+
+  static func openRouterRegion(_ key: String) throws -> OpenRouterRegion {
+    try parseOpenRouterRegion(ProcessInfo.processInfo.environment[key], key: key)
   }
 
   static func flag(_ key: String) -> Bool {
