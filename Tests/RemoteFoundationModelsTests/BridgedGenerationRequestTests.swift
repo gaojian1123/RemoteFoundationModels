@@ -5,7 +5,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 
-@testable import RemoteFoundationModels
+@testable import RemoteFoundationModelsCore
 
 @Generable
 private struct SampleBridgeToolArgs {

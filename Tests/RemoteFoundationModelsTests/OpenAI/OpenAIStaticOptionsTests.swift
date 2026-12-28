@@ -154,7 +154,7 @@ struct OpenAIStaticOptionsTests {
     }
   }
 
-  @Test("Overriding a shared schema preset for Chat tools leaves strict output hints intact")
+  @Test("Overriding a shared schema preset for Chat tools leaves strict output intact")
   func chatStaticOptionsConfigureWirePayload() async throws {
     let okSSE = """
       data: {"choices":[{"index":0,"delta":{"content":"{\\"label\\":\\"ok\\",\\"count\\":3}"},"finish_reason":"stop"}]}
@@ -163,16 +163,14 @@ struct OpenAIStaticOptionsTests {
 
       """
     let transport = StubHTTPTransport([.stream(chunks: [Data(okSSE.utf8)])])
-    let schema = OpenAIJSONSchemaOptions(constraintEncoding: .descriptionHints)
+    let schema = OpenAIJSONSchemaOptions()
     var options = OpenAIChatCompletionsModel.Options(
       structuredOutput: .jsonSchema(schema),
       tools: .init(schema: schema, parallelToolCalls: false),
-      compatibility: .init(usesLegacyMaxTokens: true, includesStreamUsage: false),
     )
     options.tools.schema.strict = false
-    options.tools.schema.constraintEncoding = .keywords
     let model = OpenAIChatCompletionsModel(
-      id: "compat-chat",
+      id: "gpt-5.2",
       endpoint: try .openAI(
         baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
         authentication: .apiKey { "sk-lazy-key" },
@@ -197,17 +195,16 @@ struct OpenAIStaticOptionsTests {
     #expect(body["temperature"] == .double(0.7))
     #expect(body["top_p"] == .double(0.9))
     #expect(body["seed"] == .integer(42))
-    #expect(body["max_completion_tokens"] == nil)
-    #expect(body["max_tokens"] == .integer(256))
+    #expect(body["max_completion_tokens"] == .integer(256))
+    #expect(body["max_tokens"] == nil)
     #expect(body["stream"] == .bool(true))
-    #expect(body["stream_options"] == nil)
+    #expect(body["stream_options"]?["include_usage"] == .bool(true))
     #expect(body["parallel_tool_calls"] == .bool(false))
     #expect(body["tool_choice"] == .string("required"))
 
     #expect(body["response_format"]?["json_schema"]?["strict"] == .bool(true))
     let outputSchema = try #require(body["response_format"]?["json_schema"]?["schema"]?.objectValue)
-    #expect(outputSchema["properties"]?["count"]?["minimum"] == nil)
-    #expect(outputSchema["properties"]?["count"]?["description"]?.stringValue?.contains("Minimum value: 1.") == true)
+    #expect(outputSchema["properties"]?["count"]?["minimum"] == .integer(1))
 
     let toolsArr = try #require(body["tools"]?.arrayValue)
     #expect(toolsArr[0]["function"]?["strict"] == nil)
@@ -218,7 +215,7 @@ struct OpenAIStaticOptionsTests {
     #expect(toolParams["properties"]?["retries"]?["maximum"] == .integer(5))
   }
 
-  @Test("Responses preserves output bounds and item IDs when only non-strict tools request hints")
+  @Test("Responses preserves output bounds and item IDs with non-strict tools")
   func responsesStaticOptionsConfigureWirePayload() async throws {
     let toolSSE = """
       event: response.output_item.done
@@ -251,7 +248,7 @@ struct OpenAIStaticOptionsTests {
         authentication: .headers { ["api-key": "azure-style-key"] },
         transport: transport,
       ),
-      options: .init(tools: .init(schema: .init(strict: false, constraintEncoding: .descriptionHints))),
+      options: .init(tools: .init(schema: .init(strict: false))),
     )
     let session = LanguageModelSession(model: model, tools: [StaticProbeTool()])
     let result = try await session.respond(
@@ -278,8 +275,8 @@ struct OpenAIStaticOptionsTests {
     #expect(toolObj["parameters"]?["required"] == .array([.string("target")]))
     let retries = try #require(toolObj["parameters"]?["properties"]?["retries"])
     #expect(retries["type"] == .string("integer"))
-    #expect(retries["minimum"] == nil)
-    #expect(retries["description"]?.stringValue?.contains("Minimum value: 1.") == true)
+    #expect(retries["minimum"] == .integer(1))
+    #expect(retries["maximum"] == .integer(5))
 
     let req2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     let fcItem = try #require(
@@ -1113,9 +1110,9 @@ struct OpenAIStaticOptionsTests {
 
   @Test(
     "Non-strict output preserves optional fields and local validation without changing strict tools",
-    arguments: [true, false], [OpenAIConstraintEncoding.keywords, .descriptionHints],
+    arguments: [true, false],
   )
-  func nonStrictOutput(chat: Bool, constraints: OpenAIConstraintEncoding) async throws {
+  func nonStrictOutput(chat: Bool) async throws {
     let replies = try [#"{"target":"mars"}"#, #"{"target":"mars","retries":99}"#].map { text in
       let content = String(decoding: try JSONEncoder().encode(text), as: UTF8.self)
       return StubHTTPResponse.json(
@@ -1126,7 +1123,7 @@ struct OpenAIStaticOptionsTests {
     }
     let transport = StubHTTPTransport(replies)
     let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
-    let output = OpenAIStructuredOutput.jsonSchema(.init(strict: false, constraintEncoding: constraints))
+    let output = OpenAIStructuredOutput.jsonSchema(.init(strict: false))
     let session =
       chat
       ? LanguageModelSession(
@@ -1147,9 +1144,7 @@ struct OpenAIStaticOptionsTests {
     #expect(wrapper["schema"]?["required"] == .array([.string("target")]))
     let retries = try #require(wrapper["schema"]?["properties"]?["retries"])
     #expect(retries["type"] == .string("integer"))
-    #expect(retries["minimum"] == (constraints == .keywords ? .integer(1) : nil))
-    let description = try #require(retries["description"]?.stringValue)
-    #expect(description.contains("Minimum value: 1.") == (constraints == .descriptionHints))
+    #expect(retries["minimum"] == .integer(1))
 
     let tool = try #require(chat ? body["tools"]?[0]?["function"] : body["tools"]?[0])
     #expect(tool["strict"] == .bool(true))
@@ -1160,11 +1155,8 @@ struct OpenAIStaticOptionsTests {
     }
   }
 
-  @Test(
-    "JSON object prompts keep constraint keywords regardless of strict tool encoding",
-    arguments: [OpenAIConstraintEncoding.keywords, .descriptionHints],
-  )
-  func jsonObjectAndToolConstraints(_ toolConstraints: OpenAIConstraintEncoding) async throws {
+  @Test("JSON object prompts keep constraint keywords while strict tools enforce local validation")
+  func jsonObjectAndToolConstraints() async throws {
     let baseURL = try #require(URL(string: "https://proxy.example.com/v1"))
     let chatBadToolSSE = """
       data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_oob_chat","type":"function","function":{"name":"ping_tool","arguments":"{\\"target\\":\\"mars\\",\\"retries\\":99}"}}]},"finish_reason":"tool_calls"}]}
@@ -1183,7 +1175,6 @@ struct OpenAIStaticOptionsTests {
 
       """
 
-    let tools = OpenAIToolOptions(schema: .init(constraintEncoding: toolConstraints))
     for chat in [true, false] {
       let tool = StaticProbeTool()
       let events = chat ? chatBadToolSSE : respBadToolSSE
@@ -1193,13 +1184,13 @@ struct OpenAIStaticOptionsTests {
         chat
         ? LanguageModelSession(
           model: OpenAIChatCompletionsModel(
-            id: "test", endpoint: endpoint, options: .init(structuredOutput: .jsonObject, tools: tools),
+            id: "test", endpoint: endpoint, options: .init(structuredOutput: .jsonObject),
           ),
           tools: [tool],
         )
         : LanguageModelSession(
           model: OpenAIResponsesModel(
-            id: "test", endpoint: endpoint, options: .init(structuredOutput: .jsonObject, tools: tools),
+            id: "test", endpoint: endpoint, options: .init(structuredOutput: .jsonObject),
           ),
           tools: [tool],
         )
@@ -1221,14 +1212,12 @@ struct OpenAIStaticOptionsTests {
       #expect(parameters["required"] == .array([.string("target"), .string("retries")]))
       let retries = try #require(parameters["properties"]?["retries"])
       #expect(retries["type"] == .array([.string("integer"), .string("null")]))
-      #expect(retries["minimum"] == (toolConstraints == .keywords ? .integer(1) : nil))
-      let description = try #require(retries["description"]?.stringValue)
-      #expect(description.contains("Minimum value: 1.") == (toolConstraints == .descriptionHints))
+      #expect(retries["minimum"] == .integer(1))
     }
   }
 
   @Test(
-    "OpenAI tool description hints still reject out-of-range or lossy IDs before invocation",
+    "OpenAI tool validation rejects out-of-range or lossy IDs before invocation",
     arguments: [
       "9007199254740992", "9007199254740993", "9007199254740993.0", "9007199254740993e0",
       "9007199254740993.00000000000000000000000000000000000000001",
@@ -1246,13 +1235,12 @@ struct OpenAIStaticOptionsTests {
       .stream(chunks: [Data(badLargeIntSSE.utf8)]), try .sseFixture(named: "openai-chat-basic-stream.sse"),
     ])
     let model = OpenAIChatCompletionsModel(
-      id: "compat-chat",
+      id: "gpt-5.2",
       endpoint: try .openAI(
         baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
         authentication: .apiKey("sk-test"),
         transport: transport,
       ),
-      options: .init(tools: .init(schema: .init(constraintEncoding: .descriptionHints))),
     )
     do {
       try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Run tool")

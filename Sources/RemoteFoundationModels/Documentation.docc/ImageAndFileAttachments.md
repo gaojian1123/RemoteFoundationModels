@@ -18,7 +18,7 @@ Omit `support` to use the adapter's preset, even with a custom endpoint. On OS 2
 | ``ModelSupport/openAIResponses`` | PDF, DOC, DOCX, XLS, XLSX, PPT, PPTX, ODT |
 | ``ModelSupport/geminiInteractions`` | PDF, DOC, DOCX, DOTX, XLS, XLSX, PPT, PPTX, ODT, ODS, ODP |
 
-These presets are starting points, not server probes or format restrictions. All adapters can encode every ``ModelSupport/DocumentFormat``. For example, to add DOCX on a Chat Completions gateway that accepts it, copy and edit the preset:
+These presets are starting points, not server probes or format restrictions. All adapters can encode every ``ModelSupport/DocumentFormat``. For example, to add DOCX on a Chat Completions endpoint that accepts it, copy and edit the preset:
 
 ```swift
 var support = ModelSupport.openAIChatCompletions

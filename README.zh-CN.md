@@ -9,17 +9,26 @@
 
 [English](README.md) | 简体中文
 
-用 Apple 的 `LanguageModelSession` 调用 OpenAI、Google Gemini，以及兼容 OpenAI 协议的网关或本地服务。
+用 Apple 的 `LanguageModelSession` 调用官方 OpenAI（含 Azure OpenAI v1）与 Google Gemini API，以及 OpenRouter、DeepSeek、Ollama、vLLM 等兼容 OpenAI 协议的第三方与本地网关。
 
-所有适配器都遵循 `FoundationModels.LanguageModel`，支持流式响应、`@Generable` 结构化输出、工具调用、推理和图像附件。本包无外部依赖，也不导入 `UIKit` 或 `AppKit`。
+所有适配器都遵循 `FoundationModels.LanguageModel`，支持流式响应、`@Generable` 结构化输出、工具调用、推理、图像与文件附件。本包无外部依赖，也不导入 `UIKit` 或 `AppKit`。
+
+## 产品架构
+
+本包提供两个 SwiftPM 库产品，共享同一套核心类型与 OpenAI 模型类型（`OpenAIResponsesModel` 和 `OpenAIChatCompletionsModel`）：
+
+| 产品 | 适用场景 |
+| --- | --- |
+| `RemoteFoundationModels` | 官方 OpenAI Responses、OpenAI Chat Completions 和 Google Gemini Interactions（以及 Azure OpenAI v1 `/openai/v1` 等忠实提供官方协议的端点与反向代理）。 |
+| `RemoteFoundationModelsOpenAICompatible` | 第三方与本地 OpenAI 兼容网关——OpenRouter、DeepSeek、Ollama、vLLM、Meta Responses、Gemini 的 OpenAI 兼容入口及自定义网关——不引入 Gemini 依赖。 |
 
 ## 安装
 
 **环境要求**：Swift 6.4+ · Xcode 27.0+（tvOS 需 27.3+）· iOS 27.0+ · macOS 27.0+ · tvOS 27.0+ · visionOS 27.0+ · watchOS 27.0+
 
-**Xcode**：打开 **File → Add Package Dependencies...**，输入 `https://github.com/gaojian1123/RemoteFoundationModels.git`，选择 **Branch**（`main`）。
+**Xcode**：打开 **File → Add Package Dependencies...**，输入 `https://github.com/gaojian1123/RemoteFoundationModels.git`，选择 **Branch**（`main`），按需添加 `RemoteFoundationModels`、`RemoteFoundationModelsOpenAICompatible` 或同时添加两者。
 
-**Swift Package Manager**：在 `Package.swift` 中添加包依赖，并将产品链接到应用目标：
+**Swift Package Manager**：在 `Package.swift` 中添加包依赖，并链接目标所需的产品：
 
 ```swift
 dependencies: [
@@ -28,7 +37,11 @@ dependencies: [
 targets: [
   .target(
     name: "MyApp",
-    dependencies: [.product(name: "RemoteFoundationModels", package: "RemoteFoundationModels")]
+    dependencies: [
+      .product(name: "RemoteFoundationModels", package: "RemoteFoundationModels"),
+      // 可选：接入 OpenRouter、DeepSeek、Ollama、vLLM 或自定义网关时添加。
+      .product(name: "RemoteFoundationModelsOpenAICompatible", package: "RemoteFoundationModels"),
+    ]
   ),
 ]
 ```
@@ -36,6 +49,8 @@ targets: [
 本页示例基于 `main`，可能使用尚未发布的 API。安装[正式版](https://github.com/gaojian1123/RemoteFoundationModels/releases)时，请参考对应标签下的 README。`1.0` 之前的次版本可能包含破坏性变更，建议选择 **Up to Next Minor Version**，或将 `branch: "main"` 换成 `.upToNextMinor(from: "<版本号>")`。
 
 ## 快速开始
+
+### 官方 OpenAI 与 Google Gemini（`RemoteFoundationModels`）
 
 以 OpenAI Responses 为例，`apiKey` 为你的 API 密钥，模型 ID 请换成当前账号可用的值：
 
@@ -75,23 +90,62 @@ let model = GeminiInteractionsModel(
 )
 ```
 
+### OpenRouter 与第三方网关（`RemoteFoundationModelsOpenAICompatible`）
+
+导入 `RemoteFoundationModelsOpenAICompatible` 后，直接在相同的 `OpenAIResponsesModel` 和 `OpenAIChatCompletionsModel` 上配置 OpenRouter、DeepSeek、Ollama、vLLM 或自定义网关：
+
+```swift
+import FoundationModels
+import RemoteFoundationModelsOpenAICompatible
+
+// OpenRouter：配置上游路由偏好并观察响应费用/供应商/实际服务模型
+let openRouter = RemoteEndpoint.openRouter(
+  authentication: .apiKey(openRouterKey),
+  referer: "https://myapp.example",
+  title: "MyApp"
+)
+let routedModel = OpenAIResponsesModel.openRouter(
+  id: OpenRouterRoutingVariant.nitro.applying(to: "openai/gpt-6.2-sol"),
+  endpoint: openRouter,
+  openRouter: .init(provider: .init(zdr: true, sort: .latency)),
+  responseMetadataObserver: { metadata in
+    print("Provider: \(metadata.provider ?? "-"), cost: \(metadata.billedCost ?? 0)")
+  }
+)
+
+// DeepSeek 与本地 Ollama / vLLM 预设
+let deepSeek = OpenAIChatCompletionsModel.deepSeek(
+  id: "deepseek-flash",
+  endpoint: .deepSeek(authentication: .apiKey(deepSeekKey))
+)
+let ollama = OpenAIChatCompletionsModel.ollama(id: "qwen3:8b")
+```
+
 > [!IMPORTANT]
 > 提示词、保留的对话历史、工具结果和附件会发送到指定的服务器。应用决定哪些内容可以发送、保存或写入日志。请按账号和租户隔离对话记录，回放元数据中的完整链接可能包含临时令牌。长期有效的 API 密钥应保留在后端，让客户端[通过短期令牌访问代理](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md#authentication)。
 
 ## DocC 指南
 
-[中文进阶指南](Sources/RemoteFoundationModels/Documentation.docc/ChineseGuide.md)：从一张订单出发，配置后端代理、提取结构化数据、调用工具查询库存，并按需发送 PDF。
+**中文指南**
 
-**英文专题**
+- [官方核心中文进阶指南（`RemoteFoundationModels`）](Sources/RemoteFoundationModels/Documentation.docc/ChineseGuide.md)：从一张订单出发，配置官方端点或后端代理、提取结构化数据、调用工具查询库存，并按需发送 PDF。
+- [OpenRouter 与第三方网关中文指南（`RemoteFoundationModelsOpenAICompatible`）](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/ChineseGatewayGuide.md)：OpenRouter 路由与回退、DeepSeek、Ollama/vLLM 与通用 `.compatible(...)` 线缆变体配置。
 
-- [协议与端点](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md)：本地服务、网关、模型能力与模型发现。
-- [结构化输出与工具调用](Sources/RemoteFoundationModels/Documentation.docc/StructuredOutputAndTools.md)：`@Guide` 校验、`Tool` 示例与推理回放。
+**英文专题（`RemoteFoundationModels`）**
+
+- [协议与端点](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md)：官方 OpenAI 与 Gemini 适配器、反向代理、模型能力与模型发现。
+- [结构化输出与工具调用](Sources/RemoteFoundationModels/Documentation.docc/StructuredOutputAndTools.md)：`@Guide` 校验、`Tool` 示例、Schema 编码与推理回放。
 - [Data Entry、托管工具与多模态输出](Sources/RemoteFoundationModels/Documentation.docc/DataEntriesAndHostedTools.md)：OS 27.2+（Xcode 27.2+）图片/音频生成、引用来源、远端内置工具授权与每轮 `TurnControls`。
 - [图像与文件](Sources/RemoteFoundationModels/Documentation.docc/ImageAndFileAttachments.md)：在 OS 27.2+（Xcode 27.2+）上自定义适配器的文件与音频输入预设，或传入 `support: .default` 禁用非图片文件。
 - [认证与传输](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md)：凭据、隐私、Token 用量与自定义网络栈。
 - [错误处理与重试](Sources/RemoteFoundationModels/Documentation.docc/ErrorHandlingAndRetries.md)：限流、配额耗尽、超时与流式响应中断。
 
-[在 Swift Package Index 查看英文 API 参考文档](https://swiftpackageindex.com/gaojian1123/RemoteFoundationModels/documentation)。
+**英文专题（`RemoteFoundationModelsOpenAICompatible`）**
+
+- [OpenRouter 路由、回退与元数据](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/OpenRouterGuide.md)：区域端点、来源标头、供应商路由偏好、路由变体、跨模型回退、费用/实际服务模型观察与推理回放安全。
+- [第三方网关与预设](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/ThirdPartyGateways.md)：DeepSeek、Ollama、vLLM、Meta Responses、Gemini OpenAI 兼容入口与通用 `.compatible(...)` 选项。
+
+[在 Swift Package Index 查看两个产品的英文 API 参考文档](https://swiftpackageindex.com/gaojian1123/RemoteFoundationModels/documentation)。
 
 ## 参与贡献
 

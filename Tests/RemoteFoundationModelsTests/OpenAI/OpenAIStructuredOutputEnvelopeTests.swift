@@ -113,20 +113,18 @@ struct OpenAIStructuredOutputEnvelopeTests {
   }
 
   @Test(
-    "Opting out keeps the direct root without turning off strictness",
-    arguments: [true, false], [true, false],
+    "Non-strict output keeps a bare array root without wrapping in an envelope",
+    arguments: [true, false],
   )
-  func bareArray(chat: Bool, strict: Bool) async throws {
+  func bareArray(chat: Bool) async throws {
     let transport = StubHTTPTransport([try reply(#"["red","blue"]"#, chat: chat)])
-    let format: OpenAIStructuredOutput =
-      strict
-      ? .jsonSchema(wrapsNonObjectRoots: false) : .jsonSchema(.init(strict: false))
-    let result = try await session(chat: chat, transport: transport, output: format)
-      .respond(to: "List two colors", generating: [String].self)
+    let result = try await session(
+      chat: chat, transport: transport, output: .jsonSchema(.init(strict: false)),
+    ).respond(to: "List two colors", generating: [String].self)
     #expect(result.content == ["red", "blue"])
     let request = try TestJSON.parse(try #require(transport.recordedRequests.first?.body))
     let settings = try #require(chat ? request["response_format"]?["json_schema"] : request["text"]?["format"])
-    #expect(settings["strict"] == .bool(strict))
+    #expect(settings["strict"] == .bool(false))
     #expect(settings["schema"]?["type"] == .string("array"))
     #expect(settings["schema"]?["items"]?["type"] == .string("string"))
   }
@@ -242,13 +240,11 @@ struct OpenAIStructuredOutputEnvelopeTests {
     }
   }
 
-  @Test("Description hints still validate the inner array against the original guide", arguments: [true, false])
+  @Test("Strict envelope validates the inner array against the original guide", arguments: [true, false])
   func invalidInnerValue(chat: Bool) async throws {
     let array = #"[{"value":"tea","count":6}]"#
     let transport = StubHTTPTransport([try reply(#"{"value":\#(array)}"#, chat: chat)])
-    let session = session(
-      chat: chat, transport: transport, output: .jsonSchema(.init(constraintEncoding: .descriptionHints)),
-    )
+    let session = session(chat: chat, transport: transport)
     do {
       try await session.respond(to: "Entries", generating: [EnvelopeEntry].self)
       Issue.record("Expected count outside the original guide to fail")
@@ -359,18 +355,16 @@ struct OpenAIStructuredOutputEnvelopeTests {
 
   @Test(
     "An array split inside keys, escapes and nested values appears unwrapped in snapshots and replay",
-    arguments: [true, false], [OpenAIConstraintEncoding.keywords, .descriptionHints],
+    arguments: [true, false],
   )
-  func arrayReplay(chat: Bool, encoding: OpenAIConstraintEncoding) async throws {
+  func arrayReplay(chat: Bool) async throws {
     let array = #"[{"value":"a\"]}\\b\u0021","count":3,"extra":true}]"#
     let wrapped = " \n { \"v\\u0061lue\" : \(array) } \t"
     let fragments = try wrapped.unicodeScalars.map { try delta(String($0), chat: chat) }.joined()
     let transport = StubHTTPTransport([
       .stream(chunks: [Data((fragments + completion(chat: chat)).utf8)]), try reply("ok", chat: chat),
     ])
-    let session = session(
-      chat: chat, transport: transport, output: .jsonSchema(.init(constraintEncoding: encoding)),
-    )
+    let session = session(chat: chat, transport: transport)
     let stream = session.streamResponse(to: "List entries", generating: [EnvelopeEntry].self)
     for try await snapshot in stream {
       if case .structure = snapshot.rawContent.kind { Issue.record("Exposed the outer object") }

@@ -1,10 +1,11 @@
 import Foundation
 import FoundationModels
+import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
 import Synchronization
 import Testing
 
-@testable import RemoteFoundationModels
+@testable import RemoteFoundationModelsCore
 
 @Generable
 private struct PreparedReceiptSample {
@@ -62,8 +63,11 @@ private final class SchemaCaptureModel: LanguageModel, Sendable {
     ) async throws {
       let bridged = try BridgedGenerationRequest(request)
       let prepared = try PreparedTurnSchemas(
-        schema: bridged.schema, tools: bridged.options.effectiveTools,
-        target: .openAI(output: .default, toolSchema: .default),
+        schema: bridged.schema,
+        tools: bridged.options.effectiveTools,
+        outputEncoding: .jsonSchema(),
+        toolEncoding: .jsonSchema(),
+        wrapsNonObjectRoots: true,
       )
       model.captured.withLock {
         $0.append(
@@ -107,8 +111,8 @@ struct PreparedGenerationSchemaTests {
   func generableFullLifecycle() throws {
     let schema = PreparedReceiptSample.generationSchema
     let prepared = try PreparedGenerationSchema(schema)
-    let openAI = try PreparedGenerationSchema(schema, encoding: .openAI(.init(constraintEncoding: .descriptionHints)))
-    let nonStrict = try PreparedGenerationSchema(schema, encoding: .openAI(.init(strict: false)))
+    let openAI = try PreparedGenerationSchema(schema, encoding: .jsonSchema(constraintEncoding: .descriptionHints))
+    let nonStrict = try PreparedGenerationSchema(schema, encoding: .jsonSchema(strict: false))
     let gemini = try PreparedGenerationSchema(schema, encoding: .gemini)
     let prompted = try PreparedGenerationSchema(schema, encoding: .jsonObject)
     #expect(prepared == (try PreparedGenerationSchema(schema)))
@@ -248,13 +252,18 @@ struct PreparedGenerationSchemaTests {
     let directWithTools = try PreparedTurnSchemas(
       schema: structuredSnapshots[0].rawSchema,
       tools: structuredSnapshots[0].rawTools,
-      target: .openAI(output: .default, toolSchema: .default),
+      outputEncoding: .jsonSchema(),
+      toolEncoding: .jsonSchema(),
+      wrapsNonObjectRoots: true,
     )
     #expect(directWithTools == allowedTurn)
 
     let prompted = try PreparedTurnSchemas(
-      schema: structuredSnapshots[0].rawSchema, tools: structuredSnapshots[0].rawTools,
-      target: .openAI(output: .jsonObject, toolSchema: .default),
+      schema: structuredSnapshots[0].rawSchema,
+      tools: structuredSnapshots[0].rawTools,
+      outputEncoding: .jsonObject,
+      toolEncoding: .jsonSchema(),
+      wrapsNonObjectRoots: false,
     )
     #expect(prompted.tools == directWithTools.tools)
     #expect(throws: GeneratedContent.ParsingError.self) {
@@ -264,7 +273,9 @@ struct PreparedGenerationSchemaTests {
     let directWithoutTools = try PreparedTurnSchemas(
       schema: structuredSnapshots[0].rawSchema,
       tools: [],
-      target: .openAI(output: .default, toolSchema: .default),
+      outputEncoding: .jsonSchema(),
+      toolEncoding: .jsonSchema(),
+      wrapsNonObjectRoots: true,
     )
     #expect(directWithoutTools == disallowedTurn)
 
@@ -343,8 +354,8 @@ struct PreparedGenerationSchemaTests {
     let props = try #require(normalized["properties"]?.objectValue)
     let order = ["amount", "note", "category", "nested", "alreadyNullable", "emptyObj"]
     for encoding in [
-      PreparedGenerationSchema.Encoding.openAI(), .openAI(.init(constraintEncoding: .descriptionHints)),
-      .openAI(.init(strict: false)), .jsonObject, .gemini,
+      PreparedGenerationSchema.Encoding.jsonSchema(), .jsonSchema(constraintEncoding: .descriptionHints),
+      .jsonSchema(strict: false), .jsonObject, .gemini,
     ] {
       let schema = try PreparedGenerationSchema(rawJSONObject: raw, encoding: encoding).wireSchema
       let encoded = try #require(schema["properties"]?.encodedString())
@@ -459,7 +470,7 @@ struct PreparedGenerationSchemaTests {
       """#)
 
     let openAI = try PreparedGenerationSchema(
-      rawJSONObject: raw, encoding: .openAI(.init(constraintEncoding: .descriptionHints)),
+      rawJSONObject: raw, encoding: .jsonSchema(constraintEncoding: .descriptionHints),
     ).wireSchema
     let gemini = try PreparedGenerationSchema(rawJSONObject: raw, encoding: .gemini).wireSchema
     try assertSchemaInvariants(
@@ -538,7 +549,7 @@ struct PreparedGenerationSchemaTests {
       invalidExamples: [#"{"allOf":"receipt","minimum":"food","optional":null}"#],
     )
     for encoding in [
-      PreparedGenerationSchema.Encoding.openAI(), .openAI(.init(constraintEncoding: .descriptionHints)), .gemini,
+      PreparedGenerationSchema.Encoding.jsonSchema(), .jsonSchema(constraintEncoding: .descriptionHints), .gemini,
     ] {
       let prepared = try PreparedGenerationSchema(rawJSONObject: raw, encoding: encoding)
       let fields = try #require(prepared.wireSchema["properties"])
@@ -560,20 +571,37 @@ struct PreparedGenerationSchemaTests {
   func rootUnions() throws {
     let schema = PreparedChoice.generationSchema
     let tool = Transcript.ToolDefinition(name: "choose", description: "Choose a value", parameters: schema)
-    let strict = PreparedTurnSchemas.Target.openAI(output: .default, toolSchema: .default)
-    let prompt = PreparedTurnSchemas.Target.openAI(output: .jsonObject, toolSchema: .default)
+    let strict: (output: PreparedGenerationSchema.Encoding, tool: PreparedGenerationSchema.Encoding, wraps: Bool) =
+      (.jsonSchema(), .jsonSchema(), true)
+    let prompt: (output: PreparedGenerationSchema.Encoding, tool: PreparedGenerationSchema.Encoding, wraps: Bool) =
+      (.jsonObject, .jsonSchema(), false)
+    let geminiTarget:
+      (output: PreparedGenerationSchema.Encoding, tool: PreparedGenerationSchema.Encoding, wraps: Bool) =
+        (.gemini, .gemini, false)
     #expect(throws: LanguageModelError.self) {
-      try PreparedTurnSchemas(schema: schema, tools: [], target: strict)
+      try PreparedTurnSchemas(
+        schema: schema, tools: [], outputEncoding: strict.output, toolEncoding: strict.tool,
+        wrapsNonObjectRoots: strict.wraps,
+      )
     }
-    for target in [strict, .gemini, prompt] {
+    for target in [strict, geminiTarget, prompt] {
       #expect(throws: LanguageModelError.self) {
-        try PreparedTurnSchemas(schema: nil, tools: [tool], target: target)
+        try PreparedTurnSchemas(
+          schema: nil, tools: [tool], outputEncoding: target.output, toolEncoding: target.tool,
+          wrapsNonObjectRoots: target.wraps,
+        )
       }
     }
 
-    let prompted = try PreparedTurnSchemas(schema: schema, tools: [], target: prompt)
+    let prompted = try PreparedTurnSchemas(
+      schema: schema, tools: [], outputEncoding: prompt.output, toolEncoding: prompt.tool,
+      wrapsNonObjectRoots: prompt.wraps,
+    )
     #expect(prompted.output?.wireSchema["anyOf"]?.arrayValue?.count == 2)
-    let gemini = try PreparedTurnSchemas(schema: schema, tools: [], target: .gemini)
+    let gemini = try PreparedTurnSchemas(
+      schema: schema, tools: [], outputEncoding: geminiTarget.output, toolEncoding: geminiTarget.tool,
+      wrapsNonObjectRoots: geminiTarget.wraps,
+    )
     let output = try #require(gemini.output)
     #expect(output.wireSchema["anyOf"]?.arrayValue?.count == 2)
     let definitions = try #require(output.wireSchema["$defs"]?.objectValue)
@@ -623,8 +651,8 @@ struct PreparedGenerationSchemaTests {
     let invalid = #"{"count":1,"children":[{"count":0,"children":[]}]}"#
     try assertSchemaInvariants(raw, validExamples: [valid], invalidExamples: [invalid])
     for encoding in [
-      PreparedGenerationSchema.Encoding.openAI(.init(constraintEncoding: .descriptionHints)),
-      .openAI(.init(strict: false)), .gemini,
+      PreparedGenerationSchema.Encoding.jsonSchema(constraintEncoding: .descriptionHints),
+      .jsonSchema(strict: false), .gemini,
     ] {
       let schema = try PreparedGenerationSchema(rawJSONObject: raw, encoding: encoding)
       let turn = try PreparedTurnSchemas(
@@ -643,9 +671,9 @@ struct PreparedGenerationSchemaTests {
 
   @Test(
     "An enveloped array keeps local aliases, recursive items and original constraints",
-    arguments: [OpenAIConstraintEncoding.keywords, .descriptionHints],
+    arguments: [PreparedGenerationSchema.ConstraintEncoding.keywords, .descriptionHints],
   )
-  func envelopedReferences(_ encoding: OpenAIConstraintEncoding) throws {
+  func envelopedReferences(_ encoding: PreparedGenerationSchema.ConstraintEncoding) throws {
     let raw: JSONObject = [
       "$ref": "#/definitions/Rows",
       "definitions": [
@@ -661,7 +689,7 @@ struct PreparedGenerationSchemaTests {
     let invalid = #"[{"count":1,"children":[{"count":0,"children":[]}]}]"#
     try assertSchemaInvariants(raw, validExamples: [valid], invalidExamples: [invalid], checkEnvelope: true)
     let prepared = try PreparedGenerationSchema(
-      rawJSONObject: raw, encoding: .openAI(.init(constraintEncoding: encoding)),
+      rawJSONObject: raw, encoding: .jsonSchema(constraintEncoding: encoding),
     )
     let output = try #require(try PreparedTurnSchemas(output: prepared).output)
     let wire = output.wireSchema
@@ -706,7 +734,7 @@ struct PreparedGenerationSchemaTests {
     try assertSchemaInvariants(raw, validExamples: ["1"], invalidExamples: ["true"])
     let strict = try PreparedGenerationSchema(rawJSONObject: raw)
     #expect(throws: LanguageModelError.self) { try PreparedTurnSchemas(output: strict) }
-    for encoding in [PreparedGenerationSchema.Encoding.openAI(.init(strict: false)), .gemini] {
+    for encoding in [PreparedGenerationSchema.Encoding.jsonSchema(strict: false), .gemini] {
       let schema = try PreparedGenerationSchema(rawJSONObject: raw, encoding: encoding)
       _ = try PreparedTurnSchemas(output: schema)
       #expect(throws: LanguageModelError.self) {
@@ -1131,7 +1159,7 @@ struct PreparedGenerationSchemaTests {
     }
 
     for encoding in [
-      PreparedGenerationSchema.Encoding.openAI(), .openAI(.init(constraintEncoding: .descriptionHints)), .gemini,
+      PreparedGenerationSchema.Encoding.jsonSchema(), .jsonSchema(constraintEncoding: .descriptionHints), .gemini,
     ] {
       let output = try PreparedGenerationSchema(rawJSONObject: raw, encoding: encoding)
       #expect(throws: GeneratedContent.ParsingError.self) {
@@ -1293,7 +1321,7 @@ struct PreparedGenerationSchemaTests {
       ])
     ]
     let nestedPrepared = try PreparedGenerationSchema(
-      rawJSONObject: nestedAllOfRaw, encoding: .openAI(.init(strict: false)),
+      rawJSONObject: nestedAllOfRaw, encoding: .jsonSchema(strict: false),
     )
     let nested = try #require(nestedPrepared.wireSchema["allOf"]?.arrayValue)
     #expect(nested[0]["additionalProperties"] == nil)
@@ -1377,7 +1405,7 @@ struct PreparedGenerationSchemaTests {
     #expect(rootRefPrepared.wireSchema["$ref"] == .string("#/$defs/Payload"))
     #expect(rootRefPrepared.wireSchema["description"] == nil)
     #expect(rootRefPrepared.wireSchema["$defs"]?["Payload"]?["properties"]?["count"]?["minimum"] == .integer(1))
-    for encoding in [PreparedGenerationSchema.Encoding.openAI(.init(constraintEncoding: .descriptionHints)), .gemini] {
+    for encoding in [PreparedGenerationSchema.Encoding.jsonSchema(constraintEncoding: .descriptionHints), .gemini] {
       let wire = try PreparedGenerationSchema(rawJSONObject: rootRefRaw, encoding: encoding).wireSchema
       #expect(wire["$ref"] == .string("#/$defs/Payload"))
       let count = try #require(wire["$defs"]?["Payload"]?["properties"]?["count"])
@@ -1478,10 +1506,10 @@ struct PreparedGenerationSchemaTests {
     sourceLocation: SourceLocation = #_sourceLocation,
   ) throws {
     let variants: [(PreparedGenerationSchema.Encoding, Shape)] = [
-      (.openAI(), .strict),
-      (.openAI(.init(constraintEncoding: .descriptionHints)), .strict),
-      (.openAI(.init(strict: false)), .declared),
-      (.openAI(.init(strict: false, constraintEncoding: .descriptionHints)), .declared),
+      (.jsonSchema(), .strict),
+      (.jsonSchema(constraintEncoding: .descriptionHints), .strict),
+      (.jsonSchema(strict: false), .declared),
+      (.jsonSchema(strict: false, constraintEncoding: .descriptionHints), .declared),
       (.jsonObject, .declared),
       (.gemini, .gemini),
     ]

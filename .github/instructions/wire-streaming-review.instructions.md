@@ -1,11 +1,11 @@
 ---
-applyTo: "Sources/RemoteFoundationModels/OpenAI/**/*.swift,Sources/RemoteFoundationModels/Gemini/**/*.swift,Sources/RemoteFoundationModels/Shared/RemoteHTTPClient*.swift"
+applyTo: "Sources/RemoteFoundationModelsOpenAI/**/*.swift,Sources/RemoteFoundationModelsOpenAICompatible/**/*.swift,Sources/RemoteFoundationModelsGemini/**/*.swift,Sources/RemoteFoundationModelsCore/Shared/RemoteHTTPClient*.swift"
 excludeAgent: "cloud-agent"
 ---
 
 # Wire & Streaming Code Review Guidelines
 
-These rules refine code review for protocol encoders, SSE/unary stream translators, and HTTP error decoders. Follow [ADR 0002](../../docs/adr/0002-consolidate-remote-http-client.md), [ADR 0003](../../docs/adr/0003-retire-automatic-compatibility-and-schema-fallbacks.md), [ADR 0005](../../docs/adr/0005-bind-protocol-families-to-opaque-endpoint-prefixes.md), and [ADR 0006](../../docs/adr/0006-keep-strict-openai-output-envelopes-on-the-wire.md).
+These rules refine code review for protocol encoders, SSE/unary stream translators, and HTTP error decoders. Follow [ADR 0002](../../docs/adr/0002-consolidate-remote-http-client.md), [ADR 0003](../../docs/adr/0003-retire-automatic-compatibility-and-schema-fallbacks.md), [ADR 0005](../../docs/adr/0005-bind-protocol-families-to-opaque-endpoint-prefixes.md), [ADR 0006](../../docs/adr/0006-keep-strict-openai-output-envelopes-on-the-wire.md), and [ADR 0011](../../docs/adr/0011-split-official-core-and-openai-compatible-dialect-extensions.md).
 
 ## Ground Every Wire Finding in Real Contracts
 

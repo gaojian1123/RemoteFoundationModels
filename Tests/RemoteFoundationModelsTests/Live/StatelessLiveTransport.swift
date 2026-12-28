@@ -1,4 +1,5 @@
 import RemoteFoundationModels
+import RemoteFoundationModelsTestSupport
 import Testing
 
 /// Check stateless request bodies before forwarding them, without retaining credentials.

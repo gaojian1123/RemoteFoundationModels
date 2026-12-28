@@ -12,10 +12,10 @@ Thank you for your interest in contributing to `RemoteFoundationModels`!
 All changes must preserve these package-level invariants (enforced automatically by `./scripts/check.sh`):
 
 1. **Zero UIKit / AppKit imports**: Keep all code strictly cross-platform across iOS, macOS, tvOS, visionOS, and watchOS (use `CoreGraphics` / `ImageIO` for image processing).
-2. **Testable-seam discipline**: Keep internal production declarations `internal` (zero `package` declarations under `Sources/RemoteFoundationModels/`), and keep tests on the public interface by default; `@testable import RemoteFoundationModels` is restricted to the explicit deep-module allowlist enforced by `./scripts/check.sh` (see `docs/adr/0001-retire-directory-wire-isolation-and-guard-testable-seams.md`).
+2. **Testable-seam discipline**: Keep `package` declarations strictly within the two designated seam targets (`RemoteFoundationModelsCore` and `RemoteFoundationModelsOpenAI`), keep all non-public declarations in leaf targets (`RemoteFoundationModelsGemini`, `RemoteFoundationModels`, and `RemoteFoundationModelsOpenAICompatible`) strictly `internal`, and keep tests on the public interface by default; `@testable import RemoteFoundationModelsCore` is restricted to the explicit 3-file deep-module allowlist enforced by `./scripts/check.sh` (see [ADR 0001](docs/adr/0001-retire-directory-wire-isolation-and-guard-testable-seams.md) and [ADR 0011](docs/adr/0011-split-official-core-and-openai-compatible-dialect-extensions.md)).
 3. **Keyless configurations**: Every `Executor.Configuration` must remain an opaque, pure `Hashable & Sendable` value with no secrets or closures.
 4. **Privacy & stateless inference**: Apps decide what to send, retain, and log. Keep library diagnostics separate from sensitive replay data and encode images per turn without keeping an in-memory image cache ([ADR 0007](docs/adr/0007-separate-replay-data-from-diagnostics.md)). Built-in transports don't persist cookies, HTTP caches, or credentials and refuse cross-origin redirects. Responses and Gemini Interactions always request `store: false` ([ADR 0004](docs/adr/0004-separate-endpoint-access-from-inference.md)).
-5. **Zero compiler warnings**: Debug (`swift test`), Release (`swift build -c release`), Apple platform (`xcodebuild build-for-testing` for iOS, tvOS, visionOS, and watchOS), and DocC (`--warnings-as-errors`) builds must succeed with zero warnings.
+5. **Zero compiler warnings**: Debug (`swift test`), Release (`swift build -c release`), Apple platform (`xcodebuild build-for-testing` for iOS, tvOS, visionOS, and watchOS), and DocC (`--warnings-as-errors` on both `RemoteFoundationModels` and `RemoteFoundationModelsOpenAICompatible`) builds must succeed with zero warnings.
 6. **Focused files**: Keep non-test source files at or below 800 effective lines of code (excluding comments and blank lines).
 
 ## Code Formatting & Linting
@@ -54,7 +54,7 @@ To run only the fast cross-platform static guardrails (including self-tests) and
 
 Individual stages can also be run with `--self-test`, `--test`, `--release`, `--platforms`, or `--docc`.
 
-On pull requests and pushes to `main`, CI skips macOS when changes are limited to root-level Markdown files, Markdown files under `docs/`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/*.yml`, or `.github/instructions/**/*.instructions.md`. If all changes are under `Sources/RemoteFoundationModels/Documentation.docc/`, macOS runs only `./scripts/check.sh --docc`. All other changes, including mixed or unclassified changes, run the full suite.
+On pull requests and pushes to `main`, CI skips macOS when changes are limited to root-level Markdown files, Markdown files under `docs/`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/*.yml`, or `.github/instructions/**/*.instructions.md`. If all changes are under `Sources/RemoteFoundationModels/Documentation.docc/` or `Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/` (or both), macOS runs only `./scripts/check.sh --docc`. All other changes, including mixed or unclassified changes, run the full suite.
 
 Scheduled and manual runs always use the full suite. The PR label check runs independently.
 
@@ -80,12 +80,37 @@ RFM_LIVE_TESTS=1 \
 RFM_LIVE_RESPONSES_BASE_URL="http://localhost:11434/v1" \
 RFM_LIVE_RESPONSES_MODEL="qwen3:8b" \
 swift test --filter ResponsesGatewayLiveSmokeTests
+
+# OpenRouter (discovery, Chat routing/max_price/fallbacks/metadata, stateless Responses + X-OpenRouter-Metadata, optional reasoning tool replay)
+RFM_LIVE_TESTS=1 \
+RFM_LIVE_OPENROUTER_API_KEY="$OPENROUTER_API_KEY" \
+swift test --filter OpenRouterLiveSmokeTests
+
+# DeepSeek (discovery, Chat Completions, thinking-mode multi-turn tool replay, optional Responses)
+RFM_LIVE_TESTS=1 \
+RFM_LIVE_DEEPSEEK_API_KEY="$DEEPSEEK_API_KEY" \
+swift test --filter DeepSeekLiveSmokeTests
+
+# Azure OpenAI v1 via official RemoteEndpoint.openAI (full .../openai/v1 prefix; API key or Entra ID bearer token)
+RFM_LIVE_TESTS=1 \
+RFM_LIVE_AZURE_BASE_URL="https://<resource>.openai.azure.com/openai/v1" \
+RFM_LIVE_AZURE_DEPLOYMENT="<deployment>" \
+RFM_LIVE_AZURE_API_KEY="$AZURE_OPENAI_API_KEY" \
+swift test --filter AzureOpenAILiveSmokeTests
+
+# Local Ollama or vLLM presets (discovery, Chat Completions, and stateless Responses)
+RFM_LIVE_TESTS=1 RFM_LIVE_OLLAMA_MODEL="qwen3:8b" swift test --filter OllamaLiveSmokeTests
+RFM_LIVE_TESTS=1 RFM_LIVE_VLLM_MODEL="Qwen/Qwen3-8B" swift test --filter VLLMLiveSmokeTests
 ```
 
 - **OpenAI**: The default model is `gpt-6-luna`. Set `RFM_LIVE_OPENAI_MODEL` to override it. Smoke and structured output tests allow 1,024 output tokens on the default model and 16 on other models. Set `RFM_LIVE_OPENAI_BASE_URL` to the full API prefix, including `/v1` if required. The `OpenAILiveSmokeTests` filter excludes the structured output and file attachment suites.
 - **Gemini**: Override the model with `RFM_LIVE_GEMINI_MODEL` and the service root or proxy prefix with `RFM_LIVE_GEMINI_BASE_URL`. Omit the API version; the endpoint appends it.
 - **File attachments**: The suite checks for reference codes that appear only in the synthetic files. It makes one request per configured adapter, with retries and Gemini continuations disabled and up to 1,024 output tokens. It doesn't read personal files.
 - **Responses gateway**: Both `RFM_LIVE_RESPONSES_BASE_URL` (full API prefix) and `RFM_LIVE_RESPONSES_MODEL` are required. Set `RFM_LIVE_RESPONSES_API_KEY` only if the gateway needs authentication. A missing or blank key selects `.none`; the suite never falls back to `RFM_LIVE_OPENAI_API_KEY`.
+- **OpenRouter (`RemoteFoundationModelsOpenAICompatibleTests/Live`)**: Requires `RFM_LIVE_OPENROUTER_API_KEY`. Optional overrides: `RFM_LIVE_OPENROUTER_MODEL` (default `openai/gpt-4o-mini`), `RFM_LIVE_OPENROUTER_FALLBACK_MODEL` (default `google/gemini-2.5-flash`), `RFM_LIVE_OPENROUTER_PROVIDER` (sets `order`/`only` slugs in the full 13-field `provider` test), `RFM_LIVE_OPENROUTER_REGION` (`global` | `eu` | `us`), `RFM_LIVE_OPENROUTER_BASE_URL` (custom proxy prefix), `RFM_LIVE_OPENROUTER_REFERER`, `RFM_LIVE_OPENROUTER_TITLE`, `RFM_LIVE_OPENROUTER_REASONING_MODEL` (enables the pinned `:nitro` multi-turn `reasoning_details` tool replay check), and `RFM_LIVE_OPENROUTER_FAILOVER_PRIMARY_MODEL` (enables the cross-model `models` failover check; set to a valid model ID that fails for your key/region so the test verifies failover to `RFM_LIVE_OPENROUTER_FALLBACK_MODEL`).
+- **DeepSeek (`RemoteFoundationModelsOpenAICompatibleTests/Live`)**: Requires `RFM_LIVE_DEEPSEEK_API_KEY`. Optional overrides: `RFM_LIVE_DEEPSEEK_BASE_URL` (default `https://api.deepseek.com`), `RFM_LIVE_DEEPSEEK_MODEL` (default `deepseek-flash`), `RFM_LIVE_DEEPSEEK_REASONER_MODEL` (default `deepseek-flash`), and `RFM_LIVE_DEEPSEEK_RUN_RESPONSES=1` (enables the DeepSeek Responses `reasoning_text` tool loop check).
+- **Azure OpenAI v1 (`RemoteFoundationModelsTests/Live`)**: Uses official `RemoteEndpoint.openAI(baseURL:)` directly. Requires `RFM_LIVE_AZURE_BASE_URL` (full `https://<resource>.openai.azure.com/openai/v1` prefix), `RFM_LIVE_AZURE_DEPLOYMENT`, and either `RFM_LIVE_AZURE_API_KEY` (tested with both Bearer `.apiKey` and `.headers(["api-key": ...])`) or `RFM_LIVE_AZURE_BEARER_TOKEN` (Entra ID).
+- **Ollama & vLLM (`RemoteFoundationModelsOpenAICompatibleTests/Live`)**: Require `RFM_LIVE_OLLAMA_MODEL` or `RFM_LIVE_VLLM_MODEL`. Optional overrides: `RFM_LIVE_OLLAMA_BASE_URL` / `RFM_LIVE_VLLM_BASE_URL` and `RFM_LIVE_OLLAMA_API_KEY` / `RFM_LIVE_VLLM_API_KEY` (blank selects `.none`). Each suite never falls back to another provider's API key.
 
 ## Versioning & API Stability
 
