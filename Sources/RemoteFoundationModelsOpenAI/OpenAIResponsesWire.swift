@@ -120,6 +120,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   let suppressesCommentaryForStructuredOutput: Bool
   let usesEnvelope: Bool
   private let defaultImageFormat: ModelSupport.ImageOutputFormat
+  let capturesToolCallDeltas: Bool
   private var pendingEnvelopeIndices: Set<Int> = []
   var itemsByIndex: [Int: ItemSlot] = [:]
   var indexByItemID: [String: Int] = [:]
@@ -148,10 +149,12 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     suppressesCommentaryForStructuredOutput: Bool,
     usesEnvelope: Bool,
     defaultImageFormat: ModelSupport.ImageOutputFormat = .png,
+    capturesToolCallDeltas: Bool = false,
   ) {
     self.suppressesCommentaryForStructuredOutput = suppressesCommentaryForStructuredOutput
     self.usesEnvelope = usesEnvelope
     self.defaultImageFormat = defaultImageFormat
+    self.capturesToolCallDeltas = capturesToolCallDeltas
   }
 
   private static let cancelledErrorPayload = JSONObject([
@@ -219,7 +222,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
         if let itemID = slot.itemID, !itemID.isEmpty {
           indexByItemID[itemID] = outputIndex
         }
-        if slot.type == "function_call" {
+        if capturesToolCallDeltas, slot.type == "function_call" {
           lastToolCallDeltas.append(
             OpenAIStreamToolCallDelta(slot: OpenAIToolCallSlot(index: outputIndex, order: 0), rawObject: item)
           )
@@ -289,9 +292,11 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       }
       slot.arguments.append(delta)
       itemsByIndex[outputIndex] = slot
-      lastToolCallDeltas.append(
-        OpenAIStreamToolCallDelta(slot: OpenAIToolCallSlot(index: outputIndex, order: 0), rawObject: obj)
-      )
+      if capturesToolCallDeltas {
+        lastToolCallDeltas.append(
+          OpenAIStreamToolCallDelta(slot: OpenAIToolCallSlot(index: outputIndex, order: 0), rawObject: obj)
+        )
+      }
       return []
 
     case "response.function_call_arguments.done":
@@ -311,9 +316,11 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       }
       slot.arguments.mergeFinal(obj["arguments"])
       itemsByIndex[outputIndex] = slot
-      lastToolCallDeltas.append(
-        OpenAIStreamToolCallDelta(slot: OpenAIToolCallSlot(index: outputIndex, order: 0), rawObject: obj)
-      )
+      if capturesToolCallDeltas {
+        lastToolCallDeltas.append(
+          OpenAIStreamToolCallDelta(slot: OpenAIToolCallSlot(index: outputIndex, order: 0), rawObject: obj)
+        )
+      }
       return []
 
     case "response.output_text.annotation.added":
@@ -447,7 +454,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       if let itemID = slot.itemID, !itemID.isEmpty {
         indexByItemID[itemID] = outputIndex
       }
-      if slot.type == "function_call" {
+      if capturesToolCallDeltas, slot.type == "function_call" {
         lastToolCallDeltas.append(
           OpenAIStreamToolCallDelta(slot: OpenAIToolCallSlot(index: outputIndex, order: 0), rawObject: item)
         )

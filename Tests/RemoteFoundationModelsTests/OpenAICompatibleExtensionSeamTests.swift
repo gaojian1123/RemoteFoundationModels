@@ -547,15 +547,35 @@ struct OpenAICompatibleExtensionSeamTests {
       }
     }
 
-    // 1. Valid extension-rewritten text with handledMessageContent: true passes schema validation.
+    // 1. Valid extension-rewritten text split across partial-rewrite frames passes schema validation.
     let rewrittenValidSSE = """
       event: response.output_text.delta
-      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m1","delta":"RAW_PREFIX{\\"score\\":7}"}
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m1","delta":"RAW_PREFIX{\\"score\\":"}
+
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m1","delta":"7}"}
 
       event: response.completed
       data: {"type":"response.completed","response":{"id":"r_ok","status":"completed","output":[{"type":"message","id":"m1","role":"assistant","content":[{"type":"output_text","text":"RAW_PREFIX{\\"score\\":7}"}]}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}}
 
       """
+    // 1b. Free-text partial rewrite across untouched + rewritten + untouched chunks preserves all chunks and omits raw-offset citations.
+    let partialFreeTextSSE = """
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m_ft","delta":"Hello "}
+
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m_ft","delta":"RAW_PREFIXworld"}
+
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m_ft","delta":"!"}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"r_ft","status":"completed","vendor_rs_sig":"ext-text-sig","vendor_rs_meta":"ext-text-meta","output":[{"type":"message","id":"m_ft","role":"assistant","content":[{"type":"output_text","text":"Hello RAW_PREFIXworld!","annotations":[{"type":"url_citation","url":"https://example.test","title":"Example","start_index":0,"end_index":22}]}]}],"usage":{"input_tokens":6,"output_tokens":4,"total_tokens":10}}}
+
+      """
+    let partialFreeTextTurn2 =
+      #"{"id":"r_ft2","status":"completed","output":[{"type":"message","id":"m_ft2","role":"assistant","content":[{"type":"output_text","text":"Continued"}]}],"usage":{"input_tokens":9,"output_tokens":2,"total_tokens":11}}"#
     // 2. Out-of-range extension-rewritten text MUST fail GenerationSchema validation (not be dropped!).
     let rewrittenInvalidSSE = """
       event: response.output_text.delta
@@ -593,6 +613,8 @@ struct OpenAICompatibleExtensionSeamTests {
 
     let transport = StubHTTPTransport([
       .stream(chunks: [Data(rewrittenValidSSE.utf8)]),
+      .stream(chunks: [Data(partialFreeTextSSE.utf8)]),
+      .json(body: partialFreeTextTurn2),
       .stream(chunks: [Data(rewrittenInvalidSSE.utf8)]),
       .json(body: vendorTextUnary),
       .json(body: vendorTextInvalidUnary),
@@ -612,6 +634,23 @@ struct OpenAICompatibleExtensionSeamTests {
     let ok = try await schemaSession.respond(to: "Rate", generating: SeamBoundedScore.self)
     #expect(ok.content.score == 7)
 
+    // Partial free-text rewrite keeps earlier + later untouched chunks, skips raw-offset citations,
+    // and replays extension reasoning BEFORE the streamed text message (never pruned as trailing).
+    let freeTextSession = LanguageModelSession(model: model)
+    let ft1 = try await freeTextSession.respond(to: "Greet")
+    #expect(ft1.content == "Hello world!")
+    let ft2 = try await freeTextSession.respond(to: "Follow up")
+    #expect(ft2.content == "Continued")
+    let ftTurn2Body = try TestJSON.parse(try #require(transport.recordedRequests[2].body))
+    let ftTurn2Input = try #require(ftTurn2Body["input"]?.arrayValue)
+    let ftReasoningIndex = try #require(ftTurn2Input.firstIndex { $0["type"] == .string("reasoning") })
+    let ftMessageIndex = try #require(
+      ftTurn2Input.firstIndex { $0["type"] == .string("message") && $0["role"] == .string("assistant") }
+    )
+    #expect(ftReasoningIndex < ftMessageIndex)
+    #expect(ftTurn2Input[ftReasoningIndex]["encrypted_content"] == .string("ext-text-sig"))
+    #expect(ftTurn2Input[ftReasoningIndex]["replayed_rs_meta"] == .string("ext-text-meta"))
+
     await #expect(throws: GeneratedContent.ParsingError.self) {
       _ = try await LanguageModelSession(model: model).respond(to: "Bad", generating: SeamBoundedScore.self)
     }
@@ -629,7 +668,7 @@ struct OpenAICompatibleExtensionSeamTests {
     #expect(finalReply.content == "All done")
 
     // Verify Round 2 request replayed streamed toolCallReplayMetadata AND reasoningSignature/reasoningReplayMetadata.
-    let round2Body = try TestJSON.parse(try #require(transport.recordedRequests[5].body))
+    let round2Body = try TestJSON.parse(try #require(transport.recordedRequests[7].body))
     let round2Input = try #require(round2Body["input"]?.arrayValue)
     let replayedReasoning = try #require(round2Input.first { $0["type"] == .string("reasoning") })
     #expect(replayedReasoning["encrypted_content"] == .string("ext-rsig-1"))
@@ -640,7 +679,7 @@ struct OpenAICompatibleExtensionSeamTests {
     #expect(replayedCall1["replayed_tc_sig"] == .string("tc-sig-stream"))
 
     // Verify Round 3 request also replayed unary toolCallReplayMetadata.
-    let round3Body = try TestJSON.parse(try #require(transport.recordedRequests[6].body))
+    let round3Body = try TestJSON.parse(try #require(transport.recordedRequests[8].body))
     let round3Input = try #require(round3Body["input"]?.arrayValue)
     let replayedCall2 = try #require(
       round3Input.first { $0["type"] == .string("function_call") && $0["call_id"] == .string("call_h3_2") }

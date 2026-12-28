@@ -10,17 +10,7 @@ import RemoteFoundationModelsCore
 /// 4. Arguments arriving before `name`.
 /// 5. Missing `id` (synthesizes `call_<UUID>`).
 struct OpenAIChatToolCallAssembler: Sendable {
-  struct Place: Hashable, Comparable, Sendable {
-    var index: Int
-    var order: Int
-
-    static func < (lhs: Place, rhs: Place) -> Bool {
-      if lhs.index != rhs.index {
-        return lhs.index < rhs.index
-      }
-      return lhs.order < rhs.order
-    }
-  }
+  typealias Place = OpenAIToolCallSlot
 
   struct AssembledToolCall: Sendable, Equatable {
     var place: Place
@@ -322,11 +312,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
         if case .object(let callObj) = rawCall {
           let place = toolCallAssembler.ingest(deltaToolCall: callObj, isFinal: isFinal)
           if streamExtension != nil {
-            toolCallDeltas.append(
-              OpenAIStreamToolCallDelta(
-                slot: OpenAIToolCallSlot(index: place.index, order: place.order),
-                rawObject: callObj,
-              ))
+            toolCallDeltas.append(OpenAIStreamToolCallDelta(slot: place, rawObject: callObj))
           }
         }
       }

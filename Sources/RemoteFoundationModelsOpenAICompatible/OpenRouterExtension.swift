@@ -85,8 +85,6 @@ private enum OpenRouterReplayMetadata {
   static let reasoningDetailsJSON = "rfm.reasoning_details_json"
   static let reasoningText = "rfm.reasoning_text"
   static let reasoningContent = "rfm.reasoning_content"
-  static let itemJSON = "rfm.item_json"
-  static let encryptedContent = "rfm.encrypted_content"
 }
 
 /// Independent `OpenAICompatibleExtension` conformance dedicated exclusively to OpenRouter.
@@ -145,12 +143,9 @@ struct OpenRouterExtension: OpenAICompatibleExtension {
       }
       // Preserve OpenRouter Responses reasoning items that carry a `signature` without `encrypted_content`.
       for entry in context.sameOriginReasonings {
-        let hasEncrypted = !(entry.metadata[OpenRouterReplayMetadata.encryptedContent]?.isEmpty ?? true)
-        let hasSignatureData = !(entry.signature?.isEmpty ?? true)
         guard !entry.hasEncodedInCore,
-          !hasEncrypted,
-          !hasSignatureData,
-          let rawJSON = entry.metadata[OpenRouterReplayMetadata.itemJSON],
+          entry.signature?.isEmpty != false,
+          let rawJSON = entry.metadata[OpenAIReplayMetadata.itemJSON],
           var itemObj = try? JSONObject.parse(rawJSON),
           itemObj["type"] == .string("reasoning"),
           let sig = itemObj["signature"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),

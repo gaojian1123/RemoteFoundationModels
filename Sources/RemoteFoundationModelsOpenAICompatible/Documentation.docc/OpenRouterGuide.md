@@ -105,8 +105,8 @@ let failover = OpenAIChatCompletionsModel.openRouter(
 )
 ```
 
-- `models` and `fallbacks` are **mutually exclusive**. On OpenAI Chat Completions and Responses endpoints, `fallbacks` serializes into OpenRouter's `models` failover array (tried in order after the model's primary `id`).
-- When supplied, `models` must be non-empty and contain no blank entries; `fallbacks` must contain between 1 and ``OpenRouterOptions/maxFallbacksCount`` (3) non-blank model identifiers.
+- `models` and `fallbacks` are **mutually exclusive**. In both cases the model's primary `id` is sent in `model` (tried first), and the failover list is serialized to OpenRouter's `models` array on OpenAI Chat Completions and Responses endpoints.
+- When supplied, `models` accepts any non-empty list of non-blank model identifiers; `fallbacks` enforces a 1 to ``OpenRouterOptions/maxFallbacksCount`` (3) backup-entry ceiling.
 - Invalid combinations fail locally at executor initialization before authentication or network I/O with ``RemoteModelError/invalidConfiguration(message:)``.
 
 ### Observing Cost, Upstream Provider, and Served Model

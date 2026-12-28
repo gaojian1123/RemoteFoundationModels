@@ -898,6 +898,42 @@ struct OpenRouterReasoningReplayTests {
     #expect(messages.map(\.["role"]) == [.string("user"), .string("user")])
   }
 
+  @Test("OpenRouter reasoning_details promotes an initial id:null chunk when a later chunk supplies the block id")
+  func lateIDPromotionMergesIntoSingleReasoningDetailsBlock() async throws {
+    let round1SSE = """
+      data: {"model":"anthropic/claude-sonnet-4","provider":"Anthropic","choices":[{"index":0,"delta":{"reasoning_details":[{"type":"reasoning.text","index":0,"id":null,"format":"anthropic-claude-v1","text":"Step 1. "}]},"finish_reason":null}]}
+
+      data: {"model":"anthropic/claude-sonnet-4","provider":"Anthropic","choices":[{"index":0,"delta":{"reasoning_details":[{"type":"reasoning.text","index":0,"id":"r_late","format":"anthropic-claude-v1","text":"Step 2.","signature":"sig-late-id"}],"tool_calls":[{"index":0,"id":"call_late","type":"function","function":{"name":"lookup_price","arguments":"{\\"item\\":\\"matcha\\"}"}}]},"finish_reason":"tool_calls"}]}
+
+      data: [DONE]
+
+      """
+    let round2SSE = """
+      data: {"model":"anthropic/claude-sonnet-4","provider":"Anthropic","choices":[{"index":0,"delta":{"content":"Matcha is 5."},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(round1SSE.utf8)]),
+      .stream(chunks: [Data(round2SSE.utf8)]),
+    ])
+    let model = OpenAIChatCompletionsModel.openRouter(
+      id: "anthropic/claude-sonnet-4",
+      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: transport),
+    )
+    let reply = try await LanguageModelSession(model: model, tools: [OpenRouterPriceTool()]).respond(to: "Matcha?")
+    #expect(reply.content == "Matcha is 5.")
+
+    let req2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let assistant = try #require(req2["messages"]?.arrayValue?.first { $0["role"] == .string("assistant") })
+    let details = try #require(assistant["reasoning_details"]?.arrayValue)
+    try #require(details.count == 1)
+    #expect(details[0]["id"] == .string("r_late"))
+    #expect(details[0]["text"] == .string("Step 1. Step 2."))
+    #expect(details[0]["signature"] == .string("sig-late-id"))
+  }
+
   private func makeTestImage() throws -> CGImage {
     let colorSpace = CGColorSpaceCreateDeviceRGB()
     let context = try #require(

@@ -88,12 +88,12 @@ enum OpenAITokenUsageParser {
 }
 
 /// Metadata keys persisted inside `Transcript.Entry` metadata for same-origin lossless replay.
-enum OpenAIReplayMetadata {
+package enum OpenAIReplayMetadata {
   static let origin = "rfm.origin"
   static let wireKind = "rfm.wire_kind"
   static let rawArguments = "rfm.raw_arguments"
-  static let itemJSON = "rfm.item_json"
-  static let encryptedContent = "rfm.encrypted_content"
+  package static let itemJSON = "rfm.item_json"
+  package static let encryptedContent = "rfm.encrypted_content"
   static let phase = "rfm.phase"
   static let outputOrder = "rfm.output_order"
   // Keep the persisted key for transcripts that only held commentary.

@@ -179,7 +179,7 @@ extension OpenAIResponsesSSEAccumulator {
       var slot = itemsByIndex[idx] ?? ItemSlot(outputIndex: idx)
       emissions.append(contentsOf: applyDoneItem(item, to: &slot))
       itemsByIndex[idx] = slot
-      if slot.type == "function_call" {
+      if capturesToolCallDeltas, slot.type == "function_call" {
         lastToolCallDeltas.append(
           OpenAIStreamToolCallDelta(slot: OpenAIToolCallSlot(index: idx, order: 0), rawObject: item)
         )

@@ -161,6 +161,9 @@ private func insertAttributionHeader(
   }
 
   // Preserve conflict so PreparedRequestHeaders throws RemoteModelError.invalidConfiguration before auth.
-  let conflictKey = [canonicalName, loweredTarget, canonicalName.uppercased()].first { headers[$0] == nil }
-  headers[conflictKey ?? canonicalName] = trimmedValue
+  var conflictKey = canonicalName
+  while headers[conflictKey] != nil {
+    conflictKey = " \(conflictKey)"
+  }
+  headers[conflictKey] = trimmedValue
 }

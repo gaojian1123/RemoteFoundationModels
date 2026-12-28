@@ -239,6 +239,24 @@ struct OpenRouterEndpointTests {
       return true
     }
 
+    let multiCasingConflict = RemoteEndpoint.openRouter(
+      region: .global,
+      authentication: countingAuth,
+      referer: "https://app.example.test",
+      extraHeaders: [
+        "HTTP-Referer": "https://other.example.test",
+        "http-referer": "https://app.example.test",
+        "HTTP-REFERER": "https://app.example.test",
+      ],
+      transport: transport,
+    )
+    await #expect {
+      _ = try await multiCasingConflict.listModels(retryPolicy: .disabled)
+    } throws: { error in
+      guard case RemoteModelError.invalidConfiguration = error else { return false }
+      return true
+    }
+
     #expect(authCalls.withLock { $0 } == 0)
     #expect(transport.recordedRequests.isEmpty)
   }

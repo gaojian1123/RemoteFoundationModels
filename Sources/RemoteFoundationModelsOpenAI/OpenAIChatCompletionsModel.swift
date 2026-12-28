@@ -267,12 +267,9 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       let toolCalls = accumulator.toolCallAssembler.finalize().map { call in
         let arguments = call.arguments.trimmed
         var callMeta: [String: any ConvertibleToGeneratedContent & Sendable] = [:]
-        if let extResult {
-          let slot = OpenAIToolCallSlot(index: call.place.index, order: call.place.order)
-          if let extCallMeta = extResult.toolCallReplayMetadata[slot] {
-            for (key, value) in extCallMeta where !value.isEmpty {
-              callMeta[key] = value
-            }
+        if let extResult, let extCallMeta = extResult.toolCallReplayMetadata[call.place] {
+          for (key, value) in extCallMeta where !value.isEmpty {
+            callMeta[key] = value
           }
         }
         callMeta[OpenAIReplayMetadata.origin] = effectiveOrigin

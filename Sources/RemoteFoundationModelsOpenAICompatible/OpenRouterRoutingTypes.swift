@@ -510,21 +510,22 @@ public struct OpenRouterOptions: Sendable, Hashable {
     case replay(scope: ReasoningReplayScope = .currentTurn)
   }
 
-  /// Maximum number of backup models permitted in ``fallbacks`` by OpenRouter.
+  /// Maximum number of backup models permitted in ``fallbacks``.
   public static let maxFallbacksCount = 3
 
   /// Upstream provider routing preferences serialized to OpenRouter's `provider` object when non-empty.
   public var provider: OpenRouterProviderPreferences?
-  /// Ordered candidate model identifiers serialized to OpenRouter's `models` array.
+  /// Ordered candidate model identifiers serialized to OpenRouter's `models` array alongside the
+  /// model's primary `id` (`model`, tried first).
   ///
   /// Mutually exclusive with ``fallbacks``. When non-`nil`, must contain at least one non-blank
-  /// model identifier.
+  /// model identifier (no fixed upper bound).
   public var models: [String]?
-  /// Ordered backup model identifiers tried after the model's primary `id` via OpenRouter's
-  /// `models` failover array on OpenAI Chat Completions and Responses routes.
+  /// Capped shorthand (1 to ``maxFallbacksCount`` entries) for backup model identifiers tried
+  /// after the model's primary `id`, serialized onto OpenRouter's `models` failover array on
+  /// OpenAI Chat Completions and Responses routes.
   ///
-  /// Mutually exclusive with ``models``. When non-`nil`, must contain between 1 and
-  /// ``maxFallbacksCount`` (3) non-blank model identifiers.
+  /// Mutually exclusive with ``models``.
   public var fallbacks: [String]?
   /// Opaque reasoning replay policy across turns (defaults to ``ReasoningReplay/automatic``).
   public var reasoningReplay: ReasoningReplay

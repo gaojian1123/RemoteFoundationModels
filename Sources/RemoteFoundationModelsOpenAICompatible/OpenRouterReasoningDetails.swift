@@ -36,6 +36,17 @@ struct OpenRouterReasoningDetailsMerger: Sendable {
         key = candidate
       } else if id.isEmpty, let activeKey = lastKeyByTypeIndex[typeIndex], entries[activeKey] != nil {
         key = activeKey
+      } else if !id.isEmpty,
+        let activeKey = lastKeyByTypeIndex[typeIndex],
+        activeKey.id.isEmpty,
+        var unnamed = entries.removeValue(forKey: activeKey)
+      {
+        unnamed["id"] = .string(id)
+        entries[candidate] = unnamed
+        if let pos = orderedKeys.firstIndex(of: activeKey) {
+          orderedKeys[pos] = candidate
+        }
+        key = candidate
       } else {
         key = candidate
       }

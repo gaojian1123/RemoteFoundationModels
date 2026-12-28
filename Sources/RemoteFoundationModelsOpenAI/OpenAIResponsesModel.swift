@@ -199,8 +199,10 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     private var accumulator: OpenAIResponsesSSEAccumulator
     private var streamExtension: (any OpenAIStreamExtension)?
     private var extensionText = ""
+    private var combinedMessageText = ""
+    private var activeMessageEntryKey: String?
     private var extensionReasoningText = ""
-    private var extensionHandledMessageContent = false
+    private var rewroteAnyMessageContent = false
     private let structuredEntryKey: String?
     private let defaultImageFormat: ModelSupport.ImageOutputFormat
     private let suppressesCitationOffsets: Bool
@@ -219,6 +221,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         suppressesCommentaryForStructuredOutput: output != nil,
         usesEnvelope: output?.usesEnvelope == true,
         defaultImageFormat: defaultImageFormat,
+        capturesToolCallDeltas: streamExtension != nil,
       )
       self.streamExtension = streamExtension
       structuredEntryKey = output == nil ? nil : "resp_structured"
@@ -258,28 +261,53 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       streaming: Bool,
       includeFinish: Bool,
     ) -> [OpenAITurnDelta] {
+      guard streamExtension != nil else { return mapEmissions(emissions) }
+
       var extensionDeltas: [OpenAIExtensionStreamDelta] = []
-      var suppressCoreText = extensionHandledMessageContent
-      if let payload = accumulator.lastValidPayload,
+      var handledThisFrame = false
+      let payload = accumulator.lastValidPayload
+      if let payload,
         let update = streamExtension?.ingest(
           payload: payload,
           streaming: streaming,
           toolCalls: accumulator.lastToolCallDeltas,
         )
       {
-        if update.handledMessageContent {
-          extensionHandledMessageContent = true
-          suppressCoreText = true
+        handledThisFrame = update.handledMessageContent
+        if handledThisFrame {
+          rewroteAnyMessageContent = true
         }
         extensionDeltas = update.deltas
       }
       if includeFinish, let finished = streamExtension?.finish(), !finished.isEmpty {
         extensionDeltas.append(contentsOf: finished)
       }
-      let coreDeltas = mapEmissions(emissions).filter { delta in
-        if suppressCoreText, case .text = delta { return false }
-        return true
+
+      let isTextDeltaEvent = streaming && payload?["type"]?.stringValue == "response.output_text.delta"
+      let suppressCoreText = handledThisFrame || (rewroteAnyMessageContent && !isTextDeltaEvent)
+      var coreDeltas: [OpenAITurnDelta] = []
+      var emittedCoreTextOnThisFrame = false
+      for delta in mapEmissions(emissions) {
+        if case .text(let entryKey, let text) = delta {
+          if suppressCoreText { continue }
+          if activeMessageEntryKey == nil { activeMessageEntryKey = entryKey }
+          combinedMessageText += text
+          emittedCoreTextOnThisFrame = true
+        }
+        coreDeltas.append(delta)
       }
+
+      // Structured output without `phase` defers core delta emission until `response.completed`.
+      // Track untouched deltas so partial-frame rewrites keep subsequent chunks intact.
+      if isTextDeltaEvent, !handledThisFrame, !emittedCoreTextOnThisFrame,
+        let rawDelta = payload?["delta"]?.stringValue, !rawDelta.isEmpty
+      {
+        combinedMessageText += rawDelta
+        if rewroteAnyMessageContent {
+          coreDeltas.append(.text(entryKey: structuredEntryKey ?? activeMessageEntryKey ?? "resp_ext", text: rawDelta))
+        }
+      }
+
       return coreDeltas + recordAndMapExtensionDeltas(extensionDeltas)
     }
 
@@ -346,7 +374,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
             let minOrder = accumulator.orderedIndices.map(accumulator.replayOrder(for:)).min() ?? 0
             extReasoningMeta[OpenAIReplayMetadata.origin] = effectiveOrigin
             extReasoningMeta[OpenAIReplayMetadata.wireKind] = "responses_reasoning"
-            extReasoningMeta[OpenAIReplayMetadata.outputOrder] = minOrder
+            extReasoningMeta[OpenAIReplayMetadata.outputOrder] = minOrder - 1
             reasoningItems.append(
               OpenAINormalizedReasoningItem(
                 entryKey: "reasoning_ext",
@@ -399,7 +427,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       }
       let hostedItems = accumulator.extractHostedToolItems()
       var heldMessages: [JSONValue] =
-        extensionHandledMessageContent
+        rewroteAnyMessageContent
         ? []
         : records.compactMap { record -> JSONValue? in
           guard !displayedKeys.contains(record.entryKey) else { return nil }
@@ -425,27 +453,29 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         defaultImageFormat: defaultImageFormat,
       )
 
-      if let structuredEntryKey {
-        let combinedAnnotations = records.flatMap(\.annotations)
-        let responseText = messages.last?.text ?? ""
-        if let citations = OpenAIResponsesDataEntryBuilder.makeCitations(
-          from: combinedAnnotations,
-          responseText: responseText,
-          responseEntryID: "\(roundPrefix)_\(structuredEntryKey)",
-          suppressesOffsets: suppressesCitationOffsets,
-        ) {
-          dataEntries.append(.init(entryKey: "citations_\(structuredEntryKey)", entry: citations))
-        }
-      } else {
-        for record in records where !record.annotations.isEmpty {
-          if let text = record.visibleText,
-            let citations = OpenAIResponsesDataEntryBuilder.makeCitations(
-              from: record.annotations,
-              responseText: text,
-              responseEntryID: "\(roundPrefix)_\(record.entryKey)",
-            )
-          {
-            dataEntries.append(.init(entryKey: "citations_\(record.entryKey)", entry: citations))
+      if !rewroteAnyMessageContent {
+        if let structuredEntryKey {
+          let combinedAnnotations = records.flatMap(\.annotations)
+          let responseText = messages.last?.text ?? ""
+          if let citations = OpenAIResponsesDataEntryBuilder.makeCitations(
+            from: combinedAnnotations,
+            responseText: responseText,
+            responseEntryID: "\(roundPrefix)_\(structuredEntryKey)",
+            suppressesOffsets: suppressesCitationOffsets,
+          ) {
+            dataEntries.append(.init(entryKey: "citations_\(structuredEntryKey)", entry: citations))
+          }
+        } else {
+          for record in records where !record.annotations.isEmpty {
+            if let text = record.visibleText,
+              let citations = OpenAIResponsesDataEntryBuilder.makeCitations(
+                from: record.annotations,
+                responseText: text,
+                responseEntryID: "\(roundPrefix)_\(record.entryKey)",
+              )
+            {
+              dataEntries.append(.init(entryKey: "citations_\(record.entryKey)", entry: citations))
+            }
           }
         }
       }
@@ -474,7 +504,10 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
           return .reasoning(entryKey: "reasoning_ext", text: text)
         case .text(let text) where !text.isEmpty:
           extensionText += text
-          return .text(entryKey: structuredEntryKey ?? "resp_ext", text: text)
+          combinedMessageText += text
+          let key = structuredEntryKey ?? activeMessageEntryKey ?? "resp_ext"
+          if activeMessageEntryKey == nil { activeMessageEntryKey = key }
+          return .text(entryKey: key, text: text)
         case .reasoning, .text:
           return nil
         }
@@ -502,9 +535,15 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         OpenAIReplayMetadata.origin: origin,
         OpenAIReplayMetadata.wireKind: "responses_message",
       ]
-      if extensionHandledMessageContent {
-        guard !extensionText.isEmpty else { return [] }
-        return [.init(entryKey: structuredEntryKey ?? "resp_ext", text: extensionText, metadata: base)]
+      if rewroteAnyMessageContent {
+        guard !combinedMessageText.isEmpty else { return [] }
+        return [
+          .init(
+            entryKey: structuredEntryKey ?? activeMessageEntryKey ?? "resp_ext",
+            text: combinedMessageText,
+            metadata: base,
+          )
+        ]
       }
       var messages = records.compactMap { item -> OpenAINormalizedMessage? in
         guard let text = item.visibleText else { return nil }
