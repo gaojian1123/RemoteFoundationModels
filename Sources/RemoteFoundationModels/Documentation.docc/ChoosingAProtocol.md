@@ -1,18 +1,20 @@
-# Choosing a Protocol and Configuring Gateways
+# Choosing a Protocol and Configuring Endpoints
 
-Choose a protocol family, set the endpoint URL and configure model-specific behavior.
+Choose an official protocol family, configure the endpoint prefix, declare model capabilities, and discover available models.
 
 ## Overview
 
-`RemoteFoundationModels` provides three stateless `LanguageModel` adapters covering the major remote inference wire protocols:
+`RemoteFoundationModels` provides three stateless `LanguageModel` adapters covering official OpenAI and Google Gemini remote inference wire protocols:
 
 | Adapter | Endpoint | Default Auth Header | Typical Targets |
 | --- | --- | --- | --- |
-| ``OpenAIResponsesModel`` | `POST .../responses` | `Authorization: Bearer` | OpenAI reasoning models and Responses-compatible gateways |
-| ``OpenAIChatCompletionsModel`` | `POST .../chat/completions` | `Authorization: Bearer` | OpenAI-compatible gateways and local servers (OpenRouter, Azure, Ollama, vLLM, LM Studio) |
-| ``GeminiInteractionsModel`` | `POST .../{version}/interactions` | `x-goog-api-key` | Google Gemini models via the native Interactions `steps` SSE protocol |
+| ``OpenAIResponsesModel`` | `POST .../responses` | `Authorization: Bearer` | Official OpenAI Responses API (and reverse proxies serving the official contract) |
+| ``OpenAIChatCompletionsModel`` | `POST .../chat/completions` | `Authorization: Bearer` | Official OpenAI Chat Completions API (and reverse proxies serving the official contract) |
+| ``GeminiInteractionsModel`` | `POST .../{version}/interactions` | `x-goog-api-key` | Official Google Gemini native Interactions `steps` SSE API |
 
-The generic parameter of ``RemoteEndpoint`` identifies a protocol family, not a provider. Swift infers the type from the factory. For stored properties and return types use ``OpenAIEndpoint`` (`RemoteEndpoint<OpenAICompatible>`) or ``GeminiEndpoint`` (`RemoteEndpoint<GeminiNative>`). The two OpenAI models accept the former; native Interactions accepts only the latter. Even a Google-hosted **OpenAI-compatible** route uses the OpenAI factory.
+The generic parameter of ``RemoteEndpoint`` identifies a protocol family, not a provider. Swift infers the type from the factory. For stored properties and return types use ``OpenAIEndpoint`` (`RemoteEndpoint<OpenAICompatible>`) or ``GeminiEndpoint`` (`RemoteEndpoint<GeminiNative>`). The two OpenAI models accept the former; native Interactions accepts only the latter.
+
+> Note: For third-party or local OpenAI-compatible gateways—including OpenRouter, Azure OpenAI, DeepSeek, Ollama, vLLM, Meta Responses, and Gemini's OpenAI-compatible route—link the opt-in `RemoteFoundationModelsOpenAICompatible` library product. It adds typed endpoint factories and explicit wire variations directly on ``RemoteEndpoint``, ``OpenAIChatCompletionsModel``, and ``OpenAIResponsesModel``.
 
 ```swift
 let openAI = RemoteEndpoint.openAI(authentication: .apiKey(openAIKey))

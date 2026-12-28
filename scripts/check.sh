@@ -855,24 +855,68 @@ def run_self_tests(root: str):
     verification_mode = changes_ns.get("verification_mode")
     expect(callable(verification_mode), "ci.yml Classify changed files must define verification_mode(paths)")
     if callable(verification_mode):
+        official_docc = "Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md"
+        compat_docc = "Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/OpenRouterGuide.md"
         expect(
-            verification_mode(["Sources/RemoteFoundationModels/Documentation.docc/Guide.md"]) == "docc",
+            verification_mode([official_docc]) == "docc",
             "official DocC-only changes should select docc mode",
         )
         expect(
-            verification_mode(["Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/Guide.md"]) == "docc",
+            verification_mode([compat_docc]) == "docc",
             "OpenAICompatible DocC-only changes should select docc mode",
         )
         expect(
-            verification_mode([
-                "Sources/RemoteFoundationModels/Documentation.docc/Guide.md",
-                "Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/Guide.md",
-            ]) == "docc",
+            verification_mode([official_docc, compat_docc]) == "docc",
             "combined DocC-only changes across both products should select docc mode",
+        )
+        expect(
+            verification_mode([official_docc, "Sources/RemoteFoundationModelsOpenAI/OpenAIOptions.swift"]) == "full",
+            "mixed official DocC + Swift changes should select full mode",
+        )
+        expect(
+            verification_mode([compat_docc, "Sources/RemoteFoundationModelsOpenAICompatible/OpenRouterEndpoint.swift"])
+            == "full",
+            "mixed OpenAICompatible DocC + Swift changes should select full mode",
+        )
+        expect(
+            verification_mode([official_docc, "README.md"]) == "full",
+            "mixed official DocC + Markdown changes should select full mode",
+        )
+        expect(
+            verification_mode([compat_docc, "README.md"]) == "full",
+            "mixed OpenAICompatible DocC + Markdown changes should select full mode",
+        )
+        expect(
+            verification_mode([
+                "README.md",
+                "README.zh-CN.md",
+                "GLOSSARY.md",
+                "CONTRIBUTING.md",
+                "docs/adr/0011-split-official-core-and-openai-compatible-dialect-extensions.md",
+            ])
+            == "docs",
+            "Markdown-only changes across root and docs/ should select docs mode",
+        )
+        expect(
+            verification_mode([
+                ".github/PULL_REQUEST_TEMPLATE.md",
+                ".github/ISSUE_TEMPLATE/bug_report.yml",
+                ".github/instructions/wire-streaming-review.instructions.md",
+            ])
+            == "docs",
+            "GitHub template and instruction-only changes should select docs mode",
         )
         expect(
             verification_mode(["Sources/RemoteFoundationModelsOpenAICompatible/OpenAI.swift"]) == "full",
             "OpenAICompatible source changes should select full mode",
+        )
+        expect(
+            verification_mode([".spi.yml"]) == "full",
+            "Swift Package Index config changes should select full mode",
+        )
+        expect(
+            verification_mode([]) == "full",
+            "empty change list should fall back to full mode",
         )
 
     return failures

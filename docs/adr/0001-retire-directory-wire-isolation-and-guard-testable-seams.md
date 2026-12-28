@@ -2,10 +2,10 @@
 
 After merging `RemoteFoundationModelsWire` into the OS 27+ package (commit `891550e`), enforcing zero `FoundationModels` imports across `Shared/`, `OpenAI/Wire/`, and `Gemini/Wire/` became a hypothetical compile-time seam with no non-`FoundationModels` callers or tests. We retired the directory-level `[wire-no-foundationmodels]` static ban, kept `Bridge/` exclusively for deep cross-protocol `FoundationModels` modules, and guarded testability with an explicit 3-file `@testable` allowlist so the public interface stays the default test surface.
 
-With the extraction of layered internal targets—`RemoteFoundationModelsCore`, `RemoteFoundationModelsOpenAI`, and `RemoteFoundationModelsGemini` behind the `RemoteFoundationModels` umbrella product—we amend the former blanket zero-`package` rule into a **two-target seam allowlist**:
+With the extraction of the two-product layered target architecture—`RemoteFoundationModelsCore`, `RemoteFoundationModelsOpenAI`, and `RemoteFoundationModelsGemini` behind the official `RemoteFoundationModels` umbrella product, plus the opt-in `RemoteFoundationModelsOpenAICompatible` product ([ADR 0011](0011-split-official-core-and-openai-compatible-dialect-extensions.md))—we amend the former blanket zero-`package` rule into a **two-target seam allowlist**:
 
-- `package` declarations are permitted exclusively in `RemoteFoundationModelsCore` (the protocol-independent runtime seam) and `RemoteFoundationModelsOpenAI` (the OpenAI extension seam).
-- Leaf targets (`RemoteFoundationModelsGemini`, the `RemoteFoundationModels` umbrella, and any future gateway leaf targets) keep all non-public symbols strictly `internal`.
+- `package` declarations are permitted exclusively in `RemoteFoundationModelsCore` (the protocol-independent **Runtime Core** seam) and `RemoteFoundationModelsOpenAI` (the OpenAI **Dialect Extension** seam).
+- Leaf targets (`RemoteFoundationModelsGemini`, the `RemoteFoundationModels` umbrella, `RemoteFoundationModelsOpenAICompatible`, and any future leaf targets) keep all non-public symbols strictly `internal`.
 - The strict 3-file `@testable` allowlist (`BridgedGenerationRequestTests`, `PreparedGenerationSchemaTests`, `RemoteHTTPClientTests`) is retargeted to `@testable import RemoteFoundationModelsCore` with zero new `@testable` test files.
 
 ## Considered Options

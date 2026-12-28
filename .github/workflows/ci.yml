@@ -70,10 +70,13 @@ jobs:
           assert verification_mode([article]) == "docc"
           assert verification_mode([compat_article]) == "docc"
           assert verification_mode([article, compat_article]) == "docc"
+          assert verification_mode([article, "Sources/RemoteFoundationModelsOpenAI/OpenAIOptions.swift"]) == "full"
+          assert verification_mode([compat_article, "Sources/RemoteFoundationModelsOpenAICompatible/OpenRouterEndpoint.swift"]) == "full"
           assert verification_mode([article, "README.md"]) == "full"
           assert verification_mode([compat_article, "README.md"]) == "full"
           assert verification_mode(["README.md", "Package.swift"]) == "full"
           assert verification_mode(["Tests/Fixtures/example.md"]) == "full"
+          assert verification_mode([]) == "full"
 
           base, head = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
           refs = [f"{base}...{head}"] if os.environ["GITHUB_EVENT_NAME"] == "pull_request" else [base, head]

@@ -30,11 +30,11 @@ If the provider throws, no request is sent. Model discovery propagates the origi
 
 ```swift
 let standard = RemoteAuthentication.apiKey(key)
-let azure = RemoteAuthentication.headers(["api-key": key])
-let gateway = RemoteAuthentication.headers {
-  ["X-Gateway-Token": try await tokenStore.currentToken(), "X-Account": account]
+let customHeader = RemoteAuthentication.headers(["x-api-key": key])
+let proxy = RemoteAuthentication.headers {
+  ["X-Proxy-Token": try await tokenStore.currentToken(), "X-Account": account]
 }
-let local = RemoteAuthentication.none
+let none = RemoteAuthentication.none
 ```
 
 The endpoint marks authentication headers as sensitive. Use `extraHeaders` only for nonsecret metadata. Header names are case-insensitive: authentication takes precedence over required protocol headers, then extra headers, then defaults. Blank credentials and conflicting authentication header values fail before dispatch with ``RemoteModelError/missingCredentials(message:)``, while conflicting `extraHeaders` values fail with ``RemoteModelError/invalidConfiguration(message:)``.
