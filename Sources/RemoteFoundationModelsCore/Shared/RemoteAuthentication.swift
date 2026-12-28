@@ -26,8 +26,8 @@ package struct PreparedRequestHeaders: Sendable {
     style: ProtocolAuthHeaderStyle,
     extraHeaders: [String: String],
   ) async throws {
-    let credentials = try await authentication.resolvedHeaders(style: style, for: purpose)
     var merged = try normalizedHeaders(extraHeaders, sourceDescription: "extraHeaders")
+    let credentials = try await authentication.resolvedHeaders(style: style, for: purpose)
 
     // Accept is a default; inference requires JSON. Credentials take precedence over both.
     if merged["accept"] == nil {

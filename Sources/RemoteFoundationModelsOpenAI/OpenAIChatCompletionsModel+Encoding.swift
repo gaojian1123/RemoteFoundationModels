@@ -403,22 +403,23 @@ extension OpenAIChatCompletionsModel {
     var msg = baseMsg
     var finalContent = joinedText
     var hasReplayedReasoning = false
-    var hasMatchingOriginReasoning = false
 
     if let wireExtension {
-      let matchingOriginReasoning = turn.reasonings.filter { entry in
-        OpenAIReplayMetadata.matchesOrigin(entry.metadata, expectedOrigin: origin)
-      }
-      hasMatchingOriginReasoning = !matchingOriginReasoning.isEmpty
-      let sameOriginReasonings = matchingOriginReasoning.map { entry in
-        let plainText = entry.segments.compactMap { segment -> String? in
-          if case .text(let part) = segment { return part.content }
+      let sameOriginReasonings = turn.items.compactMap { item -> OpenAIReplayReasoningEntry? in
+        guard case .reasoning(let entry, let plainText, let transcriptIndex) = item,
+          OpenAIReplayMetadata.matchesOrigin(entry.metadata, expectedOrigin: origin)
+        else {
           return nil
-        }.joined()
+        }
         return OpenAIReplayReasoningEntry(
+          transcriptIndex: transcriptIndex,
+          wireOrder: OpenAIReplayMetadata.int(for: OpenAIReplayMetadata.outputOrder, in: entry.metadata)
+            ?? transcriptIndex,
+          hasEncodedInCore: false,
           plainText: plainText,
           signature: entry.signature,
           metadata: OpenAIReplayMetadata.stringValues(in: entry.metadata),
+          source: item,
         )
       }
 
@@ -446,7 +447,7 @@ extension OpenAIChatCompletionsModel {
       msg["content"] = .null
     } else if !finalContent.isEmpty {
       msg["content"] = .string(finalContent)
-    } else if !hasReplayedReasoning && !hasMatchingOriginReasoning {
+    } else if !hasReplayedReasoning {
       return nil
     } else {
       msg["content"] = .string("")

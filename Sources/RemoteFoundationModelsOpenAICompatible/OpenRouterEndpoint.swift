@@ -58,13 +58,16 @@ extension RemoteEndpoint where API == OpenAICompatible {
     extraHeaders: [String: String] = [:],
     transport: any HTTPTransport = HTTPTransports.shared,
   ) -> Self {
+    let mergedHeaders = mergeOpenRouterAttributionHeaders(
+      extraHeaders: extraHeaders,
+      referer: referer,
+      title: title,
+    )
     guard
-      let endpoint = try? openRouter(
+      let endpoint = try? openAI(
         baseURL: region.baseURL,
         authentication: authentication,
-        referer: referer,
-        title: title,
-        extraHeaders: extraHeaders,
+        extraHeaders: mergedHeaders,
         transport: transport,
       )
     else {
@@ -79,7 +82,8 @@ extension RemoteEndpoint where API == OpenAICompatible {
   /// `X-OpenRouter-Title` attribution headers. Model discovery (`listModels()`) uses
   /// `GET .../models` without inference-only routing fields.
   ///
-  /// - Throws: `RemoteModelError.invalidConfiguration(message:)` for an invalid HTTP(S) address.
+  /// - Throws: `RemoteModelError.invalidConfiguration(message:)` for an invalid HTTP(S) address
+  ///   or conflicting attribution headers.
   public static func openRouter(
     baseURL: URL,
     authentication: RemoteAuthentication,
@@ -88,7 +92,7 @@ extension RemoteEndpoint where API == OpenAICompatible {
     extraHeaders: [String: String] = [:],
     transport: any HTTPTransport = HTTPTransports.shared,
   ) throws -> Self {
-    let mergedHeaders = mergeOpenRouterAttributionHeaders(
+    let mergedHeaders = try mergeOpenRouterAttributionHeadersValidating(
       extraHeaders: extraHeaders,
       referer: referer,
       title: title,
@@ -108,8 +112,19 @@ private func mergeOpenRouterAttributionHeaders(
   title: String?,
 ) -> [String: String] {
   var merged = extraHeaders
-  insertAttributionHeader(named: "HTTP-Referer", value: referer, into: &merged)
-  insertAttributionHeader(named: "X-OpenRouter-Title", value: title, into: &merged)
+  try? insertAttributionHeader(named: "HTTP-Referer", value: referer, into: &merged, throwOnConflict: false)
+  try? insertAttributionHeader(named: "X-OpenRouter-Title", value: title, into: &merged, throwOnConflict: false)
+  return merged
+}
+
+private func mergeOpenRouterAttributionHeadersValidating(
+  extraHeaders: [String: String],
+  referer: String?,
+  title: String?,
+) throws -> [String: String] {
+  var merged = extraHeaders
+  try insertAttributionHeader(named: "HTTP-Referer", value: referer, into: &merged, throwOnConflict: true)
+  try insertAttributionHeader(named: "X-OpenRouter-Title", value: title, into: &merged, throwOnConflict: true)
   return merged
 }
 
@@ -117,7 +132,8 @@ private func insertAttributionHeader(
   named canonicalName: String,
   value rawValue: String?,
   into headers: inout [String: String],
-) {
+  throwOnConflict: Bool,
+) throws {
   guard let trimmedValue = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
     !trimmedValue.isEmpty
   else {
@@ -143,7 +159,13 @@ private func insertAttributionHeader(
     return
   }
 
-  // Preserve conflict so PreparedRequestHeaders throws RemoteModelError.invalidConfiguration.
+  if throwOnConflict {
+    throw RemoteModelError.invalidConfiguration(
+      message: "Conflicting \(canonicalName) header value in extraHeaders."
+    )
+  }
+
+  // Preserve conflict so PreparedRequestHeaders throws RemoteModelError.invalidConfiguration before auth.
   let conflictKey = [canonicalName, loweredTarget, canonicalName.uppercased()].first { headers[$0] == nil }
   headers[conflictKey ?? canonicalName] = trimmedValue
 }

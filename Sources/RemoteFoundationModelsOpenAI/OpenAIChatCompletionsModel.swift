@@ -224,6 +224,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       protocolID: String,
       roundPrefix: String,
       didEmitResponseText: Bool,
+      wireExtension: AnyOpenAICompatibleExtension?,
     ) -> OpenAINormalizedTurn {
       let prematureEOFMessage: String? =
         (isStreaming && !accumulator.seenDoneSentinel && accumulator.finishReason == nil)
@@ -231,16 +232,12 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
         : nil
 
       let extResult = streamExtension?.finalize()
-      let effectiveOrigin: String
-      if let served = extResult?.servedModelID?.trimmingCharacters(in: .whitespacesAndNewlines), !served.isEmpty {
-        effectiveOrigin = EndpointURLResolver.makeCanonicalOrigin(
-          endpointURL: resolvedEndpoint.url,
-          protocolID: protocolID,
-          modelID: served,
-        )
-      } else {
-        effectiveOrigin = resolvedEndpoint.canonicalOrigin
-      }
+      let effectiveOrigin = OpenAIReplayOrigin.effectiveOrigin(
+        resolvedEndpoint: resolvedEndpoint,
+        protocolID: protocolID,
+        servedModelID: extResult?.servedModelID,
+        wireExtension: wireExtension,
+      )
 
       let reasoningItems: [OpenAINormalizedReasoningItem]
       if let extResult {

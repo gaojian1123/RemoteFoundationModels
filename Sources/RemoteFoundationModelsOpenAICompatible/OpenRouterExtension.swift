@@ -103,6 +103,10 @@ struct OpenRouterExtension: OpenAICompatibleExtension {
     try options.validate()
   }
 
+  func canonicalOriginModelID(for modelID: String) -> String {
+    OpenRouterModelID.canonicalOriginModelID(for: modelID)
+  }
+
   func effectiveReasoningScope(base: ReasoningReplayScope?) -> ReasoningReplayScope? {
     switch options.reasoningReplay {
     case .disabled:
@@ -138,15 +142,19 @@ struct OpenRouterExtension: OpenAICompatibleExtension {
     switch context.wireProtocol {
     case .responses:
       if !allowsReplay {
-        payload.responsesItems.removeAll { $0["type"] == .string("reasoning") }
+        payload.responsesItems.removeAll { record in
+          if case .reasoning = record.source { return true }
+          return record.item["type"] == .string("reasoning")
+        }
         return
       }
       // Preserve OpenRouter Responses reasoning items that carry a `signature` without `encrypted_content`.
-      guard !payload.responsesItems.isEmpty else { return }
-      var signedOnlyItems: [JSONObject] = []
       for entry in context.sameOriginReasonings {
         let hasEncrypted = !(entry.metadata[OpenRouterReplayMetadata.encryptedContent]?.isEmpty ?? true)
-        guard !hasEncrypted,
+        let hasSignatureData = !(entry.signature?.isEmpty ?? true)
+        guard !entry.hasEncodedInCore,
+          !hasEncrypted,
+          !hasSignatureData,
           let rawJSON = entry.metadata[OpenRouterReplayMetadata.itemJSON],
           var itemObj = try? JSONObject.parse(rawJSON),
           itemObj["type"] == .string("reasoning"),
@@ -161,13 +169,12 @@ struct OpenRouterExtension: OpenAICompatibleExtension {
             ? .array([])
             : .array([.object(["type": .string("summary_text"), "text": .string(entry.plainText)])])
         }
-        guard !Self.containsDisallowedMedia(in: itemObj) else { continue }
-        if !payload.responsesItems.contains(itemObj) {
-          signedOnlyItems.append(itemObj)
-        }
-      }
-      if !signedOnlyItems.isEmpty {
-        payload.responsesItems.insert(contentsOf: signedOnlyItems, at: 0)
+        payload.responsesItems.append(
+          OpenAIResponsesReplayRecord(
+            wireOrder: entry.wireOrder,
+            item: itemObj,
+            source: entry.source,
+          ))
       }
 
     case .chatCompletions:
@@ -210,15 +217,6 @@ struct OpenRouterExtension: OpenAICompatibleExtension {
 
       payload.chatAssistantMessage = msg
     }
-  }
-
-  private static func containsDisallowedMedia(in item: JSONObject) -> Bool {
-    func hasMedia(_ value: JSONValue?) -> Bool {
-      if let blocks = value?.arrayValue { return blocks.contains(where: hasMedia) }
-      guard let type = value?["type"]?.stringValue else { return false }
-      return type == "input_image" || type == "input_file"
-    }
-    return hasMedia(item["content"]) || hasMedia(item["summary"]) || hasMedia(item["result"])
   }
 }
 

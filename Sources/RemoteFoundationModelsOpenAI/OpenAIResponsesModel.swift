@@ -198,6 +198,9 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
   struct TurnDecoder: OpenAITurnDecoder {
     private var accumulator: OpenAIResponsesSSEAccumulator
     private var streamExtension: (any OpenAIStreamExtension)?
+    private var extensionText = ""
+    private var extensionReasoningText = ""
+    private var extensionHandledMessageContent = false
     private let structuredEntryKey: String?
     private let defaultImageFormat: ModelSupport.ImageOutputFormat
     private let suppressesCitationOffsets: Bool
@@ -231,18 +234,12 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       if let errorPayload = accumulator.wireErrorPayload {
         throw attempt.decodeEmbeddedError(from: errorPayload)
       }
-      var deltas = mapEmissions(emissions)
-      if let payload = accumulator.lastValidPayload,
-        let update = streamExtension?.ingest(payload: payload, streaming: true, toolCalls: [])
-      {
-        deltas.append(contentsOf: mapExtensionDeltas(update.deltas))
-      }
-      return deltas
+      return combineWithExtension(emissions: emissions, streaming: true, includeFinish: false)
     }
 
     mutating func finishSSE() -> [OpenAITurnDelta] {
       guard let extDeltas = streamExtension?.finish(), !extDeltas.isEmpty else { return [] }
-      return mapExtensionDeltas(extDeltas)
+      return recordAndMapExtensionDeltas(extDeltas)
     }
 
     mutating func ingestUnaryJSON(_ root: JSONObject, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
@@ -253,16 +250,37 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       if let errorPayload = accumulator.wireErrorPayload {
         throw attempt.decodeEmbeddedError(from: errorPayload)
       }
-      var deltas = mapEmissions(emissions)
+      return combineWithExtension(emissions: emissions, streaming: false, includeFinish: true)
+    }
+
+    private mutating func combineWithExtension(
+      emissions: [OpenAIResponsesSSEAccumulator.Emission],
+      streaming: Bool,
+      includeFinish: Bool,
+    ) -> [OpenAITurnDelta] {
+      var extensionDeltas: [OpenAIExtensionStreamDelta] = []
+      var suppressCoreText = extensionHandledMessageContent
       if let payload = accumulator.lastValidPayload,
-        let update = streamExtension?.ingest(payload: payload, streaming: false, toolCalls: [])
+        let update = streamExtension?.ingest(
+          payload: payload,
+          streaming: streaming,
+          toolCalls: accumulator.lastToolCallDeltas,
+        )
       {
-        deltas.append(contentsOf: mapExtensionDeltas(update.deltas))
+        if update.handledMessageContent {
+          extensionHandledMessageContent = true
+          suppressCoreText = true
+        }
+        extensionDeltas = update.deltas
       }
-      if let extDeltas = streamExtension?.finish(), !extDeltas.isEmpty {
-        deltas.append(contentsOf: mapExtensionDeltas(extDeltas))
+      if includeFinish, let finished = streamExtension?.finish(), !finished.isEmpty {
+        extensionDeltas.append(contentsOf: finished)
       }
-      return deltas
+      let coreDeltas = mapEmissions(emissions).filter { delta in
+        if suppressCoreText, case .text = delta { return false }
+        return true
+      }
+      return coreDeltas + recordAndMapExtensionDeltas(extensionDeltas)
     }
 
     func finalize(
@@ -271,6 +289,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       protocolID: String,
       roundPrefix: String,
       didEmitResponseText: Bool,
+      wireExtension: AnyOpenAICompatibleExtension?,
     ) -> OpenAINormalizedTurn {
       let prematureEOFMessage: String?
       if isStreaming && !accumulator.seenCompleted && accumulator.incompleteReason == nil {
@@ -283,18 +302,14 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       }
 
       let extResult = streamExtension?.finalize()
-      let effectiveOrigin: String
-      if let served = extResult?.servedModelID?.trimmingCharacters(in: .whitespacesAndNewlines), !served.isEmpty {
-        effectiveOrigin = EndpointURLResolver.makeCanonicalOrigin(
-          endpointURL: resolvedEndpoint.url,
-          protocolID: protocolID,
-          modelID: served,
-        )
-      } else {
-        effectiveOrigin = resolvedEndpoint.canonicalOrigin
-      }
+      let effectiveOrigin = OpenAIReplayOrigin.effectiveOrigin(
+        resolvedEndpoint: resolvedEndpoint,
+        protocolID: protocolID,
+        servedModelID: extResult?.servedModelID,
+        wireExtension: wireExtension,
+      )
 
-      let reasoningItems = accumulator.extractReasoningItems().map { item in
+      var reasoningItems = accumulator.extractReasoningItems().map { item in
         var meta: [String: any ConvertibleToGeneratedContent & Sendable] = [
           OpenAIReplayMetadata.origin: effectiveOrigin,
           OpenAIReplayMetadata.wireKind: "responses_reasoning",
@@ -312,14 +327,52 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         )
       }
 
+      if let extResult {
+        var extReasoningMeta: [String: any ConvertibleToGeneratedContent & Sendable] = [:]
+        for (key, value) in extResult.reasoningReplayMetadata where !value.isEmpty {
+          extReasoningMeta[key] = value
+        }
+        let extSignature = extResult.reasoningSignature.flatMap { $0.isEmpty ? nil : $0 }
+        let hasExtReasoning = !extReasoningMeta.isEmpty || extSignature != nil || !extensionReasoningText.isEmpty
+        if hasExtReasoning {
+          if extensionReasoningText.isEmpty, let lastIndex = reasoningItems.indices.last {
+            for (key, value) in extReasoningMeta where reasoningItems[lastIndex].metadata[key] == nil {
+              reasoningItems[lastIndex].metadata[key] = value
+            }
+            if reasoningItems[lastIndex].signature == nil, let extSignature {
+              reasoningItems[lastIndex].signature = extSignature
+            }
+          } else {
+            let minOrder = accumulator.orderedIndices.map(accumulator.replayOrder(for:)).min() ?? 0
+            extReasoningMeta[OpenAIReplayMetadata.origin] = effectiveOrigin
+            extReasoningMeta[OpenAIReplayMetadata.wireKind] = "responses_reasoning"
+            extReasoningMeta[OpenAIReplayMetadata.outputOrder] = minOrder
+            reasoningItems.append(
+              OpenAINormalizedReasoningItem(
+                entryKey: "reasoning_ext",
+                visibleText: extensionReasoningText,
+                signature: extSignature,
+                metadata: extReasoningMeta,
+              ))
+          }
+        }
+      }
+
       var toolCalls = accumulator.extractFunctionCalls().map { call in
         let arguments = call.arguments.trimmed
-        var meta: [String: any ConvertibleToGeneratedContent & Sendable] = [
-          OpenAIReplayMetadata.origin: effectiveOrigin,
-          OpenAIReplayMetadata.wireKind: "responses_function_call",
-          OpenAIReplayMetadata.rawArguments: arguments,
-          OpenAIReplayMetadata.outputOrder: accumulator.replayOrder(for: call.outputIndex),
-        ]
+        var meta: [String: any ConvertibleToGeneratedContent & Sendable] = [:]
+        if let extResult {
+          let slot = OpenAIToolCallSlot(index: call.outputIndex, order: 0)
+          if let extCallMeta = extResult.toolCallReplayMetadata[slot] {
+            for (key, value) in extCallMeta where !value.isEmpty {
+              meta[key] = value
+            }
+          }
+        }
+        meta[OpenAIReplayMetadata.origin] = effectiveOrigin
+        meta[OpenAIReplayMetadata.wireKind] = "responses_function_call"
+        meta[OpenAIReplayMetadata.rawArguments] = arguments
+        meta[OpenAIReplayMetadata.outputOrder] = accumulator.replayOrder(for: call.outputIndex)
         meta[OpenAIReplayMetadata.itemJSON] = call.replayJSON
         return OpenAINormalizedToolCall(
           callID: call.callID,
@@ -345,10 +398,13 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         displayedKeys = Set(messages.map(\.entryKey))
       }
       let hostedItems = accumulator.extractHostedToolItems()
-      var heldMessages = records.compactMap { record -> JSONValue? in
-        guard !displayedKeys.contains(record.entryKey) else { return nil }
-        return ["at": .integer(Int64(record.order)), "item": .object(record.snapshot)]
-      }
+      var heldMessages: [JSONValue] =
+        extensionHandledMessageContent
+        ? []
+        : records.compactMap { record -> JSONValue? in
+          guard !displayedKeys.contains(record.entryKey) else { return nil }
+          return ["at": .integer(Int64(record.order)), "item": .object(record.snapshot)]
+        }
       heldMessages.append(
         contentsOf: OpenAIResponsesDataEntryBuilder.pairedShellReplayRecords(
           from: hostedItems,
@@ -410,15 +466,17 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       )
     }
 
-    private func mapExtensionDeltas(_ deltas: [OpenAIExtensionStreamDelta]) -> [OpenAITurnDelta] {
+    private mutating func recordAndMapExtensionDeltas(_ deltas: [OpenAIExtensionStreamDelta]) -> [OpenAITurnDelta] {
       deltas.compactMap { delta in
         switch delta {
         case .reasoning(let text) where !text.isEmpty:
-          .reasoning(entryKey: "reasoning_ext", text: text)
+          extensionReasoningText += text
+          return .reasoning(entryKey: "reasoning_ext", text: text)
         case .text(let text) where !text.isEmpty:
-          .text(entryKey: structuredEntryKey ?? "resp_ext", text: text)
+          extensionText += text
+          return .text(entryKey: structuredEntryKey ?? "resp_ext", text: text)
         case .reasoning, .text:
-          nil
+          return nil
         }
       }
     }
@@ -444,7 +502,11 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         OpenAIReplayMetadata.origin: origin,
         OpenAIReplayMetadata.wireKind: "responses_message",
       ]
-      let messages = records.compactMap { item -> OpenAINormalizedMessage? in
+      if extensionHandledMessageContent {
+        guard !extensionText.isEmpty else { return [] }
+        return [.init(entryKey: structuredEntryKey ?? "resp_ext", text: extensionText, metadata: base)]
+      }
+      var messages = records.compactMap { item -> OpenAINormalizedMessage? in
         guard let text = item.visibleText else { return nil }
         var meta = base
         meta[OpenAIReplayMetadata.outputOrder] = item.order
@@ -458,7 +520,10 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       if !accumulator.fallbackOutputText.isEmpty,
         messages.isEmpty || (accumulator.usesEnvelope && messages.allSatisfy({ $0.text.allSatisfy(\.isWhitespace) }))
       {
-        return [.init(entryKey: "resp_fallback", text: accumulator.fallbackOutputText, metadata: base)]
+        messages = [.init(entryKey: "resp_fallback", text: accumulator.fallbackOutputText, metadata: base)]
+      }
+      if !extensionText.isEmpty {
+        messages.append(.init(entryKey: structuredEntryKey ?? "resp_ext", text: extensionText, metadata: base))
       }
       return messages
     }

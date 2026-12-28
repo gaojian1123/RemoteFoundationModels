@@ -142,6 +142,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   private(set) var incompleteReason: String?
   private(set) var wireErrorPayload: JSONObject?
   private(set) var lastValidPayload: JSONObject?
+  var lastToolCallDeltas: [OpenAIStreamToolCallDelta] = []
 
   init(
     suppressesCommentaryForStructuredOutput: Bool,
@@ -160,6 +161,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
   mutating func process(event: SSEEvent) -> [Emission] {
     lastValidPayload = nil
+    lastToolCallDeltas = []
     let trimmed = event.data.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return [] }
     if event.isDoneSentinel {
@@ -216,6 +218,11 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
         itemsByIndex[outputIndex] = slot
         if let itemID = slot.itemID, !itemID.isEmpty {
           indexByItemID[itemID] = outputIndex
+        }
+        if slot.type == "function_call" {
+          lastToolCallDeltas.append(
+            OpenAIStreamToolCallDelta(slot: OpenAIToolCallSlot(index: outputIndex, order: 0), rawObject: item)
+          )
         }
         return publishText(at: outputIndex)
       }
@@ -282,6 +289,9 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       }
       slot.arguments.append(delta)
       itemsByIndex[outputIndex] = slot
+      lastToolCallDeltas.append(
+        OpenAIStreamToolCallDelta(slot: OpenAIToolCallSlot(index: outputIndex, order: 0), rawObject: obj)
+      )
       return []
 
     case "response.function_call_arguments.done":
@@ -301,6 +311,9 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       }
       slot.arguments.mergeFinal(obj["arguments"])
       itemsByIndex[outputIndex] = slot
+      lastToolCallDeltas.append(
+        OpenAIStreamToolCallDelta(slot: OpenAIToolCallSlot(index: outputIndex, order: 0), rawObject: obj)
+      )
       return []
 
     case "response.output_text.annotation.added":
@@ -434,6 +447,11 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       if let itemID = slot.itemID, !itemID.isEmpty {
         indexByItemID[itemID] = outputIndex
       }
+      if slot.type == "function_call" {
+        lastToolCallDeltas.append(
+          OpenAIStreamToolCallDelta(slot: OpenAIToolCallSlot(index: outputIndex, order: 0), rawObject: item)
+        )
+      }
       return emissions + publishText(at: outputIndex)
 
     case "response.completed", "response.incomplete":
@@ -455,6 +473,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
   mutating func ingestNonStreamingJSON(_ root: JSONObject) -> [Emission] {
     lastValidPayload = nil
+    lastToolCallDeltas = []
     if RemoteHTTPClient.hasCancellationStatus(in: root) {
       wireErrorPayload = Self.cancelledErrorPayload
       return []

@@ -443,4 +443,208 @@ struct OpenAICompatibleExtensionSeamTests {
         $0["role"] == .string("assistant") && $0["content"]?[0]?["text"] == .string("Done A")
       })
   }
+
+  @Test(
+    "Responses Hook 3 integrates extension text deltas for schema validation, honors handledMessageContent, forwards tool-call deltas, and persists replay metadata"
+  )
+  func responsesHook3FullSymmetry() async throws {
+    struct Hook3ResponsesExtension: OpenAICompatibleExtension {
+      func effectiveReasoningScope(base: ReasoningReplayScope?) -> ReasoningReplayScope? {
+        .allTurns
+      }
+
+      func makeStreamExtension(wireProtocol: OpenAIWireProtocol) -> (any OpenAIStreamExtension)? {
+        guard wireProtocol == .responses else { return nil }
+        return Hook3ResponsesStreamExtension()
+      }
+
+      func encodeReplay(_ payload: inout OpenAIReplayPayload, context: OpenAIReplayContext) {
+        guard context.wireProtocol == .responses else { return }
+        // Stamp extension-persisted tool call replay metadata onto the corresponding function_call record.
+        for call in context.toolCalls where call.isSameOrigin {
+          if let sig = call.metadata["mock.tc_sig"],
+            let idx = payload.responsesItems.firstIndex(where: {
+              $0.item["type"] == .string("function_call") && $0.item["call_id"] == .string(call.callID)
+            })
+          {
+            payload.responsesItems[idx].item["replayed_tc_sig"] = .string(sig)
+          }
+        }
+        // Stamp extension-persisted reasoning metadata onto the corresponding reasoning record.
+        for entry in context.sameOriginReasonings {
+          if let rsMeta = entry.metadata["mock.rs_meta"],
+            let idx = payload.responsesItems.firstIndex(where: { $0.item["type"] == .string("reasoning") })
+          {
+            payload.responsesItems[idx].item["replayed_rs_meta"] = .string(rsMeta)
+          }
+        }
+      }
+    }
+
+    struct Hook3ResponsesStreamExtension: OpenAIStreamExtension {
+      private var tcSigs: [OpenAIToolCallSlot: String] = [:]
+      private var reasoningSig: String?
+      private var reasoningMeta: String?
+      private var observedUnaryToolCall = false
+
+      mutating func ingest(
+        payload: JSONObject,
+        streaming: Bool,
+        toolCalls: [OpenAIStreamToolCallDelta],
+      ) -> OpenAIStreamExtensionUpdate {
+        for tc in toolCalls {
+          if !streaming { observedUnaryToolCall = true }
+          if let sig = tc.rawObject["vendor_tc_sig"]?.stringValue, !sig.isEmpty {
+            tcSigs[tc.slot] = sig
+          }
+        }
+        let container = payload["response"]?.objectValue ?? payload
+        if let sig = container["vendor_rs_sig"]?.stringValue, !sig.isEmpty {
+          reasoningSig = sig
+        }
+        if let meta = container["vendor_rs_meta"]?.stringValue, !meta.isEmpty {
+          reasoningMeta = meta
+        }
+
+        // Case A: handledMessageContent == true strips "RAW_PREFIX" from output_text.delta.
+        if payload["type"] == .string("response.output_text.delta"),
+          let delta = payload["delta"]?.stringValue,
+          delta.hasPrefix("RAW_PREFIX")
+        {
+          let cleaned = String(delta.dropFirst("RAW_PREFIX".count))
+          return OpenAIStreamExtensionUpdate(
+            deltas: [.reasoning("stripped"), .text(cleaned)],
+            handledMessageContent: true,
+          )
+        }
+
+        // Case B: handledMessageContent == false emits text from custom vendor_text field.
+        if let vendorText = container["vendor_text"]?.stringValue, !vendorText.isEmpty {
+          return OpenAIStreamExtensionUpdate(
+            deltas: [.text(vendorText)],
+            handledMessageContent: false,
+          )
+        }
+
+        return OpenAIStreamExtensionUpdate()
+      }
+
+      func finalize() -> OpenAIExtensionTurnResult {
+        var tcMeta: [OpenAIToolCallSlot: [String: String]] = [:]
+        for (slot, sig) in tcSigs {
+          tcMeta[slot] = [
+            "mock.tc_sig": sig,
+            "mock.unary": observedUnaryToolCall ? "true" : "false",
+          ]
+        }
+        var rsMeta: [String: String] = [:]
+        if let reasoningMeta { rsMeta["mock.rs_meta"] = reasoningMeta }
+        return OpenAIExtensionTurnResult(
+          reasoningSignature: reasoningSig.map { Data($0.utf8) },
+          reasoningReplayMetadata: rsMeta,
+          toolCallReplayMetadata: tcMeta,
+        )
+      }
+    }
+
+    // 1. Valid extension-rewritten text with handledMessageContent: true passes schema validation.
+    let rewrittenValidSSE = """
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m1","delta":"RAW_PREFIX{\\"score\\":7}"}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"r_ok","status":"completed","output":[{"type":"message","id":"m1","role":"assistant","content":[{"type":"output_text","text":"RAW_PREFIX{\\"score\\":7}"}]}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}}
+
+      """
+    // 2. Out-of-range extension-rewritten text MUST fail GenerationSchema validation (not be dropped!).
+    let rewrittenInvalidSSE = """
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m2","delta":"RAW_PREFIX{\\"score\\":99}"}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"r_bad","status":"completed","output":[{"type":"message","id":"m2","role":"assistant","content":[{"type":"output_text","text":"RAW_PREFIX{\\"score\\":99}"}]}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}}
+
+      """
+    // 3. Extension-emitted text from a custom vendor field (no core output_text) is validated by schema.
+    let vendorTextUnary =
+      #"{"id":"r_v","status":"completed","vendor_text":"{\"score\":5}","output":[],"usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6}}"#
+    let vendorTextInvalidUnary =
+      #"{"id":"r_vbad","status":"completed","vendor_text":"{\"score\":42}","output":[],"usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6}}"#
+
+    // 4. Streaming tool-call delta observation + reasoningSignature/reasoningReplayMetadata + toolCallReplayMetadata persistence.
+    let toolStreamRound1 = """
+      event: response.output_item.added
+      data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_h3_1","name":"seam_echo","arguments":"","vendor_tc_sig":"tc-sig-stream"}}
+
+      event: response.function_call_arguments.delta
+      data: {"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_1","delta":"{\\"text\\":\\"hi\\"}"}
+
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_h3_1","name":"seam_echo","arguments":"{\\"text\\":\\"hi\\"}"}}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"r_tc1","status":"completed","vendor_rs_sig":"ext-rsig-1","vendor_rs_meta":"rs-val-1","output":[{"type":"function_call","id":"fc_1","call_id":"call_h3_1","name":"seam_echo","arguments":"{\\"text\\":\\"hi\\"}"}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}
+
+      """
+    let toolUnaryRound2 =
+      #"{"id":"r_tc2","status":"completed","output":[{"type":"function_call","id":"fc_2","call_id":"call_h3_2","name":"seam_echo","arguments":"{\"text\":\"two\"}","vendor_tc_sig":"tc-sig-unary"}],"usage":{"input_tokens":11,"output_tokens":5,"total_tokens":16}}"#
+    let toolFinalRound3 =
+      #"{"id":"r_tc3","status":"completed","output":[{"type":"message","id":"m_fin","role":"assistant","content":[{"type":"output_text","text":"All done"}]}],"usage":{"input_tokens":12,"output_tokens":3,"total_tokens":15}}"#
+
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(rewrittenValidSSE.utf8)]),
+      .stream(chunks: [Data(rewrittenInvalidSSE.utf8)]),
+      .json(body: vendorTextUnary),
+      .json(body: vendorTextInvalidUnary),
+      .stream(chunks: [Data(toolStreamRound1.utf8)]),
+      .json(body: toolUnaryRound2),
+      .json(body: toolFinalRound3),
+    ])
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let model = OpenAIResponsesModel(
+      id: "gpt-5.2",
+      endpoint: endpoint,
+      options: .init(execution: .init(retryPolicy: .disabled), reasoningScope: .allTurns),
+      wireExtension: AnyOpenAICompatibleExtension(Hook3ResponsesExtension()),
+    )
+
+    let schemaSession = LanguageModelSession(model: model)
+    let ok = try await schemaSession.respond(to: "Rate", generating: SeamBoundedScore.self)
+    #expect(ok.content.score == 7)
+
+    await #expect(throws: GeneratedContent.ParsingError.self) {
+      _ = try await LanguageModelSession(model: model).respond(to: "Bad", generating: SeamBoundedScore.self)
+    }
+
+    let vendorSession = LanguageModelSession(model: model)
+    let vendorOk = try await vendorSession.respond(to: "Vendor", generating: SeamBoundedScore.self)
+    #expect(vendorOk.content.score == 5)
+
+    await #expect(throws: GeneratedContent.ParsingError.self) {
+      _ = try await LanguageModelSession(model: model).respond(to: "Vendor bad", generating: SeamBoundedScore.self)
+    }
+
+    let toolSession = LanguageModelSession(model: model, tools: [SeamEchoTool()])
+    let finalReply = try await toolSession.respond(to: "Echo twice")
+    #expect(finalReply.content == "All done")
+
+    // Verify Round 2 request replayed streamed toolCallReplayMetadata AND reasoningSignature/reasoningReplayMetadata.
+    let round2Body = try TestJSON.parse(try #require(transport.recordedRequests[5].body))
+    let round2Input = try #require(round2Body["input"]?.arrayValue)
+    let replayedReasoning = try #require(round2Input.first { $0["type"] == .string("reasoning") })
+    #expect(replayedReasoning["encrypted_content"] == .string("ext-rsig-1"))
+    #expect(replayedReasoning["replayed_rs_meta"] == .string("rs-val-1"))
+    let replayedCall1 = try #require(
+      round2Input.first { $0["type"] == .string("function_call") && $0["call_id"] == .string("call_h3_1") }
+    )
+    #expect(replayedCall1["replayed_tc_sig"] == .string("tc-sig-stream"))
+
+    // Verify Round 3 request also replayed unary toolCallReplayMetadata.
+    let round3Body = try TestJSON.parse(try #require(transport.recordedRequests[6].body))
+    let round3Input = try #require(round3Body["input"]?.arrayValue)
+    let replayedCall2 = try #require(
+      round3Input.first { $0["type"] == .string("function_call") && $0["call_id"] == .string("call_h3_2") }
+    )
+    #expect(replayedCall2["replayed_tc_sig"] == .string("tc-sig-unary"))
+  }
 }

@@ -75,6 +75,7 @@ protocol OpenAITurnDecoder: Sendable {
     protocolID: String,
     roundPrefix: String,
     didEmitResponseText: Bool,
+    wireExtension: AnyOpenAICompatibleExtension?,
   ) -> OpenAINormalizedTurn
 }
 
@@ -133,11 +134,20 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
 
     // 1. Validate extension config and resolve inference endpoint + canonical origin once.
     try configuration.wireExtension?.base.validateConfiguration(modelID: configuration.modelID)
-    let resolvedEndpoint = try EndpointURLResolver.resolveInference(
+    let baseResolved = try EndpointURLResolver.resolveInference(
       executorURL: configuration.executorURL,
       runtimeURL: configuration.runtimeURL,
       protocolID: dialect.protocolID,
       modelID: configuration.modelID,
+    )
+    let resolvedEndpoint = ResolvedInferenceEndpoint(
+      url: baseResolved.url,
+      canonicalOrigin: OpenAIReplayOrigin.effectiveOrigin(
+        endpointURL: baseResolved.url,
+        protocolID: dialect.protocolID,
+        modelID: configuration.modelID,
+        wireExtension: configuration.wireExtension,
+      ),
     )
 
     // 2. Normalize transcript, tool pairing, attachments, and options once per turn.
@@ -299,6 +309,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       protocolID: dialect.protocolID,
       roundPrefix: roundPrefix,
       didEmitResponseText: sink.didEmitResponseText,
+      wireExtension: configuration.wireExtension,
     )
     try await finalizeTurn(
       turn,

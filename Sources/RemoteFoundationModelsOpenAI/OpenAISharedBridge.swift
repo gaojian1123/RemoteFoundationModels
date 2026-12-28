@@ -1,6 +1,6 @@
-import Foundation
+package import Foundation
 import FoundationModels
-import RemoteFoundationModelsCore
+package import RemoteFoundationModelsCore
 
 /// Keep malformed wire values invalid until the driver reports usage and validates all calls.
 struct OpenAIToolArguments: Sendable, Equatable {
@@ -139,5 +139,42 @@ enum OpenAIReplayMetadata {
       return false
     }
     return recorded == expectedOrigin
+  }
+}
+
+/// Resolves normalized Canonical Origins consistently across requested and served model identifiers.
+package enum OpenAIReplayOrigin {
+  package static func effectiveOrigin(
+    endpointURL: URL,
+    protocolID: String,
+    modelID: String,
+    wireExtension: AnyOpenAICompatibleExtension?,
+  ) -> String {
+    let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+    let canonical =
+      (wireExtension?.base.canonicalOriginModelID(for: trimmed) ?? trimmed)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    return EndpointURLResolver.makeCanonicalOrigin(
+      endpointURL: endpointURL,
+      protocolID: protocolID,
+      modelID: canonical.isEmpty ? trimmed : canonical,
+    )
+  }
+
+  package static func effectiveOrigin(
+    resolvedEndpoint: ResolvedInferenceEndpoint,
+    protocolID: String,
+    servedModelID: String?,
+    wireExtension: AnyOpenAICompatibleExtension?,
+  ) -> String {
+    guard let served = servedModelID?.trimmingCharacters(in: .whitespacesAndNewlines), !served.isEmpty else {
+      return resolvedEndpoint.canonicalOrigin
+    }
+    return effectiveOrigin(
+      endpointURL: resolvedEndpoint.url,
+      protocolID: protocolID,
+      modelID: served,
+      wireExtension: wireExtension,
+    )
   }
 }

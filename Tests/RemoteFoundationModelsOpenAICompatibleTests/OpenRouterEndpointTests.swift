@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import RemoteFoundationModelsOpenAICompatible
 import RemoteFoundationModelsTestSupport
+import Synchronization
 import Testing
 
 @Suite("OpenRouter endpoint, residency regions, attribution, and discovery")
@@ -166,5 +167,79 @@ struct OpenRouterEndpointTests {
     }
 
     #expect(transport.recordedRequests.count == 2)
+  }
+
+  @Test("Conflicting OpenRouter referer/title and extraHeaders fail with invalidConfiguration before authentication")
+  func conflictingAttributionHeadersFailBeforeAuthentication() async throws {
+    let authCalls = Mutex<Int>(0)
+    let countingAuth = RemoteAuthentication.apiKey {
+      authCalls.withLock { $0 += 1 }
+      return "sk-or-never-called"
+    }
+    let transport = StubHTTPTransport()
+
+    // 1. Throwing openRouter(baseURL:) rejects conflicting referer/title immediately on construction.
+    let proxyURL = try #require(URL(string: "https://proxy.example.test/openrouter/v1"))
+    #expect {
+      _ = try RemoteEndpoint.openRouter(
+        baseURL: proxyURL,
+        authentication: countingAuth,
+        referer: "https://app.example.test",
+        extraHeaders: ["http-referer": "https://other.example.test"],
+        transport: transport,
+      )
+    } throws: { error in
+      guard case RemoteModelError.invalidConfiguration = error else { return false }
+      return true
+    }
+
+    #expect {
+      _ = try RemoteEndpoint.openRouter(
+        baseURL: proxyURL,
+        authentication: countingAuth,
+        title: "My App",
+        extraHeaders: ["X-OpenRouter-Title": "Other App"],
+        transport: transport,
+      )
+    } throws: { error in
+      guard case RemoteModelError.invalidConfiguration = error else { return false }
+      return true
+    }
+
+    // 2. Non-throwing openRouter(region:) fails pre-auth on listModels() and on inference turns.
+    let regionRefererConflict = RemoteEndpoint.openRouter(
+      region: .global,
+      authentication: countingAuth,
+      referer: "https://app.example.test",
+      extraHeaders: ["HTTP-Referer": "https://other.example.test"],
+      transport: transport,
+    )
+    await #expect {
+      _ = try await regionRefererConflict.listModels(retryPolicy: .disabled)
+    } throws: { error in
+      guard case RemoteModelError.invalidConfiguration = error else { return false }
+      return true
+    }
+
+    let regionTitleConflict = RemoteEndpoint.openRouter(
+      region: .eu,
+      authentication: countingAuth,
+      title: "My App",
+      extraHeaders: ["x-openrouter-title": "Other App"],
+      transport: transport,
+    )
+    let chatModel = OpenAIChatCompletionsModel.openRouter(
+      id: "anthropic/claude-sonnet-4",
+      endpoint: regionTitleConflict,
+    )
+    await #expect {
+      _ = try await LanguageModelSession(model: chatModel).respond(to: "Hi")
+    } throws: { error in
+      guard case RemoteModelError.invalidConfiguration = error else { return false }
+      return true
+    }
+
+    #expect(authCalls.withLock { $0 } == 0)
+    #expect(transport.recordedRequests.isEmpty)
   }
 }

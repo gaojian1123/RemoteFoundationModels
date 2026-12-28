@@ -149,14 +149,47 @@ extension OpenAIStreamExtension {
 
 /// One historical reasoning entry whose `CanonicalOrigin` already matched the current turn.
 package struct OpenAIReplayReasoningEntry: Sendable {
+  package let transcriptIndex: Int
+  package let wireOrder: Int
+  package let hasEncodedInCore: Bool
   package let plainText: String
   package let signature: Data?
   package let metadata: [String: String]
+  package let source: BridgedGenerationRequest.AssistantTurn.Item
 
-  package init(plainText: String, signature: Data?, metadata: [String: String]) {
+  package init(
+    transcriptIndex: Int,
+    wireOrder: Int,
+    hasEncodedInCore: Bool = false,
+    plainText: String,
+    signature: Data?,
+    metadata: [String: String],
+    source: BridgedGenerationRequest.AssistantTurn.Item,
+  ) {
+    self.transcriptIndex = transcriptIndex
+    self.wireOrder = wireOrder
+    self.hasEncodedInCore = hasEncodedInCore
     self.plainText = plainText
     self.signature = signature
     self.metadata = metadata
+    self.source = source
+  }
+}
+
+/// One ordered Responses replay record pairing its wire object with its replay order and transcript source.
+package struct OpenAIResponsesReplayRecord: Sendable {
+  package var wireOrder: Int
+  package var item: JSONObject
+  package var source: BridgedGenerationRequest.AssistantTurn.Item
+
+  package init(
+    wireOrder: Int,
+    item: JSONObject,
+    source: BridgedGenerationRequest.AssistantTurn.Item,
+  ) {
+    self.wireOrder = wireOrder
+    self.item = item
+    self.source = source
   }
 }
 
@@ -217,13 +250,13 @@ package struct OpenAIReplayPayload: Sendable {
   package var chatAssistantMessage: JSONObject?
   package var chatContentPrefix: String?
   package var hasReplayedReasoning: Bool
-  package var responsesItems: [JSONObject]
+  package var responsesItems: [OpenAIResponsesReplayRecord]
 
   package init(
     chatAssistantMessage: JSONObject? = nil,
     chatContentPrefix: String? = nil,
     hasReplayedReasoning: Bool = false,
-    responsesItems: [JSONObject] = [],
+    responsesItems: [OpenAIResponsesReplayRecord] = [],
   ) {
     self.chatAssistantMessage = chatAssistantMessage
     self.chatContentPrefix = chatContentPrefix
@@ -241,6 +274,9 @@ package typealias OpenAIResponseMetadataObserver = @Sendable (any Sendable) -> V
 package protocol OpenAICompatibleExtension: Sendable, Hashable {
   /// Validates static extension configuration before authentication or HTTP dispatch.
   func validateConfiguration(modelID: String) throws
+
+  /// Normalizes a requested or served model identifier for Canonical Origin comparison.
+  func canonicalOriginModelID(for modelID: String) -> String
 
   /// Resolves the effective reasoning replay scope for transcript bridging.
   func effectiveReasoningScope(base: ReasoningReplayScope?) -> ReasoningReplayScope?
@@ -266,6 +302,7 @@ package protocol OpenAICompatibleExtension: Sendable, Hashable {
 
 extension OpenAICompatibleExtension {
   package func validateConfiguration(modelID: String) throws {}
+  package func canonicalOriginModelID(for modelID: String) -> String { modelID }
   package func effectiveReasoningScope(base: ReasoningReplayScope?) -> ReasoningReplayScope? { base }
   package func schemaPolicy(for base: OpenAISchemaPolicy) -> OpenAISchemaPolicy { base }
   package func prepareRequest(_ body: inout JSONObject, context: OpenAIRequestPreparationContext) throws {}

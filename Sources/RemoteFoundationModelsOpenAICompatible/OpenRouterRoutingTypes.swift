@@ -87,6 +87,21 @@ public enum OpenRouterModelID: Sendable {
     let base = trimmed.split(separator: ":", maxSplits: 1).first.map(String.init) ?? trimmed
     return OpenRouterRouter.allCases.contains { $0.rawValue == base }
   }
+
+  static func canonicalOriginModelID(for modelID: String) -> String {
+    let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    var components = trimmed.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+    guard let base = components.first, !base.isEmpty else { return trimmed }
+    let variantNames = Set(OpenRouterRoutingVariant.allCases.map(\.rawValue))
+    while components.count > 1,
+      let last = components.last,
+      variantNames.contains(last.lowercased())
+    {
+      components.removeLast()
+    }
+    return components.joined(separator: ":")
+  }
 }
 
 /// Per-percentile cutoff thresholds for OpenRouter latency or throughput preferences.

@@ -421,6 +421,8 @@ extension OpenAIResponsesModel {
     wireExtension: AnyOpenAICompatibleExtension?,
   ) throws -> [JSONValue] {
     var records: [OrderedOutputRecord] = []
+    var sameOriginReasonings: [OpenAIReplayReasoningEntry] = []
+    var replayToolCalls: [OpenAIReplayToolCall] = []
 
     func appendHeldMessages(
       from metadata: [String: GeneratedContent], fallbackOrder: Int,
@@ -449,40 +451,53 @@ extension OpenAIResponsesModel {
           continue
         }
 
+        let wireOrder =
+          OpenAIReplayMetadata.int(for: OpenAIReplayMetadata.outputOrder, in: reasoning.metadata) ?? transcriptIndex
         let encrypted =
           OpenAIReplayMetadata.string(for: OpenAIReplayMetadata.encryptedContent, in: reasoning.metadata)
           ?? reasoning.signature.flatMap { String(data: $0, encoding: .utf8) }
+        let hasEncodedInCore = !(encrypted?.isEmpty ?? true)
 
-        // Stateless replay requires non-empty `encrypted_content`.
-        guard let encrypted, !encrypted.isEmpty else { continue }
-
-        var itemObj = JSONObject()
-        if let verbatim = OpenAIReplayMetadata.string(for: OpenAIReplayMetadata.itemJSON, in: reasoning.metadata),
-          let parsed = try? JSONObject.parse(verbatim)
-        {
-          itemObj = parsed
-        }
-        itemObj["type"] = .string("reasoning")
-        if itemObj["summary"]?.arrayValue == nil {
-          if !plainText.isEmpty {
-            itemObj["summary"] = .array([
-              .object(["type": .string("summary_text"), "text": .string(plainText)])
-            ])
-          } else {
-            itemObj["summary"] = .array([])
+        if let encrypted, !encrypted.isEmpty {
+          var itemObj = JSONObject()
+          if let verbatim = OpenAIReplayMetadata.string(for: OpenAIReplayMetadata.itemJSON, in: reasoning.metadata),
+            let parsed = try? JSONObject.parse(verbatim)
+          {
+            itemObj = parsed
           }
-        }
-        itemObj["encrypted_content"] = .string(encrypted)
+          itemObj["type"] = .string("reasoning")
+          if itemObj["summary"]?.arrayValue == nil {
+            if !plainText.isEmpty {
+              itemObj["summary"] = .array([
+                .object(["type": .string("summary_text"), "text": .string(plainText)])
+              ])
+            } else {
+              itemObj["summary"] = .array([])
+            }
+          }
+          itemObj["encrypted_content"] = .string(encrypted)
 
-        let wireOrder =
-          OpenAIReplayMetadata.int(for: OpenAIReplayMetadata.outputOrder, in: reasoning.metadata) ?? transcriptIndex
-        records.append(
-          OrderedOutputRecord(
-            sequenceIndex: records.count,
-            wireOrder: wireOrder,
-            item: itemObj,
-            source: item,
-          ))
+          records.append(
+            OrderedOutputRecord(
+              sequenceIndex: records.count,
+              wireOrder: wireOrder,
+              item: itemObj,
+              source: item,
+            ))
+        }
+
+        if wireExtension != nil {
+          sameOriginReasonings.append(
+            OpenAIReplayReasoningEntry(
+              transcriptIndex: transcriptIndex,
+              wireOrder: wireOrder,
+              hasEncodedInCore: hasEncodedInCore,
+              plainText: plainText,
+              signature: reasoning.signature,
+              metadata: OpenAIReplayMetadata.stringValues(in: reasoning.metadata),
+              source: item,
+            ))
+        }
 
       case .response(let response, let plainText, let transcriptIndex):
         let sameOrigin = OpenAIReplayMetadata.matchesOrigin(response.metadata, expectedOrigin: origin)
@@ -548,10 +563,45 @@ extension OpenAIResponsesModel {
             item: itemObj,
             source: item,
           ))
+        if wireExtension != nil {
+          replayToolCalls.append(
+            OpenAIReplayToolCall(
+              index: replayToolCalls.count,
+              callID: call.id,
+              toolName: call.toolName,
+              isSameOrigin: sameOrigin,
+              metadata: sameOrigin ? OpenAIReplayMetadata.stringValues(in: call.metadata) : [:],
+            ))
+        }
 
       case .data:
         // Responses (`store: false`) doesn't replay assistant media items; apps reuse media via Attachment.
         continue
+      }
+    }
+
+    if let wireExtension {
+      var payload = OpenAIReplayPayload(
+        responsesItems: records.map {
+          OpenAIResponsesReplayRecord(wireOrder: $0.wireOrder, item: $0.item, source: $0.source)
+        }
+      )
+      let context = OpenAIReplayContext(
+        wireProtocol: .responses,
+        origin: origin,
+        allowsReasoningReplay: assistantTurn.allowsReasoningReplay,
+        sameOriginReasonings: sameOriginReasonings,
+        toolCalls: replayToolCalls,
+        hasReplayedAudioID: false,
+      )
+      wireExtension.base.encodeReplay(&payload, context: context)
+      records = payload.responsesItems.enumerated().map { idx, record in
+        OrderedOutputRecord(
+          sequenceIndex: idx,
+          wireOrder: record.wireOrder,
+          item: record.item,
+          source: record.source,
+        )
       }
     }
 
@@ -568,50 +618,12 @@ extension OpenAIResponsesModel {
       trimmed.removeLast()
     }
 
-    let validatedItems = try trimmed.map { record -> JSONObject in
+    return try trimmed.map { record -> JSONValue in
       try assistantTurn.validateReplay(
         record.item, from: record.source,
         imageType: "input_image", fileType: "input_file",
       )
-      return record.item
+      return .object(record.item)
     }
-
-    guard let wireExtension else {
-      return validatedItems.map(JSONValue.object)
-    }
-
-    let sameOriginReasonings = assistantTurn.reasonings.compactMap { entry -> OpenAIReplayReasoningEntry? in
-      guard OpenAIReplayMetadata.matchesOrigin(entry.metadata, expectedOrigin: origin) else { return nil }
-      let plainText = entry.segments.compactMap { segment -> String? in
-        if case .text(let part) = segment { return part.content }
-        return nil
-      }.joined()
-      return OpenAIReplayReasoningEntry(
-        plainText: plainText,
-        signature: entry.signature,
-        metadata: OpenAIReplayMetadata.stringValues(in: entry.metadata),
-      )
-    }
-    let replayToolCalls = assistantTurn.toolCalls.enumerated().map { idx, call in
-      let sameOrigin = OpenAIReplayMetadata.matchesOrigin(call.metadata, expectedOrigin: origin)
-      return OpenAIReplayToolCall(
-        index: idx,
-        callID: call.id,
-        toolName: call.toolName,
-        isSameOrigin: sameOrigin,
-        metadata: sameOrigin ? OpenAIReplayMetadata.stringValues(in: call.metadata) : [:],
-      )
-    }
-    var payload = OpenAIReplayPayload(responsesItems: validatedItems)
-    let context = OpenAIReplayContext(
-      wireProtocol: .responses,
-      origin: origin,
-      allowsReasoningReplay: assistantTurn.allowsReasoningReplay,
-      sameOriginReasonings: sameOriginReasonings,
-      toolCalls: replayToolCalls,
-      hasReplayedAudioID: false,
-    )
-    wireExtension.base.encodeReplay(&payload, context: context)
-    return payload.responsesItems.map(JSONValue.object)
   }
 }

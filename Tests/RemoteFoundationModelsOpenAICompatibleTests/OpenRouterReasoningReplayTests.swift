@@ -3,6 +3,7 @@ import Foundation
 import FoundationModels
 import RemoteFoundationModelsOpenAICompatible
 import RemoteFoundationModelsTestSupport
+import Synchronization
 import Testing
 
 private struct OpenRouterPriceTool: Tool {
@@ -542,6 +543,336 @@ struct OpenRouterReasoningReplayTests {
     let sigInput = try #require(sigReq2["input"]?.arrayValue)
     let replayedSigned = try #require(sigInput.first { $0["type"] == .string("reasoning") })
     #expect(replayedSigned["signature"] == .string("sig_responses_claude"))
+  }
+
+  @Test(
+    "Pinned routing variants (:exacto, :nitro, :floor, chained) preserve same-origin replay when OpenRouter strips the suffix, while isolating cross-model fallbacks"
+  )
+  func routingVariantsPreserveSameOriginReplayAndIsolateCrossModelFallback() async throws {
+    // 1. Chat Completions: pinned `:exacto` where OpenRouter returns base `"model": "anthropic/claude-sonnet-4"`.
+    let chatRound1SSE = """
+      data: {"model":"anthropic/claude-sonnet-4","provider":"Anthropic","choices":[{"index":0,"delta":{"reasoning_details":[{"type":"reasoning.text","index":0,"id":"r_ex","format":"anthropic-claude-v1","text":"Exacto thought","signature":"sig-exacto-1"}]},"finish_reason":null}]}
+
+      data: {"model":"anthropic/claude-sonnet-4","provider":"Anthropic","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_ex1","type":"function","function":{"name":"lookup_price","arguments":"{\\"item\\":\\"espresso\\"}"}}]},"finish_reason":"tool_calls"}]}
+
+      data: [DONE]
+
+      """
+    let chatRound2SSE = """
+      data: {"model":"anthropic/claude-sonnet-4","provider":"Anthropic","choices":[{"index":0,"delta":{"content":"Espresso is 5."},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let chatTransport = StubHTTPTransport([
+      .stream(chunks: [Data(chatRound1SSE.utf8)]),
+      .stream(chunks: [Data(chatRound2SSE.utf8)]),
+    ])
+    let chatModel = OpenAIChatCompletionsModel.openRouter(
+      id: OpenRouterModelID.applying(.exacto, to: "anthropic/claude-sonnet-4"),
+      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: chatTransport),
+    )
+    let chatReply = try await LanguageModelSession(model: chatModel, tools: [OpenRouterPriceTool()])
+      .respond(to: "Espresso?")
+    #expect(chatReply.content == "Espresso is 5.")
+
+    let chatReq1 = try TestJSON.parse(try #require(chatTransport.recordedRequests[0].body))
+    #expect(chatReq1["model"] == .string("anthropic/claude-sonnet-4:exacto"))
+    let chatReq2 = try TestJSON.parse(try #require(chatTransport.recordedRequests[1].body))
+    let chatAssistant = try #require(
+      chatReq2["messages"]?.arrayValue?.first { $0["role"] == .string("assistant") }
+    )
+    let chatDetails = try #require(chatAssistant["reasoning_details"]?.arrayValue)
+    #expect(chatDetails.count == 1)
+    #expect(chatDetails[0]["signature"] == .string("sig-exacto-1"))
+
+    // 2. Responses: pinned `:nitro` (and chained `:free:floor:nitro`) where OpenRouter strips the variant suffix.
+    let respRound1SSE = """
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_v1","status":"completed","model":"anthropic/claude-sonnet-4","output":[{"type":"reasoning","id":"rs_v1","summary":[{"type":"summary_text","text":"Nitro plan"}],"encrypted_content":"enc_nitro_1"},{"type":"function_call","id":"fc_v1","call_id":"call_nv1","name":"lookup_price","arguments":"{\\"item\\":\\"latte\\"}"}],"usage":{"input_tokens":10,"output_tokens":6,"total_tokens":16}}}
+
+      """
+    let respRound2SSE = """
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_v2","status":"completed","model":"anthropic/claude-sonnet-4","output":[{"type":"message","id":"msg_v2","role":"assistant","content":[{"type":"output_text","text":"Latte is 5."}]}],"usage":{"input_tokens":12,"output_tokens":4,"total_tokens":16}}}
+
+      """
+    let respTransport = StubHTTPTransport([
+      .stream(chunks: [Data(respRound1SSE.utf8)]),
+      .stream(chunks: [Data(respRound2SSE.utf8)]),
+    ])
+    let respModel = OpenAIResponsesModel.openRouter(
+      id: OpenRouterModelID.applying([.floor, .nitro], to: "anthropic/claude-sonnet-4"),
+      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: respTransport),
+    )
+    let respReply = try await LanguageModelSession(model: respModel, tools: [OpenRouterPriceTool()])
+      .respond(to: "Latte?")
+    #expect(respReply.content == "Latte is 5.")
+
+    let respReq1 = try TestJSON.parse(try #require(respTransport.recordedRequests[0].body))
+    #expect(respReq1["model"] == .string("anthropic/claude-sonnet-4:floor:nitro"))
+    let respReq2 = try TestJSON.parse(try #require(respTransport.recordedRequests[1].body))
+    let respInputs = try #require(respReq2["input"]?.arrayValue)
+    let replayedRespReasoning = try #require(respInputs.first { $0["type"] == .string("reasoning") })
+    #expect(replayedRespReasoning["encrypted_content"] == .string("enc_nitro_1"))
+
+    // 3. Cross-model fallback on `:exacto` (requested Claude `:exacto`, served `openai/gpt-5`) MUST suppress replay.
+    let crossChatSSE = chatRound1SSE.replacingOccurrences(of: "anthropic/claude-sonnet-4", with: "openai/gpt-5")
+    let crossChatTransport = StubHTTPTransport([
+      .stream(chunks: [Data(crossChatSSE.utf8)]),
+      .stream(chunks: [Data(chatRound2SSE.utf8)]),
+    ])
+    let crossChatModel = OpenAIChatCompletionsModel.openRouter(
+      id: "anthropic/claude-sonnet-4:exacto",
+      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: crossChatTransport),
+    )
+    _ = try await LanguageModelSession(model: crossChatModel, tools: [OpenRouterPriceTool()]).respond(to: "Espresso?")
+    let crossChatReq2 = try TestJSON.parse(try #require(crossChatTransport.recordedRequests[1].body))
+    let crossChatAssistant = try #require(
+      crossChatReq2["messages"]?.arrayValue?.first { $0["role"] == .string("assistant") }
+    )
+    #expect(crossChatAssistant["reasoning_details"] == nil)
+
+    let crossRespSSE = respRound1SSE.replacingOccurrences(of: "anthropic/claude-sonnet-4", with: "openai/gpt-5")
+    let crossRespTransport = StubHTTPTransport([
+      .stream(chunks: [Data(crossRespSSE.utf8)]),
+      .stream(chunks: [Data(respRound2SSE.utf8)]),
+    ])
+    let crossRespModel = OpenAIResponsesModel.openRouter(
+      id: "anthropic/claude-sonnet-4:exacto",
+      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: crossRespTransport),
+    )
+    _ = try await LanguageModelSession(model: crossRespModel, tools: [OpenRouterPriceTool()]).respond(to: "Latte?")
+    let crossRespReq2 = try TestJSON.parse(try #require(crossRespTransport.recordedRequests[1].body))
+    let crossRespInputs = try #require(crossRespReq2["input"]?.arrayValue)
+    #expect(!crossRespInputs.contains { $0["type"] == .string("reasoning") })
+  }
+
+  @Test(
+    "OpenRouter Responses signed-only reasoning preserves interleaved wire order, prunes trailing dangling items, deduplicates, and delegates media validation to core"
+  )
+  func responsesSignedOnlyReasoningOrderPruningDedupAndValidation() async throws {
+    // 1. Interleaved [message(0), signedOnlyReasoning(1), functionCall(2)] MUST replay in exact order.
+    let interleavedRound1 = """
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_ord_1","status":"completed","model":"anthropic/claude-sonnet-4","output":[{"type":"message","id":"msg_0","role":"assistant","content":[{"type":"output_text","text":"Let me check."}]},{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"Middle thought"}],"signature":"sig_mid_1"},{"type":"function_call","id":"fc_2","call_id":"call_ord_2","name":"lookup_price","arguments":"{\\"item\\":\\"oat\\"}"}],"usage":{"input_tokens":10,"output_tokens":8,"total_tokens":18}}}
+
+      """
+    let finalRound = """
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_ord_2","status":"completed","model":"anthropic/claude-sonnet-4","output":[{"type":"message","id":"msg_final","role":"assistant","content":[{"type":"output_text","text":"Oat is 5."}]}],"usage":{"input_tokens":12,"output_tokens":4,"total_tokens":16}}}
+
+      """
+    let ordTransport = StubHTTPTransport([
+      .stream(chunks: [Data(interleavedRound1.utf8)]),
+      .stream(chunks: [Data(finalRound.utf8)]),
+    ])
+    let ordModel = OpenAIResponsesModel.openRouter(
+      id: "anthropic/claude-sonnet-4",
+      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: ordTransport),
+    )
+    let ordReply = try await LanguageModelSession(model: ordModel, tools: [OpenRouterPriceTool()]).respond(to: "Oat?")
+    #expect(ordReply.content.contains("Oat is 5."))
+
+    let ordReq2 = try TestJSON.parse(try #require(ordTransport.recordedRequests[1].body))
+    let ordInputs = try #require(ordReq2["input"]?.arrayValue)
+    let assistantItems = ordInputs.filter {
+      let type = $0["type"]?.stringValue
+      let role = $0["role"]?.stringValue
+      return (type == "message" && role == "assistant") || type == "reasoning" || type == "function_call"
+    }
+    #expect(assistantItems.map(\.["type"]) == [.string("message"), .string("reasoning"), .string("function_call")])
+    #expect(assistantItems[1]["signature"] == .string("sig_mid_1"))
+
+    // 2. Trailing dangling signed-only reasoning [message(0), signedOnlyReasoning(1)] MUST be pruned.
+    let trailingDanglingTurn1 = """
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_dang_1","status":"completed","model":"anthropic/claude-sonnet-4","output":[{"type":"message","id":"msg_d0","role":"assistant","content":[{"type":"output_text","text":"Initial answer"}]},{"type":"reasoning","id":"rs_d1","summary":[{"type":"summary_text","text":"Trailing thought"}],"signature":"sig_trailing_1"}],"usage":{"input_tokens":10,"output_tokens":6,"total_tokens":16}}}
+
+      """
+    let danglingTransport = StubHTTPTransport([
+      .stream(chunks: [Data(trailingDanglingTurn1.utf8)]),
+      .stream(chunks: [Data(finalRound.utf8)]),
+    ])
+    let danglingModel = OpenAIResponsesModel.openRouter(
+      id: "anthropic/claude-sonnet-4",
+      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: danglingTransport),
+      openRouter: .init(reasoningReplay: .replay(scope: .allTurns)),
+    )
+    let danglingSession = LanguageModelSession(model: danglingModel)
+    _ = try await danglingSession.respond(to: "First")
+    _ = try await danglingSession.respond(to: "Second")
+    let danglingReq2 = try TestJSON.parse(try #require(danglingTransport.recordedRequests[1].body))
+    let danglingInputs = try #require(danglingReq2["input"]?.arrayValue)
+    #expect(!danglingInputs.contains { $0["type"] == .string("reasoning") })
+    #expect(
+      danglingInputs.contains {
+        $0["type"] == .string("message") && $0["role"] == .string("assistant")
+      })
+
+    // 3. Reasoning item carrying BOTH encrypted_content and signature MUST NOT be duplicated.
+    let dualSignedRound1 = """
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_dup_1","status":"completed","model":"anthropic/claude-sonnet-4","output":[{"type":"reasoning","id":"rs_dup","summary":[{"type":"summary_text","text":"Dual"}],"encrypted_content":"enc_dual","signature":"sig_dual"},{"type":"function_call","id":"fc_dup","call_id":"call_dup_1","name":"lookup_price","arguments":"{\\"item\\":\\"milk\\"}"}],"usage":{"input_tokens":10,"output_tokens":6,"total_tokens":16}}}
+
+      """
+    let dupTransport = StubHTTPTransport([
+      .stream(chunks: [Data(dualSignedRound1.utf8)]),
+      .stream(chunks: [Data(finalRound.utf8)]),
+    ])
+    let dupModel = OpenAIResponsesModel.openRouter(
+      id: "anthropic/claude-sonnet-4",
+      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: dupTransport),
+    )
+    _ = try await LanguageModelSession(model: dupModel, tools: [OpenRouterPriceTool()]).respond(to: "Milk?")
+    let dupReq2 = try TestJSON.parse(try #require(dupTransport.recordedRequests[1].body))
+    let dupReasonings = try #require(dupReq2["input"]?.arrayValue).filter { $0["type"] == .string("reasoning") }
+    #expect(dupReasonings.count == 1)
+
+    // 4. Signed-only reasoning containing disallowed media MUST delegate to core validateReplay
+    //    (throwing unsupportedTranscriptContent before auth, while respecting allowsImageReplay).
+    let imageReasoningTurn1 = """
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_img_1","status":"completed","model":"anthropic/claude-sonnet-4","output":[{"type":"reasoning","id":"rs_img","summary":[{"type":"summary_text","text":"Saw img"},{"type":"input_image","image_url":"data:image/png;base64,AAAA"}],"signature":"sig_img_1"},{"type":"message","id":"msg_img","role":"assistant","content":[{"type":"output_text","text":"Described"}]}],"usage":{"input_tokens":10,"output_tokens":6,"total_tokens":16}}}
+
+      """
+    let imageCaptureTransport = StubHTTPTransport([
+      .stream(chunks: [Data(imageReasoningTurn1.utf8)]),
+      .stream(chunks: [Data(finalRound.utf8)]),
+    ])
+    let visionModel = OpenAIResponsesModel.openRouter(
+      id: "anthropic/claude-sonnet-4",
+      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: imageCaptureTransport),
+      support: .init(capabilities: [.vision, .reasoning]),
+      openRouter: .init(reasoningReplay: .replay(scope: .allTurns)),
+    )
+    let visionSession = LanguageModelSession(model: visionModel)
+    _ = try await visionSession.respond(to: "Turn 1")
+
+    // With .vision enabled (allowsImageReplay == true), replaying input_image inside signed-only reasoning succeeds.
+    _ = try await visionSession.respond(to: "Turn 2 with vision")
+    let visionReq2 = try TestJSON.parse(try #require(imageCaptureTransport.recordedRequests[1].body))
+    let visionInputs = try #require(visionReq2["input"]?.arrayValue)
+    #expect(visionInputs.contains { $0["type"] == .string("reasoning") && $0["signature"] == .string("sig_img_1") })
+
+    // Without .vision (allowsImageReplay == false), core validateReplay rejects it BEFORE authentication.
+    let noVisionAuthCalls = Mutex<Int>(0)
+    let noVisionTransport = StubHTTPTransport()
+    let noVisionModel = OpenAIResponsesModel.openRouter(
+      id: "anthropic/claude-sonnet-4",
+      endpoint: RemoteEndpoint.openRouter(
+        authentication: .apiKey {
+          noVisionAuthCalls.withLock { $0 += 1 }
+          return "sk-never"
+        },
+        transport: noVisionTransport,
+      ),
+      support: .init(capabilities: [.reasoning]),
+      openRouter: .init(reasoningReplay: .replay(scope: .allTurns)),
+    )
+    do {
+      _ = try await LanguageModelSession(model: noVisionModel, transcript: visionSession.transcript)
+        .respond(to: "Turn 2 without vision")
+      Issue.record("Expected LanguageModelError.unsupportedTranscriptContent for input_image without .vision")
+    } catch LanguageModelError.unsupportedTranscriptContent(let details) {
+      #expect(details.unsupportedContent.count == 1)
+    }
+    #expect(noVisionAuthCalls.withLock { $0 } == 0)
+    #expect(noVisionTransport.recordedRequests.isEmpty)
+
+    // Disallowed input_file inside signed-only reasoning is ALWAYS rejected BEFORE authentication.
+    let fileReasoningTurn1 = """
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"resp_file_1","status":"completed","model":"anthropic/claude-sonnet-4","output":[{"type":"reasoning","id":"rs_file","summary":[{"type":"summary_text","text":"Saw pdf"},{"type":"input_file","filename":"a.pdf","file_data":"data:application/pdf;base64,AAAA"}],"signature":"sig_file_1"},{"type":"message","id":"msg_file","role":"assistant","content":[{"type":"output_text","text":"Read"}]}],"usage":{"input_tokens":10,"output_tokens":6,"total_tokens":16}}}
+
+      """
+    let fileCaptureTransport = StubHTTPTransport([.stream(chunks: [Data(fileReasoningTurn1.utf8)])])
+    let fileCaptureModel = OpenAIResponsesModel.openRouter(
+      id: "anthropic/claude-sonnet-4",
+      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: fileCaptureTransport),
+      support: .init(capabilities: [.vision, .reasoning], fileInputs: [.document(.pdf)]),
+      openRouter: .init(reasoningReplay: .replay(scope: .allTurns)),
+    )
+    let fileSession = LanguageModelSession(model: fileCaptureModel)
+    _ = try await fileSession.respond(to: "Turn 1")
+
+    let fileAuthCalls = Mutex<Int>(0)
+    let fileReplayTransport = StubHTTPTransport()
+    let fileReplayModel = OpenAIResponsesModel.openRouter(
+      id: "anthropic/claude-sonnet-4",
+      endpoint: RemoteEndpoint.openRouter(
+        authentication: .apiKey {
+          fileAuthCalls.withLock { $0 += 1 }
+          return "sk-never"
+        },
+        transport: fileReplayTransport,
+      ),
+      support: .init(capabilities: [.vision, .reasoning], fileInputs: [.document(.pdf)]),
+      openRouter: .init(reasoningReplay: .replay(scope: .allTurns)),
+    )
+    do {
+      _ = try await LanguageModelSession(model: fileReplayModel, transcript: fileSession.transcript)
+        .respond(to: "Turn 2")
+      Issue.record("Expected LanguageModelError.unsupportedTranscriptContent for input_file in signed-only reasoning")
+    } catch LanguageModelError.unsupportedTranscriptContent(let details) {
+      #expect(details.unsupportedContent.count == 1)
+    }
+    #expect(fileAuthCalls.withLock { $0 } == 0)
+    #expect(fileReplayTransport.recordedRequests.isEmpty)
+  }
+
+  @Test(
+    "Chat Completions drops reasoning-only turns whose reasoning_details were all filtered out instead of emitting a ghost empty assistant message"
+  )
+  func chatDropsGhostAssistantMessageWhenAllReasoningDetailsFilteredOut() async throws {
+    // Capture a real same-origin Transcript.Reasoning entry containing only unsigned reasoning_details
+    // via Turn 1, then replay a reasoning-only assistant turn (e.g. after a pruned dangling tool call).
+    let turn1SSE = """
+      data: {"model":"anthropic/claude-sonnet-4","provider":"Anthropic","choices":[{"index":0,"delta":{"reasoning_details":[{"type":"reasoning.text","index":0,"id":"u_only","format":"anthropic-claude-v1","text":"Unsigned thought only"}],"content":"Done."},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let turn2SSE = """
+      data: {"model":"anthropic/claude-sonnet-4","provider":"Anthropic","choices":[{"index":0,"delta":{"content":"Ready."},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(turn1SSE.utf8)]),
+      .stream(chunks: [Data(turn2SSE.utf8)]),
+    ])
+    let model = OpenAIChatCompletionsModel.openRouter(
+      id: "anthropic/claude-sonnet-4",
+      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: transport),
+      openRouter: .init(reasoningReplay: .replay(scope: .allTurns)),
+    )
+    let session = LanguageModelSession(model: model)
+    _ = try await session.respond(to: "First")
+
+    let promptEntry = try #require(
+      session.transcript.first {
+        if case .prompt = $0 { return true }
+        return false
+      }
+    )
+    let reasoningEntry = try #require(
+      session.transcript.first {
+        if case .reasoning = $0 { return true }
+        return false
+      }
+    )
+    let reasoningOnlyTranscript = Transcript(entries: [promptEntry, reasoningEntry])
+    let resumedSession = LanguageModelSession(model: model, transcript: reasoningOnlyTranscript)
+    let reply = try await resumedSession.respond(to: "Second")
+    #expect(reply.content == "Ready.")
+
+    try #require(transport.recordedRequests.count == 2)
+    let req2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let messages = try #require(req2["messages"]?.arrayValue)
+    #expect(!messages.contains { $0["role"] == .string("assistant") })
+    #expect(messages.map(\.["role"]) == [.string("user"), .string("user")])
   }
 
   private func makeTestImage() throws -> CGImage {
