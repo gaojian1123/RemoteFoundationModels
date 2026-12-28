@@ -62,7 +62,10 @@ struct OpenAICompatiblePresetsTests {
     let discovered = try await endpoint.listModels(retryPolicy: .disabled)
     #expect(discovered.map(\.id) == ["deepseek-reasoner"])
 
-    let model = OpenAIChatCompletionsModel.deepSeek(id: "deepseek-reasoner", endpoint: endpoint)
+    let model = OpenAIChatCompletionsModel.deepSeek(id: "deepseek-flash", endpoint: endpoint)
+    #expect(model.options == .deepSeek)
+    #expect(model.options.structuredOutput == .jsonObject)
+    #expect(model.options.tools.schema.strict == false)
     #expect(model.compatibleOptions == .deepSeek)
     #expect(model.compatibleOptions?.usesLegacyMaxTokens == true)
     #expect(model.compatibleOptions?.reasoningReplay == .replay(scope: .allTurns, dialect: .reasoningContent))
@@ -86,6 +89,29 @@ struct OpenAICompatiblePresetsTests {
     #expect(req1Body["max_tokens"] == .integer(512))
     #expect(req1Body["max_completion_tokens"] == nil)
     #expect(req1Body["stream_options"]?["include_usage"] == .bool(true))
+    // Default DeepSeek Chat options omit Beta `strict: true` on tool definitions.
+    let firstTool = try #require(req1Body["tools"]?.arrayValue?.first)
+    #expect(firstTool["function"]?["strict"] == nil)
+
+    // Default DeepSeek Chat structured output uses `json_object` (not `json_schema`) with local validation.
+    let structuredTransport = StubHTTPTransport([
+      .json(
+        body: #"{"choices":[{"message":{"role":"assistant","content":"{\"item\":\"mocha\"}"},"finish_reason":"stop"}]}"#
+      )
+    ])
+    let structuredModel = OpenAIChatCompletionsModel.deepSeek(
+      id: "deepseek-flash",
+      authentication: .apiKey("sk-deepseek"),
+      transport: structuredTransport,
+    )
+    let structuredReply = try await LanguageModelSession(model: structuredModel).respond(
+      to: "Name one coffee item.",
+      generating: PresetPriceTool.Arguments.self,
+    )
+    #expect(structuredReply.content.item == "mocha")
+    let structuredReqBody = try TestJSON.parse(try #require(structuredTransport.recordedRequests.first?.body))
+    #expect(structuredReqBody["response_format"]?["type"] == .string("json_object"))
+    #expect(structuredReqBody["response_format"]?["json_schema"] == nil)
 
     // Tool-loop sub-round replays reasoning_content.
     let req2Body = try TestJSON.parse(try #require(transport.recordedRequests[2].body))
@@ -137,11 +163,13 @@ struct OpenAICompatiblePresetsTests {
     #expect(overrideBody["stream_options"] == nil)
 
     let dsResponses = OpenAIResponsesModel.deepSeek(
-      id: "deepseek-chat",
+      id: "deepseek-flash",
       authentication: .apiKey("sk-deepseek"),
       transport: overrideTransport,
     )
     #expect(dsResponses.endpointURL.absoluteString == "https://api.deepseek.com/responses")
+    #expect(dsResponses.options == .deepSeek)
+    #expect(dsResponses.options.tools.schema.strict == false)
     #expect(dsResponses.compatibleOptions == .deepSeek)
     #expect(dsResponses.options.reasoningScope == .allTurns)
     let dsResponsesReply = try await LanguageModelSession(model: dsResponses).respond(to: "Hello")

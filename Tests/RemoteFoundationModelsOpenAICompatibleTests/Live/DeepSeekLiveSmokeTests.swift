@@ -17,15 +17,27 @@ private enum DeepSeekLiveEnv {
   }
 
   static var modelID: String {
-    CompatibleLiveEnv.trimmed("RFM_LIVE_DEEPSEEK_MODEL") ?? "deepseek-chat"
+    CompatibleLiveEnv.trimmed("RFM_LIVE_DEEPSEEK_MODEL") ?? "deepseek-flash"
   }
 
   static var reasonerModelID: String {
-    CompatibleLiveEnv.trimmed("RFM_LIVE_DEEPSEEK_REASONER_MODEL") ?? "deepseek-reasoner"
+    CompatibleLiveEnv.trimmed("RFM_LIVE_DEEPSEEK_REASONER_MODEL") ?? "deepseek-flash"
   }
 
   static var runResponses: Bool {
     CompatibleLiveEnv.flag("RFM_LIVE_DEEPSEEK_RUN_RESPONSES")
+  }
+
+  static var chatOptions: OpenAIChatCompletionsModel.Options {
+    var options = OpenAIChatCompletionsModel.Options.deepSeek
+    options.execution = .init(retryPolicy: .disabled)
+    return options
+  }
+
+  static var responsesOptions: OpenAIResponsesModel.Options {
+    var options = OpenAIResponsesModel.Options.deepSeek
+    options.execution = .init(retryPolicy: .disabled)
+    return options
   }
 
   static func endpoint(transport: any HTTPTransport = HTTPTransports.shared) throws -> OpenAIEndpoint {
@@ -58,7 +70,7 @@ struct DeepSeekLiveSmokeTests {
     let model = OpenAIChatCompletionsModel.deepSeek(
       id: DeepSeekLiveEnv.modelID,
       endpoint: try DeepSeekLiveEnv.endpoint(),
-      options: .init(execution: .init(retryPolicy: .disabled)),
+      options: DeepSeekLiveEnv.chatOptions,
     )
     let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
     let response = try await session.respond(
@@ -73,7 +85,7 @@ struct DeepSeekLiveSmokeTests {
     let model = OpenAIChatCompletionsModel.deepSeek(
       id: DeepSeekLiveEnv.reasonerModelID,
       endpoint: try DeepSeekLiveEnv.endpoint(),
-      options: .init(execution: .init(retryPolicy: .disabled)),
+      options: DeepSeekLiveEnv.chatOptions,
     )
     let session = LanguageModelSession(
       model: model,
@@ -105,7 +117,7 @@ struct DeepSeekLiveSmokeTests {
     let model = OpenAIResponsesModel.deepSeek(
       id: DeepSeekLiveEnv.reasonerModelID,
       endpoint: try DeepSeekLiveEnv.endpoint(transport: StatelessCompatibleLiveTransport()),
-      options: .init(execution: .init(retryPolicy: .disabled), reasoningScope: .allTurns),
+      options: DeepSeekLiveEnv.responsesOptions,
     )
     let session = LanguageModelSession(
       model: model,
