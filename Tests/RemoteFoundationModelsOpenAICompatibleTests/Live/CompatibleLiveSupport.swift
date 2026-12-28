@@ -9,6 +9,17 @@ extension Tag {
   @Tag static var liveNetwork: Self
 }
 
+enum CompatibleLiveEnvError: Error, Equatable, CustomStringConvertible {
+  case invalidBaseURL(key: String, value: String)
+
+  var description: String {
+    switch self {
+    case .invalidBaseURL(let key, let value):
+      "Environment variable \(key) is set to an invalid HTTP(S) base URL: \(value)"
+    }
+  }
+}
+
 enum CompatibleLiveEnv {
   static var isLiveEnabled: Bool {
     ProcessInfo.processInfo.environment["RFM_LIVE_TESTS"] == "1"
@@ -20,16 +31,25 @@ enum CompatibleLiveEnv {
     return raw.isEmpty ? nil : raw
   }
 
-  static func httpURL(_ key: String) -> URL? {
-    guard let raw = trimmed(key),
-      let url = URL(string: raw),
+  /// Parses an optional HTTP(S) base URL from a raw environment value.
+  ///
+  /// Returns `nil` when unset or blank, and throws when explicitly configured with an invalid URL
+  /// so live suites never silently fall back to public endpoints with proxy credentials.
+  static func parseOptionalHTTPURL(_ raw: String?, key: String) throws -> URL? {
+    let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    guard let url = URL(string: trimmed),
       let scheme = url.scheme?.lowercased(),
       scheme == "http" || scheme == "https",
       let host = url.host, !host.isEmpty
     else {
-      return nil
+      throw CompatibleLiveEnvError.invalidBaseURL(key: key, value: trimmed)
     }
     return url
+  }
+
+  static func optionalHTTPURL(_ key: String) throws -> URL? {
+    try parseOptionalHTTPURL(ProcessInfo.processInfo.environment[key], key: key)
   }
 
   static func flag(_ key: String) -> Bool {

@@ -439,6 +439,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         hasUnfinishedMedia: accumulator.hasUnfinishedImageGeneration,
         refusalText: refusals.isEmpty ? nil : refusals.joined(separator: " "),
         isContentFiltered: accumulator.incompleteReason == "content_filter",
+        interruptedReason: extResult?.interruptedReason,
         incompleteReason: accumulator.incompleteReason,
         extensionResponseMetadata: extResult?.responseMetadata,
       )

@@ -104,6 +104,15 @@ private enum CompatibleReplayMetadata {
 
 struct GenericChatCompatibleExtension: OpenAICompatibleExtension {
   let options: OpenAIChatCompletionsModel.CompatibleOptions
+  let interruptedFinishReasons: Set<String>
+
+  init(
+    options: OpenAIChatCompletionsModel.CompatibleOptions,
+    interruptedFinishReasons: Set<String> = [],
+  ) {
+    self.options = options
+    self.interruptedFinishReasons = interruptedFinishReasons
+  }
 
   func effectiveReasoningScope(base: ReasoningReplayScope?) -> ReasoningReplayScope? {
     options.reasoningReplay.scope
@@ -124,7 +133,10 @@ struct GenericChatCompatibleExtension: OpenAICompatibleExtension {
 
   func makeStreamExtension(wireProtocol: OpenAIWireProtocol) -> (any OpenAIStreamExtension)? {
     guard wireProtocol == .chatCompletions else { return nil }
-    return GenericChatStreamExtension(extractsTaggedReasoning: options.extractsTaggedReasoning)
+    return GenericChatStreamExtension(
+      extractsTaggedReasoning: options.extractsTaggedReasoning,
+      interruptedFinishReasons: interruptedFinishReasons,
+    )
   }
 
   func encodeReplay(
@@ -225,14 +237,17 @@ struct GenericChatCompatibleExtension: OpenAICompatibleExtension {
 
 struct GenericChatStreamExtension: OpenAIStreamExtension {
   private let extractsTaggedReasoning: Bool
+  private let interruptedFinishReasons: Set<String>
   private var taggedSplitter: CompatibleTaggedReasoningSplitter
   private var reasoningContentText = ""
   private var genericReasoningText = ""
   private var messageThoughtSignature: String?
   private var toolCallSignatures: [OpenAIToolCallSlot: String] = [:]
+  private var interruptedReason: String?
 
-  init(extractsTaggedReasoning: Bool) {
+  init(extractsTaggedReasoning: Bool, interruptedFinishReasons: Set<String> = []) {
     self.extractsTaggedReasoning = extractsTaggedReasoning
+    self.interruptedFinishReasons = interruptedFinishReasons
     self.taggedSplitter = CompatibleTaggedReasoningSplitter(enabled: extractsTaggedReasoning)
   }
 
@@ -241,13 +256,22 @@ struct GenericChatStreamExtension: OpenAIStreamExtension {
     streaming: Bool,
     toolCalls: [OpenAIStreamToolCallDelta],
   ) -> OpenAIStreamExtensionUpdate {
+    let choice = payload["choices"]?.arrayValue?.first?.objectValue
+    if let reason = choice?["finish_reason"]?.stringValue?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased(),
+      interruptedFinishReasons.contains(reason)
+    {
+      interruptedReason = reason
+      return OpenAIStreamExtensionUpdate(interruptedReason: reason)
+    }
+
     for callDelta in toolCalls {
       if let sig = callDelta.rawObject["extra_content"]?["google"]?["thought_signature"]?.stringValue, !sig.isEmpty {
         toolCallSignatures[callDelta.slot] = sig
       }
     }
 
-    let choice = payload["choices"]?.arrayValue?.first?.objectValue
     let delta = streaming ? choice?["delta"]?.objectValue : nil
     guard let message = delta ?? choice?["message"]?.objectValue else {
       return OpenAIStreamExtensionUpdate()
@@ -332,6 +356,7 @@ struct GenericChatStreamExtension: OpenAIStreamExtension {
       reasoningSignature: messageThoughtSignature.flatMap { $0.isEmpty ? nil : Data($0.utf8) },
       reasoningReplayMetadata: reasoningMeta,
       toolCallReplayMetadata: toolCallMeta,
+      interruptedReason: interruptedReason,
     )
   }
 }

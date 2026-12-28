@@ -22,8 +22,8 @@ private enum OpenRouterLiveEnv {
     }
   }
 
-  static var baseURL: URL? {
-    CompatibleLiveEnv.httpURL("RFM_LIVE_OPENROUTER_BASE_URL")
+  static func optionalBaseURL() throws -> URL? {
+    try CompatibleLiveEnv.optionalHTTPURL("RFM_LIVE_OPENROUTER_BASE_URL")
   }
 
   static var modelID: String {
@@ -57,7 +57,7 @@ private enum OpenRouterLiveEnv {
 
   static func endpoint(transport: any HTTPTransport = HTTPTransports.shared) throws -> OpenAIEndpoint {
     let key = try #require(apiKey)
-    if let baseURL {
+    if let baseURL = try optionalBaseURL() {
       return try RemoteEndpoint.openRouter(
         baseURL: baseURL,
         authentication: .apiKey(key),
@@ -224,19 +224,21 @@ struct OpenRouterLiveSmokeTests {
   }
 
   @Test(
-    "Live OpenRouter cross-model failover via models array serves a working backup model",
+    "Live OpenRouter cross-model failover via models array falls back from a failing primary to backupID",
     .enabled(
       if: OpenRouterLiveEnv.failoverPrimaryModelID != nil,
-      "Set RFM_LIVE_OPENROUTER_FAILOVER_PRIMARY_MODEL to run live OpenRouter cross-model failover smoke tests.",
+      "Set RFM_LIVE_OPENROUTER_FAILOVER_PRIMARY_MODEL to a valid OpenRouter model ID that fails for your key/region (e.g. openai/gpt-4o-mini on a free key) alongside a working RFM_LIVE_OPENROUTER_FALLBACK_MODEL.",
     ),
   )
   func liveCrossModelFailover() async throws {
     let primaryID = try #require(OpenRouterLiveEnv.failoverPrimaryModelID)
     let backupID = OpenRouterLiveEnv.fallbackModelID
+    try #require(primaryID != backupID)
     let observedMetadata = Mutex<[OpenRouterResponseMetadata]>([])
+    let transport = RecordingCompatibleLiveTransport()
     let model = OpenAIChatCompletionsModel.openRouter(
       id: primaryID,
-      endpoint: try OpenRouterLiveEnv.endpoint(),
+      endpoint: try OpenRouterLiveEnv.endpoint(transport: transport),
       options: .init(execution: .init(retryPolicy: .disabled)),
       openRouter: OpenRouterOptions(models: [primaryID, backupID]),
       responseMetadataObserver: { metadata in observedMetadata.withLock { $0.append(metadata) } },
@@ -248,8 +250,11 @@ struct OpenRouterLiveSmokeTests {
     )
     #expect(!reply.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
+    let firstBody = try #require(transport.recordedBodies.first)
+    #expect(firstBody["models"] == .array([.string(primaryID), .string(backupID)]))
+
     let metadata = try #require(observedMetadata.withLock { $0.last })
-    #expect(metadata.servedModelID == primaryID || metadata.servedModelID == backupID)
+    #expect(metadata.servedModelID == backupID)
     #expect(metadata.provider?.isEmpty == false)
   }
 }

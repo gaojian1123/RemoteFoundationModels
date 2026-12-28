@@ -62,6 +62,13 @@ extension OpenAIChatCompletionsModel.CompatibleOptions {
 }
 
 extension OpenAIChatCompletionsModel {
+  /// DeepSeek Chat Completions `finish_reason` values indicating an interrupted generation
+  /// rather than a normal completion.
+  private static let deepSeekInterruptedFinishReasons: Set<String> = [
+    "insufficient_system_resource",
+    "aborted",
+  ]
+
   /// Creates an `OpenAIChatCompletionsModel` configured with DeepSeek wire variations on an existing endpoint.
   public static func deepSeek(
     id: String,
@@ -71,13 +78,19 @@ extension OpenAIChatCompletionsModel {
     compatible: CompatibleOptions = .deepSeek,
     tokenUsageObserver: TokenUsageObserver? = nil,
   ) -> OpenAIChatCompletionsModel {
-    .compatible(
+    OpenAIChatCompletionsModel(
       id: id,
       endpoint: endpoint,
       support: support,
       options: options,
-      compatible: compatible,
       tokenUsageObserver: tokenUsageObserver,
+      wireExtension: AnyOpenAICompatibleExtension(
+        GenericChatCompatibleExtension(
+          options: compatible,
+          interruptedFinishReasons: deepSeekInterruptedFinishReasons,
+        )
+      ),
+      responseMetadataObserver: nil,
     )
   }
 

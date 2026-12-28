@@ -12,8 +12,8 @@ private enum DeepSeekLiveEnv {
     CompatibleLiveEnv.trimmed("RFM_LIVE_DEEPSEEK_API_KEY")
   }
 
-  static var baseURL: URL {
-    CompatibleLiveEnv.httpURL("RFM_LIVE_DEEPSEEK_BASE_URL") ?? RemoteEndpoint.deepSeekBaseURL
+  static func baseURL() throws -> URL {
+    try CompatibleLiveEnv.optionalHTTPURL("RFM_LIVE_DEEPSEEK_BASE_URL") ?? RemoteEndpoint.deepSeekBaseURL
   }
 
   static var modelID: String {
@@ -31,7 +31,7 @@ private enum DeepSeekLiveEnv {
   static func endpoint(transport: any HTTPTransport = HTTPTransports.shared) throws -> OpenAIEndpoint {
     let key = try #require(apiKey)
     return try RemoteEndpoint.deepSeek(
-      baseURL: baseURL,
+      baseURL: try baseURL(),
       authentication: .apiKey(key),
       transport: transport,
     )

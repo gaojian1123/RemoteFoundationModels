@@ -201,6 +201,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
   private(set) var answerText: String = ""
   private(set) var refusalText: String = ""
   private(set) var finishReason: String?
+  private(set) var extensionInterruptedReason: String?
   private(set) var seenDoneSentinel: Bool = false
   private(set) var usage: RemoteTokenUsage?
   private(set) var receivedFinalUsage = false
@@ -250,7 +251,9 @@ struct OpenAIChatSSEAccumulator: Sendable {
   }
 
   var allowsTerminalFlush: Bool {
-    guard wireErrorPayload == nil, finishReason != "content_filter" else { return false }
+    guard wireErrorPayload == nil, finishReason != "content_filter", extensionInterruptedReason == nil else {
+      return false
+    }
     if finishReason == "length" || finishReason == "incomplete",
       isStructuredOutput || !toolCallAssembler.isEmpty
     {
@@ -340,6 +343,13 @@ struct OpenAIChatSSEAccumulator: Sendable {
 
     let rawContent = message?["content"]?.stringValue ?? ""
     let update = streamExtension?.ingest(payload: root, streaming: streaming, toolCalls: toolCallDeltas)
+    if let interrupted = update?.interruptedReason, !interrupted.isEmpty {
+      extensionInterruptedReason = interrupted
+      return []
+    }
+    if extensionInterruptedReason != nil {
+      return []
+    }
     if update?.handledMessageContent == true, !rawContent.isEmpty, !hasRewrittenContent {
       pendingRawContent += rawContent
     }

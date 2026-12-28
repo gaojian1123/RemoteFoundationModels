@@ -70,13 +70,19 @@ package struct OpenAIStreamExtensionUpdate: Sendable, Equatable {
   /// Set to `true` when the extension already processed `delta["content"]` / `message["content"]`
   /// and emitted any answer text through `deltas`.
   package var handledMessageContent: Bool
+  /// Non-nil when the dialect classifies the response as an interrupted generation (such as
+  /// DeepSeek `insufficient_system_resource` or `aborted`), suppressing trailing flushes and
+  /// blocking completion or tool dispatch.
+  package var interruptedReason: String?
 
   package init(
     deltas: [OpenAIExtensionStreamDelta] = [],
     handledMessageContent: Bool = false,
+    interruptedReason: String? = nil,
   ) {
     self.deltas = deltas
     self.handledMessageContent = handledMessageContent
+    self.interruptedReason = interruptedReason
   }
 }
 
@@ -87,6 +93,7 @@ package struct OpenAIExtensionTurnResult: Sendable {
   package var reasoningReplayMetadata: [String: String]
   package var toolCallReplayMetadata: [OpenAIToolCallSlot: [String: String]]
   package var responseMetadata: (any Sendable)?
+  package var interruptedReason: String?
 
   package init(
     servedModelID: String? = nil,
@@ -94,12 +101,14 @@ package struct OpenAIExtensionTurnResult: Sendable {
     reasoningReplayMetadata: [String: String] = [:],
     toolCallReplayMetadata: [OpenAIToolCallSlot: [String: String]] = [:],
     responseMetadata: (any Sendable)? = nil,
+    interruptedReason: String? = nil,
   ) {
     self.servedModelID = servedModelID
     self.reasoningSignature = reasoningSignature
     self.reasoningReplayMetadata = reasoningReplayMetadata
     self.toolCallReplayMetadata = toolCallReplayMetadata
     self.responseMetadata = responseMetadata
+    self.interruptedReason = interruptedReason
   }
 }
 

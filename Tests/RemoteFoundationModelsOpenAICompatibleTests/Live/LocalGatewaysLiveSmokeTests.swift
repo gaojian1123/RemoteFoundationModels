@@ -12,8 +12,8 @@ private enum OllamaLiveEnv {
     CompatibleLiveEnv.trimmed("RFM_LIVE_OLLAMA_MODEL")
   }
 
-  static var baseURL: URL {
-    CompatibleLiveEnv.httpURL("RFM_LIVE_OLLAMA_BASE_URL") ?? RemoteEndpoint.ollamaBaseURL
+  static func baseURL() throws -> URL {
+    try CompatibleLiveEnv.optionalHTTPURL("RFM_LIVE_OLLAMA_BASE_URL") ?? RemoteEndpoint.ollamaBaseURL
   }
 
   static var authentication: RemoteAuthentication {
@@ -22,7 +22,7 @@ private enum OllamaLiveEnv {
 
   static func endpoint(transport: any HTTPTransport = HTTPTransports.shared) throws -> OpenAIEndpoint {
     try RemoteEndpoint.ollama(
-      baseURL: baseURL,
+      baseURL: try baseURL(),
       authentication: authentication,
       transport: transport,
     )
@@ -38,8 +38,8 @@ private enum VLLMLiveEnv {
     CompatibleLiveEnv.trimmed("RFM_LIVE_VLLM_MODEL")
   }
 
-  static var baseURL: URL {
-    CompatibleLiveEnv.httpURL("RFM_LIVE_VLLM_BASE_URL") ?? RemoteEndpoint.vLLMBaseURL
+  static func baseURL() throws -> URL {
+    try CompatibleLiveEnv.optionalHTTPURL("RFM_LIVE_VLLM_BASE_URL") ?? RemoteEndpoint.vLLMBaseURL
   }
 
   static var authentication: RemoteAuthentication {
@@ -48,7 +48,7 @@ private enum VLLMLiveEnv {
 
   static func endpoint(transport: any HTTPTransport = HTTPTransports.shared) throws -> OpenAIEndpoint {
     try RemoteEndpoint.vLLM(
-      baseURL: baseURL,
+      baseURL: try baseURL(),
       authentication: authentication,
       transport: transport,
     )

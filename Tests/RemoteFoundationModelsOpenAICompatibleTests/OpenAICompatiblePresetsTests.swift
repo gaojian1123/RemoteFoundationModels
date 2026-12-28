@@ -8,6 +8,7 @@ import Testing
 private struct PresetPriceTool: Tool {
   let name = "lookup_price"
   let description = "Look up item price."
+  var onCall: (@Sendable () -> Void)? = nil
 
   @Generable
   struct Arguments {
@@ -16,7 +17,8 @@ private struct PresetPriceTool: Tool {
   }
 
   func call(arguments: Arguments) async throws -> String {
-    "{\"item\":\"\(arguments.item)\",\"price\":5}"
+    onCall?()
+    return "{\"item\":\"\(arguments.item)\",\"price\":5}"
   }
 }
 
@@ -534,5 +536,103 @@ struct OpenAICompatiblePresetsTests {
     #expect(responsesModels[2].compatibleOptions == .deepSeek)
     #expect(responsesModels[3].compatibleOptions == .default)
     #expect(responsesModels[4].compatibleOptions == .default)
+  }
+
+  @Test(
+    "DeepSeek Chat classifies insufficient_system_resource and aborted as interrupted in streaming and unary replies, blocking tool dispatch"
+  )
+  func deepSeekInterruptedFinishReasonsReportInterruptionAndBlockTools() async throws {
+    final class ToolCallCounter: Sendable {
+      private let storage = Mutex<Int>(0)
+      var count: Int { storage.withLock { $0 } }
+      func increment() { storage.withLock { $0 += 1 } }
+    }
+
+    for reason in ["insufficient_system_resource", "aborted"] {
+      let streamTextSSE = """
+        data: {"choices":[{"index":0,"delta":{"content":"Partial answer"},"finish_reason":null}]}
+
+        data: {"choices":[{"index":0,"delta":{"content":" cut off"},"finish_reason":"\(reason)"}],"usage":{"prompt_tokens":11,"completion_tokens":4,"total_tokens":15}}
+
+        data: [DONE]
+
+        """
+      let streamToolSSE = """
+        data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup_price","arguments":"{\\"item\\":\\"tea\\"}"}}]},"finish_reason":"\(reason)"}]}
+
+        data: [DONE]
+
+        """
+      let unaryTextJSON = """
+        {"choices":[{"index":0,"message":{"role":"assistant","content":"Truncated unary"},"finish_reason":"\(reason)"}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}
+        """
+      let unaryToolJSON = """
+        {"choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"call_2","type":"function","function":{"name":"lookup_price","arguments":"{\\"item\\":\\"tea\\"}"}}]},"finish_reason":"\(reason)"}]}
+        """
+
+      let observedUsages = Mutex<[RemoteTokenUsage]>([])
+      let toolCalls = ToolCallCounter()
+      let transport = StubHTTPTransport([
+        .stream(chunks: [Data(streamTextSSE.utf8)]),
+        .stream(chunks: [Data(streamToolSSE.utf8)]),
+        .json(body: unaryTextJSON),
+        .json(body: unaryToolJSON),
+      ])
+
+      var customCompatible = OpenAIChatCompletionsModel.CompatibleOptions.deepSeek
+      customCompatible.extractsTaggedReasoning = true
+      let model = OpenAIChatCompletionsModel.deepSeek(
+        id: "deepseek-reasoner",
+        authentication: .apiKey("sk-deepseek"),
+        transport: transport,
+        options: .init(execution: .init(retryPolicy: .disabled)),
+        compatible: customCompatible,
+        tokenUsageObserver: { usage in observedUsages.withLock { $0.append(usage) } },
+      )
+
+      for prompt in ["Stream text", "Stream tool", "Unary text", "Unary tool"] {
+        let session = LanguageModelSession(
+          model: model,
+          tools: [PresetPriceTool(onCall: { toolCalls.increment() })],
+        )
+        do {
+          _ = try await session.respond(to: prompt)
+          Issue.record("Expected streamInterrupted for DeepSeek finish_reason=\(reason) on \(prompt)")
+        } catch let error as RemoteModelError {
+          guard case .streamInterrupted(let message) = error else {
+            Issue.record("Expected streamInterrupted for \(reason) on \(prompt), got \(error)")
+            continue
+          }
+          #expect(message.contains(reason))
+        }
+      }
+
+      #expect(toolCalls.count == 0)
+      let usages = observedUsages.withLock { $0 }
+      try #require(usages.count == 2)
+      #expect(usages[0].totalTokens == 15)
+      #expect(usages[1].totalTokens == 10)
+    }
+  }
+
+  @Test("Live test optional base URL helper distinguishes unset values from malformed URLs")
+  func liveEnvOptionalHTTPURLRejectsMalformedBaseURL() throws {
+    #expect(try CompatibleLiveEnv.parseOptionalHTTPURL(nil, key: "RFM_LIVE_OPENROUTER_BASE_URL") == nil)
+    #expect(try CompatibleLiveEnv.parseOptionalHTTPURL("   \n ", key: "RFM_LIVE_OPENROUTER_BASE_URL") == nil)
+
+    let valid = try CompatibleLiveEnv.parseOptionalHTTPURL(
+      "https://proxy.example.test/openrouter/v1",
+      key: "RFM_LIVE_OPENROUTER_BASE_URL",
+    )
+    #expect(valid?.absoluteString == "https://proxy.example.test/openrouter/v1")
+
+    for bad in ["not a url", "ftp://proxy.example.test/v1", "https://"] {
+      do {
+        _ = try CompatibleLiveEnv.parseOptionalHTTPURL(bad, key: "RFM_LIVE_DEEPSEEK_BASE_URL")
+        Issue.record("Expected invalidBaseURL for malformed value: \(bad)")
+      } catch let error as CompatibleLiveEnvError {
+        #expect(error == .invalidBaseURL(key: "RFM_LIVE_DEEPSEEK_BASE_URL", value: bad))
+      }
+    }
   }
 }

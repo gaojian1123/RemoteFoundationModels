@@ -342,6 +342,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
         dataEntries: dataEntries,
         refusalText: accumulator.refusalText.isEmpty ? nil : accumulator.refusalText,
         isContentFiltered: accumulator.finishReason == "content_filter",
+        interruptedReason: accumulator.extensionInterruptedReason ?? extResult?.interruptedReason,
         incompleteReason: accumulator.finishReason.flatMap { $0 == "length" || $0 == "incomplete" ? $0 : nil },
         extensionResponseMetadata: extResult?.responseMetadata,
       )

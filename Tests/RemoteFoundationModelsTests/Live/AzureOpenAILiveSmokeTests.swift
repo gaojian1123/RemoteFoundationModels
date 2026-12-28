@@ -7,20 +7,21 @@ private enum AzureOpenAILiveEnv {
   static var isEnabled: Bool {
     let env = ProcessInfo.processInfo.environment
     guard env["RFM_LIVE_TESTS"] == "1" else { return false }
-    return baseURL != nil && deployment != nil && authentication != nil
+    return rawBaseURL != nil && deployment != nil && authentication != nil
   }
 
-  static var baseURL: URL? {
+  static var rawBaseURL: String? {
     let raw = (ProcessInfo.processInfo.environment["RFM_LIVE_AZURE_BASE_URL"] ?? "")
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !raw.isEmpty,
-      let url = URL(string: raw),
-      let scheme = url.scheme?.lowercased(),
-      scheme == "http" || scheme == "https",
-      let host = url.host, !host.isEmpty
-    else {
-      return nil
-    }
+    return raw.isEmpty ? nil : raw
+  }
+
+  static func requireBaseURL() throws -> URL {
+    let raw = try #require(rawBaseURL)
+    let url = try #require(URL(string: raw), "Invalid RFM_LIVE_AZURE_BASE_URL: \(raw)")
+    let scheme = url.scheme?.lowercased()
+    try #require(scheme == "http" || scheme == "https", "Invalid RFM_LIVE_AZURE_BASE_URL scheme: \(raw)")
+    try #require(url.host?.isEmpty == false, "Invalid RFM_LIVE_AZURE_BASE_URL host: \(raw)")
     return url
   }
 
@@ -62,7 +63,7 @@ private enum AzureOpenAILiveEnv {
 struct AzureOpenAILiveSmokeTests {
   @Test("Live Azure OpenAI v1 listModels, Chat Completions, and stateless Responses via official RemoteEndpoint.openAI")
   func liveV1OfficialCore() async throws {
-    let baseURL = try #require(AzureOpenAILiveEnv.baseURL)
+    let baseURL = try AzureOpenAILiveEnv.requireBaseURL()
     let deployment = try #require(AzureOpenAILiveEnv.deployment)
     let auth = try #require(AzureOpenAILiveEnv.authentication)
 
@@ -104,7 +105,7 @@ struct AzureOpenAILiveSmokeTests {
     .enabled(if: AzureOpenAILiveEnv.apiKey != nil),
   )
   func liveV1APIKeyHeaderAuth() async throws {
-    let baseURL = try #require(AzureOpenAILiveEnv.baseURL)
+    let baseURL = try AzureOpenAILiveEnv.requireBaseURL()
     let deployment = try #require(AzureOpenAILiveEnv.deployment)
     let apiKey = try #require(AzureOpenAILiveEnv.apiKey)
 

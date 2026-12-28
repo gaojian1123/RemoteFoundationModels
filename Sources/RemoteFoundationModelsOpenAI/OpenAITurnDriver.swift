@@ -58,6 +58,7 @@ struct OpenAINormalizedTurn: Sendable {
   var hasUnfinishedMedia: Bool = false
   var refusalText: String?
   var isContentFiltered: Bool
+  var interruptedReason: String? = nil
   var incompleteReason: String?
   var extensionResponseMetadata: (any Sendable)?
 }
@@ -378,6 +379,11 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     if turn.isContentFiltered {
       throw LanguageModelError.guardrailViolation(
         .init(debugDescription: "Response blocked by content_filter.")
+      )
+    }
+    if let reason = turn.interruptedReason {
+      throw RemoteModelError.streamInterrupted(
+        message: "Response generation was interrupted (reason: \(reason))."
       )
     }
     if let refusal = turn.refusalText, !refusal.isEmpty, (!hasAnswer && !hasFinalMedia) || !turn.toolCalls.isEmpty {
