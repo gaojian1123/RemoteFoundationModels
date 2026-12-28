@@ -58,7 +58,7 @@ let model = OpenAIResponsesModel.openRouter(
 // DeepSeek：默认 https://api.deepseek.com，Chat 默认使用 json_object、非 strict 工具、max_tokens 与全轮 reasoning_content 回放
 let deepSeek = OpenAIChatCompletionsModel.deepSeek(
   id: "deepseek-flash",
-  authentication: .apiKey(deepSeekKey)
+  endpoint: .deepSeek(authentication: .apiKey(deepSeekKey))
 )
 
 // 本地 Ollama（http://localhost:11434/v1）与 vLLM（http://localhost:8000/v1），默认无认证

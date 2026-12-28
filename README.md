@@ -116,7 +116,7 @@ let routedModel = OpenAIResponsesModel.openRouter(
 // DeepSeek and local Ollama / vLLM presets
 let deepSeek = OpenAIChatCompletionsModel.deepSeek(
   id: "deepseek-flash",
-  authentication: .apiKey(deepSeekKey)
+  endpoint: .deepSeek(authentication: .apiKey(deepSeekKey))
 )
 let ollama = OpenAIChatCompletionsModel.ollama(id: "qwen3:8b")
 ```

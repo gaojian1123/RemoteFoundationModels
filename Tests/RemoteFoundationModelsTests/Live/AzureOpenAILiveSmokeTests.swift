@@ -3,6 +3,20 @@ import FoundationModels
 import RemoteFoundationModels
 import Testing
 
+private enum AzureOpenAILiveEnvError: Error, CustomStringConvertible {
+  case missingBaseURL
+  case invalidBaseURL
+
+  var description: String {
+    switch self {
+    case .missingBaseURL:
+      "Environment variable RFM_LIVE_AZURE_BASE_URL must be set."
+    case .invalidBaseURL:
+      "Environment variable RFM_LIVE_AZURE_BASE_URL must be a valid HTTP(S) URL with a non-empty host."
+    }
+  }
+}
+
 private enum AzureOpenAILiveEnv {
   static var isEnabled: Bool {
     let env = ProcessInfo.processInfo.environment
@@ -17,11 +31,16 @@ private enum AzureOpenAILiveEnv {
   }
 
   static func requireBaseURL() throws -> URL {
-    let raw = try #require(rawBaseURL)
-    let url = try #require(URL(string: raw), "Invalid RFM_LIVE_AZURE_BASE_URL: \(raw)")
-    let scheme = url.scheme?.lowercased()
-    try #require(scheme == "http" || scheme == "https", "Invalid RFM_LIVE_AZURE_BASE_URL scheme: \(raw)")
-    try #require(url.host?.isEmpty == false, "Invalid RFM_LIVE_AZURE_BASE_URL host: \(raw)")
+    guard let raw = rawBaseURL else {
+      throw AzureOpenAILiveEnvError.missingBaseURL
+    }
+    guard let url = URL(string: raw),
+      let scheme = url.scheme?.lowercased(),
+      scheme == "http" || scheme == "https",
+      let host = url.host, !host.isEmpty
+    else {
+      throw AzureOpenAILiveEnvError.invalidBaseURL
+    }
     return url
   }
 

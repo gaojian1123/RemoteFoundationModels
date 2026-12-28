@@ -10,12 +10,12 @@ extension Tag {
 }
 
 enum CompatibleLiveEnvError: Error, Equatable, CustomStringConvertible {
-  case invalidBaseURL(key: String, value: String)
+  case invalidBaseURL(key: String)
 
   var description: String {
     switch self {
-    case .invalidBaseURL(let key, let value):
-      "Environment variable \(key) is set to an invalid HTTP(S) base URL: \(value)"
+    case .invalidBaseURL(let key):
+      "Environment variable \(key) must be a valid HTTP(S) URL with a non-empty host."
     }
   }
 }
@@ -33,8 +33,9 @@ enum CompatibleLiveEnv {
 
   /// Parses an optional HTTP(S) base URL from a raw environment value.
   ///
-  /// Returns `nil` when unset or blank, and throws when explicitly configured with an invalid URL
-  /// so live suites never silently fall back to public endpoints with proxy credentials.
+  /// Returns `nil` when unset or blank, and throws a sanitized error (omitting the raw URL)
+  /// when explicitly configured with an invalid URL so live suites never silently fall back
+  /// to public endpoints or echo credentials in test logs.
   static func parseOptionalHTTPURL(_ raw: String?, key: String) throws -> URL? {
     let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
@@ -43,7 +44,7 @@ enum CompatibleLiveEnv {
       scheme == "http" || scheme == "https",
       let host = url.host, !host.isEmpty
     else {
-      throw CompatibleLiveEnvError.invalidBaseURL(key: key, value: trimmed)
+      throw CompatibleLiveEnvError.invalidBaseURL(key: key)
     }
     return url
   }

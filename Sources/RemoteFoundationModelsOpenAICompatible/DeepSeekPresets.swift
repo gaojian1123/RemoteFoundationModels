@@ -109,35 +109,6 @@ extension OpenAIChatCompletionsModel {
       responseMetadataObserver: nil,
     )
   }
-
-  /// Creates an `OpenAIChatCompletionsModel` targeting DeepSeek's default endpoint (`https://api.deepseek.com`)
-  /// with DeepSeek wire variations.
-  ///
-  /// Defaults to ``Options/deepSeek`` (`json_object` structured output and non-strict function tools)
-  /// and ``CompatibleOptions/deepSeek`` (`max_tokens` and all-turn `reasoning_content` replay).
-  public static func deepSeek(
-    id: String,
-    authentication: RemoteAuthentication,
-    extraHeaders: [String: String] = [:],
-    transport: any HTTPTransport = HTTPTransports.shared,
-    support: ModelSupport = .openAIChatCompletions,
-    options: Options = .deepSeek,
-    compatible: CompatibleOptions = .deepSeek,
-    tokenUsageObserver: TokenUsageObserver? = nil,
-  ) -> OpenAIChatCompletionsModel {
-    .deepSeek(
-      id: id,
-      endpoint: .deepSeek(
-        authentication: authentication,
-        extraHeaders: extraHeaders,
-        transport: transport,
-      ),
-      support: support,
-      options: options,
-      compatible: compatible,
-      tokenUsageObserver: tokenUsageObserver,
-    )
-  }
 }
 
 extension OpenAIResponsesModel.Options {
@@ -173,37 +144,6 @@ extension OpenAIResponsesModel {
     .compatible(
       id: id,
       endpoint: endpoint,
-      support: support,
-      hostedTools: hostedTools,
-      options: options,
-      compatible: compatible,
-      tokenUsageObserver: tokenUsageObserver,
-    )
-  }
-
-  /// Creates an `OpenAIResponsesModel` targeting DeepSeek's default endpoint (`https://api.deepseek.com`).
-  ///
-  /// Defaults to ``Options/deepSeek`` (`.allTurns` reasoning scope and non-strict function tools)
-  /// and ``CompatibleOptions/deepSeek`` so unsigned `reasoning_text` items replay across DeepSeek
-  /// thinking-mode tool loops.
-  public static func deepSeek(
-    id: String,
-    authentication: RemoteAuthentication,
-    extraHeaders: [String: String] = [:],
-    transport: any HTTPTransport = HTTPTransports.shared,
-    support: ModelSupport = .openAIResponses,
-    hostedTools: [HostedTool] = [],
-    options: Options = .deepSeek,
-    compatible: CompatibleOptions = .deepSeek,
-    tokenUsageObserver: TokenUsageObserver? = nil,
-  ) -> OpenAIResponsesModel {
-    .deepSeek(
-      id: id,
-      endpoint: .deepSeek(
-        authentication: authentication,
-        extraHeaders: extraHeaders,
-        transport: transport,
-      ),
       support: support,
       hostedTools: hostedTools,
       options: options,

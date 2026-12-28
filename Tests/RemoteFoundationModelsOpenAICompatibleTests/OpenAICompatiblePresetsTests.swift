@@ -101,8 +101,7 @@ struct OpenAICompatiblePresetsTests {
     ])
     let structuredModel = OpenAIChatCompletionsModel.deepSeek(
       id: "deepseek-flash",
-      authentication: .apiKey("sk-deepseek"),
-      transport: structuredTransport,
+      endpoint: .deepSeek(authentication: .apiKey("sk-deepseek"), transport: structuredTransport),
     )
     let structuredReply = try await LanguageModelSession(model: structuredModel).respond(
       to: "Name one coffee item.",
@@ -164,8 +163,7 @@ struct OpenAICompatiblePresetsTests {
 
     let dsResponses = OpenAIResponsesModel.deepSeek(
       id: "deepseek-flash",
-      authentication: .apiKey("sk-deepseek"),
-      transport: overrideTransport,
+      endpoint: .deepSeek(authentication: .apiKey("sk-deepseek"), transport: overrideTransport),
     )
     #expect(dsResponses.endpointURL.absoluteString == "https://api.deepseek.com/responses")
     #expect(dsResponses.options == .deepSeek)
@@ -200,9 +198,8 @@ struct OpenAICompatiblePresetsTests {
       .json(body: dsRespTurn2Answer),
     ])
     let dsRespModel = OpenAIResponsesModel.deepSeek(
-      id: "deepseek-reasoner",
-      authentication: .apiKey("ds-resp-key"),
-      transport: dsRespTransport,
+      id: "deepseek-flash",
+      endpoint: .deepSeek(authentication: .apiKey("ds-resp-key"), transport: dsRespTransport),
     )
     let dsRespSession = LanguageModelSession(model: dsRespModel, tools: [PresetPriceTool()])
     let dsTurn1 = try await dsRespSession.respond(to: "How much is a latte?")
@@ -250,16 +247,21 @@ struct OpenAICompatiblePresetsTests {
     #expect(authCalls.withLock { $0 } == 0)
 
     let dsA = OpenAIChatCompletionsModel.deepSeek(
-      id: "deepseek-reasoner", authentication: .apiKey("k1"), tokenUsageObserver: { _ in },
+      id: "deepseek-flash",
+      endpoint: .deepSeek(authentication: .apiKey("k1")),
+      tokenUsageObserver: { _ in },
     )
     let dsB = OpenAIChatCompletionsModel.deepSeek(
-      id: "deepseek-reasoner", authentication: .apiKey("k2"), extraHeaders: ["X-Trace": "1"],
+      id: "deepseek-flash",
+      endpoint: .deepSeek(authentication: .apiKey("k2"), extraHeaders: ["X-Trace": "1"]),
     )
     let dsCustom = OpenAIChatCompletionsModel.deepSeek(
-      id: "deepseek-reasoner", endpoint: proxyEndpoint,
+      id: "deepseek-flash", endpoint: proxyEndpoint,
     )
     let dsDisabled = OpenAIChatCompletionsModel.deepSeek(
-      id: "deepseek-reasoner", authentication: .apiKey("k1"), compatible: .init(reasoningReplay: .disabled),
+      id: "deepseek-flash",
+      endpoint: .deepSeek(authentication: .apiKey("k1")),
+      compatible: .init(reasoningReplay: .disabled),
     )
     #expect(dsA.executorConfiguration == dsB.executorConfiguration)
     #expect(
@@ -463,7 +465,7 @@ struct OpenAICompatiblePresetsTests {
 
     // Blank model IDs fail fast with invalidConfiguration before auth/HTTP.
     let deepSeekBlank = OpenAIChatCompletionsModel.deepSeek(
-      id: "  ", authentication: guardedAuth, transport: emptyTransport,
+      id: "  ", endpoint: .deepSeek(authentication: guardedAuth, transport: emptyTransport),
     )
     let ollamaBlank = OpenAIChatCompletionsModel.ollama(
       id: "", endpoint: .ollama(authentication: guardedAuth, transport: emptyTransport),
@@ -513,7 +515,8 @@ struct OpenAICompatiblePresetsTests {
       .json(statusCode: 400, body: #"{"error":{"message":"Invalid reasoning replay","code":"invalid_request_error"}}"#)
     ])
     let ds400 = OpenAIChatCompletionsModel.deepSeek(
-      id: "deepseek-reasoner", authentication: .apiKey("k"), transport: ds400Transport,
+      id: "deepseek-flash",
+      endpoint: .deepSeek(authentication: .apiKey("k"), transport: ds400Transport),
     )
     do {
       _ = try await LanguageModelSession(model: ds400).respond(to: "Hi")
@@ -531,7 +534,7 @@ struct OpenAICompatiblePresetsTests {
     let chatModels: [OpenAIChatCompletionsModel] = [
       OpenAIChatCompletionsModel(id: "gpt-6-luna", endpoint: .openAI(authentication: .none)),
       OpenAIChatCompletionsModel.compatible(id: "custom", endpoint: .openAI(authentication: .none)),
-      OpenAIChatCompletionsModel.deepSeek(id: "deepseek-reasoner", authentication: .apiKey("ds")),
+      OpenAIChatCompletionsModel.deepSeek(id: "deepseek-flash", endpoint: .deepSeek(authentication: .apiKey("ds"))),
       OpenAIChatCompletionsModel.ollama(id: "qwen3:8b"),
       OpenAIChatCompletionsModel.vLLM(id: "qwen3:8b"),
     ]
@@ -553,7 +556,7 @@ struct OpenAICompatiblePresetsTests {
     let responsesModels: [OpenAIResponsesModel] = [
       OpenAIResponsesModel(id: "gpt-6-luna", endpoint: .openAI(authentication: .none)),
       OpenAIResponsesModel.compatible(id: "custom", endpoint: .openAI(authentication: .none)),
-      OpenAIResponsesModel.deepSeek(id: "deepseek-chat", authentication: .apiKey("ds")),
+      OpenAIResponsesModel.deepSeek(id: "deepseek-flash", endpoint: .deepSeek(authentication: .apiKey("ds"))),
       OpenAIResponsesModel.ollama(id: "qwen3:8b"),
       OpenAIResponsesModel.vLLM(id: "qwen3:8b"),
     ]
@@ -609,11 +612,12 @@ struct OpenAICompatiblePresetsTests {
 
       var customCompatible = OpenAIChatCompletionsModel.CompatibleOptions.deepSeek
       customCompatible.extractsTaggedReasoning = true
+      var deepSeekOptions = OpenAIChatCompletionsModel.Options.deepSeek
+      deepSeekOptions.execution = .init(retryPolicy: .disabled)
       let model = OpenAIChatCompletionsModel.deepSeek(
-        id: "deepseek-reasoner",
-        authentication: .apiKey("sk-deepseek"),
-        transport: transport,
-        options: .init(execution: .init(retryPolicy: .disabled)),
+        id: "deepseek-flash",
+        endpoint: .deepSeek(authentication: .apiKey("sk-deepseek"), transport: transport),
+        options: deepSeekOptions,
         compatible: customCompatible,
         tokenUsageObserver: { usage in observedUsages.withLock { $0.append(usage) } },
       )
@@ -654,12 +658,15 @@ struct OpenAICompatiblePresetsTests {
     )
     #expect(valid?.absoluteString == "https://proxy.example.test/openrouter/v1")
 
-    for bad in ["not a url", "ftp://proxy.example.test/v1", "https://"] {
+    for bad in ["not a url", "ftp://user:secret@proxy.example.test/v1?token=abc", "https://"] {
       do {
         _ = try CompatibleLiveEnv.parseOptionalHTTPURL(bad, key: "RFM_LIVE_DEEPSEEK_BASE_URL")
-        Issue.record("Expected invalidBaseURL for malformed value: \(bad)")
+        Issue.record("Expected invalidBaseURL for malformed value")
       } catch let error as CompatibleLiveEnvError {
-        #expect(error == .invalidBaseURL(key: "RFM_LIVE_DEEPSEEK_BASE_URL", value: bad))
+        #expect(error == .invalidBaseURL(key: "RFM_LIVE_DEEPSEEK_BASE_URL"))
+        #expect(!error.description.contains("secret"))
+        #expect(!error.description.contains("token=abc"))
+        #expect(error.description.contains("RFM_LIVE_DEEPSEEK_BASE_URL"))
       }
     }
   }

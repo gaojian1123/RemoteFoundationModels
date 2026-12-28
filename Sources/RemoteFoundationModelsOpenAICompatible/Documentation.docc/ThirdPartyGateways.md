@@ -13,16 +13,10 @@ All third-party gateway presets and generic `.compatible(...)` factories in `Rem
 Use DeepSeek's default endpoint (``RemoteEndpoint/deepSeekBaseURL`` — `https://api.deepseek.com`, or supply a custom `baseURL` such as `https://api.deepseek.com/v1`, `https://api.deepseek.com/beta`, or a proxy) with ``OpenAIChatCompletionsModel/Options/deepSeek`` and ``OpenAIChatCompletionsModel/CompatibleOptions/deepSeek``:
 
 ```swift
-// One-shot factory targeting https://api.deepseek.com
-let model = OpenAIChatCompletionsModel.deepSeek(
-  id: "deepseek-flash",
-  authentication: .apiKey(deepSeekKey)
-)
-
-// Shared endpoint for discovery + multiple models
 let deepSeekEndpoint = RemoteEndpoint.deepSeek(authentication: .apiKey(deepSeekKey))
 let available = try await deepSeekEndpoint.listModels()
-let pro = OpenAIChatCompletionsModel.deepSeek(id: "deepseek-v4-pro", endpoint: deepSeekEndpoint)
+let model = OpenAIChatCompletionsModel.deepSeek(id: "deepseek-flash", endpoint: deepSeekEndpoint)
+let pro = OpenAIResponsesModel.deepSeek(id: "deepseek-v4-pro", endpoint: deepSeekEndpoint)
 ```
 
 `OpenAIChatCompletionsModel.deepSeek(...)` defaults to ``OpenAIChatCompletionsModel/Options/deepSeek`` (`structuredOutput: .jsonObject` and non-strict function tools matching `https://api.deepseek.com`, where strict tool calling is a separate `/beta` feature) and ``OpenAIChatCompletionsModel/CompatibleOptions/deepSeek`` (`usesLegacyMaxTokens: true` and `reasoningReplay: .replay(scope: .allTurns, dialect: .reasoningContent)`), and classifies DeepSeek `insufficient_system_resource` and `aborted` finish reasons as interrupted generations. `OpenAIResponsesModel.deepSeek(...)` defaults to ``OpenAIResponsesModel/Options/deepSeek`` (`.allTurns` reasoning scope and non-strict function tools) and ``OpenAIResponsesModel/CompatibleOptions/deepSeek`` (`replaysUnsignedReasoningText: true`) to replay DeepSeek Responses `reasoning_text` items across tool continuations.
