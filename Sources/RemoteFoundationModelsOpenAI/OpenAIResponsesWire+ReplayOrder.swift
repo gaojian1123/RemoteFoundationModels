@@ -278,11 +278,19 @@ extension OpenAIResponsesSSEAccumulator {
       if case .text(let text) = $0 { return !text.isEmpty }
       return false
     }
-    if handled, !streaming || hasNonEmptyExtText {
+    let hasRawSnapshotText =
+      coreEmissions.contains {
+        if case .textDelta = $0 { return true }
+        return false
+      }
+      || itemsByIndex.values.contains { $0.type == "message" && !$0.text.isEmpty && $0.emittedTextBytes == 0 }
+      || !fallbackOutputText.isEmpty
+    if handled, !streaming || hasNonEmptyExtText || (lastRewrittenTextSlotIndex == nil && hasRawSnapshotText) {
       hasRewrittenSnapshotText = true
     }
+    let suppressCoreText = handled || hasRewrittenSnapshotText
     let keptCore =
-      handled
+      suppressCoreText
       ? coreEmissions.filter {
         if case .textDelta = $0 { return false }
         return true

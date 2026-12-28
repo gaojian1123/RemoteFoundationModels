@@ -251,7 +251,9 @@ struct OpenAIChatSSEAccumulator: Sendable {
 
   var allowsTerminalFlush: Bool {
     guard wireErrorPayload == nil, finishReason != "content_filter" else { return false }
-    if isStructuredOutput, finishReason == "length" || finishReason == "incomplete" {
+    if finishReason == "length" || finishReason == "incomplete",
+      isStructuredOutput || !toolCallAssembler.isEmpty
+    {
       return false
     }
     return true
@@ -380,8 +382,8 @@ struct OpenAIChatSSEAccumulator: Sendable {
       case .reasoning(let text) where !text.isEmpty:
         emissions.append(.reasoningDelta(text))
       case .text(let text) where !text.isEmpty:
-        if handledContent, !hasRewrittenContent {
-          if pendingRawContent.hasPrefix(text) {
+        if !hasRewrittenContent {
+          if handledContent, pendingRawContent.hasPrefix(text) {
             pendingRawContent.removeFirst(text.count)
           } else {
             hasRewrittenContent = true

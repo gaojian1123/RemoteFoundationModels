@@ -1046,6 +1046,29 @@ struct OpenRouterReasoningReplayTests {
     let plainAssistant = try #require(plainReq2["messages"]?.arrayValue?.first { $0["role"] == .string("assistant") })
     #expect(plainAssistant["reasoning_content"] == .string("Plain RC thought"))
     #expect(plainAssistant["reasoning_details"] == nil)
+
+    // 3. `reasoning.summary` carrying empty `"text": ""` falls back to `"summary"` for visible reasoning.
+    let emptyTextSummarySSE = """
+      data: {"model":"google/gemini-2.5-pro","provider":"Google","choices":[{"index":0,"delta":{"reasoning_details":[{"type":"reasoning.summary","index":0,"id":"r_sum_empty","text":"","summary":"Summary fallback"}],"content":"Done."},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let summaryTransport = StubHTTPTransport([.stream(chunks: [Data(emptyTextSummarySSE.utf8)])])
+    let summaryModel = OpenAIChatCompletionsModel.openRouter(
+      id: "google/gemini-2.5-pro",
+      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: summaryTransport),
+    )
+    let summarySession = LanguageModelSession(model: summaryModel)
+    _ = try await summarySession.respond(to: "Summarize")
+    let summaryText = summarySession.transcript.compactMap { entry -> String? in
+      guard case .reasoning(let reasoning) = entry else { return nil }
+      return reasoning.segments.compactMap { segment -> String? in
+        if case .text(let part) = segment { return part.content }
+        return nil
+      }.joined()
+    }.joined()
+    #expect(summaryText == "Summary fallback")
   }
 
   private func makeTestImage() throws -> CGImage {

@@ -283,7 +283,9 @@ struct OpenRouterStreamExtension: OpenAIStreamExtension {
       reasoningContentText = ""
       if contentReasoning.isEmpty && reasoning.isEmpty {
         for item in details {
-          if let text = item["text"]?.stringValue ?? item["summary"]?.stringValue, !text.isEmpty {
+          let primary = item["text"]?.stringValue
+          let text = (primary?.isEmpty == false ? primary : nil) ?? item["summary"]?.stringValue
+          if let text, !text.isEmpty {
             deltas.append(.reasoning(text))
           }
         }

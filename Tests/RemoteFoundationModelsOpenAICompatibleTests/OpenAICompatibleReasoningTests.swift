@@ -549,8 +549,14 @@ struct OpenAICompatibleReasoningTests {
     #endif
   }
 
+  @Generable
+  struct LengthBoundedReply {
+    @Guide(description: "Short tag")
+    var tag: String
+  }
+
   @Test(
-    "Terminal flush policy withholds buffered prefix on premature EOF and content_filter while preserving length-limited plain text"
+    "Terminal flush policy withholds buffered prefix on premature EOF, content_filter, and structured length while preserving length-limited plain text"
   )
   func prematureEOFDoesNotFlushBufferedTagPrefix() async throws {
     let truncatedSSE = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"<thi\"},\"finish_reason\":null}]}\n\n"
@@ -561,10 +567,17 @@ struct OpenAICompatibleReasoningTests {
 
       """
     let filteredUnary = #"{"choices":[{"message":{"content":"<thi"},"finish_reason":"content_filter"}]}"#
+    let structuredLengthSSE = """
+      data: {"choices":[{"index":0,"delta":{"content":"<thi"},"finish_reason":"length"}]}
+
+      data: [DONE]
+
+      """
     let transport = StubHTTPTransport([
       .stream(chunks: [Data(truncatedSSE.utf8)]),
       .stream(chunks: [Data(lengthLimitedPlainSSE.utf8)]),
       .json(body: filteredUnary),
+      .stream(chunks: [Data(structuredLengthSSE.utf8)]),
     ])
     let model = OpenAIChatCompletionsModel.compatible(
       id: "tag-model",
@@ -595,5 +608,16 @@ struct OpenAICompatibleReasoningTests {
       Issue.record("Expected LanguageModelError.guardrailViolation")
     } catch LanguageModelError.guardrailViolation {}
     #expect(filteredChunks.isEmpty)
+
+    var structuredSnapshots = 0
+    do {
+      for try await _ in LanguageModelSession(model: model).streamResponse(
+        to: "Cut-off JSON", generating: LengthBoundedReply.self,
+      ) {
+        structuredSnapshots += 1
+      }
+      Issue.record("Expected GeneratedContent.ParsingError for cut-off structured output")
+    } catch is GeneratedContent.ParsingError {}
+    #expect(structuredSnapshots == 0)
   }
 }

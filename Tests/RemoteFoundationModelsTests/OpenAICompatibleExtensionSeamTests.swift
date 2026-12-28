@@ -906,4 +906,164 @@ struct OpenAICompatibleExtensionSeamTests {
     )
     #expect(replayedCall2["replayed_tc_sig"] == .string("tc-sig-unary"))
   }
+
+  @Test(
+    "Responses terminal flush policy and snapshot/delta stripping never resurrect raw output_text or leak cut-off output"
+  )
+  func responsesTerminalFlushAndStrippedOutputSafety() async throws {
+    struct FlushAndStripExtension: OpenAICompatibleExtension {
+      func makeStreamExtension(wireProtocol: OpenAIWireProtocol) -> (any OpenAIStreamExtension)? {
+        guard wireProtocol == .responses else { return nil }
+        return FlushAndStripStreamExtension()
+      }
+    }
+
+    struct FlushAndStripStreamExtension: OpenAIStreamExtension {
+      private var buffered = ""
+      mutating func ingest(
+        payload: JSONObject, streaming: Bool, toolCalls: [OpenAIStreamToolCallDelta],
+      ) -> OpenAIStreamExtensionUpdate {
+        if payload["type"] == .string("response.output_text.delta"),
+          let delta = payload["delta"]?.stringValue
+        {
+          if delta.hasPrefix("BUF:") {
+            buffered += String(delta.dropFirst(4))
+            return OpenAIStreamExtensionUpdate(deltas: [], handledMessageContent: true)
+          }
+          if delta == "THOUGHT_ONLY" {
+            return OpenAIStreamExtensionUpdate(deltas: [.reasoning("private")], handledMessageContent: true)
+          }
+        }
+        let container = payload["response"]?.objectValue ?? payload
+        if container["strip_snapshot_to_reasoning"]?.boolValue == true {
+          return OpenAIStreamExtensionUpdate(deltas: [.reasoning("snap-thought")], handledMessageContent: true)
+        }
+        return OpenAIStreamExtensionUpdate()
+      }
+
+      mutating func finish() -> [OpenAIExtensionStreamDelta] {
+        guard !buffered.isEmpty else { return [] }
+        let out = buffered
+        buffered = ""
+        return [.text(out)]
+      }
+    }
+
+    let prematureEOFSSE =
+      "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"m0\",\"delta\":\"BUF:held\"}\n\n"
+    let contentFilterSSE = """
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m1","delta":"BUF:blocked"}
+
+      event: response.incomplete
+      data: {"type":"response.incomplete","response":{"id":"r_cf","status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":[]}}
+
+      """
+    let plainMaxTokensSSE = """
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m2","delta":"BUF:partial"}
+
+      event: response.incomplete
+      data: {"type":"response.incomplete","response":{"id":"r_mt","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"message","id":"m2","role":"assistant","content":[{"type":"output_text","text":"BUF:partial"}]}]}}
+
+      """
+    let structuredMaxTokensSSE = """
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m3","delta":"BUF:{\\"score\\":"}
+
+      event: response.incomplete
+      data: {"type":"response.incomplete","response":{"id":"r_smt","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"message","id":"m3","role":"assistant","content":[{"type":"output_text","text":"BUF:{\\"score\\":"}]}]}}
+
+      """
+    let strippedDeltaWithFallbackOutputTextSSE = """
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m4","delta":"THOUGHT_ONLY"}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"r_strip","status":"completed","output_text":"THOUGHT_ONLY","output":[{"type":"message","id":"m4","role":"assistant","content":[{"type":"output_text","text":"THOUGHT_ONLY"}]}]}}
+
+      """
+    let snapshotStrippedToReasoningSSE = """
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"r_snap_strip","status":"completed","strip_snapshot_to_reasoning":true,"output":[{"type":"message","id":"m5","role":"assistant","content":[{"type":"output_text","text":"RAW_SHOULD_NOT_LEAK"}]}]}}
+
+      """
+
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(prematureEOFSSE.utf8)]),
+      .stream(chunks: [Data(contentFilterSSE.utf8)]),
+      .stream(chunks: [Data(plainMaxTokensSSE.utf8)]),
+      .stream(chunks: [Data(structuredMaxTokensSSE.utf8)]),
+      .stream(chunks: [Data(strippedDeltaWithFallbackOutputTextSSE.utf8)]),
+      .stream(chunks: [Data(snapshotStrippedToReasoningSSE.utf8)]),
+    ])
+    let model = OpenAIResponsesModel(
+      id: "gpt-5.2",
+      endpoint: .openAI(authentication: .none, transport: transport),
+      options: .init(execution: .init(retryPolicy: .disabled)),
+      wireExtension: AnyOpenAICompatibleExtension(FlushAndStripExtension()),
+    )
+
+    // 1. Premature EOF withholds buffered text.
+    var eofChunks: [String] = []
+    do {
+      for try await snapshot in LanguageModelSession(model: model).streamResponse(to: "EOF")
+      where !snapshot.content.isEmpty {
+        eofChunks.append(snapshot.content)
+      }
+      Issue.record("Expected streamInterrupted")
+    } catch RemoteModelError.streamInterrupted {}
+    #expect(eofChunks.isEmpty)
+
+    // 2. content_filter withholds buffered text.
+    var cfChunks: [String] = []
+    do {
+      for try await snapshot in LanguageModelSession(model: model).streamResponse(to: "Filter")
+      where !snapshot.content.isEmpty {
+        cfChunks.append(snapshot.content)
+      }
+      Issue.record("Expected guardrailViolation")
+    } catch LanguageModelError.guardrailViolation {}
+    #expect(cfChunks.isEmpty)
+
+    // 3. Plain-text max_output_tokens flushes buffered partial text.
+    let partialReply = try await LanguageModelSession(model: model).respond(to: "Partial")
+    #expect(partialReply.content == "partial")
+
+    // 4. Structured-output max_output_tokens withholds buffered partial JSON before ParsingError.
+    var structuredSnapshots = 0
+    do {
+      for try await _ in LanguageModelSession(model: model).streamResponse(
+        to: "Structured partial", generating: SeamBoundedScore.self,
+      ) {
+        structuredSnapshots += 1
+      }
+      Issue.record("Expected ParsingError")
+    } catch is GeneratedContent.ParsingError {}
+    #expect(structuredSnapshots == 0)
+
+    // 5. Top-level output_text never resurrects stripped delta text (empty response error, reasoning preserved).
+    let strippedDeltaSession = LanguageModelSession(model: model)
+    var strippedDeltaChunks: [String] = []
+    do {
+      for try await snapshot in strippedDeltaSession.streamResponse(to: "Strip delta")
+      where !snapshot.content.isEmpty {
+        strippedDeltaChunks.append(snapshot.content)
+      }
+      Issue.record("Expected empty-response error rather than leaking output_text")
+    } catch {}
+    #expect(strippedDeltaChunks.isEmpty)
+
+    // 6. Snapshot stripped to reasoning-only never leaks raw message text.
+    let strippedSnapSession = LanguageModelSession(model: model)
+    var strippedSnapChunks: [String] = []
+    do {
+      for try await snapshot in strippedSnapSession.streamResponse(to: "Strip snapshot")
+      where !snapshot.content.isEmpty {
+        strippedSnapChunks.append(snapshot.content)
+      }
+      Issue.record("Expected empty-response error rather than leaking raw snapshot text")
+    } catch {}
+    #expect(strippedSnapChunks.isEmpty)
+  }
 }

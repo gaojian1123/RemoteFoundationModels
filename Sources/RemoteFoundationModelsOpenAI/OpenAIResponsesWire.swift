@@ -498,7 +498,10 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
   var allowsTerminalFlush: Bool {
     guard wireErrorPayload == nil, incompleteReason != "content_filter" else { return false }
-    if suppressesCommentaryForStructuredOutput, incompleteReason != nil {
+    if incompleteReason != nil,
+      suppressesCommentaryForStructuredOutput || hasUnfinishedImageGeneration
+        || itemsByIndex.values.contains(where: { $0.type == "function_call" })
+    {
       return false
     }
     return seenCompleted || incompleteReason != nil

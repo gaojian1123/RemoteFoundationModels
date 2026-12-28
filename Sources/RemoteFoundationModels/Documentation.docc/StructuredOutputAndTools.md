@@ -117,7 +117,7 @@ Official OpenAI adapters always express value constraints as JSON Schema keyword
 | `format` | Keyword | Keyword for `date`, `time`, `date-time`; otherwise hint |
 | `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `minLength`, `maxLength`, `pattern`, `uniqueItems: true` | Keyword | Hint |
 
-Gemini hints append to any existing `description` without repeating the corresponding keyword. They guide generation but don't constrain it. For example, an answer of `6` for `@Guide(.range(1...5))` fails locally even if the range was only a hint. `format` isn't a separate local validation check.
+Gemini hints append to any existing `description` without repeating the corresponding keyword. They guide generation but don't constrain it. For example, an answer that violates `@Guide(/^[a-z]+$/)` fails locally even if `pattern` was only sent as a hint. `format` isn't a separate local validation check.
 
 #### Structural rules
 
@@ -125,7 +125,7 @@ The adapters preserve `type`, `title`, `description`, `properties`, `items`, `en
 
 - Put constraints on the referenced schema, not beside `$ref`. A reference retains root definitions, omits sibling annotations, and rejects sibling constraints. Gemini omits annotations such as `default`, `examples`, and `x-` extensions.
 - Strict OpenAI output rejects a root union. Function parameters require an object root on both protocols. These checks and the envelope decision follow local `$ref` chains without inlining definitions. Missing or circular root targets fail before dispatch; recursive properties are allowed.
-- Strict OpenAI schemas and Gemini reject `allOf` instead of losing whole branches. Gemini also [ignores unions alongside `type`](https://aistudio.google.com/docs/structured-output#combining-schemas), so use a standalone `anyOf`. Strict, Gemini, and hint-based schemas express `oneOf` as `anyOf`; local validation still requires exactly one match.
+- Strict OpenAI schemas and Gemini reject `allOf` instead of losing whole branches. Gemini also [ignores unions alongside `type`](https://aistudio.google.com/docs/structured-output#combining-schemas), so use a standalone `anyOf`. Strict OpenAI and Gemini schemas express `oneOf` as `anyOf`; local validation still requires exactly one match.
 - Strict OpenAI schemas reject `prefixItems` and schema-valued `additionalProperties`. Gemini supports both and applies `items` [after the tuple positions](https://json-schema.org/understanding-json-schema/reference/array#additionalitems). All destinations require a single schema for `items`.
 
 When an adapter detects a shape it can't express, it throws [`LanguageModelError.unsupportedGenerationGuide`](https://developer.apple.com/documentation/foundationmodels/languagemodelerror/unsupportedgenerationguide(_:)) before authentication or HTTP. This isn't a complete server-side schema check. No adapter infers capabilities from model names or retries a rejected schema in a different format.

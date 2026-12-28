@@ -487,6 +487,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       }
       // Replace only the logical answer, keeping the original message records for replay.
       if !accumulator.fallbackOutputText.isEmpty,
+        accumulator.lastRewrittenTextSlotIndex == nil,
         messages.isEmpty || (accumulator.usesEnvelope && messages.allSatisfy({ $0.text.allSatisfy(\.isWhitespace) }))
       {
         messages = [.init(entryKey: "resp_fallback", text: accumulator.fallbackOutputText, metadata: base)]
