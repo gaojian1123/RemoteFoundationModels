@@ -988,6 +988,25 @@ struct OpenAICompatibleExtensionSeamTests {
       data: {"type":"response.completed","response":{"id":"r_snap_strip","status":"completed","strip_snapshot_to_reasoning":true,"output":[{"type":"message","id":"m5","role":"assistant","content":[{"type":"output_text","text":"RAW_SHOULD_NOT_LEAK"}]}]}}
 
       """
+    let incompleteToolSSE = """
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m6","delta":"BUF:tool-held"}
+
+      event: response.incomplete
+      data: {"type":"response.incomplete","response":{"id":"r_it","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"message","id":"m6","role":"assistant","content":[{"type":"output_text","text":"BUF:tool-held"}]},{"type":"function_call","id":"fc_it","call_id":"call_it","name":"seam_echo","arguments":"{\\"text\\":\\"a\\"}"}]}}
+
+      """
+    let unfinishedImageCompletedSSE = """
+      event: response.image_generation_call.partial_image
+      data: {"type":"response.image_generation_call.partial_image","output_index":0,"item_id":"ig_1","partial_image_index":0,"partial_image_b64":"iVBORw0KGgo="}
+
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":1,"item_id":"m7","delta":"BUF:img-held"}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"r_ig","status":"completed","output":[{"type":"image_generation_call","id":"ig_1","status":"completed"},{"type":"message","id":"m7","role":"assistant","content":[{"type":"output_text","text":"BUF:img-held"}]}]}}
+
+      """
 
     let transport = StubHTTPTransport([
       .stream(chunks: [Data(prematureEOFSSE.utf8)]),
@@ -996,6 +1015,8 @@ struct OpenAICompatibleExtensionSeamTests {
       .stream(chunks: [Data(structuredMaxTokensSSE.utf8)]),
       .stream(chunks: [Data(strippedDeltaWithFallbackOutputTextSSE.utf8)]),
       .stream(chunks: [Data(snapshotStrippedToReasoningSSE.utf8)]),
+      .stream(chunks: [Data(incompleteToolSSE.utf8)]),
+      .stream(chunks: [Data(unfinishedImageCompletedSSE.utf8)]),
     ])
     let model = OpenAIResponsesModel(
       id: "gpt-5.2",
@@ -1065,5 +1086,69 @@ struct OpenAICompatibleExtensionSeamTests {
       Issue.record("Expected empty-response error rather than leaking raw snapshot text")
     } catch {}
     #expect(strippedSnapChunks.isEmpty)
+
+    // 7. Incomplete turn with pending function_call withholds buffered text before streamInterrupted.
+    var incompleteToolChunks: [String] = []
+    do {
+      for try await snapshot in LanguageModelSession(model: model, tools: [SeamEchoTool()])
+        .streamResponse(to: "Incomplete tool")
+      where !snapshot.content.isEmpty {
+        incompleteToolChunks.append(snapshot.content)
+      }
+      Issue.record("Expected streamInterrupted for incomplete tool turn")
+    } catch RemoteModelError.streamInterrupted {}
+    #expect(incompleteToolChunks.isEmpty)
+
+    // 8. Completed response with unfinished image_generation_call withholds buffered text before streamInterrupted.
+    var unfinishedImageChunks: [String] = []
+    do {
+      for try await snapshot in LanguageModelSession(model: model).streamResponse(to: "Unfinished image")
+      where !snapshot.content.isEmpty {
+        unfinishedImageChunks.append(snapshot.content)
+      }
+      Issue.record("Expected streamInterrupted for unfinished image generation")
+    } catch RemoteModelError.streamInterrupted {}
+    #expect(unfinishedImageChunks.isEmpty)
+
+    // 9. Chat extension injecting extra .text with handledMessageContent: false omits stale citation offsets.
+    struct PrefixInjectingChatExtension: OpenAICompatibleExtension {
+      func makeStreamExtension(wireProtocol: OpenAIWireProtocol) -> (any OpenAIStreamExtension)? {
+        guard wireProtocol == .chatCompletions else { return nil }
+        return PrefixInjectingChatStreamExtension()
+      }
+    }
+    struct PrefixInjectingChatStreamExtension: OpenAIStreamExtension {
+      mutating func ingest(
+        payload: JSONObject, streaming: Bool, toolCalls: [OpenAIStreamToolCallDelta],
+      ) -> OpenAIStreamExtensionUpdate {
+        OpenAIStreamExtensionUpdate(deltas: [.text("Prefix: ")], handledMessageContent: false)
+      }
+    }
+    let citedChatJSON =
+      #"{"choices":[{"message":{"content":"Swift 6.4","annotations":[{"type":"url_citation","url_citation":{"url":"https://swift.org","title":"Swift","start_index":0,"end_index":5}}]},"finish_reason":"stop"}]}"#
+    let chatTransport = StubHTTPTransport([.json(body: citedChatJSON)])
+    let chatModel = OpenAIChatCompletionsModel(
+      id: "gpt-5.2",
+      endpoint: .openAI(authentication: .none, transport: chatTransport),
+      wireExtension: AnyOpenAICompatibleExtension(PrefixInjectingChatExtension()),
+    )
+    let chatSession = LanguageModelSession(model: chatModel)
+    let chatReply = try await chatSession.respond(to: "Cite")
+    #expect(chatReply.content == "Prefix: Swift 6.4")
+    #if canImport(FoundationModels, _version: 2.1.14)
+      if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+        let citations = try chatSession.transcript.compactMap { entry -> ResponseCitations? in
+          guard case .data(let dataEntry) = entry, dataEntry.contentType == ResponseCitations.contentType else {
+            return nil
+          }
+          return try ResponseCitations(dataEntry)
+        }
+        try #require(citations.count == 1)
+        try #require(citations[0].citations.count == 1)
+        #expect(citations[0].citations[0].kind == .url(url: "https://swift.org", title: "Swift"))
+        #expect(citations[0].citations[0].utf8StartIndex == nil)
+        #expect(citations[0].citations[0].utf8EndIndex == nil)
+      }
+    #endif
   }
 }

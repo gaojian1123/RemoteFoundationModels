@@ -573,11 +573,18 @@ struct OpenAICompatibleReasoningTests {
       data: [DONE]
 
       """
+    let toolLengthSSE = """
+      data: {"choices":[{"index":0,"delta":{"content":"<thi","tool_calls":[{"index":0,"id":"call_len","type":"function","function":{"name":"lookup_price","arguments":"{\\"item\\":\\"tea\\"}"}}]},"finish_reason":"length"}]}
+
+      data: [DONE]
+
+      """
     let transport = StubHTTPTransport([
       .stream(chunks: [Data(truncatedSSE.utf8)]),
       .stream(chunks: [Data(lengthLimitedPlainSSE.utf8)]),
       .json(body: filteredUnary),
       .stream(chunks: [Data(structuredLengthSSE.utf8)]),
+      .stream(chunks: [Data(toolLengthSSE.utf8)]),
     ])
     let model = OpenAIChatCompletionsModel.compatible(
       id: "tag-model",
@@ -619,5 +626,16 @@ struct OpenAICompatibleReasoningTests {
       Issue.record("Expected GeneratedContent.ParsingError for cut-off structured output")
     } catch is GeneratedContent.ParsingError {}
     #expect(structuredSnapshots == 0)
+
+    var toolLengthChunks: [String] = []
+    do {
+      for try await snapshot in LanguageModelSession(model: model, tools: [CompatiblePriceTool()])
+        .streamResponse(to: "Cut-off tool")
+      where !snapshot.content.isEmpty {
+        toolLengthChunks.append(snapshot.content)
+      }
+      Issue.record("Expected RemoteModelError.streamInterrupted for length-limited tool turn")
+    } catch RemoteModelError.streamInterrupted {}
+    #expect(toolLengthChunks.isEmpty)
   }
 }
