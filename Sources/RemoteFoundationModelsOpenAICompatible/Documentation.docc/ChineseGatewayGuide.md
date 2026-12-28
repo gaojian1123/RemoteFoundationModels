@@ -6,7 +6,7 @@
 
 `RemoteFoundationModelsOpenAICompatible` 会自动重新导出共享核心类型与官方 OpenAI 模型（不依赖 Gemini），所有网关预设与扩展都返回相同的具体类型 ``OpenAIResponsesModel`` 或 ``OpenAIChatCompletionsModel``。所有线缆变体均在构造时显式声明：不做主机名嗅探，不因 HTTP 400 自动降级，并始终按原始 `GenerationSchema` 在本地严格校验结构化输出与工具参数。
 
-> Note: Azure OpenAI v1（`https://<resource>.openai.azure.com/openai/v1`）等遵循官方 OpenAI v1 协议的服务，可直接通过 ``RemoteEndpoint/openAI(baseURL:authentication:extraHeaders:transport:)`` 接入（支持 `.apiKey(...)` 或 `.headers(...)` 传入 `api-key` / Entra ID 令牌）。如果特定部署对 `minimum`、`pattern`、`minItems` 等 `@Guide` JSON Schema 约束关键字返回 HTTP 400，请改用 `.compatible(...)` 并将 `outputConstraintEncoding` / `toolConstraintEncoding` 设为 `.descriptionHints`。
+> Note: Azure OpenAI v1（`https://<resource>.openai.azure.com/openai/v1`）等已遵循官方 OpenAI v1 协议的服务，可直接通过 ``RemoteEndpoint/openAI(baseURL:authentication:extraHeaders:transport:)`` 接入（支持 `.apiKey(...)` 或 `.headers(...)` 传入 `api-key` / Entra ID 令牌），无需专用网关预设。
 
 ## OpenRouter：路由偏好、回退与元数据观察
 

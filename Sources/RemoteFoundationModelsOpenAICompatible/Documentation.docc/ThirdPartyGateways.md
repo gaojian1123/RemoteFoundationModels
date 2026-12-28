@@ -6,7 +6,7 @@ Use typed presets for DeepSeek, Ollama, and vLLM, or configure custom OpenAI-com
 
 All third-party gateway presets and generic `.compatible(...)` factories in `RemoteFoundationModelsOpenAICompatible` return concrete ``OpenAIChatCompletionsModel`` or ``OpenAIResponsesModel`` values. Every wire difference is declared explicitly up front—no adapter sniffs hostnames, strips parameters after HTTP 400, or relaxes local validation against the original `GenerationSchema`.
 
-> Note: Services that implement the official OpenAI v1 wire contract—such as **Azure OpenAI v1** (`https://<resource>.openai.azure.com/openai/v1`)—work directly with ``RemoteEndpoint/openAI(baseURL:authentication:extraHeaders:transport:)`` and official ``OpenAIResponsesModel`` / ``OpenAIChatCompletionsModel`` (using `.apiKey(_:)` for Bearer keys, or `.headers(...)` for `api-key` or Microsoft Entra ID tokens). If a specific deployment rejects `@Guide` JSON Schema keywords such as `minimum`, `pattern`, or `minItems` with HTTP 400, configure it via `.compatible(...)` with ``OpenAICompatibleSchemaOptions/outputConstraintEncoding`` and/or ``OpenAICompatibleSchemaOptions/toolConstraintEncoding`` set to `.descriptionHints`.
+> Note: Services that already implement the official OpenAI v1 wire contract—such as **Azure OpenAI v1** (`https://<resource>.openai.azure.com/openai/v1`)—work directly with ``RemoteEndpoint/openAI(baseURL:authentication:extraHeaders:transport:)`` and official ``OpenAIResponsesModel`` / ``OpenAIChatCompletionsModel`` (using `.apiKey(_:)` for Bearer keys, or `.headers(...)` for `api-key` or Microsoft Entra ID tokens).
 
 ### DeepSeek
 
