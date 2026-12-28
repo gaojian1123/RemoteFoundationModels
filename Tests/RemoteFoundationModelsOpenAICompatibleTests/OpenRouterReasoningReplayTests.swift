@@ -616,7 +616,30 @@ struct OpenRouterReasoningReplayTests {
     let replayedRespReasoning = try #require(respInputs.first { $0["type"] == .string("reasoning") })
     #expect(replayedRespReasoning["encrypted_content"] == .string("enc_nitro_1"))
 
-    // 3. Cross-model fallback on `:exacto` (requested Claude `:exacto`, served `openai/gpt-5`) MUST suppress replay.
+    // 3. Non-trailing routing variant (`:nitro:free`) still matches served `:free` model on same-origin replay.
+    let nonTrailingSSE = chatRound1SSE.replacingOccurrences(
+      of: "anthropic/claude-sonnet-4", with: "meta-llama/llama-3.3-70b-instruct:free",
+    )
+    let nonTrailingTransport = StubHTTPTransport([
+      .stream(chunks: [Data(nonTrailingSSE.utf8)]),
+      .stream(chunks: [Data(chatRound2SSE.utf8)]),
+    ])
+    let nonTrailingModel = OpenAIChatCompletionsModel.openRouter(
+      id: "meta-llama/llama-3.3-70b-instruct:nitro:free",
+      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: nonTrailingTransport),
+    )
+    _ = try await LanguageModelSession(model: nonTrailingModel, tools: [OpenRouterPriceTool()]).respond(
+      to: "Espresso?"
+    )
+    let nonTrailingReq2 = try TestJSON.parse(try #require(nonTrailingTransport.recordedRequests[1].body))
+    let nonTrailingAssistant = try #require(
+      nonTrailingReq2["messages"]?.arrayValue?.first { $0["role"] == .string("assistant") }
+    )
+    let nonTrailingDetails = try #require(nonTrailingAssistant["reasoning_details"]?.arrayValue)
+    #expect(nonTrailingDetails.count == 1)
+    #expect(nonTrailingDetails[0]["signature"] == .string("sig-exacto-1"))
+
+    // 4. Cross-model fallback on `:exacto` (requested Claude `:exacto`, served `openai/gpt-5`) MUST suppress replay.
     let crossChatSSE = chatRound1SSE.replacingOccurrences(of: "anthropic/claude-sonnet-4", with: "openai/gpt-5")
     let crossChatTransport = StubHTTPTransport([
       .stream(chunks: [Data(crossChatSSE.utf8)]),

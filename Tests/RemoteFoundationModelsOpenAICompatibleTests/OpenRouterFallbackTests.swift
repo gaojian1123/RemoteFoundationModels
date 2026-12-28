@@ -71,7 +71,7 @@ struct OpenRouterFallbackTests {
     }
   }
 
-  @Test("Serializes fallbacks list up to the 3-entry ceiling on Chat and Responses")
+  @Test("Serializes fallbacks onto OpenRouter's models failover array up to the 3-entry ceiling on Chat and Responses")
   func fallbacksListSerialization() async throws {
     #expect(OpenRouterOptions.maxFallbacksCount == 3)
 
@@ -113,15 +113,16 @@ struct OpenRouterFallbackTests {
     let responsesReply = try await LanguageModelSession(model: responsesModel).respond(to: "Fallback list")
     #expect(responsesReply.content == "Fallbacks responses")
 
+    let expectedFailover: TestJSON = .array([
+      .string("openai/gpt-5.2"),
+      .string("google/gemini-2.5-pro"),
+      .string("deepseek/deepseek-v3"),
+    ])
     for index in [0, 1] {
       let body = try TestJSON.parse(try #require(transport.recordedRequests[index].body))
       #expect(body["model"] == .string("anthropic/claude-sonnet-4"))
-      #expect(body["models"] == nil)
-      let fallbacks = try #require(body["fallbacks"]?.arrayValue)
-      #expect(fallbacks.count == 3)
-      #expect(fallbacks[0]["model"] == .string("openai/gpt-5.2"))
-      #expect(fallbacks[1]["model"] == .string("google/gemini-2.5-pro"))
-      #expect(fallbacks[2]["model"] == .string("deepseek/deepseek-v3"))
+      #expect(body["models"] == expectedFailover)
+      #expect(body["fallbacks"] == nil)
     }
   }
 

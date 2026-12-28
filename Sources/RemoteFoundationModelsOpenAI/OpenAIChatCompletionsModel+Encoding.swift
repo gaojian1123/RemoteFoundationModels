@@ -391,7 +391,6 @@ extension OpenAIChatCompletionsModel {
             OpenAIReplayToolCall(
               index: idx,
               callID: call.id,
-              toolName: call.toolName,
               isSameOrigin: sameOrigin,
               metadata: sameOrigin ? OpenAIReplayMetadata.stringValues(in: call.metadata) : [:],
             ))
@@ -412,7 +411,6 @@ extension OpenAIChatCompletionsModel {
           return nil
         }
         return OpenAIReplayReasoningEntry(
-          transcriptIndex: transcriptIndex,
           wireOrder: OpenAIReplayMetadata.int(for: OpenAIReplayMetadata.outputOrder, in: entry.metadata)
             ?? transcriptIndex,
           hasEncodedInCore: false,
@@ -426,11 +424,9 @@ extension OpenAIChatCompletionsModel {
       var payload = OpenAIReplayPayload(chatAssistantMessage: baseMsg)
       let context = OpenAIReplayContext(
         wireProtocol: .chatCompletions,
-        origin: origin,
         allowsReasoningReplay: turn.allowsReasoningReplay,
         sameOriginReasonings: sameOriginReasonings,
         toolCalls: replayToolCalls,
-        hasReplayedAudioID: replayedAudioID != nil,
       )
       wireExtension.base.encodeReplay(&payload, context: context)
 

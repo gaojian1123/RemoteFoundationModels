@@ -58,11 +58,13 @@ extension RemoteEndpoint where API == OpenAICompatible {
     extraHeaders: [String: String] = [:],
     transport: any HTTPTransport = HTTPTransports.shared,
   ) -> Self {
-    let mergedHeaders = mergeOpenRouterAttributionHeaders(
-      extraHeaders: extraHeaders,
-      referer: referer,
-      title: title,
-    )
+    let mergedHeaders =
+      (try? mergeOpenRouterAttributionHeaders(
+        extraHeaders: extraHeaders,
+        referer: referer,
+        title: title,
+        throwOnConflict: false,
+      )) ?? extraHeaders
     guard
       let endpoint = try? openAI(
         baseURL: region.baseURL,
@@ -92,10 +94,11 @@ extension RemoteEndpoint where API == OpenAICompatible {
     extraHeaders: [String: String] = [:],
     transport: any HTTPTransport = HTTPTransports.shared,
   ) throws -> Self {
-    let mergedHeaders = try mergeOpenRouterAttributionHeadersValidating(
+    let mergedHeaders = try mergeOpenRouterAttributionHeaders(
       extraHeaders: extraHeaders,
       referer: referer,
       title: title,
+      throwOnConflict: true,
     )
     return try openAI(
       baseURL: baseURL,
@@ -110,21 +113,13 @@ private func mergeOpenRouterAttributionHeaders(
   extraHeaders: [String: String],
   referer: String?,
   title: String?,
-) -> [String: String] {
-  var merged = extraHeaders
-  try? insertAttributionHeader(named: "HTTP-Referer", value: referer, into: &merged, throwOnConflict: false)
-  try? insertAttributionHeader(named: "X-OpenRouter-Title", value: title, into: &merged, throwOnConflict: false)
-  return merged
-}
-
-private func mergeOpenRouterAttributionHeadersValidating(
-  extraHeaders: [String: String],
-  referer: String?,
-  title: String?,
+  throwOnConflict: Bool,
 ) throws -> [String: String] {
   var merged = extraHeaders
-  try insertAttributionHeader(named: "HTTP-Referer", value: referer, into: &merged, throwOnConflict: true)
-  try insertAttributionHeader(named: "X-OpenRouter-Title", value: title, into: &merged, throwOnConflict: true)
+  try insertAttributionHeader(named: "HTTP-Referer", value: referer, into: &merged, throwOnConflict: throwOnConflict)
+  try insertAttributionHeader(
+    named: "X-OpenRouter-Title", value: title, into: &merged, throwOnConflict: throwOnConflict,
+  )
   return merged
 }
 

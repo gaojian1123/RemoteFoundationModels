@@ -49,7 +49,7 @@ private struct MockAggregatorExtension: OpenAICompatibleExtension {
     suppressesReasoning ? nil : (replayScope ?? base)
   }
 
-  func prepareRequest(_ body: inout JSONObject, context: OpenAIRequestPreparationContext) throws {
+  func prepareRequest(_ body: inout JSONObject) throws {
     if let extraRouteField {
       body["mock_route"] = .string(extraRouteField)
     }

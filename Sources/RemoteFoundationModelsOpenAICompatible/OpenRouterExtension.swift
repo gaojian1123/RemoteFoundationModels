@@ -99,7 +99,6 @@ struct OpenRouterExtension: OpenAICompatibleExtension {
   }
 
   func validateConfiguration(modelID: String) throws {
-    try EndpointURLResolver.validate(modelID: modelID)
     try options.validate()
   }
 
@@ -121,11 +120,7 @@ struct OpenRouterExtension: OpenAICompatibleExtension {
     }
   }
 
-  func prepareRequest(
-    _ body: inout JSONObject,
-    context: OpenAIRequestPreparationContext,
-  ) throws {
-    try options.validate()
+  func prepareRequest(_ body: inout JSONObject) throws {
     options.apply(to: &body)
   }
 

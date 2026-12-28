@@ -489,7 +489,6 @@ extension OpenAIResponsesModel {
         if wireExtension != nil {
           sameOriginReasonings.append(
             OpenAIReplayReasoningEntry(
-              transcriptIndex: transcriptIndex,
               wireOrder: wireOrder,
               hasEncodedInCore: hasEncodedInCore,
               plainText: plainText,
@@ -568,7 +567,6 @@ extension OpenAIResponsesModel {
             OpenAIReplayToolCall(
               index: replayToolCalls.count,
               callID: call.id,
-              toolName: call.toolName,
               isSameOrigin: sameOrigin,
               metadata: sameOrigin ? OpenAIReplayMetadata.stringValues(in: call.metadata) : [:],
             ))
@@ -588,11 +586,9 @@ extension OpenAIResponsesModel {
       )
       let context = OpenAIReplayContext(
         wireProtocol: .responses,
-        origin: origin,
         allowsReasoningReplay: assistantTurn.allowsReasoningReplay,
         sameOriginReasonings: sameOriginReasonings,
         toolCalls: replayToolCalls,
-        hasReplayedAudioID: false,
       )
       wireExtension.base.encodeReplay(&payload, context: context)
       records = payload.responsesItems.enumerated().map { idx, record in

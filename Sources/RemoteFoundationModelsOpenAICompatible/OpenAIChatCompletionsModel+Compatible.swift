@@ -96,7 +96,6 @@ extension OpenAIChatCompletionsModel {
 }
 
 private enum CompatibleReplayMetadata {
-  static let reasoningDialect = "rfm.reasoning_dialect"
   static let reasoningContent = "rfm.reasoning_content"
   static let reasoningText = "rfm.reasoning_text"
   static let taggedReasoningVerbatim = "rfm.tagged_reasoning_verbatim"
@@ -114,10 +113,7 @@ struct GenericChatCompatibleExtension: OpenAICompatibleExtension {
     options.schema.apply(to: base)
   }
 
-  func prepareRequest(
-    _ body: inout JSONObject,
-    context: OpenAIRequestPreparationContext,
-  ) throws {
+  func prepareRequest(_ body: inout JSONObject) throws {
     if options.usesLegacyMaxTokens, let maxTokens = body.removeValue(forKey: "max_completion_tokens") {
       body["max_tokens"] = maxTokens
     }
@@ -315,15 +311,9 @@ struct GenericChatStreamExtension: OpenAIStreamExtension {
     var reasoningMeta: [String: String] = [:]
     if !reasoningContentText.isEmpty {
       reasoningMeta[CompatibleReplayMetadata.reasoningContent] = reasoningContentText
-      reasoningMeta[CompatibleReplayMetadata.reasoningDialect] =
-        OpenAIChatCompletionsModel.CompatibleOptions.ReasoningDialect.reasoningContent.rawValue
     }
     if !genericReasoningText.isEmpty {
       reasoningMeta[CompatibleReplayMetadata.reasoningText] = genericReasoningText
-      if reasoningMeta[CompatibleReplayMetadata.reasoningDialect] == nil {
-        reasoningMeta[CompatibleReplayMetadata.reasoningDialect] =
-          OpenAIChatCompletionsModel.CompatibleOptions.ReasoningDialect.reasoning.rawValue
-      }
     }
     let verbatim = taggedSplitter.capturedVerbatimBlock
     if !verbatim.isEmpty {
@@ -331,10 +321,6 @@ struct GenericChatStreamExtension: OpenAIStreamExtension {
     }
     if let sig = messageThoughtSignature, !sig.isEmpty {
       reasoningMeta[CompatibleReplayMetadata.googleThoughtSignature] = sig
-      if reasoningMeta[CompatibleReplayMetadata.reasoningDialect] == nil {
-        reasoningMeta[CompatibleReplayMetadata.reasoningDialect] =
-          OpenAIChatCompletionsModel.CompatibleOptions.ReasoningDialect.googleThoughtSignature.rawValue
-      }
     }
 
     var toolCallMeta: [OpenAIToolCallSlot: [String: String]] = [:]

@@ -132,8 +132,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
   ) async throws {
     try Task.checkCancellation()
 
-    // 1. Validate extension config and resolve inference endpoint + canonical origin once.
-    try configuration.wireExtension?.base.validateConfiguration(modelID: configuration.modelID)
+    // 1. Resolve inference endpoint + canonical origin once (Executor.init already validated config).
     let baseResolved = try EndpointURLResolver.resolveInference(
       executorURL: configuration.executorURL,
       runtimeURL: configuration.runtimeURL,
@@ -189,15 +188,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     )
     var builtRequest = try dialect.buildRequest(context: buildContext)
     if let wireExtension = configuration.wireExtension {
-      let prepContext = OpenAIRequestPreparationContext(
-        wireProtocol: dialect.wireProtocol,
-        modelID: configuration.modelID,
-        isStreaming: builtRequest.body["stream"]?.boolValue == true,
-        origin: resolvedEndpoint.canonicalOrigin,
-        hasStructuredOutput: preparedSchemas.output != nil,
-        hasTools: builtRequest.body["tools"] != nil,
-      )
-      try wireExtension.base.prepareRequest(&builtRequest.body, context: prepContext)
+      try wireExtension.base.prepareRequest(&builtRequest.body)
     }
     let validationSchemas = preparedSchemas.restrictingValidation(to: builtRequest.allowedFunctionNames)
     let endpoint = configuration.endpoint

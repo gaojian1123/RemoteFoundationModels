@@ -60,10 +60,7 @@ struct GenericResponsesCompatibleExtension: OpenAICompatibleExtension {
     options.schema.apply(to: base)
   }
 
-  func prepareRequest(
-    _ body: inout JSONObject,
-    context: OpenAIRequestPreparationContext,
-  ) throws {
+  func prepareRequest(_ body: inout JSONObject) throws {
     guard options.requestsEncryptedReasoning else { return }
     let selector = JSONValue.string("reasoning.encrypted_content")
     var include = body["include"]?.arrayValue ?? []

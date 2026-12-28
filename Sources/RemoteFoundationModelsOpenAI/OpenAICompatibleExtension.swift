@@ -27,32 +27,6 @@ package struct OpenAISchemaPolicy: Sendable, Equatable {
   }
 }
 
-/// Context supplied to `OpenAICompatibleExtension.prepareRequest(_:context:)`.
-package struct OpenAIRequestPreparationContext: Sendable {
-  package let wireProtocol: OpenAIWireProtocol
-  package let modelID: String
-  package let isStreaming: Bool
-  package let origin: String
-  package let hasStructuredOutput: Bool
-  package let hasTools: Bool
-
-  package init(
-    wireProtocol: OpenAIWireProtocol,
-    modelID: String,
-    isStreaming: Bool,
-    origin: String,
-    hasStructuredOutput: Bool,
-    hasTools: Bool,
-  ) {
-    self.wireProtocol = wireProtocol
-    self.modelID = modelID
-    self.isStreaming = isStreaming
-    self.origin = origin
-    self.hasStructuredOutput = hasStructuredOutput
-    self.hasTools = hasTools
-  }
-}
-
 /// Collision-safe slot identifying an assembled Chat Completions tool call.
 package struct OpenAIToolCallSlot: Sendable, Hashable, Comparable {
   package let index: Int
@@ -149,7 +123,6 @@ extension OpenAIStreamExtension {
 
 /// One historical reasoning entry whose `CanonicalOrigin` already matched the current turn.
 package struct OpenAIReplayReasoningEntry: Sendable {
-  package let transcriptIndex: Int
   package let wireOrder: Int
   package let hasEncodedInCore: Bool
   package let plainText: String
@@ -158,7 +131,6 @@ package struct OpenAIReplayReasoningEntry: Sendable {
   package let source: BridgedGenerationRequest.AssistantTurn.Item
 
   package init(
-    transcriptIndex: Int,
     wireOrder: Int,
     hasEncodedInCore: Bool = false,
     plainText: String,
@@ -166,7 +138,6 @@ package struct OpenAIReplayReasoningEntry: Sendable {
     metadata: [String: String],
     source: BridgedGenerationRequest.AssistantTurn.Item,
   ) {
-    self.transcriptIndex = transcriptIndex
     self.wireOrder = wireOrder
     self.hasEncodedInCore = hasEncodedInCore
     self.plainText = plainText
@@ -200,20 +171,17 @@ package struct OpenAIResponsesReplayRecord: Sendable {
 package struct OpenAIReplayToolCall: Sendable {
   package let index: Int
   package let callID: String
-  package let toolName: String
   package let isSameOrigin: Bool
   package let metadata: [String: String]
 
   package init(
     index: Int,
     callID: String,
-    toolName: String,
     isSameOrigin: Bool,
     metadata: [String: String],
   ) {
     self.index = index
     self.callID = callID
-    self.toolName = toolName
     self.isSameOrigin = isSameOrigin
     self.metadata = metadata
   }
@@ -222,26 +190,20 @@ package struct OpenAIReplayToolCall: Sendable {
 /// Context supplied to `OpenAICompatibleExtension.encodeReplay(_:context:)`.
 package struct OpenAIReplayContext: Sendable {
   package let wireProtocol: OpenAIWireProtocol
-  package let origin: String
   package let allowsReasoningReplay: Bool
   package let sameOriginReasonings: [OpenAIReplayReasoningEntry]
   package let toolCalls: [OpenAIReplayToolCall]
-  package let hasReplayedAudioID: Bool
 
   package init(
     wireProtocol: OpenAIWireProtocol,
-    origin: String,
     allowsReasoningReplay: Bool,
     sameOriginReasonings: [OpenAIReplayReasoningEntry],
     toolCalls: [OpenAIReplayToolCall],
-    hasReplayedAudioID: Bool,
   ) {
     self.wireProtocol = wireProtocol
-    self.origin = origin
     self.allowsReasoningReplay = allowsReasoningReplay
     self.sameOriginReasonings = sameOriginReasonings
     self.toolCalls = toolCalls
-    self.hasReplayedAudioID = hasReplayedAudioID
   }
 }
 
@@ -285,10 +247,7 @@ package protocol OpenAICompatibleExtension: Sendable, Hashable {
   func schemaPolicy(for base: OpenAISchemaPolicy) -> OpenAISchemaPolicy
 
   /// Hook 2: Mutates the structured JSON request body before single-pass serialization.
-  func prepareRequest(
-    _ body: inout JSONObject,
-    context: OpenAIRequestPreparationContext,
-  ) throws
+  func prepareRequest(_ body: inout JSONObject) throws
 
   /// Hook 3: Creates a fresh per-attempt single-pass stream/unary extension decoder, or `nil`.
   func makeStreamExtension(wireProtocol: OpenAIWireProtocol) -> (any OpenAIStreamExtension)?
@@ -305,7 +264,7 @@ extension OpenAICompatibleExtension {
   package func canonicalOriginModelID(for modelID: String) -> String { modelID }
   package func effectiveReasoningScope(base: ReasoningReplayScope?) -> ReasoningReplayScope? { base }
   package func schemaPolicy(for base: OpenAISchemaPolicy) -> OpenAISchemaPolicy { base }
-  package func prepareRequest(_ body: inout JSONObject, context: OpenAIRequestPreparationContext) throws {}
+  package func prepareRequest(_ body: inout JSONObject) throws {}
   package func makeStreamExtension(wireProtocol: OpenAIWireProtocol) -> (any OpenAIStreamExtension)? { nil }
   package func encodeReplay(_ payload: inout OpenAIReplayPayload, context: OpenAIReplayContext) {}
 }
