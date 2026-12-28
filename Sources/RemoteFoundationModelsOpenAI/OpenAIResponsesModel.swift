@@ -209,8 +209,8 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       accumulator.seenCompleted || accumulator.incompleteReason != nil || accumulator.seenDoneSentinel
     }
 
-    var canFinishStream: Bool {
-      accumulator.seenCompleted || accumulator.incompleteReason != nil
+    var isCompletedForFlush: Bool {
+      accumulator.seenCompleted && accumulator.incompleteReason == nil
     }
 
     init(
@@ -373,7 +373,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       }
       let hostedItems = accumulator.extractHostedToolItems()
       var heldMessages: [JSONValue] =
-        accumulator.hasRewrittenUnaryText
+        accumulator.hasRewrittenSnapshotText
         ? []
         : records.compactMap { record -> JSONValue? in
           guard !displayedKeys.contains(record.entryKey) else { return nil }
@@ -399,11 +399,11 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         defaultImageFormat: defaultImageFormat,
       )
 
-      if let citationTargetKey = structuredEntryKey ?? (accumulator.hasRewrittenUnaryText ? "resp_ext" : nil) {
+      if let citationTargetKey = structuredEntryKey ?? (accumulator.hasRewrittenSnapshotText ? "resp_ext" : nil) {
         let combinedAnnotations = records.flatMap(\.annotations)
         let responseText = messages.last?.text ?? ""
         let suppresses =
-          suppressesCitationOffsets || accumulator.hasRewrittenUnaryText
+          suppressesCitationOffsets || accumulator.hasRewrittenSnapshotText
           || records.contains(where: \.hasRewrittenText)
         if let citations = OpenAIResponsesDataEntryBuilder.makeCitations(
           from: combinedAnnotations,
@@ -469,7 +469,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         OpenAIReplayMetadata.origin: origin,
         OpenAIReplayMetadata.wireKind: "responses_message",
       ]
-      if accumulator.hasRewrittenUnaryText {
+      if accumulator.hasRewrittenSnapshotText {
         guard !accumulator.extraExtensionText.isEmpty else { return [] }
         return [
           .init(entryKey: structuredEntryKey ?? "resp_ext", text: accumulator.extraExtensionText, metadata: base)

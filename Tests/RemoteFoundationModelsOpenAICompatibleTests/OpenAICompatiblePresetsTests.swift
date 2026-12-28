@@ -703,7 +703,7 @@ struct OpenAICompatiblePresetsTests {
       """
     let dsRespTurn1Answer = """
       event: response.completed
-      data: {"type":"response.completed","response":{"id":"r_ds2","status":"completed","output":[{"type":"reasoning","id":"rs_ds_2","content":[{"type":"reasoning_text","text":"Format answer"}]},{"type":"message","id":"m_ds_2","role":"assistant","content":[{"type":"output_text","text":"Latte is 5."}]}],"usage":{"input_tokens":14,"output_tokens":5,"total_tokens":19}}}
+      data: {"type":"response.completed","response":{"id":"r_ds2","status":"completed","output":[{"type":"reasoning","id":"rs_ds_2","summary":[],"content":[{"type":"reasoning_text","text":"Format answer"}]},{"type":"message","id":"m_ds_2","role":"assistant","content":[{"type":"output_text","text":"Latte is 5."}]}],"usage":{"input_tokens":14,"output_tokens":5,"total_tokens":19}}}
 
       """
     let dsRespTurn2Answer =
@@ -721,6 +721,15 @@ struct OpenAICompatiblePresetsTests {
     let dsRespSession = LanguageModelSession(model: dsRespModel, tools: [PresetPriceTool()])
     let dsTurn1 = try await dsRespSession.respond(to: "How much is a latte?")
     #expect(dsTurn1.content == "Latte is 5.")
+    // Verify `"summary": []` fell back to `"content"` (`reasoning_text`) for visible transcript reasoning too.
+    let visibleReasonings = dsRespSession.transcript.compactMap { entry -> String? in
+      guard case .reasoning(let reasoning) = entry else { return nil }
+      return reasoning.segments.compactMap { segment -> String? in
+        if case .text(let part) = segment { return part.content }
+        return nil
+      }.joined()
+    }
+    #expect(visibleReasonings.contains("Format answer"))
     let dsTurn2 = try await dsRespSession.respond(to: "Thanks")
     #expect(dsTurn2.content == "You're welcome.")
 

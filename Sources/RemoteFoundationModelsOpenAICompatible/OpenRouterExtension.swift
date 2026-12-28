@@ -264,17 +264,23 @@ struct OpenRouterStreamExtension: OpenAIStreamExtension {
     let details = message["reasoning_details"]?.arrayValue ?? []
 
     if !contentReasoning.isEmpty {
-      reasoningContentText += contentReasoning
+      if reasoningDetailsMerger.isEmpty && details.isEmpty {
+        reasoningContentText += contentReasoning
+      }
       deltas.append(.reasoning(contentReasoning))
     }
     if !reasoning.isEmpty {
-      reasoningText += reasoning
+      if reasoningDetailsMerger.isEmpty && details.isEmpty {
+        reasoningText += reasoning
+      }
       if contentReasoning.isEmpty {
         deltas.append(.reasoning(reasoning))
       }
     }
     if !details.isEmpty {
       reasoningDetailsMerger.ingest(details)
+      reasoningText = ""
+      reasoningContentText = ""
       if contentReasoning.isEmpty && reasoning.isEmpty {
         for item in details {
           if let text = item["text"]?.stringValue ?? item["summary"]?.stringValue, !text.isEmpty {
@@ -292,11 +298,9 @@ struct OpenRouterStreamExtension: OpenAIStreamExtension {
     if !reasoningDetailsMerger.isEmpty {
       reasoningMeta[OpenRouterReplayMetadata.reasoningDetailsJSON] =
         JSONValue.array(reasoningDetailsMerger.mergedArray()).encodedString()
-    }
-    if !reasoningText.isEmpty {
+    } else if !reasoningText.isEmpty {
       reasoningMeta[OpenRouterReplayMetadata.reasoningText] = reasoningText
-    }
-    if !reasoningContentText.isEmpty {
+    } else if !reasoningContentText.isEmpty {
       reasoningMeta[OpenRouterReplayMetadata.reasoningContent] = reasoningContentText
     }
     let metadata = OpenRouterResponseMetadata(

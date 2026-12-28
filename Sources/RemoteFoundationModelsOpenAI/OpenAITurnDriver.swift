@@ -66,7 +66,7 @@ struct OpenAINormalizedTurn: Sendable {
 /// and a final `OpenAINormalizedTurn`.
 protocol OpenAITurnDecoder: Sendable {
   var isTerminal: Bool { get }
-  var canFinishStream: Bool { get }
+  var isCompletedForFlush: Bool { get }
   mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta]
   mutating func finishSSE() -> [OpenAITurnDelta]
   mutating func ingestUnaryJSON(_ root: JSONObject, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta]
@@ -280,9 +280,9 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       // Mandatory post-loop cancellation check before emitting trailing/final events.
       try Task.checkCancellation()
 
-      // Only flush buffered extension deltas after a terminal stream boundary so premature EOF
-      // cannot cross the Committed Output Barrier before `finalizeTurn` classifies the failure.
-      if decoder.canFinishStream {
+      // Only flush buffered extension deltas after a clean terminal boundary so premature EOF
+      // or content-filtered/incomplete streams never emit provisional text before finalization.
+      if decoder.isCompletedForFlush {
         try await dispatchDeltas(decoder.finishSSE(), state: &emission)
       }
 

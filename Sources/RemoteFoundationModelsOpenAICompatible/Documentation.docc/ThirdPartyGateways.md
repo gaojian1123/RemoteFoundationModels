@@ -45,11 +45,11 @@ let models = try await azureV1.listModels()
 let v1Chat = OpenAIChatCompletionsModel.azureOpenAI(deployment: "chat-prod", endpoint: azureV1)
 let v1Responses = OpenAIResponsesModel.azureOpenAI(deployment: "responses-prod", endpoint: azureV1)
 
-// Classic pre-v1 Azure Responses endpoint
+// Classic pre-v1 Azure Responses endpoint (requires a Responses-capable api-version)
 let azureClassic = try RemoteEndpoint.azureOpenAI(
   baseURL: azureResourceURL,
   deployment: "responses-classic",
-  apiVersion: RemoteEndpoint.defaultAzureOpenAIAPIVersion,
+  apiVersion: "2025-03-01-preview",
   authentication: .apiKey(azureAPIKey)
 )
 let classicResponses = OpenAIResponsesModel.azureOpenAI(

@@ -48,7 +48,7 @@ let model = OpenAIResponsesModel.openRouter(
 - **路由变体与动态路由器**：``OpenRouterRoutingVariant``（`.nitro`、`.floor`、`.exacto`）、``OpenRouterRouter``（`.auto`、`.free`）和 ``OpenRouterModelID`` 可安全拼接模型标识符，不会破坏已有的 `:free` 后缀。
 - **跨模型回退校验**：`models` 与 `fallbacks` 互斥；两种配置都会先将主 `id` 发送在 `model` 中，再把回退列表序列化为 OpenRouter 的 `models` 数组（`models` 不设固定条数上限，`fallbacks` 限制 1 到 ``OpenRouterOptions/maxFallbacksCount``（3）条非空模型 ID）。无效配置会在认证与网络请求前抛出 ``RemoteModelError/invalidConfiguration(message:)``。
 - **单次解析元数据观察**：``OpenRouterResponseMetadataObserver`` 保存在模型实例上（不进入无密钥的 `Executor.Configuration`），在单次 SSE 或非流式解析中提取费用、实际供应商和实际服务模型；在 `OpenAIResponsesModel.openRouter(...)` 上传入观察者时会自动附带 `X-OpenRouter-Metadata: enabled`（不影响 `listModels()`，且尊重 `extraHeaders` 中的显式覆盖）。即使后续本地 Schema 校验抛出 `GeneratedContent.ParsingError`，回调仍会触发（失败或取消的尝试不触发）。
-- **推理回放与实际服务模型源隔离**：``OpenRouterOptions/reasoningReplay`` 默认 `.automatic`。固定单一模型时，Chat Completions 会合并流式 `reasoning_details` 并过滤未签名的 `anthropic-claude-v1` / `google-gemini-v1` 条目后同源回放；启用 `models`/`fallbacks` 或 `openrouter/auto`、`openrouter/free` 时，默认关闭跨轮不透明推理签名回放，同时按实际 `servedModelID` 记录规范源，防止签名跨模型误传。
+- **推理回放与实际服务模型源隔离**：``OpenRouterOptions/reasoningReplay`` 默认 `.automatic`。固定单一模型时，Chat Completions 会合并流式 `reasoning_details` 并过滤未签名的 `anthropic-claude-v1` / `google-gemini-v1` 条目后同源回放；启用 `models`/`fallbacks` 或 `openrouter/auto`、`openrouter/free` 时，推荐保持 `.automatic` 以默认关闭跨轮不透明推理签名回放（因为发包前无法预知当次请求是否发生服务端跨模型回退），同时按实际 `servedModelID` 记录规范源以阻止历史异源签名重放。
 
 ## Azure OpenAI
 

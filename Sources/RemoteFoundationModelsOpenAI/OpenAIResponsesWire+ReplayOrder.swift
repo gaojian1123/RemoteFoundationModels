@@ -249,6 +249,7 @@ extension OpenAIResponsesSSEAccumulator {
     }
     if update?.handledMessageContent == true {
       slot.hasRewrittenText = true
+      lastRewrittenTextSlotIndex = outputIndex
     } else if !rawDelta.isEmpty {
       slot.text += rawDelta
     }
@@ -273,8 +274,8 @@ extension OpenAIResponsesSSEAccumulator {
     if includeFinish, let finished = streamExtension?.finish(), !finished.isEmpty {
       extDeltas.append(contentsOf: finished)
     }
-    if handled, !streaming {
-      hasRewrittenUnaryText = true
+    if handled {
+      hasRewrittenSnapshotText = true
     }
     let keptCore =
       handled
@@ -286,11 +287,33 @@ extension OpenAIResponsesSSEAccumulator {
     return keptCore
       + appendExtensionDeltas(
         extDeltas,
-        deferText: streaming && suppressesCommentaryForStructuredOutput && !seenCompleted && incompleteReason == nil, )
+        deferText: streaming && suppressesCommentaryForStructuredOutput && !seenCompleted && incompleteReason == nil,
+      )
   }
 
   mutating func finish(streamExtension: inout (any OpenAIStreamExtension)?) -> [Emission] {
     guard let deltas = streamExtension?.finish(), !deltas.isEmpty else { return [] }
+    if let slotIndex = lastRewrittenTextSlotIndex, var slot = itemsByIndex[slotIndex] {
+      var emissions: [Emission] = []
+      var appendedText = false
+      for delta in deltas {
+        switch delta {
+        case .reasoning(let text) where !text.isEmpty:
+          extensionReasoningText += text
+          emissions.append(.extensionReasoningDelta(text))
+        case .text(let text) where !text.isEmpty:
+          slot.text += text
+          appendedText = true
+        case .reasoning, .text:
+          break
+        }
+      }
+      if appendedText {
+        itemsByIndex[slotIndex] = slot
+        emissions.append(contentsOf: emitText(at: slotIndex))
+      }
+      return emissions
+    }
     return appendExtensionDeltas(deltas, deferText: false)
   }
 
@@ -366,13 +389,14 @@ extension OpenAIResponsesSSEAccumulator {
     switch slot.type {
     case "reasoning":
       if slot.reasoningText.isEmpty {
-        let parts = item["summary"]?.arrayValue ?? item["content"]?.arrayValue
-        let joined = (parts ?? []).compactMap { part -> String? in
-          part["text"]?.stringValue
-        }.joined(separator: "\n")
-        if !joined.isEmpty {
-          slot.reasoningText = joined
-          emissions.append(.reasoningDelta(outputIndex: slot.outputIndex, text: joined))
+        for key in ["summary", "content"] {
+          guard let parts = item[key]?.arrayValue else { continue }
+          let joined = parts.compactMap { $0["text"]?.stringValue }.joined(separator: "\n")
+          if !joined.isEmpty {
+            slot.reasoningText = joined
+            emissions.append(.reasoningDelta(outputIndex: slot.outputIndex, text: joined))
+            break
+          }
         }
       }
     case "function_call":

@@ -198,8 +198,11 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       accumulator.seenDoneSentinel || accumulator.receivedFinalUsage
     }
 
-    var canFinishStream: Bool {
-      accumulator.seenDoneSentinel || accumulator.finishReason != nil
+    var isCompletedForFlush: Bool {
+      (accumulator.seenDoneSentinel || accumulator.finishReason != nil)
+        && accumulator.finishReason != "content_filter"
+        && accumulator.finishReason != "length"
+        && accumulator.finishReason != "incomplete"
     }
 
     init(

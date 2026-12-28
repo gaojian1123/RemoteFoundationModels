@@ -505,8 +505,10 @@ public struct OpenRouterOptions: Sendable, Hashable {
     case disabled
     /// Replay same-origin reasoning in the given scope (`.currentTurn` or `.allTurns`).
     ///
-    /// Served-model Canonical Origin isolation still prevents signatures produced by one
-    /// served model from being replayed to a different upstream model.
+    /// Served-model Canonical Origin checks block replaying signatures recorded from a different
+    /// prior served model. When combined with cross-model `models`/`fallbacks` or dynamic routers,
+    /// server-side failover during the upcoming request cannot be predicted before dispatch; prefer
+    /// ``automatic`` for cross-model routing.
     case replay(scope: ReasoningReplayScope = .currentTurn)
   }
 

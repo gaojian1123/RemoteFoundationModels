@@ -131,6 +131,7 @@ struct OpenAICompatiblePublicSurfaceTests {
     let responsesVariants: [OpenAIResponsesModel.CompatibleOptions] = [
       .default,
       .init(requestsEncryptedReasoning: true),
+      .init(replaysUnsignedReasoningText: true),
       .init(schema: .init(outputConstraintEncoding: .descriptionHints)),
       .init(schema: .init(toolConstraintEncoding: .descriptionHints)),
       .init(schema: .init(wrapsNonObjectRoots: false)),

@@ -486,6 +486,7 @@ struct OpenAICompatibleExtensionSeamTests {
       private var reasoningSig: String?
       private var reasoningMeta: String?
       private var observedUnaryToolCall = false
+      private var pendingTail = ""
 
       mutating func ingest(
         payload: JSONObject,
@@ -506,7 +507,7 @@ struct OpenAICompatibleExtensionSeamTests {
           reasoningMeta = meta
         }
 
-        // Case A: handledMessageContent == true strips "RAW_PREFIX" (or "SILENT_PREFIX") from output_text.delta.
+        // Case A: handledMessageContent == true strips "RAW_PREFIX" / "SILENT_PREFIX" or buffers "BUFFER_TAIL:".
         if payload["type"] == .string("response.output_text.delta"),
           let delta = payload["delta"]?.stringValue
         {
@@ -524,9 +525,21 @@ struct OpenAICompatibleExtensionSeamTests {
               handledMessageContent: true,
             )
           }
+          if delta.hasPrefix("BUFFER_TAIL:") {
+            pendingTail += String(delta.dropFirst("BUFFER_TAIL:".count))
+            return OpenAIStreamExtensionUpdate(deltas: [], handledMessageContent: true)
+          }
         }
 
-        // Case B: handledMessageContent == false emits text from custom vendor_text field.
+        // Case B: streaming snapshot rewrite on response.completed with handledMessageContent: true.
+        if let snapshotOverride = container["vendor_snapshot_override"]?.stringValue, !snapshotOverride.isEmpty {
+          return OpenAIStreamExtensionUpdate(
+            deltas: [.text(snapshotOverride)],
+            handledMessageContent: true,
+          )
+        }
+
+        // Case C: handledMessageContent == false emits text from custom vendor_text field.
         if let vendorText = container["vendor_text"]?.stringValue, !vendorText.isEmpty {
           return OpenAIStreamExtensionUpdate(
             deltas: [.text(vendorText)],
@@ -535,6 +548,13 @@ struct OpenAICompatibleExtensionSeamTests {
         }
 
         return OpenAIStreamExtensionUpdate()
+      }
+
+      mutating func finish() -> [OpenAIExtensionStreamDelta] {
+        guard !pendingTail.isEmpty else { return [] }
+        let tail = pendingTail
+        pendingTail = ""
+        return [.text(tail)]
       }
 
       func finalize() -> OpenAIExtensionTurnResult {
@@ -670,6 +690,24 @@ struct OpenAICompatibleExtensionSeamTests {
       data: {"type":"response.completed","response":{"id":"r_lc","status":"completed","output":[{"type":"message","id":"m_lc0","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Thinking..."}]},{"type":"message","id":"m_lc1","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"RAW_PREFIX{\\"score\\":4}"}]}],"usage":{"input_tokens":6,"output_tokens":4,"total_tokens":10}}}
 
       """
+    // 1f. finish() flushing buffered tail text appends to the SAME ItemSlot (single transcript entry, no newline split),
+    //     and streaming response.completed handledMessageContent: true replaces raw snapshot text without duplication.
+    let bufferedTailSSE = """
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m_tail","delta":"SILENT_PREFIXHello"}
+
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m_tail","delta":"BUFFER_TAIL: world!"}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"r_tail","status":"completed","output":[{"type":"message","id":"m_tail","role":"assistant","content":[{"type":"output_text","text":"SILENT_PREFIXHelloBUFFER_TAIL: world!"}]}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}}
+
+      """
+    let streamingSnapshotRewriteSSE = """
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"r_snap","status":"completed","vendor_snapshot_override":"{\\"score\\":3}","output":[{"type":"message","id":"m_snap","role":"assistant","content":[{"type":"output_text","text":"RAW_UNPARSABLE"}]}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}}
+
+      """
     let partialFreeTextTurn2 =
       #"{"id":"r_ft2","status":"completed","output":[{"type":"message","id":"m_ft2","role":"assistant","content":[{"type":"output_text","text":"Continued"}]}],"usage":{"input_tokens":9,"output_tokens":2,"total_tokens":11}}"#
     // 2. Out-of-range extension-rewritten text MUST fail GenerationSchema validation (not be dropped!).
@@ -715,6 +753,8 @@ struct OpenAICompatibleExtensionSeamTests {
       .stream(chunks: [Data(firstChunkRewrittenFreeTextSSE.utf8)]),
       .stream(chunks: [Data(lateFinalAnswerPhaseSSE.utf8)]),
       .stream(chunks: [Data(lateCommentaryPhaseSSE.utf8)]),
+      .stream(chunks: [Data(bufferedTailSSE.utf8)]),
+      .stream(chunks: [Data(streamingSnapshotRewriteSSE.utf8)]),
       .stream(chunks: [Data(partialFreeTextSSE.utf8)]),
       .json(body: partialFreeTextTurn2),
       .stream(chunks: [Data(rewrittenInvalidSSE.utf8)]),
@@ -778,6 +818,23 @@ struct OpenAICompatibleExtensionSeamTests {
     )
     #expect(lateCommentaryOk.content.score == 4)
 
+    // finish() tail flush merges into the existing ItemSlot (1 response entry, no extra newline).
+    let tailSession = LanguageModelSession(model: model)
+    let tailReply = try await tailSession.respond(to: "Tail flush")
+    #expect(tailReply.content == "Hello world!")
+    #expect(
+      tailSession.transcript.filter {
+        if case .response = $0 { return true }
+        return false
+      }.count == 1
+    )
+
+    // Streaming snapshot handledMessageContent: true replaces raw text instead of duplicating it.
+    let snapOk = try await LanguageModelSession(model: model).respond(
+      to: "Snapshot rewrite", generating: SeamBoundedScore.self,
+    )
+    #expect(snapOk.content.score == 3)
+
     // Partial free-text rewrite keeps earlier + SSE-header-only later untouched chunks, omits stale citation offsets
     // while keeping the cited URL, and replays extension reasoning BEFORE the streamed text message.
     let freeTextSession = LanguageModelSession(model: model)
@@ -800,7 +857,7 @@ struct OpenAICompatibleExtensionSeamTests {
     #endif
     let ft2 = try await freeTextSession.respond(to: "Follow up")
     #expect(ft2.content == "Continued")
-    let ftTurn2Body = try TestJSON.parse(try #require(transport.recordedRequests[8].body))
+    let ftTurn2Body = try TestJSON.parse(try #require(transport.recordedRequests[10].body))
     let ftTurn2Input = try #require(ftTurn2Body["input"]?.arrayValue)
     let ftReasoningIndex = try #require(ftTurn2Input.firstIndex { $0["type"] == .string("reasoning") })
     let ftMessageIndex = try #require(
@@ -827,7 +884,7 @@ struct OpenAICompatibleExtensionSeamTests {
     #expect(finalReply.content == "All done")
 
     // Verify Round 2 request replayed streamed toolCallReplayMetadata AND reasoningSignature/reasoningReplayMetadata.
-    let round2Body = try TestJSON.parse(try #require(transport.recordedRequests[13].body))
+    let round2Body = try TestJSON.parse(try #require(transport.recordedRequests[15].body))
     let round2Input = try #require(round2Body["input"]?.arrayValue)
     let replayedReasoning = try #require(round2Input.first { $0["type"] == .string("reasoning") })
     #expect(replayedReasoning["encrypted_content"] == .string("ext-rsig-1"))
@@ -838,7 +895,7 @@ struct OpenAICompatibleExtensionSeamTests {
     #expect(replayedCall1["replayed_tc_sig"] == .string("tc-sig-stream"))
 
     // Verify Round 3 request also replayed unary toolCallReplayMetadata.
-    let round3Body = try TestJSON.parse(try #require(transport.recordedRequests[14].body))
+    let round3Body = try TestJSON.parse(try #require(transport.recordedRequests[16].body))
     let round3Input = try #require(round3Body["input"]?.arrayValue)
     let replayedCall2 = try #require(
       round3Input.first { $0["type"] == .string("function_call") && $0["call_id"] == .string("call_h3_2") }

@@ -148,7 +148,8 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   var wireErrorPayload: JSONObject?
   var extensionReasoningText: String = ""
   var extraExtensionText: String = ""
-  var hasRewrittenUnaryText: Bool = false
+  var hasRewrittenSnapshotText: Bool = false
+  var lastRewrittenTextSlotIndex: Int?
 
   init(
     suppressesCommentaryForStructuredOutput: Bool,

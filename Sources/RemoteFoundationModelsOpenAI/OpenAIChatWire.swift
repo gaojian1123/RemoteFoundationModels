@@ -210,7 +210,9 @@ struct OpenAIChatSSEAccumulator: Sendable {
   private(set) var audioTranscript: String = ""
   private var audioBuffer = Base64AudioBuffer()
   private var seenExplicitContent = false
-  private(set) var rewroteMessageContent = false
+  private var pendingRawContent = ""
+  private var hasRewrittenContent = false
+  var rewroteMessageContent: Bool { hasRewrittenContent || !pendingRawContent.isEmpty }
   private(set) var annotations: [JSONValue] = []
   private var pendingChoice = false
   private static let pendingError: JSONObject = ["message": "Chat Completions ended with a pending choice."]
@@ -319,9 +321,13 @@ struct OpenAIChatSSEAccumulator: Sendable {
       }
     }
 
+    let rawContent = message?["content"]?.stringValue ?? ""
     let update = streamExtension?.ingest(payload: root, streaming: streaming, toolCalls: toolCallDeltas)
+    if update?.handledMessageContent == true, !rawContent.isEmpty, !hasRewrittenContent {
+      pendingRawContent += rawContent
+    }
     if let deltas = update?.deltas, !deltas.isEmpty {
-      appendExtensionDeltas(deltas, to: &emissions)
+      appendExtensionDeltas(deltas, handledContent: update?.handledMessageContent == true, to: &emissions)
     }
 
     guard let message else { return emissions }
@@ -330,19 +336,11 @@ struct OpenAIChatSSEAccumulator: Sendable {
       refusalText += refusal
     }
 
-    if let content = message["content"]?.stringValue, !content.isEmpty {
+    if !rawContent.isEmpty {
       seenExplicitContent = true
-      if update?.handledMessageContent == true {
-        let emittedText = (update?.deltas ?? []).compactMap { delta -> String? in
-          if case .text(let text) = delta { return text }
-          return nil
-        }.joined()
-        if emittedText != content {
-          rewroteMessageContent = true
-        }
-      } else {
-        answerText += content
-        emissions.append(.textDelta(content))
+      if update?.handledMessageContent != true {
+        answerText += rawContent
+        emissions.append(.textDelta(rawContent))
       }
     }
 
@@ -353,19 +351,32 @@ struct OpenAIChatSSEAccumulator: Sendable {
   mutating func finish(streamExtension: inout (any OpenAIStreamExtension)?) -> [Emission] {
     guard let deltas = streamExtension?.finish(), !deltas.isEmpty else { return [] }
     var emissions: [Emission] = []
-    appendExtensionDeltas(deltas, to: &emissions)
+    appendExtensionDeltas(deltas, handledContent: !pendingRawContent.isEmpty, to: &emissions)
     return emissions
   }
 
   private mutating func appendExtensionDeltas(
     _ deltas: [OpenAIExtensionStreamDelta],
+    handledContent: Bool,
     to emissions: inout [Emission],
   ) {
     for delta in deltas {
       switch delta {
       case .reasoning(let text) where !text.isEmpty:
+        if handledContent, !pendingRawContent.isEmpty {
+          hasRewrittenContent = true
+          pendingRawContent = ""
+        }
         emissions.append(.reasoningDelta(text))
       case .text(let text) where !text.isEmpty:
+        if handledContent, !hasRewrittenContent {
+          if pendingRawContent.hasPrefix(text) {
+            pendingRawContent.removeFirst(text.count)
+          } else {
+            hasRewrittenContent = true
+            pendingRawContent = ""
+          }
+        }
         answerText += text
         emissions.append(.textDelta(text))
       case .reasoning, .text:
