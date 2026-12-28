@@ -136,11 +136,14 @@ struct OpenRouterResponseMetadataAndErrorsTests {
       """
     let unaryWithAttemptsFallback =
       #"{"id":"resp_3","status":"completed","model":"openai/gpt-5.2","provider":null,"output":[{"type":"message","id":"msg_3","role":"assistant","content":[{"type":"output_text","text":"Attempts fallback"}]}],"usage":{"input_tokens":8,"output_tokens":2,"total_tokens":10,"cost":0.0004},"openrouter_metadata":{"attempts":[{"provider":"Azure","error":"timeout"},{"provider":"OpenAI","error":null}]}}"#
+    let unaryWithAttemptsStatusFallback =
+      #"{"id":"resp_4","status":"completed","model":"recursive/flint-v1.1:free","provider":null,"output":[{"type":"message","id":"msg_4","role":"assistant","content":[{"type":"output_text","text":"Status fallback"}]}],"usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9,"cost":0},"openrouter_metadata":{"attempts":[{"provider":"Nvidia","status":502},{"provider":"Recursive","status":200},{"provider":"Decart","status":429}]}}"#
 
     let transport = StubHTTPTransport([
       .stream(chunks: Fixtures.chunk(Data(sseWithSelectedEndpoint.utf8), mode: chunking)),
       .stream(chunks: Fixtures.chunk(Data(sseWithTopLevelProvider.utf8), mode: chunking)),
       .json(body: unaryWithAttemptsFallback),
+      .json(body: unaryWithAttemptsStatusFallback),
     ])
     let observedMetadata = Mutex<[OpenRouterResponseMetadata]>([])
 
@@ -153,9 +156,10 @@ struct OpenRouterResponseMetadataAndErrorsTests {
     _ = try await LanguageModelSession(model: model).respond(to: "One")
     _ = try await LanguageModelSession(model: model).respond(to: "Two")
     _ = try await LanguageModelSession(model: model).respond(to: "Three")
+    _ = try await LanguageModelSession(model: model).respond(to: "Four")
 
     let allMeta = observedMetadata.withLock { $0 }
-    try #require(allMeta.count == 3)
+    try #require(allMeta.count == 4)
     #expect(
       allMeta[0]
         == OpenRouterResponseMetadata(
@@ -178,6 +182,14 @@ struct OpenRouterResponseMetadataAndErrorsTests {
           billedCost: 0.0004,
           provider: "OpenAI",
           servedModelID: "openai/gpt-5.2",
+        )
+    )
+    #expect(
+      allMeta[3]
+        == OpenRouterResponseMetadata(
+          billedCost: 0.0,
+          provider: "Recursive",
+          servedModelID: "recursive/flint-v1.1:free",
         )
     )
   }
