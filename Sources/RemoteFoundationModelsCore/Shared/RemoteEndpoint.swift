@@ -4,10 +4,16 @@ public import Foundation
 public struct OpenAICompatible: Sendable {
   package let chatCompletions: InferenceRoute
   package let responses: InferenceRoute
+  package let boundChatDeployment: String?
 
-  package init(chatCompletions: InferenceRoute, responses: InferenceRoute) {
+  package init(
+    chatCompletions: InferenceRoute,
+    responses: InferenceRoute,
+    boundChatDeployment: String? = nil,
+  ) {
     self.chatCompletions = chatCompletions
     self.responses = responses
+    self.boundChatDeployment = boundChatDeployment
   }
 }
 
@@ -92,6 +98,7 @@ extension RemoteEndpoint where API == OpenAICompatible {
     catalogURL: URL,
     authentication: RemoteAuthentication,
     authStyle: ProtocolAuthHeaderStyle = .bearer,
+    boundChatDeployment: String? = nil,
     extraHeaders: [String: String] = [:],
     transport: any HTTPTransport = HTTPTransports.shared,
   ) throws -> Self {
@@ -101,6 +108,7 @@ extension RemoteEndpoint where API == OpenAICompatible {
       api: OpenAICompatible(
         chatCompletions: InferenceRoute(url: chatCompletionsURL),
         responses: InferenceRoute(url: responsesURL),
+        boundChatDeployment: boundChatDeployment,
       ),
       authentication: authentication,
       authStyle: authStyle,
@@ -224,23 +232,24 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
     self.catalog = catalog
   }
 
-  package func withDefaultHeader(name: String, value: String) -> Self {
-    let target = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    let hasHeader = extraHeaders.keys.contains {
-      $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target
+  package func prepareHeaders(
+    for purpose: PreparedRequestHeaders.Purpose,
+    defaultHeaders: [String: String] = [:],
+  ) async throws -> PreparedRequestHeaders {
+    let effectiveExtraHeaders: [String: String]
+    if !defaultHeaders.isEmpty {
+      var merged = extraHeaders
+      let existing = Set(merged.keys.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+      for (name, value) in defaultHeaders
+      where !existing.contains(name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+        merged[name] = value
+      }
+      effectiveExtraHeaders = merged
+    } else {
+      effectiveExtraHeaders = extraHeaders
     }
-    guard !hasHeader else { return self }
-    var merged = extraHeaders
-    merged[name] = value
-    return Self(
-      baseURL: baseURL, api: api, authentication: authentication, authStyle: authStyle,
-      extraHeaders: merged, transport: transport, catalog: catalog,
-    )
-  }
-
-  package func prepareHeaders(for purpose: PreparedRequestHeaders.Purpose) async throws -> PreparedRequestHeaders {
-    try await PreparedRequestHeaders(
-      for: purpose, authentication: authentication, style: authStyle, extraHeaders: extraHeaders,
+    return try await PreparedRequestHeaders(
+      for: purpose, authentication: authentication, style: authStyle, extraHeaders: effectiveExtraHeaders,
     )
   }
 

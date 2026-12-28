@@ -388,6 +388,36 @@ struct OpenAICompatiblePresetsTests {
       Issue.record("Expected invalidRequest for unknown Chat TurnControls function")
     } catch RemoteModelError.invalidRequest {}
 
+    // Classic Azure Chat Completions endpoint rejects mismatched deployment IDs before authentication,
+    // while v1 endpoints and classic Responses endpoints continue to accept any deployment ID.
+    let mismatchedClassicChat = OpenAIChatCompletionsModel.azureOpenAI(
+      deployment: "other-deployment", endpoint: guardedEndpoint,
+    )
+    do {
+      _ = try await LanguageModelSession(model: mismatchedClassicChat).respond(to: "Hi")
+      Issue.record("Expected invalidConfiguration for mismatched Azure classic Chat deployment")
+    } catch RemoteModelError.invalidConfiguration {}
+
+    let v1NoDispatch = try RemoteEndpoint.azureOpenAI(
+      baseURL: resourceURL,
+      authentication: guardedAuth,
+      transport: noDispatchTransport,
+    )
+    #expect(
+      (try? OpenAIChatCompletionsModel.Executor(
+        configuration: OpenAIChatCompletionsModel.azureOpenAI(
+          deployment: "other-deployment", endpoint: v1NoDispatch,
+        ).executorConfiguration
+      )) != nil
+    )
+    #expect(
+      (try? OpenAIResponsesModel.Executor(
+        configuration: OpenAIResponsesModel.azureOpenAI(
+          deployment: "other-deployment", endpoint: guardedEndpoint,
+        ).executorConfiguration
+      )) != nil
+    )
+
     #expect(authCalls.withLock { $0 } == 0)
     #expect(noDispatchTransport.recordedRequests.isEmpty)
 
@@ -654,9 +684,61 @@ struct OpenAICompatiblePresetsTests {
       transport: overrideTransport,
     )
     #expect(dsResponses.endpointURL.absoluteString == "https://api.deepseek.com/responses")
-    #expect(dsResponses.compatibleOptions == .default)
+    #expect(dsResponses.compatibleOptions == .deepSeek)
+    #expect(dsResponses.options.reasoningScope == .allTurns)
     let dsResponsesReply = try await LanguageModelSession(model: dsResponses).respond(to: "Hello")
     #expect(dsResponsesReply.content == "DeepSeek responses")
+
+    // DeepSeek Responses thinking mode: unsigned reasoning_text items replay across tool loops and turns.
+    let dsRespToolRound1 = """
+      event: response.reasoning_text.delta
+      data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_ds_1","delta":"Check "}
+
+      event: response.reasoning_text.delta
+      data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_ds_1","delta":"latte price"}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"r_ds1","status":"completed","output":[{"type":"reasoning","id":"rs_ds_1","content":[{"type":"reasoning_text","text":"Check latte price"}]},{"type":"function_call","id":"fc_ds_1","call_id":"call_ds_r1","name":"lookup_price","arguments":"{\\"item\\":\\"latte\\"}"}],"usage":{"input_tokens":10,"output_tokens":6,"total_tokens":16}}}
+
+      """
+    let dsRespTurn1Answer = """
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"r_ds2","status":"completed","output":[{"type":"reasoning","id":"rs_ds_2","content":[{"type":"reasoning_text","text":"Format answer"}]},{"type":"message","id":"m_ds_2","role":"assistant","content":[{"type":"output_text","text":"Latte is 5."}]}],"usage":{"input_tokens":14,"output_tokens":5,"total_tokens":19}}}
+
+      """
+    let dsRespTurn2Answer =
+      #"{"id":"r_ds3","status":"completed","output":[{"type":"message","id":"m_ds_3","role":"assistant","content":[{"type":"output_text","text":"You're welcome."}]}],"usage":{"input_tokens":18,"output_tokens":3,"total_tokens":21}}"#
+    let dsRespTransport = StubHTTPTransport([
+      .stream(chunks: [Data(dsRespToolRound1.utf8)]),
+      .stream(chunks: [Data(dsRespTurn1Answer.utf8)]),
+      .json(body: dsRespTurn2Answer),
+    ])
+    let dsRespModel = OpenAIResponsesModel.deepSeek(
+      id: "deepseek-reasoner",
+      authentication: .apiKey("ds-resp-key"),
+      transport: dsRespTransport,
+    )
+    let dsRespSession = LanguageModelSession(model: dsRespModel, tools: [PresetPriceTool()])
+    let dsTurn1 = try await dsRespSession.respond(to: "How much is a latte?")
+    #expect(dsTurn1.content == "Latte is 5.")
+    let dsTurn2 = try await dsRespSession.respond(to: "Thanks")
+    #expect(dsTurn2.content == "You're welcome.")
+
+    try #require(dsRespTransport.recordedRequests.count == 3)
+    let dsRespReq2 = try TestJSON.parse(try #require(dsRespTransport.recordedRequests[1].body))
+    let dsRespReq2Input = try #require(dsRespReq2["input"]?.arrayValue)
+    let replayedRound1Reasoning = try #require(dsRespReq2Input.first { $0["type"] == .string("reasoning") })
+    #expect(replayedRound1Reasoning["content"]?[0]?["type"] == .string("reasoning_text"))
+    #expect(replayedRound1Reasoning["content"]?[0]?["text"] == .string("Check latte price"))
+    #expect(replayedRound1Reasoning["encrypted_content"] == nil)
+    #expect(replayedRound1Reasoning["summary"] == nil)
+
+    let dsRespReq3 = try TestJSON.parse(try #require(dsRespTransport.recordedRequests[2].body))
+    let dsRespReq3Input = try #require(dsRespReq3["input"]?.arrayValue)
+    let replayedAllTurnReasonings = dsRespReq3Input.filter { $0["type"] == .string("reasoning") }
+    try #require(replayedAllTurnReasonings.count == 2)
+    #expect(replayedAllTurnReasonings[0]["content"]?[0]?["text"] == .string("Check latte price"))
+    #expect(replayedAllTurnReasonings[1]["content"]?[0]?["text"] == .string("Format answer"))
 
     // Invalid custom DeepSeek URL fails fast before auth; keyless identity excludes secrets/observers.
     let authCalls = Mutex<Int>(0)
@@ -991,6 +1073,10 @@ struct OpenAICompatiblePresetsTests {
     #expect(responsesModels.count == 6)
     #expect(Set(responsesModels.map(\.executorConfiguration)).count == 6)
     #expect(responsesModels[0].compatibleOptions == nil)
-    #expect(responsesModels[1...5].allSatisfy { $0.compatibleOptions == .default })
+    #expect(responsesModels[1].compatibleOptions == .default)
+    #expect(responsesModels[2].compatibleOptions == .default)
+    #expect(responsesModels[3].compatibleOptions == .deepSeek)
+    #expect(responsesModels[4].compatibleOptions == .default)
+    #expect(responsesModels[5].compatibleOptions == .default)
   }
 }

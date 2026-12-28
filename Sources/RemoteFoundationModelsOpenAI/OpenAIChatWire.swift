@@ -333,7 +333,13 @@ struct OpenAIChatSSEAccumulator: Sendable {
     if let content = message["content"]?.stringValue, !content.isEmpty {
       seenExplicitContent = true
       if update?.handledMessageContent == true {
-        rewroteMessageContent = true
+        let emittedText = (update?.deltas ?? []).compactMap { delta -> String? in
+          if case .text(let text) = delta { return text }
+          return nil
+        }.joined()
+        if emittedText != content {
+          rewroteMessageContent = true
+        }
       } else {
         answerText += content
         emissions.append(.textDelta(content))

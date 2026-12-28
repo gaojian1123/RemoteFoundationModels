@@ -149,7 +149,11 @@ extension OpenAIResponsesSSEAccumulator {
     for (position, index) in order.enumerated() { replayPositions[index] = position }
   }
 
-  mutating func backfillOutput(from responseObj: JSONObject) -> [Emission] {
+  mutating func backfillOutput(
+    from responseObj: JSONObject,
+    capturesToolCalls: Bool,
+    toolCallDeltas: inout [OpenAIStreamToolCallDelta],
+  ) -> [Emission] {
     let output = responseObj["output"]?.arrayValue ?? []
     var emissions: [Emission] = []
     let matches = terminalMatches(output)
@@ -179,8 +183,8 @@ extension OpenAIResponsesSSEAccumulator {
       var slot = itemsByIndex[idx] ?? ItemSlot(outputIndex: idx)
       emissions.append(contentsOf: applyDoneItem(item, to: &slot))
       itemsByIndex[idx] = slot
-      if slot.type == "function_call" {
-        recordToolCallDelta(at: idx, rawObject: item)
+      if capturesToolCalls, slot.type == "function_call" {
+        toolCallDeltas.append(.init(slot: .init(index: idx, order: 0), rawObject: item))
       }
       // For envelopes, wait for the reconciled order below before emitting terminal text.
       if !usesEnvelope { emissions.append(contentsOf: publishText(at: idx)) }
@@ -211,5 +215,187 @@ extension OpenAIResponsesSSEAccumulator {
       }
     }
     return emissions
+  }
+
+  mutating func ingestTextDelta(
+    _ obj: JSONObject,
+    streamExtension: inout (any OpenAIStreamExtension)?,
+  ) -> [Emission] {
+    let rawDelta = obj["delta"]?.stringValue ?? ""
+    if streamExtension == nil, rawDelta.isEmpty { return [] }
+    let outputIndex = resolveOutputIndex(from: obj)
+    var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "message")
+    if slot.type.isEmpty { slot.type = "message" }
+    if let itemID = obj["item_id"]?.stringValue, !itemID.isEmpty {
+      slot.itemID = itemID
+      indexByItemID[itemID] = outputIndex
+    }
+    if let phase = obj["phase"]?.stringValue, !phase.isEmpty { slot.phase = phase }
+
+    var emissions: [Emission] = []
+    let update = streamExtension?.ingest(payload: obj, streaming: true, toolCalls: [])
+    if let update {
+      for delta in update.deltas {
+        switch delta {
+        case .reasoning(let text) where !text.isEmpty:
+          extensionReasoningText += text
+          emissions.append(.extensionReasoningDelta(text))
+        case .text(let text) where !text.isEmpty:
+          slot.text += text
+        case .reasoning, .text:
+          break
+        }
+      }
+    }
+    if update?.handledMessageContent == true {
+      slot.hasRewrittenText = true
+    } else if !rawDelta.isEmpty {
+      slot.text += rawDelta
+    }
+    itemsByIndex[outputIndex] = slot
+    return emissions + publishText(at: outputIndex)
+  }
+
+  mutating func applyStreamExtension(
+    payload: JSONObject,
+    streaming: Bool,
+    toolCalls: [OpenAIStreamToolCallDelta],
+    coreEmissions: [Emission],
+    includeFinish: Bool,
+    streamExtension: inout (any OpenAIStreamExtension)?,
+  ) -> [Emission] {
+    var extDeltas: [OpenAIExtensionStreamDelta] = []
+    var handled = false
+    if let update = streamExtension?.ingest(payload: payload, streaming: streaming, toolCalls: toolCalls) {
+      handled = update.handledMessageContent
+      extDeltas = update.deltas
+    }
+    if includeFinish, let finished = streamExtension?.finish(), !finished.isEmpty {
+      extDeltas.append(contentsOf: finished)
+    }
+    if handled, !streaming {
+      hasRewrittenUnaryText = true
+    }
+    let keptCore =
+      handled
+      ? coreEmissions.filter {
+        if case .textDelta = $0 { return false }
+        return true
+      }
+      : coreEmissions
+    return keptCore
+      + appendExtensionDeltas(
+        extDeltas,
+        deferText: streaming && suppressesCommentaryForStructuredOutput && !seenCompleted && incompleteReason == nil, )
+  }
+
+  mutating func finish(streamExtension: inout (any OpenAIStreamExtension)?) -> [Emission] {
+    guard let deltas = streamExtension?.finish(), !deltas.isEmpty else { return [] }
+    return appendExtensionDeltas(deltas, deferText: false)
+  }
+
+  private mutating func appendExtensionDeltas(
+    _ deltas: [OpenAIExtensionStreamDelta],
+    deferText: Bool,
+  ) -> [Emission] {
+    var emissions: [Emission] = []
+    for delta in deltas {
+      switch delta {
+      case .reasoning(let text) where !text.isEmpty:
+        extensionReasoningText += text
+        emissions.append(.extensionReasoningDelta(text))
+      case .text(let text) where !text.isEmpty:
+        extraExtensionText += text
+        if !deferText {
+          emissions.append(.extensionTextDelta(text))
+        }
+      case .reasoning, .text:
+        break
+      }
+    }
+    return emissions
+  }
+
+  mutating func applyAddedItem(_ item: JSONObject, to slot: inout ItemSlot) {
+    if let type = item["type"]?.stringValue, !type.isEmpty {
+      slot.type = type
+    }
+    if slot.type == "shell_call" || slot.type == "shell_call_output" || slot.type == "code_interpreter_call" {
+      hasObservedContainerToolActivity = true
+    }
+    if let id = item["id"]?.stringValue, !id.isEmpty {
+      slot.itemID = id
+    }
+    if let status = item["status"]?.stringValue {
+      slot.status = status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+    if slot.type == "function_call" || slot.type == "image_generation_call",
+      RemoteHTTPClient.hasCancellationStatus(in: item) || RemoteHTTPClient.hasFailureStatus(in: item)
+        || RemoteHTTPClient.hasExplicitEmbeddedError(in: item)
+    {
+      wireErrorPayload = item
+    }
+    if let callID = item["call_id"]?.stringValue, !callID.isEmpty {
+      slot.callID = callID
+      if !slot.type.isEmpty {
+        indexByCallID[TypedCallKey(type: slot.type, callID: callID)] = slot.outputIndex
+      }
+    }
+    if let name = item["name"]?.stringValue, !name.isEmpty {
+      slot.name = name
+    }
+    if let phase = item["phase"]?.stringValue, !phase.isEmpty {
+      slot.phase = phase
+    }
+    if let enc = item["encrypted_content"]?.stringValue, !enc.isEmpty {
+      slot.encryptedContent = enc
+    }
+  }
+
+  mutating func applyDoneItem(_ item: JSONObject, to slot: inout ItemSlot) -> [Emission] {
+    applyAddedItem(item, to: &slot)
+    var snapshot = slot.doneItem ?? JSONObject()
+    for (key, value) in item where !value.isNull {
+      snapshot[key] = value
+    }
+    if let id = slot.itemID { snapshot["id"] = .string(id) }
+    slot.doneItem = snapshot
+
+    var emissions: [Emission] = []
+
+    switch slot.type {
+    case "reasoning":
+      if slot.reasoningText.isEmpty {
+        let parts = item["summary"]?.arrayValue ?? item["content"]?.arrayValue
+        let joined = (parts ?? []).compactMap { part -> String? in
+          part["text"]?.stringValue
+        }.joined(separator: "\n")
+        if !joined.isEmpty {
+          slot.reasoningText = joined
+          emissions.append(.reasoningDelta(outputIndex: slot.outputIndex, text: joined))
+        }
+      }
+    case "function_call":
+      slot.arguments.mergeFinal(item["arguments"])
+
+    case "message":
+      if let content = item["content"]?.arrayValue {
+        for part in content where part["type"]?.stringValue == "refusal" && slot.refusal.isEmpty {
+          slot.refusal = part["refusal"]?.stringValue ?? ""
+        }
+        slot.mergeText(Self.messageText(content))
+      }
+    default:
+      break
+    }
+
+    return emissions
+  }
+
+  static func messageText(_ content: [JSONValue]) -> String {
+    content.compactMap { part in
+      let type = part["type"]?.stringValue
+      return type == "output_text" || type == "text" ? part["text"]?.stringValue : nil
+    }.joined()
   }
 }

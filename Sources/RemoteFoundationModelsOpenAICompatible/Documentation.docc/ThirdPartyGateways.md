@@ -59,7 +59,7 @@ let classicResponses = OpenAIResponsesModel.azureOpenAI(
 ```
 
 - **Authentication**: `.apiKey(_:)` and `.apiKey(provider:)` emit Azure's `api-key` header automatically on `RemoteEndpoint.azureOpenAI(...)`. Use `.headers(...)` or `.headers(provider:)` for Microsoft Entra ID bearer tokens.
-- **Validation**: Blank or invalid `baseURL`, deployment path segments containing whitespace or URL delimiters, or malformed `apiVersion` strings throw ``RemoteModelError/invalidConfiguration(message:)`` before credential lookup or network I/O.
+- **Validation**: Blank or invalid `baseURL`, deployment path segments containing whitespace or URL delimiters, mismatched deployment IDs on classic deployment-bound Chat Completions endpoints, or malformed `apiVersion` strings throw ``RemoteModelError/invalidConfiguration(message:)`` before credential lookup or network I/O.
 - **Pagination**: Configured `api-version` query parameters are preserved automatically across same-path `listModels()` pagination links.
 
 ### DeepSeek
@@ -79,7 +79,7 @@ let available = try await deepSeekEndpoint.listModels()
 let chat = OpenAIChatCompletionsModel.deepSeek(id: "deepseek-chat", endpoint: deepSeekEndpoint)
 ```
 
-`OpenAIChatCompletionsModel.CompatibleOptions.deepSeek` sets `usesLegacyMaxTokens: true` (`max_tokens`) and `reasoningReplay: .replay(scope: .allTurns, dialect: .reasoningContent)`, matching DeepSeek thinking mode with multi-turn tool calls. `OpenAIResponsesModel.deepSeek(...)` is also available when targeting a Responses-enabled endpoint.
+`OpenAIChatCompletionsModel.CompatibleOptions.deepSeek` sets `usesLegacyMaxTokens: true` (`max_tokens`) and `reasoningReplay: .replay(scope: .allTurns, dialect: .reasoningContent)`, matching DeepSeek thinking mode with multi-turn tool calls. `OpenAIResponsesModel.deepSeek(...)` defaults to `.allTurns` reasoning scope and ``OpenAIResponsesModel/CompatibleOptions/deepSeek`` (`replaysUnsignedReasoningText: true`) to replay DeepSeek Responses `reasoning_text` items across tool continuations.
 
 ### Ollama and vLLM
 

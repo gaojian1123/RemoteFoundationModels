@@ -12,6 +12,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     public struct Configuration: Sendable, Hashable {
       let executorURL: URL
       let id: String
+      let boundDeployment: String?
       let support: ModelSupport
       let options: Options
       let wireExtension: AnyOpenAICompatibleExtension?
@@ -25,9 +26,18 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     /// Creates and validates an executor from a model's opaque configuration.
     ///
     /// - Throws: `RemoteModelError.invalidConfiguration(message:)` if
-    ///   ``OpenAIChatCompletionsModel/id`` is empty or whitespace-only.
+    ///   ``OpenAIChatCompletionsModel/id`` is empty or whitespace-only, or conflicts with a
+    ///   deployment-bound endpoint.
     public init(configuration: Configuration) throws {
       try EndpointURLResolver.validate(modelID: configuration.id)
+      if let bound = configuration.boundDeployment,
+        bound != configuration.id.trimmingCharacters(in: .whitespacesAndNewlines)
+      {
+        throw RemoteModelError.invalidConfiguration(
+          message:
+            "This Chat Completions endpoint is bound to a single deployment and cannot target a different deployment."
+        )
+      }
       try configuration.wireExtension?.base.validateConfiguration(modelID: configuration.id)
       self.configuration = configuration
     }
@@ -62,6 +72,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   public var executorConfiguration: Executor.Configuration {
     Executor.Configuration(
       executorURL: endpoint.api.chatCompletions.executorURL, id: id,
+      boundDeployment: endpoint.api.boundChatDeployment,
       support: support, options: options, wireExtension: wireExtension,
     )
   }
@@ -185,6 +196,10 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     // A server can send usage before [DONE] even if a gateway extension omitted stream_options.
     var isTerminal: Bool {
       accumulator.seenDoneSentinel || accumulator.receivedFinalUsage
+    }
+
+    var canFinishStream: Bool {
+      accumulator.seenDoneSentinel || accumulator.finishReason != nil
     }
 
     init(

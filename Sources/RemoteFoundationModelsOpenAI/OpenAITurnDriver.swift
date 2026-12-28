@@ -66,6 +66,7 @@ struct OpenAINormalizedTurn: Sendable {
 /// and a final `OpenAINormalizedTurn`.
 protocol OpenAITurnDecoder: Sendable {
   var isTerminal: Bool { get }
+  var canFinishStream: Bool { get }
   mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta]
   mutating func finishSSE() -> [OpenAITurnDelta]
   mutating func ingestUnaryJSON(_ root: JSONObject, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta]
@@ -115,6 +116,7 @@ struct OpenAITurnDriverConfiguration: Sendable {
   var tokenUsageObserver: TokenUsageObserver?
   var wireExtension: AnyOpenAICompatibleExtension?
   var responseMetadataObserver: OpenAIResponseMetadataObserver?
+  var defaultInferenceHeaders: [String: String] = [:]
 }
 
 /// Deep shared execution driver for OpenAI Chat Completions and Responses protocols.
@@ -191,7 +193,9 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     }
     let validationSchemas = preparedSchemas.restrictingValidation(to: builtRequest.allowedFunctionNames)
     let endpoint = configuration.endpoint
-    let headers = try await endpoint.prepareHeaders(for: .inference)
+    let headers = try await endpoint.prepareHeaders(
+      for: .inference, defaultHeaders: configuration.defaultInferenceHeaders,
+    )
     let httpClient = RemoteHTTPClient(
       transport: endpoint.transport,
       retryPolicy: configuration.execution.retryPolicy,
@@ -276,7 +280,11 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       // Mandatory post-loop cancellation check before emitting trailing/final events.
       try Task.checkCancellation()
 
-      try await dispatchDeltas(decoder.finishSSE(), state: &emission)
+      // Only flush buffered extension deltas after a terminal stream boundary so premature EOF
+      // cannot cross the Committed Output Barrier before `finalizeTurn` classifies the failure.
+      if decoder.canFinishStream {
+        try await dispatchDeltas(decoder.finishSSE(), state: &emission)
+      }
 
     case .buffered(let response):
       let root: JSONObject

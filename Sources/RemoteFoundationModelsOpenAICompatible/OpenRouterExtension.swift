@@ -56,13 +56,9 @@ extension OpenAIResponsesModel {
     tokenUsageObserver: TokenUsageObserver? = nil,
     responseMetadataObserver: OpenRouterResponseMetadataObserver? = nil,
   ) -> OpenAIResponsesModel {
-    let inferenceEndpoint =
-      responseMetadataObserver != nil
-      ? endpoint.withDefaultHeader(name: "X-OpenRouter-Metadata", value: "enabled")
-      : endpoint
-    return OpenAIResponsesModel(
+    OpenAIResponsesModel(
       id: id,
-      endpoint: inferenceEndpoint,
+      endpoint: endpoint,
       support: support,
       hostedTools: hostedTools,
       options: options,
@@ -74,6 +70,7 @@ extension OpenAIResponsesModel {
         )
       ),
       responseMetadataObserver: wrapOpenRouterMetadataObserver(responseMetadataObserver),
+      defaultInferenceHeaders: responseMetadataObserver != nil ? ["X-OpenRouter-Metadata": "enabled"] : [:],
     )
   }
 }

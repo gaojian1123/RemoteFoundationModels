@@ -108,15 +108,24 @@ extension OpenAIChatCompletionsModel {
   }
 }
 
+extension OpenAIResponsesModel.CompatibleOptions {
+  /// Default wire variations for DeepSeek Responses thinking mode, replaying same-origin
+  /// unsigned `reasoning_text` items across turns.
+  public static let deepSeek = Self(replaysUnsignedReasoningText: true)
+}
+
 extension OpenAIResponsesModel {
   /// Creates an `OpenAIResponsesModel` targeting a DeepSeek-compatible endpoint.
+  ///
+  /// Defaults to `.allTurns` reasoning scope and `CompatibleOptions.deepSeek` so unsigned
+  /// `reasoning_text` items replay across DeepSeek thinking-mode tool loops.
   public static func deepSeek(
     id: String,
     endpoint: OpenAIEndpoint,
     support: ModelSupport = .openAIResponses,
     hostedTools: [HostedTool] = [],
-    options: Options = .default,
-    compatible: CompatibleOptions = .default,
+    options: Options = Options(reasoningScope: .allTurns),
+    compatible: CompatibleOptions = .deepSeek,
     tokenUsageObserver: TokenUsageObserver? = nil,
   ) -> OpenAIResponsesModel {
     .compatible(
@@ -131,6 +140,9 @@ extension OpenAIResponsesModel {
   }
 
   /// Creates an `OpenAIResponsesModel` targeting DeepSeek's default endpoint (`https://api.deepseek.com`).
+  ///
+  /// Defaults to `.allTurns` reasoning scope and `CompatibleOptions.deepSeek` so unsigned
+  /// `reasoning_text` items replay across DeepSeek thinking-mode tool loops.
   public static func deepSeek(
     id: String,
     authentication: RemoteAuthentication,
@@ -138,8 +150,8 @@ extension OpenAIResponsesModel {
     transport: any HTTPTransport = HTTPTransports.shared,
     support: ModelSupport = .openAIResponses,
     hostedTools: [HostedTool] = [],
-    options: Options = .default,
-    compatible: CompatibleOptions = .default,
+    options: Options = Options(reasoningScope: .allTurns),
+    compatible: CompatibleOptions = .deepSeek,
     tokenUsageObserver: TokenUsageObserver? = nil,
   ) -> OpenAIResponsesModel {
     .deepSeek(

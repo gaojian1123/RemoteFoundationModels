@@ -622,6 +622,54 @@ struct OpenAICompatibleExtensionSeamTests {
       data: {"type":"response.completed","response":{"id":"r_ft","status":"completed","vendor_rs_sig":"ext-text-sig","vendor_rs_meta":"ext-text-meta","output":[{"type":"message","id":"m_ft","role":"assistant","content":[{"type":"output_text","text":"Hello RAW_PREFIXworld!","annotations":[{"type":"url_citation","url":"https://example.test","title":"Example","start_index":0,"end_index":22}]}]}],"usage":{"input_tokens":6,"output_tokens":4,"total_tokens":10}}}
 
       """
+    // 1d. Rewriting chunk 1 of free text + leaving chunk 2 untouched keeps ONE single transcript response entry.
+    let firstChunkRewrittenFreeTextSSE = """
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m_first","delta":"RAW_PREFIXHello "}
+
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m_first","delta":"world!"}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"r_first","status":"completed","output":[{"type":"message","id":"m_first","role":"assistant","content":[{"type":"output_text","text":"RAW_PREFIXHello world!"}]}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}}
+
+      """
+    // 1e. Late phase on output_item.done: unphased item 0 becomes final_answer (no double-counting) and
+    //     unphased item 0 becomes commentary (never leaks into item 1's rewritten structured answer).
+    let lateFinalAnswerPhaseSSE = """
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m_lf0","delta":"{\\"score\\":"}
+
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"m_lf0","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"{\\"score\\":"}]}}
+
+      event: response.output_item.added
+      data: {"type":"response.output_item.added","output_index":1,"item":{"type":"message","id":"m_lf1","role":"assistant","phase":"final_answer","content":[]}}
+
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":1,"item_id":"m_lf1","delta":"RAW_PREFIX9}"}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"r_lf","status":"completed","output":[{"type":"message","id":"m_lf0","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"{\\"score\\":"}]},{"type":"message","id":"m_lf1","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"RAW_PREFIX9}"}]}],"usage":{"input_tokens":6,"output_tokens":4,"total_tokens":10}}}
+
+      """
+    let lateCommentaryPhaseSSE = """
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m_lc0","delta":"Thinking..."}
+
+      event: response.output_item.done
+      data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"m_lc0","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Thinking..."}]}}
+
+      event: response.output_item.added
+      data: {"type":"response.output_item.added","output_index":1,"item":{"type":"message","id":"m_lc1","role":"assistant","phase":"final_answer","content":[]}}
+
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":1,"item_id":"m_lc1","delta":"RAW_PREFIX{\\"score\\":4}"}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"r_lc","status":"completed","output":[{"type":"message","id":"m_lc0","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Thinking..."}]},{"type":"message","id":"m_lc1","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"RAW_PREFIX{\\"score\\":4}"}]}],"usage":{"input_tokens":6,"output_tokens":4,"total_tokens":10}}}
+
+      """
     let partialFreeTextTurn2 =
       #"{"id":"r_ft2","status":"completed","output":[{"type":"message","id":"m_ft2","role":"assistant","content":[{"type":"output_text","text":"Continued"}]}],"usage":{"input_tokens":9,"output_tokens":2,"total_tokens":11}}"#
     // 2. Out-of-range extension-rewritten text MUST fail GenerationSchema validation (not be dropped!).
@@ -664,6 +712,9 @@ struct OpenAICompatibleExtensionSeamTests {
       .stream(chunks: [Data(unphasedRetryFailSSE.utf8)], trailingError: URLError(.networkConnectionLost)),
       .stream(chunks: [Data(unphasedPrefixThenRewriteSSE.utf8)]),
       .stream(chunks: [Data(commentaryAndRewrittenFinalSSE.utf8)]),
+      .stream(chunks: [Data(firstChunkRewrittenFreeTextSSE.utf8)]),
+      .stream(chunks: [Data(lateFinalAnswerPhaseSSE.utf8)]),
+      .stream(chunks: [Data(lateCommentaryPhaseSSE.utf8)]),
       .stream(chunks: [Data(partialFreeTextSSE.utf8)]),
       .json(body: partialFreeTextTurn2),
       .stream(chunks: [Data(rewrittenInvalidSSE.utf8)]),
@@ -707,6 +758,26 @@ struct OpenAICompatibleExtensionSeamTests {
     )
     #expect(commentaryOk.content.score == 8)
 
+    // Rewriting chunk 1 of free text keeps chunk 1 + untouched chunk 2 in ONE transcript response entry.
+    let singleEntrySession = LanguageModelSession(model: model)
+    let singleEntryReply = try await singleEntrySession.respond(to: "First chunk rewrite")
+    #expect(singleEntryReply.content == "Hello world!")
+    let singleResponseEntries = singleEntrySession.transcript.filter {
+      if case .response = $0 { return true }
+      return false
+    }
+    #expect(singleResponseEntries.count == 1)
+
+    // Late phase on output_item.done: final_answer never double-counts, commentary never leaks.
+    let lateFinalOk = try await LanguageModelSession(model: model).respond(
+      to: "Late final", generating: SeamBoundedScore.self,
+    )
+    #expect(lateFinalOk.content.score == 9)
+    let lateCommentaryOk = try await LanguageModelSession(model: model).respond(
+      to: "Late commentary", generating: SeamBoundedScore.self,
+    )
+    #expect(lateCommentaryOk.content.score == 4)
+
     // Partial free-text rewrite keeps earlier + SSE-header-only later untouched chunks, omits stale citation offsets
     // while keeping the cited URL, and replays extension reasoning BEFORE the streamed text message.
     let freeTextSession = LanguageModelSession(model: model)
@@ -729,7 +800,7 @@ struct OpenAICompatibleExtensionSeamTests {
     #endif
     let ft2 = try await freeTextSession.respond(to: "Follow up")
     #expect(ft2.content == "Continued")
-    let ftTurn2Body = try TestJSON.parse(try #require(transport.recordedRequests[5].body))
+    let ftTurn2Body = try TestJSON.parse(try #require(transport.recordedRequests[8].body))
     let ftTurn2Input = try #require(ftTurn2Body["input"]?.arrayValue)
     let ftReasoningIndex = try #require(ftTurn2Input.firstIndex { $0["type"] == .string("reasoning") })
     let ftMessageIndex = try #require(
@@ -756,7 +827,7 @@ struct OpenAICompatibleExtensionSeamTests {
     #expect(finalReply.content == "All done")
 
     // Verify Round 2 request replayed streamed toolCallReplayMetadata AND reasoningSignature/reasoningReplayMetadata.
-    let round2Body = try TestJSON.parse(try #require(transport.recordedRequests[10].body))
+    let round2Body = try TestJSON.parse(try #require(transport.recordedRequests[13].body))
     let round2Input = try #require(round2Body["input"]?.arrayValue)
     let replayedReasoning = try #require(round2Input.first { $0["type"] == .string("reasoning") })
     #expect(replayedReasoning["encrypted_content"] == .string("ext-rsig-1"))
@@ -767,7 +838,7 @@ struct OpenAICompatibleExtensionSeamTests {
     #expect(replayedCall1["replayed_tc_sig"] == .string("tc-sig-stream"))
 
     // Verify Round 3 request also replayed unary toolCallReplayMetadata.
-    let round3Body = try TestJSON.parse(try #require(transport.recordedRequests[11].body))
+    let round3Body = try TestJSON.parse(try #require(transport.recordedRequests[14].body))
     let round3Input = try #require(round3Body["input"]?.arrayValue)
     let replayedCall2 = try #require(
       round3Input.first { $0["type"] == .string("function_call") && $0["call_id"] == .string("call_h3_2") }

@@ -519,6 +519,8 @@ struct OpenRouterResponseMetadataAndErrorsTests {
       """
     let transport = StubHTTPTransport([
       .json(body: #"{"data":[{"id":"openai/gpt-5.2"}]}"#),
+      .json(body: #"{"data":[{"id":"openai/gpt-5.2"}]}"#),
+      .stream(chunks: [Data(okSSE.utf8)]),
       .stream(chunks: [Data(okSSE.utf8)]),
       .stream(chunks: [Data(okSSE.utf8)]),
       .stream(chunks: [Data(okSSE.utf8)]),
@@ -530,6 +532,12 @@ struct OpenRouterResponseMetadataAndErrorsTests {
       id: "openai/gpt-5.2",
       endpoint: baseEndpoint,
       responseMetadataObserver: { _ in },
+    )
+    // Even `withObserver.endpoint.listModels()` and another model reusing `withObserver.endpoint` stay clean.
+    _ = try await withObserver.endpoint.listModels(retryPolicy: .disabled)
+    let reusedWithoutObserver = OpenAIResponsesModel.openRouter(
+      id: "openai/gpt-5.2",
+      endpoint: withObserver.endpoint,
     )
     let withoutObserver = OpenAIResponsesModel.openRouter(
       id: "openai/gpt-5.2",
@@ -547,14 +555,17 @@ struct OpenRouterResponseMetadataAndErrorsTests {
     )
 
     _ = try await LanguageModelSession(model: withObserver).respond(to: "One")
-    _ = try await LanguageModelSession(model: withoutObserver).respond(to: "Two")
-    _ = try await LanguageModelSession(model: overriddenObserver).respond(to: "Three")
+    _ = try await LanguageModelSession(model: reusedWithoutObserver).respond(to: "Two")
+    _ = try await LanguageModelSession(model: withoutObserver).respond(to: "Three")
+    _ = try await LanguageModelSession(model: overriddenObserver).respond(to: "Four")
 
-    try #require(transport.recordedRequests.count == 4)
+    try #require(transport.recordedRequests.count == 6)
     #expect(transport.recordedRequests[0].headers["X-OpenRouter-Metadata"] == nil)
-    #expect(transport.recordedRequests[1].headers["X-OpenRouter-Metadata"] == "enabled")
-    #expect(transport.recordedRequests[2].headers["X-OpenRouter-Metadata"] == nil)
-    #expect(transport.recordedRequests[3].headers["x-openrouter-metadata"] == "disabled")
+    #expect(transport.recordedRequests[1].headers["X-OpenRouter-Metadata"] == nil)
+    #expect(transport.recordedRequests[2].headers["X-OpenRouter-Metadata"] == "enabled")
     #expect(transport.recordedRequests[3].headers["X-OpenRouter-Metadata"] == nil)
+    #expect(transport.recordedRequests[4].headers["X-OpenRouter-Metadata"] == nil)
+    #expect(transport.recordedRequests[5].headers["x-openrouter-metadata"] == "disabled")
+    #expect(transport.recordedRequests[5].headers["X-OpenRouter-Metadata"] == nil)
   }
 }

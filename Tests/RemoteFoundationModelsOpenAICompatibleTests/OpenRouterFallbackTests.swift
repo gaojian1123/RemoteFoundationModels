@@ -222,89 +222,91 @@ struct OpenRouterFallbackTests {
   @Test(
     "Pre-serialization injection preserves inline PDF and WAV audio attachments alongside OpenRouter routing fields")
   func preSerializationInjectionWithDocumentAndAudioAttachments() async throws {
-    guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
-      return
-    }
-    let pdfData = Data("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n".utf8)
-    let wavData = Data("RIFF\u{24}\u{00}\u{00}\u{00}WAVEfmt ".utf8)
-
-    let chatResponse = #"{"choices":[{"message":{"content":"Read attachments"},"finish_reason":"stop"}]}"#
-    let responsesSSE = """
-      event: response.completed
-      data: {"type":"response.completed","response":{"id":"resp_pdf","status":"completed","output":[{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"Read attachments responses"}]}],"usage":{"input_tokens":30,"output_tokens":4,"total_tokens":34}}}
-
-      """
-    let transport = StubHTTPTransport([
-      .json(body: chatResponse),
-      .stream(chunks: [Data(responsesSSE.utf8)]),
-    ])
-    let endpoint = RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-pdf"), transport: transport)
-    let routing = OpenRouterOptions(
-      provider: .init(requireParameters: true, zdr: true),
-      models: ["anthropic/claude-sonnet-4", "openai/gpt-5.2"],
-    )
-
-    var chatSupport = ModelSupport.openAIChatCompletions
-    chatSupport.fileInputs = [.document(.pdf), .audio(.wav)]
-    let chatModel = OpenAIChatCompletionsModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: endpoint,
-      support: chatSupport,
-      openRouter: routing,
-    )
-    let chatReply = try await LanguageModelSession(model: chatModel).respond(
-      to: Prompt {
-        "Summarize"
-        Attachment(data: pdfData, contentType: .pdf)
-        Attachment(data: wavData, contentType: .wav)
+    #if canImport(FoundationModels, _version: 2.1.14)
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+        return
       }
-    )
-    #expect(chatReply.content == "Read attachments")
+      let pdfData = Data("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n".utf8)
+      let wavData = Data("RIFF\u{24}\u{00}\u{00}\u{00}WAVEfmt ".utf8)
 
-    var responsesSupport = ModelSupport.openAIResponses
-    responsesSupport.fileInputs = [.document(.pdf), .audio(.wav)]
-    let responsesModel = OpenAIResponsesModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: endpoint,
-      support: responsesSupport,
-      openRouter: routing,
-    )
-    let responsesReply = try await LanguageModelSession(model: responsesModel).respond(
-      to: Prompt {
-        "Summarize"
-        Attachment(data: pdfData, contentType: .pdf)
-        Attachment(data: wavData, contentType: .wav)
-      }
-    )
-    #expect(responsesReply.content == "Read attachments responses")
+      let chatResponse = #"{"choices":[{"message":{"content":"Read attachments"},"finish_reason":"stop"}]}"#
+      let responsesSSE = """
+        event: response.completed
+        data: {"type":"response.completed","response":{"id":"resp_pdf","status":"completed","output":[{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"Read attachments responses"}]}],"usage":{"input_tokens":30,"output_tokens":4,"total_tokens":34}}}
 
-    let expectedPDFBase64 = pdfData.base64EncodedString()
-    let expectedWAVBase64 = wavData.base64EncodedString()
-    let chatBody = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
-    #expect(chatBody["provider"]?["require_parameters"] == .bool(true))
-    #expect(chatBody["models"] == .array([.string("anthropic/claude-sonnet-4"), .string("openai/gpt-5.2")]))
-    let chatParts = try #require(chatBody["messages"]?[0]?["content"]?.arrayValue)
-    let chatFileData = try #require(
-      chatParts.first(where: { $0["type"] == .string("file") })?["file"]?["file_data"]?.stringValue
-    )
-    #expect(chatFileData.contains(expectedPDFBase64))
-    let chatAudioData = try #require(
-      chatParts.first(where: { $0["type"] == .string("input_audio") })?["input_audio"]?["data"]?.stringValue
-    )
-    #expect(chatAudioData == expectedWAVBase64)
+        """
+      let transport = StubHTTPTransport([
+        .json(body: chatResponse),
+        .stream(chunks: [Data(responsesSSE.utf8)]),
+      ])
+      let endpoint = RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-pdf"), transport: transport)
+      let routing = OpenRouterOptions(
+        provider: .init(requireParameters: true, zdr: true),
+        models: ["anthropic/claude-sonnet-4", "openai/gpt-5.2"],
+      )
 
-    let responsesBody = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
-    #expect(responsesBody["provider"]?["zdr"] == .bool(true))
-    #expect(responsesBody["models"] == .array([.string("anthropic/claude-sonnet-4"), .string("openai/gpt-5.2")]))
-    let responsesParts = try #require(responsesBody["input"]?[0]?["content"]?.arrayValue)
-    let responsesFileData = try #require(
-      responsesParts.first(where: { $0["type"] == .string("input_file") })?["file_data"]?.stringValue
-    )
-    #expect(responsesFileData.contains(expectedPDFBase64))
-    let responsesAudioURL = try #require(
-      responsesParts.first(where: { $0["type"] == .string("input_audio") })?["audio_url"]?.stringValue
-    )
-    #expect(responsesAudioURL.contains(expectedWAVBase64))
+      var chatSupport = ModelSupport.openAIChatCompletions
+      chatSupport.fileInputs = [.document(.pdf), .audio(.wav)]
+      let chatModel = OpenAIChatCompletionsModel.openRouter(
+        id: "anthropic/claude-sonnet-4",
+        endpoint: endpoint,
+        support: chatSupport,
+        openRouter: routing,
+      )
+      let chatReply = try await LanguageModelSession(model: chatModel).respond(
+        to: Prompt {
+          "Summarize"
+          Attachment(data: pdfData, contentType: .pdf)
+          Attachment(data: wavData, contentType: .wav)
+        }
+      )
+      #expect(chatReply.content == "Read attachments")
+
+      var responsesSupport = ModelSupport.openAIResponses
+      responsesSupport.fileInputs = [.document(.pdf), .audio(.wav)]
+      let responsesModel = OpenAIResponsesModel.openRouter(
+        id: "anthropic/claude-sonnet-4",
+        endpoint: endpoint,
+        support: responsesSupport,
+        openRouter: routing,
+      )
+      let responsesReply = try await LanguageModelSession(model: responsesModel).respond(
+        to: Prompt {
+          "Summarize"
+          Attachment(data: pdfData, contentType: .pdf)
+          Attachment(data: wavData, contentType: .wav)
+        }
+      )
+      #expect(responsesReply.content == "Read attachments responses")
+
+      let expectedPDFBase64 = pdfData.base64EncodedString()
+      let expectedWAVBase64 = wavData.base64EncodedString()
+      let chatBody = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
+      #expect(chatBody["provider"]?["require_parameters"] == .bool(true))
+      #expect(chatBody["models"] == .array([.string("anthropic/claude-sonnet-4"), .string("openai/gpt-5.2")]))
+      let chatParts = try #require(chatBody["messages"]?[0]?["content"]?.arrayValue)
+      let chatFileData = try #require(
+        chatParts.first(where: { $0["type"] == .string("file") })?["file"]?["file_data"]?.stringValue
+      )
+      #expect(chatFileData.contains(expectedPDFBase64))
+      let chatAudioData = try #require(
+        chatParts.first(where: { $0["type"] == .string("input_audio") })?["input_audio"]?["data"]?.stringValue
+      )
+      #expect(chatAudioData == expectedWAVBase64)
+
+      let responsesBody = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+      #expect(responsesBody["provider"]?["zdr"] == .bool(true))
+      #expect(responsesBody["models"] == .array([.string("anthropic/claude-sonnet-4"), .string("openai/gpt-5.2")]))
+      let responsesParts = try #require(responsesBody["input"]?[0]?["content"]?.arrayValue)
+      let responsesFileData = try #require(
+        responsesParts.first(where: { $0["type"] == .string("input_file") })?["file_data"]?.stringValue
+      )
+      #expect(responsesFileData.contains(expectedPDFBase64))
+      let responsesAudioURL = try #require(
+        responsesParts.first(where: { $0["type"] == .string("input_audio") })?["audio_url"]?.stringValue
+      )
+      #expect(responsesAudioURL.contains(expectedWAVBase64))
+    #endif
   }
 
   @Test("Executor.Configuration distinguishes every OpenRouter provider and fallback option on Chat and Responses")

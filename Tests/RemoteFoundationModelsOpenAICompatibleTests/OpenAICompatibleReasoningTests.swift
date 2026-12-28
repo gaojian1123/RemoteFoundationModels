@@ -471,33 +471,51 @@ struct OpenAICompatibleReasoningTests {
     }
   }
 
-  @Test("Stripping <think> blocks preserves Chat Completions citation URLs while omitting stale character offsets")
+  @Test(
+    "Stripping <think> blocks omits stale citation offsets while unmodified tagged-reasoning turns keep UTF-8 spans")
   func taggedReasoningSuppressesStaleCitationOffsets() async throws {
-    let response =
+    let rewrittenResponse =
       #"{"choices":[{"message":{"content":"<think>Internal reasoning</think>\nSwift 6.4 ships cleanly.","annotations":[{"type":"url_citation","url_citation":{"url":"https://swift.org","title":"Swift","start_index":33,"end_index":42}}]},"finish_reason":"stop"}]}"#
-    let transport = StubHTTPTransport([.json(body: response)])
+    let unmodifiedResponse =
+      #"{"choices":[{"message":{"content":"Swift 6.4 ships cleanly.","annotations":[{"type":"url_citation","url_citation":{"url":"https://swift.org","title":"Swift","start_index":0,"end_index":9}}]},"finish_reason":"stop"}]}"#
+    let transport = StubHTTPTransport([.json(body: rewrittenResponse), .json(body: unmodifiedResponse)])
     let model = OpenAIChatCompletionsModel.compatible(
       id: "search-think-model",
       endpoint: .openAI(authentication: .none, transport: transport),
       compatible: .init(extractsTaggedReasoning: true),
     )
-    let session = LanguageModelSession(model: model)
-    let reply = try await session.respond(to: "Tell me about Swift")
-    #expect(reply.content == "Swift 6.4 ships cleanly.")
+    let rewrittenSession = LanguageModelSession(model: model)
+    let rewrittenReply = try await rewrittenSession.respond(to: "Tell me about Swift")
+    #expect(rewrittenReply.content == "Swift 6.4 ships cleanly.")
+
+    let unmodifiedSession = LanguageModelSession(model: model)
+    let unmodifiedReply = try await unmodifiedSession.respond(to: "Tell me about Swift again")
+    #expect(unmodifiedReply.content == "Swift 6.4 ships cleanly.")
 
     #if canImport(FoundationModels, _version: 2.1.14)
       if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
-        let citations = try session.transcript.compactMap { entry -> ResponseCitations? in
+        let rewrittenCitations = try rewrittenSession.transcript.compactMap { entry -> ResponseCitations? in
           guard case .data(let dataEntry) = entry, dataEntry.contentType == ResponseCitations.contentType else {
             return nil
           }
           return try ResponseCitations(dataEntry)
         }
-        try #require(citations.count == 1)
-        try #require(citations[0].citations.count == 1)
-        #expect(citations[0].citations[0].kind == .url(url: "https://swift.org", title: "Swift"))
-        #expect(citations[0].citations[0].utf8StartIndex == nil)
-        #expect(citations[0].citations[0].utf8EndIndex == nil)
+        try #require(rewrittenCitations.count == 1)
+        try #require(rewrittenCitations[0].citations.count == 1)
+        #expect(rewrittenCitations[0].citations[0].kind == .url(url: "https://swift.org", title: "Swift"))
+        #expect(rewrittenCitations[0].citations[0].utf8StartIndex == nil)
+        #expect(rewrittenCitations[0].citations[0].utf8EndIndex == nil)
+
+        let unmodifiedCitations = try unmodifiedSession.transcript.compactMap { entry -> ResponseCitations? in
+          guard case .data(let dataEntry) = entry, dataEntry.contentType == ResponseCitations.contentType else {
+            return nil
+          }
+          return try ResponseCitations(dataEntry)
+        }
+        try #require(unmodifiedCitations.count == 1)
+        try #require(unmodifiedCitations[0].citations.count == 1)
+        #expect(unmodifiedCitations[0].citations[0].utf8StartIndex == 0)
+        #expect(unmodifiedCitations[0].citations[0].utf8EndIndex == 9)
       }
     #endif
   }

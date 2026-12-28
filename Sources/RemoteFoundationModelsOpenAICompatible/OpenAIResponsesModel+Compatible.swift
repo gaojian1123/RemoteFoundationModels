@@ -9,6 +9,12 @@ extension OpenAIResponsesModel {
     /// Enable for stateless gateways (such as Meta's Responses endpoint) that require the selector
     /// to return encrypted reasoning items. Defaults to `false`.
     public var requestsEncryptedReasoning: Bool
+    /// Replay same-origin unsigned `reasoning` items carrying `reasoning_text` content parts.
+    ///
+    /// Enable for Responses gateways (such as DeepSeek Responses thinking mode) that emit plain
+    /// `reasoning_text` items without `encrypted_content` and require them on follow-up tool turns.
+    /// Defaults to `false`.
+    public var replaysUnsignedReasoningText: Bool
     /// Wire schema constraint encoding and non-object root wrapping policy.
     public var schema: OpenAICompatibleSchemaOptions
 
@@ -18,9 +24,11 @@ extension OpenAIResponsesModel {
     /// Creates explicit wire variations for a Responses gateway without runtime probing.
     public init(
       requestsEncryptedReasoning: Bool = false,
+      replaysUnsignedReasoningText: Bool = false,
       schema: OpenAICompatibleSchemaOptions = .default,
     ) {
       self.requestsEncryptedReasoning = requestsEncryptedReasoning
+      self.replaysUnsignedReasoningText = replaysUnsignedReasoningText
       self.schema = schema
     }
   }
@@ -68,5 +76,45 @@ struct GenericResponsesCompatibleExtension: OpenAICompatibleExtension {
       include.append(selector)
     }
     body["include"] = .array(include)
+  }
+
+  func encodeReplay(
+    _ payload: inout OpenAIReplayPayload,
+    context: OpenAIReplayContext,
+  ) {
+    guard options.replaysUnsignedReasoningText,
+      context.wireProtocol == .responses,
+      context.allowsReasoningReplay
+    else {
+      return
+    }
+    for entry in context.sameOriginReasonings {
+      guard !entry.hasEncodedInCore, entry.signature?.isEmpty != false else { continue }
+      let parsedItem = entry.metadata[OpenAIReplayMetadata.itemJSON].flatMap { try? JSONObject.parse($0) }
+      if var itemObj = parsedItem,
+        itemObj["type"] == .string("reasoning"),
+        let content = itemObj["content"]?.arrayValue,
+        !content.isEmpty
+      {
+        itemObj.removeValue(forKey: "summary")
+        itemObj.removeValue(forKey: "encrypted_content")
+        payload.responsesItems.append(
+          OpenAIResponsesReplayRecord(wireOrder: entry.wireOrder, item: itemObj, source: entry.source)
+        )
+      } else if !entry.plainText.isEmpty {
+        var itemObj: JSONObject = [
+          "type": .string("reasoning"),
+          "content": .array([
+            .object(["type": .string("reasoning_text"), "text": .string(entry.plainText)])
+          ]),
+        ]
+        if let id = parsedItem?["id"]?.stringValue, !id.isEmpty {
+          itemObj["id"] = .string(id)
+        }
+        payload.responsesItems.append(
+          OpenAIResponsesReplayRecord(wireOrder: entry.wireOrder, item: itemObj, source: entry.source)
+        )
+      }
+    }
   }
 }
