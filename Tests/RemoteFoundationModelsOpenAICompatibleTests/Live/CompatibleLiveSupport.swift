@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import RemoteFoundationModelsOpenAICompatible
 import RemoteFoundationModelsTestSupport
+import Synchronization
 import Testing
 
 extension Tag {
@@ -52,6 +53,22 @@ struct StatelessCompatibleLiveTransport: HTTPTransport {
         }?.value
         try #require(actual == expectedHeader.value)
       }
+    }
+    return try await HTTPTransports.shared.send(request)
+  }
+}
+
+/// Records live JSON request bodies without retaining headers or credentials.
+final class RecordingCompatibleLiveTransport: HTTPTransport, Sendable {
+  private let bodies = Mutex<[TestJSON]>([])
+
+  var recordedBodies: [TestJSON] {
+    bodies.withLock { $0 }
+  }
+
+  func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+    if let body = request.body, let parsed = try? TestJSON.parse(body) {
+      bodies.withLock { $0.append(parsed) }
     }
     return try await HTTPTransports.shared.send(request)
   }

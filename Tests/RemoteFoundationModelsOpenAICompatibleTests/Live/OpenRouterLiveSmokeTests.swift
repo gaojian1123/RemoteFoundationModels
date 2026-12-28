@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import RemoteFoundationModelsOpenAICompatible
+import RemoteFoundationModelsTestSupport
 import Synchronization
 import Testing
 
@@ -183,9 +184,10 @@ struct OpenRouterLiveSmokeTests {
     let baseModelID = try #require(OpenRouterLiveEnv.reasoningModelID)
     let variantModelID = OpenRouterRoutingVariant.nitro.applying(to: baseModelID)
     let observedMetadata = Mutex<[OpenRouterResponseMetadata]>([])
+    let transport = RecordingCompatibleLiveTransport()
     let model = OpenAIChatCompletionsModel.openRouter(
       id: variantModelID,
-      endpoint: try OpenRouterLiveEnv.endpoint(),
+      endpoint: try OpenRouterLiveEnv.endpoint(transport: transport),
       options: .init(execution: .init(retryPolicy: .disabled)),
       openRouter: OpenRouterOptions(reasoningReplay: .automatic),
       responseMetadataObserver: { metadata in observedMetadata.withLock { $0.append(metadata) } },
@@ -204,6 +206,21 @@ struct OpenRouterLiveSmokeTests {
 
     let metadata = try #require(observedMetadata.withLock { $0.last })
     #expect(metadata.servedModelID?.hasSuffix(":nitro") == false)
+
+    // Verify a real tool-result continuation occurred and replayed same-origin reasoning on the assistant tool call.
+    let bodies = transport.recordedBodies
+    try #require(bodies.count >= 2)
+    let continuationMessages = try #require(bodies[1]["messages"]?.arrayValue)
+    #expect(continuationMessages.contains { $0["role"] == .string("tool") })
+    let assistantToolMessage = try #require(
+      continuationMessages.first { $0["role"] == .string("assistant") && $0["tool_calls"] != nil }
+    )
+    let replayedDetails = assistantToolMessage["reasoning_details"]?.arrayValue ?? []
+    let hasReplayedReasoning =
+      !replayedDetails.isEmpty
+      || assistantToolMessage["reasoning"]?.stringValue?.isEmpty == false
+      || assistantToolMessage["reasoning_content"]?.stringValue?.isEmpty == false
+    #expect(hasReplayedReasoning)
   }
 
   @Test(
