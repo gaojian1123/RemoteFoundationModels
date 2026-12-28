@@ -210,6 +210,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
   private(set) var audioTranscript: String = ""
   private var audioBuffer = Base64AudioBuffer()
   private var seenExplicitContent = false
+  private(set) var rewroteMessageContent = false
   private(set) var annotations: [JSONValue] = []
   private var pendingChoice = false
   private static let pendingError: JSONObject = ["message": "Chat Completions ended with a pending choice."]
@@ -331,7 +332,9 @@ struct OpenAIChatSSEAccumulator: Sendable {
 
     if let content = message["content"]?.stringValue, !content.isEmpty {
       seenExplicitContent = true
-      if update?.handledMessageContent != true {
+      if update?.handledMessageContent == true {
+        rewroteMessageContent = true
+      } else {
         answerText += content
         emissions.append(.textDelta(content))
       }

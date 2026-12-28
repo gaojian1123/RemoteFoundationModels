@@ -934,6 +934,44 @@ struct OpenRouterReasoningReplayTests {
     #expect(details[0]["signature"] == .string("sig-late-id"))
   }
 
+  @Test("OpenRouter reasoning_details matches omitted-index continuation chunks by (type, id)")
+  func omittedIndexContinuationMatchesByTypeAndID() async throws {
+    let round1SSE = """
+      data: {"model":"anthropic/claude-sonnet-4","provider":"Anthropic","choices":[{"index":0,"delta":{"reasoning_details":[{"type":"reasoning.text","id":"r_first","format":"anthropic-claude-v1","text":"First.","signature":"sig-first"},{"type":"reasoning.text","id":"r_second","format":"anthropic-claude-v1","text":"Second part 1. "}]},"finish_reason":null}]}
+
+      data: {"model":"anthropic/claude-sonnet-4","provider":"Anthropic","choices":[{"index":0,"delta":{"reasoning_details":[{"type":"reasoning.text","id":"r_second","format":"anthropic-claude-v1","text":"Second part 2.","signature":"sig-second"}],"tool_calls":[{"index":0,"id":"call_omitted","type":"function","function":{"name":"lookup_price","arguments":"{\\"item\\":\\"chai\\"}"}}]},"finish_reason":"tool_calls"}]}
+
+      data: [DONE]
+
+      """
+    let round2SSE = """
+      data: {"model":"anthropic/claude-sonnet-4","provider":"Anthropic","choices":[{"index":0,"delta":{"content":"Chai is 5."},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(round1SSE.utf8)]),
+      .stream(chunks: [Data(round2SSE.utf8)]),
+    ])
+    let model = OpenAIChatCompletionsModel.openRouter(
+      id: "anthropic/claude-sonnet-4",
+      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: transport),
+    )
+    let reply = try await LanguageModelSession(model: model, tools: [OpenRouterPriceTool()]).respond(to: "Chai?")
+    #expect(reply.content == "Chai is 5.")
+
+    let req2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let assistant = try #require(req2["messages"]?.arrayValue?.first { $0["role"] == .string("assistant") })
+    let details = try #require(assistant["reasoning_details"]?.arrayValue)
+    try #require(details.count == 2)
+    #expect(details[0]["id"] == .string("r_first"))
+    #expect(details[0]["text"] == .string("First."))
+    #expect(details[1]["id"] == .string("r_second"))
+    #expect(details[1]["text"] == .string("Second part 1. Second part 2."))
+    #expect(details[1]["signature"] == .string("sig-second"))
+  }
+
   private func makeTestImage() throws -> CGImage {
     let colorSpace = CGColorSpaceCreateDeviceRGB()
     let context = try #require(

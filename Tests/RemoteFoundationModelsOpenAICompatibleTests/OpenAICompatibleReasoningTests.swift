@@ -470,4 +470,35 @@ struct OpenAICompatibleReasoningTests {
       #expect(signature == (expected ? .string("signed") : nil))
     }
   }
+
+  @Test("Stripping <think> blocks preserves Chat Completions citation URLs while omitting stale character offsets")
+  func taggedReasoningSuppressesStaleCitationOffsets() async throws {
+    let response =
+      #"{"choices":[{"message":{"content":"<think>Internal reasoning</think>\nSwift 6.4 ships cleanly.","annotations":[{"type":"url_citation","url_citation":{"url":"https://swift.org","title":"Swift","start_index":33,"end_index":42}}]},"finish_reason":"stop"}]}"#
+    let transport = StubHTTPTransport([.json(body: response)])
+    let model = OpenAIChatCompletionsModel.compatible(
+      id: "search-think-model",
+      endpoint: .openAI(authentication: .none, transport: transport),
+      compatible: .init(extractsTaggedReasoning: true),
+    )
+    let session = LanguageModelSession(model: model)
+    let reply = try await session.respond(to: "Tell me about Swift")
+    #expect(reply.content == "Swift 6.4 ships cleanly.")
+
+    #if canImport(FoundationModels, _version: 2.1.14)
+      if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+        let citations = try session.transcript.compactMap { entry -> ResponseCitations? in
+          guard case .data(let dataEntry) = entry, dataEntry.contentType == ResponseCitations.contentType else {
+            return nil
+          }
+          return try ResponseCitations(dataEntry)
+        }
+        try #require(citations.count == 1)
+        try #require(citations[0].citations.count == 1)
+        #expect(citations[0].citations[0].kind == .url(url: "https://swift.org", title: "Swift"))
+        #expect(citations[0].citations[0].utf8StartIndex == nil)
+        #expect(citations[0].citations[0].utf8EndIndex == nil)
+      }
+    #endif
+  }
 }

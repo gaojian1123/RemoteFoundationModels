@@ -1,7 +1,7 @@
 import Foundation
 import RemoteFoundationModelsCore
 
-/// Merges streaming OpenRouter `reasoning_details` chunks and filters unsigned entries for replay.
+/// Merges streaming OpenRouter `reasoning_details` chunks in linear time and filters unsigned entries for replay.
 struct OpenRouterReasoningDetailsMerger: Sendable {
   private struct Key: Hashable, Sendable {
     var type: String
@@ -14,65 +14,104 @@ struct OpenRouterReasoningDetailsMerger: Sendable {
     var index: Int
   }
 
-  private var orderedKeys: [Key] = []
-  private var entries: [Key: JSONObject] = [:]
-  private var lastKeyByTypeIndex: [TypeIndex: Key] = [:]
+  private struct TypeID: Hashable, Sendable {
+    var type: String
+    var id: String
+  }
+
+  private struct Entry: Sendable {
+    var index: Int
+    var id: String
+    var base: JSONObject
+    var appended: [String: String] = [:]
+  }
+
+  private static let appendedFields = ["text", "summary", "data", "arguments", "result"]
+  private static let replacedFields = ["signature", "format", "tool_name", "tool_call_id"]
+
+  private var entries: [Entry] = []
+  private var posByKey: [Key: Int] = [:]
+  private var lastPosByTypeIndex: [TypeIndex: Int] = [:]
+  private var lastPosByTypeID: [TypeID: Int] = [:]
 
   init() {}
 
-  var isEmpty: Bool { orderedKeys.isEmpty }
+  var isEmpty: Bool { entries.isEmpty }
 
   mutating func ingest(_ details: [JSONValue]) {
     for (fallbackIdx, raw) in details.enumerated() {
       guard case .object(let obj) = raw else { continue }
       let type = obj["type"]?.stringValue ?? "reasoning.text"
-      let index = obj["index"]?.intValue ?? fallbackIdx
+      let explicitIndex = obj["index"]?.intValue
       let id = obj["id"]?.stringValue ?? ""
-      let typeIndex = TypeIndex(type: type, index: index)
 
-      let key: Key
-      let candidate = Key(type: type, index: index, id: id)
-      if entries[candidate] != nil {
-        key = candidate
-      } else if id.isEmpty, let activeKey = lastKeyByTypeIndex[typeIndex], entries[activeKey] != nil {
-        key = activeKey
-      } else if !id.isEmpty,
-        let activeKey = lastKeyByTypeIndex[typeIndex],
-        activeKey.id.isEmpty,
-        var unnamed = entries.removeValue(forKey: activeKey)
-      {
-        unnamed["id"] = .string(id)
-        entries[candidate] = unnamed
-        if let pos = orderedKeys.firstIndex(of: activeKey) {
-          orderedKeys[pos] = candidate
+      let resolvedPos: Int?
+      if explicitIndex == nil, !id.isEmpty, let pos = lastPosByTypeID[TypeID(type: type, id: id)] {
+        resolvedPos = pos
+      } else {
+        let index = explicitIndex ?? fallbackIdx
+        let typeIndex = TypeIndex(type: type, index: index)
+        let candidate = Key(type: type, index: index, id: id)
+        if let pos = posByKey[candidate] {
+          resolvedPos = pos
+        } else if id.isEmpty, let pos = lastPosByTypeIndex[typeIndex] {
+          resolvedPos = pos
+        } else if !id.isEmpty, let pos = lastPosByTypeIndex[typeIndex], entries[pos].id.isEmpty {
+          posByKey.removeValue(forKey: Key(type: type, index: index, id: ""))
+          entries[pos].id = id
+          entries[pos].base["id"] = .string(id)
+          posByKey[candidate] = pos
+          lastPosByTypeID[TypeID(type: type, id: id)] = pos
+          resolvedPos = pos
+        } else {
+          resolvedPos = nil
         }
-        key = candidate
-      } else {
-        key = candidate
       }
 
-      if var existing = entries[key] {
-        Self.appendStringField("text", from: obj, into: &existing)
-        Self.appendStringField("summary", from: obj, into: &existing)
-        Self.appendStringField("data", from: obj, into: &existing)
-        Self.appendStringField("arguments", from: obj, into: &existing)
-        Self.appendStringField("result", from: obj, into: &existing)
-        Self.replaceStringField("signature", from: obj, into: &existing)
-        Self.replaceStringField("format", from: obj, into: &existing)
-        Self.replaceStringField("tool_name", from: obj, into: &existing)
-        Self.replaceStringField("tool_call_id", from: obj, into: &existing)
-        entries[key] = existing
+      if let pos = resolvedPos {
+        for field in Self.appendedFields {
+          if let fragment = obj[field]?.stringValue, !fragment.isEmpty {
+            entries[pos].appended[field, default: ""] += fragment
+          }
+        }
+        for field in Self.replacedFields {
+          if let value = obj[field]?.stringValue, !value.isEmpty {
+            entries[pos].base[field] = .string(value)
+          }
+        }
+        let typeIndex = TypeIndex(type: type, index: entries[pos].index)
+        lastPosByTypeIndex[typeIndex] = pos
+        if !entries[pos].id.isEmpty {
+          lastPosByTypeID[TypeID(type: type, id: entries[pos].id)] = pos
+        }
       } else {
-        orderedKeys.append(key)
-        entries[key] = obj
+        let index = explicitIndex ?? fallbackIdx
+        var appended: [String: String] = [:]
+        for field in Self.appendedFields {
+          if let initial = obj[field]?.stringValue, !initial.isEmpty {
+            appended[field] = initial
+          }
+        }
+        let pos = entries.count
+        entries.append(Entry(index: index, id: id, base: obj, appended: appended))
+        posByKey[Key(type: type, index: index, id: id)] = pos
+        lastPosByTypeIndex[TypeIndex(type: type, index: index)] = pos
+        if !id.isEmpty {
+          lastPosByTypeID[TypeID(type: type, id: id)] = pos
+        }
       }
-      lastKeyByTypeIndex[typeIndex] = key
     }
   }
 
   func mergedArray() -> [JSONValue] {
-    orderedKeys.compactMap { key in
-      entries[key].map { .object($0) }
+    entries.map { entry in
+      var object = entry.base
+      for field in Self.appendedFields {
+        if let value = entry.appended[field] {
+          object[field] = .string(value)
+        }
+      }
+      return .object(object)
     }
   }
 
@@ -91,16 +130,5 @@ struct OpenRouterReasoningDetailsMerger: Sendable {
       }
       return true
     }
-  }
-
-  private static func appendStringField(_ key: String, from incoming: JSONObject, into existing: inout JSONObject) {
-    guard let fragment = incoming[key]?.stringValue, !fragment.isEmpty else { return }
-    let previous = existing[key]?.stringValue ?? ""
-    existing[key] = .string(previous + fragment)
-  }
-
-  private static func replaceStringField(_ key: String, from incoming: JSONObject, into existing: inout JSONObject) {
-    guard let value = incoming[key]?.stringValue, !value.isEmpty else { return }
-    existing[key] = .string(value)
   }
 }

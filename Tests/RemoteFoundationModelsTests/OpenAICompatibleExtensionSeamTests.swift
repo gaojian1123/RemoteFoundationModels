@@ -506,16 +506,24 @@ struct OpenAICompatibleExtensionSeamTests {
           reasoningMeta = meta
         }
 
-        // Case A: handledMessageContent == true strips "RAW_PREFIX" from output_text.delta.
+        // Case A: handledMessageContent == true strips "RAW_PREFIX" (or "SILENT_PREFIX") from output_text.delta.
         if payload["type"] == .string("response.output_text.delta"),
-          let delta = payload["delta"]?.stringValue,
-          delta.hasPrefix("RAW_PREFIX")
+          let delta = payload["delta"]?.stringValue
         {
-          let cleaned = String(delta.dropFirst("RAW_PREFIX".count))
-          return OpenAIStreamExtensionUpdate(
-            deltas: [.reasoning("stripped"), .text(cleaned)],
-            handledMessageContent: true,
-          )
+          if delta.hasPrefix("RAW_PREFIX") {
+            let cleaned = String(delta.dropFirst("RAW_PREFIX".count))
+            return OpenAIStreamExtensionUpdate(
+              deltas: [.reasoning("stripped"), .text(cleaned)],
+              handledMessageContent: true,
+            )
+          }
+          if delta.hasPrefix("SILENT_PREFIX") {
+            let cleaned = String(delta.dropFirst("SILENT_PREFIX".count))
+            return OpenAIStreamExtensionUpdate(
+              deltas: [.text(cleaned)],
+              handledMessageContent: true,
+            )
+          }
         }
 
         // Case B: handledMessageContent == false emits text from custom vendor_text field.
@@ -559,7 +567,47 @@ struct OpenAICompatibleExtensionSeamTests {
       data: {"type":"response.completed","response":{"id":"r_ok","status":"completed","output":[{"type":"message","id":"m1","role":"assistant","content":[{"type":"output_text","text":"RAW_PREFIX{\\"score\\":7}"}]}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}}
 
       """
-    // 1b. Free-text partial rewrite across untouched + rewritten + untouched chunks preserves all chunks and omits raw-offset citations.
+    // 1a. Unphased structured output with untouched prefix chunk 1 + rewritten chunk 2 keeps full JSON
+    //     and holds behind the Committed Output Barrier so a pre-commit stream failure can retry cleanly.
+    let unphasedRetryFailSSE = """
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m_u0","delta":"{\\"score\\":"}
+
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m_u0","delta":"SILENT_PREFIX6}"}
+
+      """
+    let unphasedPrefixThenRewriteSSE = """
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m_u1","delta":"{\\"score\\":"}
+
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m_u1","delta":"SILENT_PREFIX6}"}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"r_u1","status":"completed","output":[{"type":"message","id":"m_u1","role":"assistant","content":[{"type":"output_text","text":"{\\"score\\":SILENT_PREFIX6}"}]}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}}
+
+      """
+    // 1b. Structured output with suppressed `commentary` phase + rewritten `final_answer` phase never leaks commentary.
+    let commentaryAndRewrittenFinalSSE = """
+      event: response.output_item.added
+      data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"m_c","role":"assistant","phase":"commentary","content":[]}}
+
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m_c","delta":"Thinking privately..."}
+
+      event: response.output_item.added
+      data: {"type":"response.output_item.added","output_index":1,"item":{"type":"message","id":"m_f","role":"assistant","phase":"final_answer","content":[]}}
+
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":1,"item_id":"m_f","delta":"RAW_PREFIX{\\"score\\":8}"}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"r_cf","status":"completed","output":[{"type":"message","id":"m_c","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Thinking privately..."}]},{"type":"message","id":"m_f","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"RAW_PREFIX{\\"score\\":8}"}]}],"usage":{"input_tokens":7,"output_tokens":4,"total_tokens":11}}}
+
+      """
+    // 1c. Free-text partial rewrite across untouched + rewritten + SSE-header-only untouched chunk preserves
+    //     all chunks and keeps citation URLs/titles while omitting invalid character offsets.
     let partialFreeTextSSE = """
       event: response.output_text.delta
       data: {"type":"response.output_text.delta","output_index":0,"item_id":"m_ft","delta":"Hello "}
@@ -568,7 +616,7 @@ struct OpenAICompatibleExtensionSeamTests {
       data: {"type":"response.output_text.delta","output_index":0,"item_id":"m_ft","delta":"RAW_PREFIXworld"}
 
       event: response.output_text.delta
-      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m_ft","delta":"!"}
+      data: {"output_index":0,"item_id":"m_ft","delta":"!"}
 
       event: response.completed
       data: {"type":"response.completed","response":{"id":"r_ft","status":"completed","vendor_rs_sig":"ext-text-sig","vendor_rs_meta":"ext-text-meta","output":[{"type":"message","id":"m_ft","role":"assistant","content":[{"type":"output_text","text":"Hello RAW_PREFIXworld!","annotations":[{"type":"url_citation","url":"https://example.test","title":"Example","start_index":0,"end_index":22}]}]}],"usage":{"input_tokens":6,"output_tokens":4,"total_tokens":10}}}
@@ -613,6 +661,9 @@ struct OpenAICompatibleExtensionSeamTests {
 
     let transport = StubHTTPTransport([
       .stream(chunks: [Data(rewrittenValidSSE.utf8)]),
+      .stream(chunks: [Data(unphasedRetryFailSSE.utf8)], trailingError: URLError(.networkConnectionLost)),
+      .stream(chunks: [Data(unphasedPrefixThenRewriteSSE.utf8)]),
+      .stream(chunks: [Data(commentaryAndRewrittenFinalSSE.utf8)]),
       .stream(chunks: [Data(partialFreeTextSSE.utf8)]),
       .json(body: partialFreeTextTurn2),
       .stream(chunks: [Data(rewrittenInvalidSSE.utf8)]),
@@ -629,19 +680,56 @@ struct OpenAICompatibleExtensionSeamTests {
       options: .init(execution: .init(retryPolicy: .disabled), reasoningScope: .allTurns),
       wireExtension: AnyOpenAICompatibleExtension(Hook3ResponsesExtension()),
     )
+    let retryingModel = OpenAIResponsesModel(
+      id: "gpt-5.2",
+      endpoint: endpoint,
+      options: .init(
+        execution: .init(retryPolicy: RetryPolicy(maxRetries: 1)),
+        reasoningScope: .allTurns,
+      ),
+      wireExtension: AnyOpenAICompatibleExtension(Hook3ResponsesExtension()),
+    )
 
     let schemaSession = LanguageModelSession(model: model)
     let ok = try await schemaSession.respond(to: "Rate", generating: SeamBoundedScore.self)
     #expect(ok.content.score == 7)
 
-    // Partial free-text rewrite keeps earlier + later untouched chunks, skips raw-offset citations,
-    // and replays extension reasoning BEFORE the streamed text message (never pruned as trailing).
+    // Unphased structured output with untouched prefix + rewritten chunk 2 stays behind Committed Output Barrier
+    // (retryable on premature EOF) and validates complete JSON on retry.
+    let unphasedOk = try await LanguageModelSession(model: retryingModel).respond(
+      to: "Unphased", generating: SeamBoundedScore.self,
+    )
+    #expect(unphasedOk.content.score == 6)
+
+    // Suppressed commentary phase never leaks into combinedMessageText when final_answer is rewritten.
+    let commentaryOk = try await LanguageModelSession(model: model).respond(
+      to: "Commentary", generating: SeamBoundedScore.self,
+    )
+    #expect(commentaryOk.content.score == 8)
+
+    // Partial free-text rewrite keeps earlier + SSE-header-only later untouched chunks, omits stale citation offsets
+    // while keeping the cited URL, and replays extension reasoning BEFORE the streamed text message.
     let freeTextSession = LanguageModelSession(model: model)
     let ft1 = try await freeTextSession.respond(to: "Greet")
     #expect(ft1.content == "Hello world!")
+    #if canImport(FoundationModels, _version: 2.1.14)
+      if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+        let citations = try freeTextSession.transcript.compactMap { entry -> ResponseCitations? in
+          guard case .data(let dataEntry) = entry, dataEntry.contentType == ResponseCitations.contentType else {
+            return nil
+          }
+          return try ResponseCitations(dataEntry)
+        }
+        try #require(citations.count == 1)
+        try #require(citations[0].citations.count == 1)
+        #expect(citations[0].citations[0].kind == .url(url: "https://example.test", title: "Example"))
+        #expect(citations[0].citations[0].utf8StartIndex == nil)
+        #expect(citations[0].citations[0].utf8EndIndex == nil)
+      }
+    #endif
     let ft2 = try await freeTextSession.respond(to: "Follow up")
     #expect(ft2.content == "Continued")
-    let ftTurn2Body = try TestJSON.parse(try #require(transport.recordedRequests[2].body))
+    let ftTurn2Body = try TestJSON.parse(try #require(transport.recordedRequests[5].body))
     let ftTurn2Input = try #require(ftTurn2Body["input"]?.arrayValue)
     let ftReasoningIndex = try #require(ftTurn2Input.firstIndex { $0["type"] == .string("reasoning") })
     let ftMessageIndex = try #require(
@@ -668,7 +756,7 @@ struct OpenAICompatibleExtensionSeamTests {
     #expect(finalReply.content == "All done")
 
     // Verify Round 2 request replayed streamed toolCallReplayMetadata AND reasoningSignature/reasoningReplayMetadata.
-    let round2Body = try TestJSON.parse(try #require(transport.recordedRequests[7].body))
+    let round2Body = try TestJSON.parse(try #require(transport.recordedRequests[10].body))
     let round2Input = try #require(round2Body["input"]?.arrayValue)
     let replayedReasoning = try #require(round2Input.first { $0["type"] == .string("reasoning") })
     #expect(replayedReasoning["encrypted_content"] == .string("ext-rsig-1"))
@@ -679,7 +767,7 @@ struct OpenAICompatibleExtensionSeamTests {
     #expect(replayedCall1["replayed_tc_sig"] == .string("tc-sig-stream"))
 
     // Verify Round 3 request also replayed unary toolCallReplayMetadata.
-    let round3Body = try TestJSON.parse(try #require(transport.recordedRequests[8].body))
+    let round3Body = try TestJSON.parse(try #require(transport.recordedRequests[11].body))
     let round3Input = try #require(round3Body["input"]?.arrayValue)
     let replayedCall2 = try #require(
       round3Input.first { $0["type"] == .string("function_call") && $0["call_id"] == .string("call_h3_2") }

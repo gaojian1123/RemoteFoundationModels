@@ -179,10 +179,8 @@ extension OpenAIResponsesSSEAccumulator {
       var slot = itemsByIndex[idx] ?? ItemSlot(outputIndex: idx)
       emissions.append(contentsOf: applyDoneItem(item, to: &slot))
       itemsByIndex[idx] = slot
-      if capturesToolCallDeltas, slot.type == "function_call" {
-        lastToolCallDeltas.append(
-          OpenAIStreamToolCallDelta(slot: OpenAIToolCallSlot(index: idx, order: 0), rawObject: item)
-        )
+      if slot.type == "function_call" {
+        recordToolCallDelta(at: idx, rawObject: item)
       }
       // For envelopes, wait for the reconciled order below before emitting terminal text.
       if !usesEnvelope { emissions.append(contentsOf: publishText(at: idx)) }

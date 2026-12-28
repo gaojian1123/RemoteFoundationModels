@@ -507,4 +507,54 @@ struct OpenRouterResponseMetadataAndErrorsTests {
     #expect(
       Set([responsesWithObserver.executorConfiguration, responsesWithoutObserver.executorConfiguration]).count == 1)
   }
+
+  @Test(
+    "OpenRouter Responses requests X-OpenRouter-Metadata: enabled only when observer is attached without affecting listModels"
+  )
+  func responsesObserverOptInMetadataHeader() async throws {
+    let okSSE = """
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"r_hdr","status":"completed","model":"openai/gpt-5.2","output":[{"type":"message","id":"m_1","role":"assistant","content":[{"type":"output_text","text":"OK"}]}],"usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6,"cost":0.0001}},"openrouter_metadata":{"endpoints":{"available":[{"provider":"OpenAI","selected":true}]}}}
+
+      """
+    let transport = StubHTTPTransport([
+      .json(body: #"{"data":[{"id":"openai/gpt-5.2"}]}"#),
+      .stream(chunks: [Data(okSSE.utf8)]),
+      .stream(chunks: [Data(okSSE.utf8)]),
+      .stream(chunks: [Data(okSSE.utf8)]),
+    ])
+    let baseEndpoint = RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-meta"), transport: transport)
+    _ = try await baseEndpoint.listModels(retryPolicy: .disabled)
+
+    let withObserver = OpenAIResponsesModel.openRouter(
+      id: "openai/gpt-5.2",
+      endpoint: baseEndpoint,
+      responseMetadataObserver: { _ in },
+    )
+    let withoutObserver = OpenAIResponsesModel.openRouter(
+      id: "openai/gpt-5.2",
+      endpoint: baseEndpoint,
+    )
+    let explicitlyDisabledEndpoint = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-meta"),
+      extraHeaders: ["x-openrouter-metadata": "disabled"],
+      transport: transport,
+    )
+    let overriddenObserver = OpenAIResponsesModel.openRouter(
+      id: "openai/gpt-5.2",
+      endpoint: explicitlyDisabledEndpoint,
+      responseMetadataObserver: { _ in },
+    )
+
+    _ = try await LanguageModelSession(model: withObserver).respond(to: "One")
+    _ = try await LanguageModelSession(model: withoutObserver).respond(to: "Two")
+    _ = try await LanguageModelSession(model: overriddenObserver).respond(to: "Three")
+
+    try #require(transport.recordedRequests.count == 4)
+    #expect(transport.recordedRequests[0].headers["X-OpenRouter-Metadata"] == nil)
+    #expect(transport.recordedRequests[1].headers["X-OpenRouter-Metadata"] == "enabled")
+    #expect(transport.recordedRequests[2].headers["X-OpenRouter-Metadata"] == nil)
+    #expect(transport.recordedRequests[3].headers["x-openrouter-metadata"] == "disabled")
+    #expect(transport.recordedRequests[3].headers["X-OpenRouter-Metadata"] == nil)
+  }
 }

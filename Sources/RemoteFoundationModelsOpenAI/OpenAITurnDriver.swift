@@ -93,7 +93,6 @@ protocol OpenAIProtocolDialect: Sendable {
 
   static var supportsToolMedia: Bool { get }
   static var audioInputPolicy: BridgedGenerationRequest.AudioInputPolicy { get }
-  var wireProtocol: OpenAIWireProtocol { get }
   var protocolID: String { get }
   var roundPrefixTag: String { get }
 

@@ -224,6 +224,20 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
     self.catalog = catalog
   }
 
+  package func withDefaultHeader(name: String, value: String) -> Self {
+    let target = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let hasHeader = extraHeaders.keys.contains {
+      $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target
+    }
+    guard !hasHeader else { return self }
+    var merged = extraHeaders
+    merged[name] = value
+    return Self(
+      baseURL: baseURL, api: api, authentication: authentication, authStyle: authStyle,
+      extraHeaders: merged, transport: transport, catalog: catalog,
+    )
+  }
+
   package func prepareHeaders(for purpose: PreparedRequestHeaders.Purpose) async throws -> PreparedRequestHeaders {
     try await PreparedRequestHeaders(
       for: purpose, authentication: authentication, style: authStyle, extraHeaders: extraHeaders,

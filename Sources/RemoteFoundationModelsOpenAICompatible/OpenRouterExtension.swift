@@ -42,6 +42,10 @@ extension OpenAIResponsesModel {
   }
 
   /// Creates an `OpenAIResponsesModel` configured with OpenRouter routing and fallback options.
+  ///
+  /// When `responseMetadataObserver` is non-`nil`, the model attaches `X-OpenRouter-Metadata: enabled`
+  /// on Responses inference requests unless the endpoint's `extraHeaders` already specifies
+  /// `X-OpenRouter-Metadata` (leaving `listModels()` discovery requests unchanged).
   public static func openRouter(
     id: String,
     endpoint: OpenAIEndpoint,
@@ -52,9 +56,13 @@ extension OpenAIResponsesModel {
     tokenUsageObserver: TokenUsageObserver? = nil,
     responseMetadataObserver: OpenRouterResponseMetadataObserver? = nil,
   ) -> OpenAIResponsesModel {
-    OpenAIResponsesModel(
+    let inferenceEndpoint =
+      responseMetadataObserver != nil
+      ? endpoint.withDefaultHeader(name: "X-OpenRouter-Metadata", value: "enabled")
+      : endpoint
+    return OpenAIResponsesModel(
       id: id,
-      endpoint: endpoint,
+      endpoint: inferenceEndpoint,
       support: support,
       hostedTools: hostedTools,
       options: options,

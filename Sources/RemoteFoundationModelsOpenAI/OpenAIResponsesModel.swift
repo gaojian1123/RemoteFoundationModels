@@ -172,7 +172,6 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     static let audioInputPolicy = BridgedGenerationRequest.AudioInputPolicy.openAIResponses
     let configuration: Executor.Configuration
 
-    var wireProtocol: OpenAIWireProtocol { .responses }
     var protocolID: String { "responses" }
     var roundPrefixTag: String { "r" }
 
@@ -198,7 +197,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
   struct TurnDecoder: OpenAITurnDecoder {
     private var accumulator: OpenAIResponsesSSEAccumulator
     private var streamExtension: (any OpenAIStreamExtension)?
-    private var extensionText = ""
+    private var appendedExtensionText = ""
     private var combinedMessageText = ""
     private var activeMessageEntryKey: String?
     private var extensionReasoningText = ""
@@ -242,7 +241,12 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
     mutating func finishSSE() -> [OpenAITurnDelta] {
       guard let extDeltas = streamExtension?.finish(), !extDeltas.isEmpty else { return [] }
-      return recordAndMapExtensionDeltas(extDeltas)
+      return recordAndMapExtensionDeltas(
+        extDeltas,
+        fromHandledFrame: rewroteAnyMessageContent,
+        deferTextEmission: false,
+        ignoreText: false,
+      )
     }
 
     mutating func ingestUnaryJSON(_ root: JSONObject, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
@@ -274,7 +278,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         )
       {
         handledThisFrame = update.handledMessageContent
-        if handledThisFrame {
+        if handledThisFrame, !accumulator.lastTextDeltaWasSuppressed {
           rewroteAnyMessageContent = true
         }
         extensionDeltas = update.deltas
@@ -283,7 +287,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         extensionDeltas.append(contentsOf: finished)
       }
 
-      let isTextDeltaEvent = streaming && payload?["type"]?.stringValue == "response.output_text.delta"
+      let isTextDeltaEvent = streaming && accumulator.lastEventType == "response.output_text.delta"
       let suppressCoreText = handledThisFrame || (rewroteAnyMessageContent && !isTextDeltaEvent)
       var coreDeltas: [OpenAITurnDelta] = []
       var emittedCoreTextOnThisFrame = false
@@ -297,18 +301,24 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         coreDeltas.append(delta)
       }
 
-      // Structured output without `phase` defers core delta emission until `response.completed`.
-      // Track untouched deltas so partial-frame rewrites keep subsequent chunks intact.
+      // Structured output without `phase` holds deltas behind the Committed Output Barrier until
+      // `response.completed`; keep untouched non-suppressed deltas buffered without premature emission.
       if isTextDeltaEvent, !handledThisFrame, !emittedCoreTextOnThisFrame,
+        !accumulator.lastTextDeltaWasSuppressed,
         let rawDelta = payload?["delta"]?.stringValue, !rawDelta.isEmpty
       {
         combinedMessageText += rawDelta
-        if rewroteAnyMessageContent {
-          coreDeltas.append(.text(entryKey: structuredEntryKey ?? activeMessageEntryKey ?? "resp_ext", text: rawDelta))
-        }
       }
 
-      return coreDeltas + recordAndMapExtensionDeltas(extensionDeltas)
+      let deferExtensionText = isTextDeltaEvent && accumulator.lastTextDeltaWasDeferred
+      let ignoreExtensionText = isTextDeltaEvent && accumulator.lastTextDeltaWasSuppressed
+      return coreDeltas
+        + recordAndMapExtensionDeltas(
+          extensionDeltas,
+          fromHandledFrame: handledThisFrame,
+          deferTextEmission: deferExtensionText,
+          ignoreText: ignoreExtensionText,
+        )
     }
 
     func finalize(
@@ -453,29 +463,39 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         defaultImageFormat: defaultImageFormat,
       )
 
-      if !rewroteAnyMessageContent {
-        if let structuredEntryKey {
-          let combinedAnnotations = records.flatMap(\.annotations)
-          let responseText = messages.last?.text ?? ""
-          if let citations = OpenAIResponsesDataEntryBuilder.makeCitations(
-            from: combinedAnnotations,
-            responseText: responseText,
-            responseEntryID: "\(roundPrefix)_\(structuredEntryKey)",
-            suppressesOffsets: suppressesCitationOffsets,
-          ) {
-            dataEntries.append(.init(entryKey: "citations_\(structuredEntryKey)", entry: citations))
-          }
-        } else {
-          for record in records where !record.annotations.isEmpty {
-            if let text = record.visibleText,
-              let citations = OpenAIResponsesDataEntryBuilder.makeCitations(
-                from: record.annotations,
-                responseText: text,
-                responseEntryID: "\(roundPrefix)_\(record.entryKey)",
-              )
-            {
-              dataEntries.append(.init(entryKey: "citations_\(record.entryKey)", entry: citations))
-            }
+      if let structuredEntryKey {
+        let combinedAnnotations = records.flatMap(\.annotations)
+        let responseText = messages.last?.text ?? ""
+        if let citations = OpenAIResponsesDataEntryBuilder.makeCitations(
+          from: combinedAnnotations,
+          responseText: responseText,
+          responseEntryID: "\(roundPrefix)_\(structuredEntryKey)",
+          suppressesOffsets: suppressesCitationOffsets || rewroteAnyMessageContent,
+        ) {
+          dataEntries.append(.init(entryKey: "citations_\(structuredEntryKey)", entry: citations))
+        }
+      } else if rewroteAnyMessageContent {
+        let combinedAnnotations = records.flatMap(\.annotations)
+        let responseText = messages.last?.text ?? ""
+        let citationEntryKey = activeMessageEntryKey ?? "resp_ext"
+        if let citations = OpenAIResponsesDataEntryBuilder.makeCitations(
+          from: combinedAnnotations,
+          responseText: responseText,
+          responseEntryID: "\(roundPrefix)_\(citationEntryKey)",
+          suppressesOffsets: true,
+        ) {
+          dataEntries.append(.init(entryKey: "citations_\(citationEntryKey)", entry: citations))
+        }
+      } else {
+        for record in records where !record.annotations.isEmpty {
+          if let text = record.visibleText,
+            let citations = OpenAIResponsesDataEntryBuilder.makeCitations(
+              from: record.annotations,
+              responseText: text,
+              responseEntryID: "\(roundPrefix)_\(record.entryKey)",
+            )
+          {
+            dataEntries.append(.init(entryKey: "citations_\(record.entryKey)", entry: citations))
           }
         }
       }
@@ -496,15 +516,24 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       )
     }
 
-    private mutating func recordAndMapExtensionDeltas(_ deltas: [OpenAIExtensionStreamDelta]) -> [OpenAITurnDelta] {
+    private mutating func recordAndMapExtensionDeltas(
+      _ deltas: [OpenAIExtensionStreamDelta],
+      fromHandledFrame: Bool,
+      deferTextEmission: Bool,
+      ignoreText: Bool,
+    ) -> [OpenAITurnDelta] {
       deltas.compactMap { delta in
         switch delta {
         case .reasoning(let text) where !text.isEmpty:
           extensionReasoningText += text
           return .reasoning(entryKey: "reasoning_ext", text: text)
         case .text(let text) where !text.isEmpty:
-          extensionText += text
+          guard !ignoreText else { return nil }
+          if !fromHandledFrame {
+            appendedExtensionText += text
+          }
           combinedMessageText += text
+          guard !deferTextEmission else { return nil }
           let key = structuredEntryKey ?? activeMessageEntryKey ?? "resp_ext"
           if activeMessageEntryKey == nil { activeMessageEntryKey = key }
           return .text(entryKey: key, text: text)
@@ -561,8 +590,8 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       {
         messages = [.init(entryKey: "resp_fallback", text: accumulator.fallbackOutputText, metadata: base)]
       }
-      if !extensionText.isEmpty {
-        messages.append(.init(entryKey: structuredEntryKey ?? "resp_ext", text: extensionText, metadata: base))
+      if !appendedExtensionText.isEmpty {
+        messages.append(.init(entryKey: structuredEntryKey ?? "resp_ext", text: appendedExtensionText, metadata: base))
       }
       return messages
     }

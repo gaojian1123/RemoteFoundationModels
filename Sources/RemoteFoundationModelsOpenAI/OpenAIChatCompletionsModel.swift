@@ -160,7 +160,6 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     static let audioInputPolicy = BridgedGenerationRequest.AudioInputPolicy.openAIChat
     let configuration: Executor.Configuration
 
-    var wireProtocol: OpenAIWireProtocol { .chatCompletions }
     var protocolID: String { "chat_completions" }
     var roundPrefixTag: String { "c" }
 
@@ -323,7 +322,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
           from: accumulator.annotations,
           responseText: accumulator.answerText,
           responseEntryID: "\(roundPrefix)_response",
-          suppressesOffsets: suppressesCitationOffsets,
+          suppressesOffsets: suppressesCitationOffsets || accumulator.rewroteMessageContent,
         )
       {
         dataEntries.append(.init(entryKey: "citations", entry: citations))

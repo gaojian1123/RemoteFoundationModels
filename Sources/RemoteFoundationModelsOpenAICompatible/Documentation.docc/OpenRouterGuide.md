@@ -127,6 +127,7 @@ let model = OpenAIChatCompletionsModel.openRouter(
 ```
 
 - The observer is stored on the model alongside ``TokenUsageObserver``, **outside** keyless `Executor.Configuration`, so closures never affect executor identity.
+- On `OpenAIResponsesModel.openRouter(...)`, attaching `responseMetadataObserver` automatically sends `X-OpenRouter-Metadata: enabled` on inference requests so OpenRouter includes upstream provider metadata (unless `X-OpenRouter-Metadata` is already set in `extraHeaders`; `listModels()` is unchanged).
 - Like ``TokenUsageObserver``, it fires before client-side structured-output or tool-argument validation throws `GeneratedContent.ParsingError`, so consumed spend is still recorded on invalid generations.
 - Failed and cancelled attempts never invoke the observer.
 
