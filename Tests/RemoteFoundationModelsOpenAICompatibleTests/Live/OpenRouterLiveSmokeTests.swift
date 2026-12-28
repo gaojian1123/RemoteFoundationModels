@@ -37,12 +37,21 @@ private enum OpenRouterLiveEnv {
     CompatibleLiveEnv.trimmed("RFM_LIVE_OPENROUTER_REASONING_MODEL")
   }
 
-  static var referer: String? {
-    CompatibleLiveEnv.trimmed("RFM_LIVE_OPENROUTER_REFERER")
+  static var providerSlug: String? {
+    CompatibleLiveEnv.trimmed("RFM_LIVE_OPENROUTER_PROVIDER")
   }
 
-  static var title: String? {
-    CompatibleLiveEnv.trimmed("RFM_LIVE_OPENROUTER_TITLE")
+  static var failoverPrimaryModelID: String? {
+    CompatibleLiveEnv.trimmed("RFM_LIVE_OPENROUTER_FAILOVER_PRIMARY_MODEL")
+  }
+
+  static var referer: String {
+    CompatibleLiveEnv.trimmed("RFM_LIVE_OPENROUTER_REFERER")
+      ?? "https://github.com/gaojian1123/RemoteFoundationModels"
+  }
+
+  static var title: String {
+    CompatibleLiveEnv.trimmed("RFM_LIVE_OPENROUTER_TITLE") ?? "RemoteFoundationModelsLiveSmoke"
   }
 
   static func endpoint(transport: any HTTPTransport = HTTPTransports.shared) throws -> OpenAIEndpoint {
@@ -81,16 +90,27 @@ struct OpenRouterLiveSmokeTests {
     #expect(!models.isEmpty)
   }
 
-  @Test("Live OpenRouter Chat Completions provider routing, max_price, fallbacks, and metadata observer")
+  @Test("Live OpenRouter Chat Completions full provider preferences, attribution headers, fallbacks, and metadata")
   func liveChatCompletionsRoutingAndMetadata() async throws {
     let observedUsage = Mutex<[RemoteTokenUsage]>([])
     let observedMetadata = Mutex<[OpenRouterResponseMetadata]>([])
 
+    let providerFilter = OpenRouterLiveEnv.providerSlug.map { [$0] }
     let routing = OpenRouterOptions(
       provider: OpenRouterProviderPreferences(
+        order: providerFilter,
         allowFallbacks: true,
+        requireParameters: false,
+        dataCollection: .allow,
+        zdr: false,
+        enforceDistillableText: false,
+        only: providerFilter,
+        ignore: ["rfm-nonexistent-provider"],
+        quantizations: [.bf16, .fp8, .fp16, .int8, .int4, .unknown],
         sort: .by(.latency, partition: .model),
-        maxPrice: OpenRouterMaxPrice(prompt: 100.0, completion: 100.0),
+        preferredMinThroughput: .percentiles(p50: 1.0, p75: 1.0, p90: 1.0, p99: 1.0),
+        preferredMaxLatency: .percentiles(p50: 60.0, p75: 60.0, p90: 60.0, p99: 60.0),
+        maxPrice: OpenRouterMaxPrice(prompt: 100.0, completion: 100.0, image: 100.0, audio: 100.0, request: 100.0),
       ),
       fallbacks: [OpenRouterLiveEnv.fallbackModelID],
     )
@@ -119,16 +139,24 @@ struct OpenRouterLiveSmokeTests {
     #expect(!observedUsage.withLock { $0 }.isEmpty)
   }
 
-  @Test("Live OpenRouter Responses stateless smoke with X-OpenRouter-Metadata provider observation")
+  @Test("Live OpenRouter Responses stateless smoke with scalar routing thresholds and X-OpenRouter-Metadata")
   func liveResponsesStatelessAndMetadata() async throws {
     let observedMetadata = Mutex<[OpenRouterResponseMetadata]>([])
     let transport = StatelessCompatibleLiveTransport(
       expectedHeader: (name: "X-OpenRouter-Metadata", value: "enabled")
     )
+    let routing = OpenRouterOptions(
+      provider: OpenRouterProviderPreferences(
+        sort: .price,
+        preferredMinThroughput: .scalar(1.0),
+        preferredMaxLatency: .scalar(60.0),
+      )
+    )
     let model = OpenAIResponsesModel.openRouter(
       id: OpenRouterLiveEnv.modelID,
       endpoint: try OpenRouterLiveEnv.endpoint(transport: transport),
       options: .init(execution: .init(retryPolicy: .disabled)),
+      openRouter: routing,
       responseMetadataObserver: { metadata in observedMetadata.withLock { $0.append(metadata) } },
     )
 
@@ -145,19 +173,22 @@ struct OpenRouterLiveSmokeTests {
   }
 
   @Test(
-    "Live OpenRouter pinned reasoning model multi-turn tool replay smoke",
+    "Live OpenRouter pinned reasoning model with :nitro variant multi-turn tool replay smoke",
     .enabled(
       if: OpenRouterLiveEnv.reasoningModelID != nil,
       "Set RFM_LIVE_OPENROUTER_REASONING_MODEL to run live OpenRouter reasoning_details replay tests.",
     ),
   )
   func liveReasoningMultiTurnToolReplay() async throws {
-    let reasoningModelID = try #require(OpenRouterLiveEnv.reasoningModelID)
+    let baseModelID = try #require(OpenRouterLiveEnv.reasoningModelID)
+    let variantModelID = OpenRouterRoutingVariant.nitro.applying(to: baseModelID)
+    let observedMetadata = Mutex<[OpenRouterResponseMetadata]>([])
     let model = OpenAIChatCompletionsModel.openRouter(
-      id: reasoningModelID,
+      id: variantModelID,
       endpoint: try OpenRouterLiveEnv.endpoint(),
       options: .init(execution: .init(retryPolicy: .disabled)),
       openRouter: OpenRouterOptions(reasoningReplay: .automatic),
+      responseMetadataObserver: { metadata in observedMetadata.withLock { $0.append(metadata) } },
     )
 
     let session = LanguageModelSession(
@@ -170,5 +201,38 @@ struct OpenRouterLiveSmokeTests {
       options: GenerationOptions(maximumResponseTokens: 1024),
     )
     #expect(turn1.content.contains("5"))
+
+    let metadata = try #require(observedMetadata.withLock { $0.last })
+    #expect(metadata.servedModelID?.hasSuffix(":nitro") == false)
+  }
+
+  @Test(
+    "Live OpenRouter cross-model failover via models array serves a working backup model",
+    .enabled(
+      if: OpenRouterLiveEnv.failoverPrimaryModelID != nil,
+      "Set RFM_LIVE_OPENROUTER_FAILOVER_PRIMARY_MODEL to run live OpenRouter cross-model failover smoke tests.",
+    ),
+  )
+  func liveCrossModelFailover() async throws {
+    let primaryID = try #require(OpenRouterLiveEnv.failoverPrimaryModelID)
+    let backupID = OpenRouterLiveEnv.fallbackModelID
+    let observedMetadata = Mutex<[OpenRouterResponseMetadata]>([])
+    let model = OpenAIChatCompletionsModel.openRouter(
+      id: primaryID,
+      endpoint: try OpenRouterLiveEnv.endpoint(),
+      options: .init(execution: .init(retryPolicy: .disabled)),
+      openRouter: OpenRouterOptions(models: [primaryID, backupID]),
+      responseMetadataObserver: { metadata in observedMetadata.withLock { $0.append(metadata) } },
+    )
+
+    let reply = try await LanguageModelSession(model: model, instructions: "Answer concisely.").respond(
+      to: "Reply with the single word OK.",
+      options: GenerationOptions(maximumResponseTokens: 1024),
+    )
+    #expect(!reply.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+    let metadata = try #require(observedMetadata.withLock { $0.last })
+    #expect(metadata.servedModelID == primaryID || metadata.servedModelID == backupID)
+    #expect(metadata.provider?.isEmpty == false)
   }
 }
