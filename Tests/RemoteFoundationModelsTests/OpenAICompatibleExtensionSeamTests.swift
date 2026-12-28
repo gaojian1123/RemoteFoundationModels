@@ -1150,5 +1150,65 @@ struct OpenAICompatibleExtensionSeamTests {
         #expect(citations[0].citations[0].utf8EndIndex == nil)
       }
     #endif
+
+    // 10. Responses extension injecting extra .text with handledMessageContent: false omits stale citation offsets
+    //     and preserves injected text in the replay snapshot.
+    struct PrefixInjectingResponsesExtension: OpenAICompatibleExtension {
+      func makeStreamExtension(wireProtocol: OpenAIWireProtocol) -> (any OpenAIStreamExtension)? {
+        guard wireProtocol == .responses else { return nil }
+        return PrefixInjectingResponsesStreamExtension()
+      }
+    }
+    struct PrefixInjectingResponsesStreamExtension: OpenAIStreamExtension {
+      mutating func ingest(
+        payload: JSONObject, streaming: Bool, toolCalls: [OpenAIStreamToolCallDelta],
+      ) -> OpenAIStreamExtensionUpdate {
+        guard payload["type"] == .string("response.output_text.delta") else { return OpenAIStreamExtensionUpdate() }
+        return OpenAIStreamExtensionUpdate(deltas: [.text("Prefix: ")], handledMessageContent: false)
+      }
+    }
+    let citedResponsesSSE = """
+      event: response.output_text.delta
+      data: {"type":"response.output_text.delta","output_index":0,"item_id":"m_inj","delta":"Swift 6.4"}
+
+      event: response.completed
+      data: {"type":"response.completed","response":{"id":"r_inj","status":"completed","output":[{"type":"message","id":"m_inj","role":"assistant","content":[{"type":"output_text","text":"Swift 6.4","annotations":[{"type":"url_citation","url":"https://swift.org","title":"Swift","start_index":0,"end_index":5}]}]}]}}
+
+      """
+    let citedResponsesTurn2 =
+      #"{"id":"r_inj2","status":"completed","output":[{"type":"message","id":"m_inj2","role":"assistant","content":[{"type":"output_text","text":"OK"}]}]}"#
+    let injTransport = StubHTTPTransport([
+      .stream(chunks: [Data(citedResponsesSSE.utf8)]),
+      .json(body: citedResponsesTurn2),
+    ])
+    let injModel = OpenAIResponsesModel(
+      id: "gpt-5.2",
+      endpoint: .openAI(authentication: .none, transport: injTransport),
+      wireExtension: AnyOpenAICompatibleExtension(PrefixInjectingResponsesExtension()),
+    )
+    let injSession = LanguageModelSession(model: injModel)
+    let injReply = try await injSession.respond(to: "Cite")
+    #expect(injReply.content == "Prefix: Swift 6.4")
+    #if canImport(FoundationModels, _version: 2.1.14)
+      if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+        let citations = try injSession.transcript.compactMap { entry -> ResponseCitations? in
+          guard case .data(let dataEntry) = entry, dataEntry.contentType == ResponseCitations.contentType else {
+            return nil
+          }
+          return try ResponseCitations(dataEntry)
+        }
+        try #require(citations.count == 1)
+        try #require(citations[0].citations.count == 1)
+        #expect(citations[0].citations[0].kind == .url(url: "https://swift.org", title: "Swift"))
+        #expect(citations[0].citations[0].utf8StartIndex == nil)
+        #expect(citations[0].citations[0].utf8EndIndex == nil)
+      }
+    #endif
+    _ = try await injSession.respond(to: "Next")
+    let injTurn2Body = try TestJSON.parse(try #require(injTransport.recordedRequests[1].body))
+    let injAssistant = try #require(
+      injTurn2Body["input"]?.arrayValue?.first { $0["role"] == .string("assistant") }
+    )
+    #expect(injAssistant["content"]?[0]?["text"] == .string("Prefix: Swift 6.4"))
   }
 }

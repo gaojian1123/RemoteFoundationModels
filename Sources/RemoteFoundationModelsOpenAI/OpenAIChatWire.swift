@@ -356,6 +356,10 @@ struct OpenAIChatSSEAccumulator: Sendable {
     if !rawContent.isEmpty {
       seenExplicitContent = true
       if update?.handledMessageContent != true {
+        if !pendingRawContent.isEmpty {
+          hasRewrittenContent = true
+          pendingRawContent = ""
+        }
         answerText += rawContent
         emissions.append(.textDelta(rawContent))
       }

@@ -233,6 +233,7 @@ extension OpenAIResponsesSSEAccumulator {
     if let phase = obj["phase"]?.stringValue, !phase.isEmpty { slot.phase = phase }
 
     var emissions: [Emission] = []
+    var injectedText = false
     let update = streamExtension?.ingest(payload: obj, streaming: true, toolCalls: [])
     if let update {
       for delta in update.deltas {
@@ -242,16 +243,18 @@ extension OpenAIResponsesSSEAccumulator {
           emissions.append(.extensionReasoningDelta(text))
         case .text(let text) where !text.isEmpty:
           slot.text += text
+          injectedText = true
         case .reasoning, .text:
           break
         }
       }
     }
-    if update?.handledMessageContent == true {
+    if update?.handledMessageContent != true, !rawDelta.isEmpty {
+      slot.text += rawDelta
+    }
+    if update?.handledMessageContent == true || injectedText {
       slot.hasRewrittenText = true
       lastRewrittenTextSlotIndex = outputIndex
-    } else if !rawDelta.isEmpty {
-      slot.text += rawDelta
     }
     itemsByIndex[outputIndex] = slot
     return emissions + publishText(at: outputIndex)
