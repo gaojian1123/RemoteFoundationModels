@@ -1,3 +1,7 @@
+<div align="center">
+
+<img src="assets/icon.svg" width="128" height="128" alt="RemoteFoundationModels 图标">
+
 # RemoteFoundationModels
 
 [![CI](https://github.com/gaojian1123/RemoteFoundationModels/actions/workflows/ci.yml/badge.svg)](https://github.com/gaojian1123/RemoteFoundationModels/actions/workflows/ci.yml)
@@ -8,6 +12,8 @@
 [![License](https://img.shields.io/github/license/gaojian1123/RemoteFoundationModels)](LICENSE)
 
 [English](README.md) | 简体中文
+
+</div>
 
 用 Apple 的 `LanguageModelSession` 调用官方 OpenAI（含 Azure OpenAI v1）与 Google Gemini API，以及 OpenRouter、DeepSeek、Ollama、vLLM 等兼容 OpenAI 协议的第三方与本地网关。
 

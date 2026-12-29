@@ -1,3 +1,7 @@
+<div align="center">
+
+<img src="assets/icon.svg" width="128" height="128" alt="RemoteFoundationModels icon">
+
 # RemoteFoundationModels
 
 [![CI](https://github.com/gaojian1123/RemoteFoundationModels/actions/workflows/ci.yml/badge.svg)](https://github.com/gaojian1123/RemoteFoundationModels/actions/workflows/ci.yml)
@@ -8,6 +12,8 @@
 [![License](https://img.shields.io/github/license/gaojian1123/RemoteFoundationModels)](LICENSE)
 
 English | [简体中文](README.zh-CN.md)
+
+</div>
 
 Use Apple's `LanguageModelSession` with official OpenAI (including Azure OpenAI v1) and Google Gemini APIs, plus OpenRouter, DeepSeek, Ollama, vLLM, and custom OpenAI-compatible gateways.
 
