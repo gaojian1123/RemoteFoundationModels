@@ -90,11 +90,9 @@ struct AzureOpenAILiveSmokeTests {
     let models = try await endpoint.listModels(retryPolicy: .disabled, maxPages: 1)
     #expect(!models.isEmpty)
 
-    let chatModel = OpenAIChatCompletionsModel(
-      id: deployment,
-      endpoint: endpoint,
-      options: .init(execution: .init(retryPolicy: .disabled)),
-    )
+    let chatModel = endpoint.chatModel(id: deployment) { options in
+      options.execution.retryPolicy = .disabled
+    }
     let chatReply = try await LanguageModelSession(model: chatModel, instructions: "Answer concisely.").respond(
       to: "Reply with the single word OK.",
       options: GenerationOptions(maximumResponseTokens: 1024),
@@ -106,11 +104,9 @@ struct AzureOpenAILiveSmokeTests {
       authentication: auth,
       transport: StatelessLiveTransport(),
     )
-    let responsesModel = OpenAIResponsesModel(
-      id: deployment,
-      endpoint: responsesEndpoint,
-      options: .init(execution: .init(retryPolicy: .disabled)),
-    )
+    let responsesModel = responsesEndpoint.responsesModel(id: deployment) { options in
+      options.execution.retryPolicy = .disabled
+    }
     let responsesReply = try await LanguageModelSession(model: responsesModel, instructions: "Answer concisely.")
       .respond(
         to: "Reply with the single word OK.",
@@ -133,11 +129,9 @@ struct AzureOpenAILiveSmokeTests {
       authentication: .headers(["api-key": apiKey]),
       transport: StatelessLiveTransport(),
     )
-    let model = OpenAIResponsesModel(
-      id: deployment,
-      endpoint: endpoint,
-      options: .init(execution: .init(retryPolicy: .disabled)),
-    )
+    let model = endpoint.responsesModel(id: deployment) { options in
+      options.execution.retryPolicy = .disabled
+    }
     let reply = try await LanguageModelSession(model: model, instructions: "Answer concisely.").respond(
       to: "Reply with the single word OK.",
       options: GenerationOptions(maximumResponseTokens: 1024),

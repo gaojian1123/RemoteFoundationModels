@@ -45,9 +45,8 @@ struct GeminiInteractionsStructuredOutputTests {
         chunking: .splitUTF8AndCRLF,
       )
     ])
-    let model = GeminiInteractionsModel(
-      id: "gemini-4-hydrogen",
-      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
+    let model = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport).interactionsModel(
+      id: "gemini-4-hydrogen"
     )
     let session = LanguageModelSession(model: model)
 
@@ -94,10 +93,9 @@ struct GeminiInteractionsStructuredOutputTests {
       try StubHTTPResponse.sseFixture(named: "gemini-structured-output.sse", chunking: .whole)
     ])
 
-    let model = GeminiInteractionsModel(
+    let model = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport).interactionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
-      options: .init(execution: .init(retryPolicy: .disabled)),
+      configure: { $0.options = .init(execution: .init(retryPolicy: .disabled)) },
     )
     let session = LanguageModelSession(model: model, tools: [ReceiptLookupTool()])
     let response = try await session.respond(
@@ -143,7 +141,7 @@ struct GeminiInteractionsStructuredOutputTests {
     let transport = StubHTTPTransport([
       .json(body: #"{"status":"\#(status)","steps":[\#(step)]}"#)
     ])
-    let model = GeminiInteractionsModel(id: "test", endpoint: .gemini(authentication: .none, transport: transport))
+    let model = RemoteEndpoint.gemini(authentication: .none, transport: transport).interactionsModel(id: "test")
     let session = LanguageModelSession(model: model, tools: [ReceiptLookupTool()])
     do {
       try await session.respond(to: "Extract", generating: StructuredReceipt.self)
@@ -163,10 +161,9 @@ struct GeminiInteractionsStructuredOutputTests {
       StubHTTPResponse.json(statusCode: 400, body: schemaErrorJSON),
       try StubHTTPResponse.sseFixture(named: "gemini-structured-output.sse", chunking: .whole),
     ])
-    let model = GeminiInteractionsModel(
+    let model = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport).interactionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
-      options: .init(execution: .init(retryPolicy: .disabled)),
+      configure: { $0.options = .init(execution: .init(retryPolicy: .disabled)) },
     )
     let session = LanguageModelSession(model: model)
 
@@ -206,9 +203,8 @@ struct GeminiInteractionsStructuredOutputTests {
         chunks: [Data(outOfRangeSSE.utf8)],
       )
     ])
-    let model = GeminiInteractionsModel(
-      id: "gemini-4-hydrogen",
-      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
+    let model = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport).interactionsModel(
+      id: "gemini-4-hydrogen"
     )
     let session = LanguageModelSession(model: model)
 
@@ -253,11 +249,12 @@ struct GeminiInteractionsStructuredOutputTests {
         chunks: [Data(incompleteSSE.utf8)],
       )
     ])
-    let model = GeminiInteractionsModel(
+    let model = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport).interactionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
-      tokenUsageObserver: { usage in
-        observedUsage.withLock { $0.append(usage) }
+      configure: {
+        $0.tokenUsageObserver = { usage in
+          observedUsage.withLock { $0.append(usage) }
+        }
       },
     )
     let session = LanguageModelSession(model: model)
@@ -296,9 +293,8 @@ struct GeminiInteractionsStructuredOutputTests {
       ),
       try StubHTTPResponse.sseFixture(named: "gemini-structured-output.sse", chunking: .whole),
     ])
-    let model = GeminiInteractionsModel(
-      id: "gemini-4-hydrogen",
-      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
+    let model = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport).interactionsModel(
+      id: "gemini-4-hydrogen"
     )
     let session = LanguageModelSession(model: model, tools: [ReceiptLookupTool()])
     let response = try await session.respond(
@@ -333,11 +329,12 @@ struct GeminiInteractionsStructuredOutputTests {
       """
     let observedUsage = Mutex<[RemoteTokenUsage]>([])
     let transport = StubHTTPTransport([.json(body: invalidJSON)])
-    let model = GeminiInteractionsModel(
+    let model = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport).interactionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
-      tokenUsageObserver: { usage in
-        observedUsage.withLock { $0.append(usage) }
+      configure: {
+        $0.tokenUsageObserver = { usage in
+          observedUsage.withLock { $0.append(usage) }
+        }
       },
     )
     let session = LanguageModelSession(model: model)

@@ -31,12 +31,10 @@
     func liveResponsesWebSearchAndCitations() async throws {
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
-      let model = OpenAIResponsesModel(
+      let model = try OpenAILiveSmokeEnvironment.endpoint.responsesModel(
         id: OpenAILiveSmokeEnvironment.modelID,
-        endpoint: try OpenAILiveSmokeEnvironment.endpoint,
         hostedTools: [.webSearch(.init(searchContextSize: .low, includesSources: true))],
-        options: .init(execution: execution),
-      )
+      ) { $0.execution = execution }
       let session = LanguageModelSession(model: model)
       let response = try await session.respond(
         to: "Search swift.org and give a one-sentence summary with citation links.",
@@ -68,12 +66,10 @@
     func liveResponsesCodeInterpreter() async throws {
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
-      let model = OpenAIResponsesModel(
+      let model = try OpenAILiveSmokeEnvironment.endpoint.responsesModel(
         id: OpenAILiveSmokeEnvironment.modelID,
-        endpoint: try OpenAILiveSmokeEnvironment.endpoint,
         hostedTools: [.codeInterpreter(.init(container: .auto(memoryLimit: .oneGB), includesOutputs: true))],
-        options: .init(execution: execution),
-      )
+      ) { $0.execution = execution }
       let response = try await LanguageModelSession(model: model).respond(
         to: "Use Python to compute 12345 * 67890 and print the exact integer.",
         options: GenerationOptions(maximumResponseTokens: 1024),
@@ -97,12 +93,10 @@
     func liveResponsesHostedShell() async throws {
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
-      let model = OpenAIResponsesModel(
+      let model = try OpenAILiveSmokeEnvironment.endpoint.responsesModel(
         id: OpenAILiveSmokeEnvironment.modelID,
-        endpoint: try OpenAILiveSmokeEnvironment.endpoint,
         hostedTools: [.shell(.init(environment: .auto(memoryLimit: .oneGB)))],
-        options: .init(execution: execution),
-      )
+      ) { $0.execution = execution }
       let response = try await LanguageModelSession(model: model).respond(
         to: "Run `echo rfm-shell-ok` in the shell and reply with the exact output.",
         options: GenerationOptions(maximumResponseTokens: 1024),
@@ -128,14 +122,12 @@
     func liveResponsesImageGenerationAndEdit() async throws {
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
-      let model = OpenAIResponsesModel(
+      let model = try OpenAILiveSmokeEnvironment.endpoint.responsesModel(
         id: OpenAILiveSmokeEnvironment.modelID,
-        endpoint: try OpenAILiveSmokeEnvironment.endpoint,
         hostedTools: [
           .imageGeneration(.init(size: "1024x1024", quality: .low, outputFormat: .png, partialImages: 1))
         ],
-        options: .init(execution: execution),
-      )
+      ) { $0.execution = execution }
       let session = LanguageModelSession(model: model)
       let first = try await session.respond(
         to: "Generate a simple minimalist red circle icon on a white background.",
@@ -172,11 +164,10 @@
       let audioModelID = try #require(Self.envModel("RFM_LIVE_OPENAI_AUDIO_MODEL"))
 
       let endpoint = try OpenAILiveSmokeEnvironment.endpoint
-      let speaker = OpenAIChatCompletionsModel(
-        id: audioModelID,
-        endpoint: endpoint,
-        options: .init(execution: execution, audio: .init(voice: "alloy", format: .wav)),
-      )
+      let speaker = endpoint.chatModel(id: audioModelID) {
+        $0.execution = execution
+        $0.audio = .init(voice: "alloy", format: .wav)
+      }
       let spoken = try await LanguageModelSession(model: speaker).respond(
         to: "Say only these two words out loud: hello cedar",
         options: GenerationOptions(maximumResponseTokens: 256),
@@ -190,9 +181,7 @@
       #expect(generatedAudio.contentType == .wav)
       #expect(generatedAudio.data.prefix(4) == Data("RIFF".utf8))
 
-      let chatListener = OpenAIChatCompletionsModel(
-        id: audioModelID, endpoint: endpoint, options: .init(execution: execution),
-      )
+      let chatListener = endpoint.chatModel(id: audioModelID) { $0.execution = execution }
       let chatHeard = try await LanguageModelSession(model: chatListener).respond {
         "Transcribe the exact words spoken in this audio clip."
         Attachment(generatedAudio)
@@ -208,11 +197,10 @@
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let searchModelID = try #require(Self.envModel("RFM_LIVE_OPENAI_SEARCH_MODEL"))
 
-      let model = OpenAIChatCompletionsModel(
-        id: searchModelID,
-        endpoint: try OpenAILiveSmokeEnvironment.endpoint,
-        options: .init(execution: execution, webSearch: .init(searchContextSize: .low)),
-      )
+      let model = try OpenAILiveSmokeEnvironment.endpoint.chatModel(id: searchModelID) {
+        $0.execution = execution
+        $0.webSearch = .init(searchContextSize: .low)
+      }
       let response = try await LanguageModelSession(model: model).respond(
         to: "What is the official website URL for the Swift programming language? Answer in one sentence.",
         options: GenerationOptions(maximumResponseTokens: 256),
@@ -230,16 +218,14 @@
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let endpoint = try Self.geminiEndpoint()
-      let tts = GeminiInteractionsModel(
-        id: Self.envModel("RFM_LIVE_GEMINI_TTS_MODEL") ?? "gemini-3.8-flash-lite-tts",
-        endpoint: endpoint,
-        options: .init(
-          execution: execution,
-          maxContinuations: 2,
-          responseFormats: [.audio],
-          speechConfig: .voices([.init(voice: "Kore", language: "en-US")]),
-        ),
-      )
+      let tts = endpoint.interactionsModel(
+        id: Self.envModel("RFM_LIVE_GEMINI_TTS_MODEL") ?? "gemini-3.8-flash-lite-tts"
+      ) {
+        $0.execution = execution
+        $0.maxContinuations = 2
+        $0.responseFormats = [.audio]
+        $0.speechConfig = .voices([.init(voice: "Kore", language: "en-US")])
+      }
       let spoken = try await LanguageModelSession(model: tts).respond(to: "Say clearly: hello maple")
       let audioEntries = try spoken.transcriptEntries.compactMap { entry -> GeneratedAudio? in
         guard case .data(let d) = entry, d.contentType == .remoteLinearPCM || d.contentType.conforms(to: .audio) else {
@@ -256,11 +242,13 @@
       #expect(wavBytes.prefix(4) == Data("RIFF".utf8))
 
       // Feed wrapped WAV back into Gemini audio understanding (`gemini-3.1-flash-lite`).
-      let listener = GeminiInteractionsModel(
-        id: Self.envModel("RFM_LIVE_GEMINI_LISTENER_MODEL") ?? "gemini-3.1-flash-lite",
-        endpoint: endpoint,
-        options: .init(execution: execution, thinkingSummaries: .none, maxContinuations: 2),
-      )
+      let listener = endpoint.interactionsModel(
+        id: Self.envModel("RFM_LIVE_GEMINI_LISTENER_MODEL") ?? "gemini-3.1-flash-lite"
+      ) {
+        $0.execution = execution
+        $0.thinkingSummaries = .none
+        $0.maxContinuations = 2
+      }
       let heard = try await LanguageModelSession(model: listener).respond {
         "Transcribe the exact words spoken in this audio clip."
         Attachment(data: wavBytes, contentType: .wav)
@@ -275,16 +263,14 @@
     func liveGeminiCodeExecution() async throws {
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
-      let model = GeminiInteractionsModel(
+      let model = try Self.geminiEndpoint().interactionsModel(
         id: Self.envModel("RFM_LIVE_GEMINI_LISTENER_MODEL") ?? "gemini-3.1-flash-lite",
-        endpoint: try Self.geminiEndpoint(),
         hostedTools: [.codeExecution],
-        options: .init(
-          execution: execution,
-          thinkingSummaries: .none,
-          maxContinuations: 2,
-        ),
-      )
+      ) {
+        $0.execution = execution
+        $0.thinkingSummaries = .none
+        $0.maxContinuations = 2
+      }
       let response = try await LanguageModelSession(model: model).respond(
         to: "Use Python code execution to calculate 12345 * 67890 and tell me the result."
       )
@@ -308,16 +294,12 @@
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let imageModelID = try #require(Self.envModel("RFM_LIVE_GEMINI_IMAGE_MODEL"))
 
-      let model = GeminiInteractionsModel(
-        id: imageModelID,
-        endpoint: try Self.geminiEndpoint(),
-        options: .init(
-          execution: execution,
-          thinkingSummaries: .none,
-          maxContinuations: 2,
-          responseFormats: [.text, .image(.init(aspectRatio: "1:1", imageSize: .size512))],
-        ),
-      )
+      let model = try Self.geminiEndpoint().interactionsModel(id: imageModelID) {
+        $0.execution = execution
+        $0.thinkingSummaries = .none
+        $0.maxContinuations = 2
+        $0.responseFormats = [.text, .image(.init(aspectRatio: "1:1", imageSize: .size512))]
+      }
       let session = LanguageModelSession(model: model)
       let first = try await session.respond(to: "Draw a minimal blue square on a white background.")
       let images1 = try first.transcriptEntries.compactMap { entry -> GeneratedImage? in

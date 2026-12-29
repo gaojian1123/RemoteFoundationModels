@@ -19,10 +19,18 @@ private struct SurfaceTransport: HTTPTransport {
 
 @Suite("RemoteFoundationModelsOpenAICompatible single-import public surface")
 struct OpenAICompatiblePublicSurfaceTests {
+  private func discover<API: OpenAICompatibleAPI>(
+    _ endpoint: RemoteEndpoint<API>
+  ) async throws -> (baseURL: URL, modelIDs: [String]) {
+    let models = try await endpoint.listModels(requestTimeout: .seconds(15), retryPolicy: .disabled)
+    return (endpoint.baseURL, models.map(\.id))
+  }
+
   @Test("Single import exposes shared core types, official OpenAI models, and non-generic interop")
   func singleImportAndNonGenericInterop() async throws {
+    let gatewayURL = try #require(URL(string: "https://gateway.example.test/v1"))
     let endpoint = try RemoteEndpoint.openAI(
-      baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
+      baseURL: gatewayURL,
       authentication: .none,
       transport: SurfaceTransport(),
     )
@@ -30,37 +38,274 @@ struct OpenAICompatiblePublicSurfaceTests {
     let modelID = try #require(discovered.first?.id)
     #expect(modelID == "gateway-model")
 
-    let officialChat = OpenAIChatCompletionsModel(id: modelID, endpoint: endpoint)
-    let compatibleChat = OpenAIChatCompletionsModel.compatible(
-      id: modelID,
-      endpoint: endpoint,
-      compatible: .init(usesLegacyMaxTokens: true, includesStreamUsage: false, extractsTaggedReasoning: true),
-    )
+    let officialChat = endpoint.chatModel(id: modelID)
+    let compatibleChat = endpoint.compatibleChatModel(id: modelID) {
+      $0.compatible.usesLegacyMaxTokens = true
+      $0.compatible.includesStreamUsage = false
+      $0.compatible.extractsTaggedReasoning = true
+    }
     let chatModels: [OpenAIChatCompletionsModel] = [officialChat, compatibleChat]
     #expect(chatModels.count == 2)
+    #expect(chatModels[0].baseURL == gatewayURL)
+    #expect(chatModels[0].endpointURL.absoluteString == "https://gateway.example.test/v1/chat/completions")
     #expect(chatModels[0].compatibleOptions == nil)
+    #expect(chatModels[1].baseURL == gatewayURL)
+    #expect(chatModels[1].endpointURL.absoluteString == "https://gateway.example.test/v1/chat/completions")
     #expect(
       chatModels[1].compatibleOptions
         == .init(usesLegacyMaxTokens: true, includesStreamUsage: false, extractsTaggedReasoning: true))
 
-    let officialResponses = OpenAIResponsesModel(id: modelID, endpoint: endpoint)
-    let compatibleResponses = OpenAIResponsesModel.compatible(
-      id: modelID,
-      endpoint: endpoint,
-      compatible: .init(
-        requestsEncryptedReasoning: true,
-        schema: .init(outputConstraintEncoding: .descriptionHints, wrapsNonObjectRoots: false),
-      ),
-    )
+    let officialResponses = endpoint.responsesModel(id: modelID)
+    let compatibleResponses = endpoint.compatibleResponsesModel(id: modelID) {
+      $0.compatible.requestsEncryptedReasoning = true
+      $0.compatible.schema.outputConstraintEncoding = .descriptionHints
+      $0.compatible.schema.wrapsNonObjectRoots = false
+    }
     let responsesModels: [OpenAIResponsesModel] = [officialResponses, compatibleResponses]
     #expect(responsesModels.count == 2)
+    #expect(responsesModels[0].baseURL == gatewayURL)
+    #expect(responsesModels[0].endpointURL.absoluteString == "https://gateway.example.test/v1/responses")
     #expect(responsesModels[0].compatibleOptions == nil)
+    #expect(responsesModels[1].baseURL == gatewayURL)
+    #expect(responsesModels[1].endpointURL.absoluteString == "https://gateway.example.test/v1/responses")
     #expect(
       responsesModels[1].compatibleOptions
         == .init(
           requestsEncryptedReasoning: true,
           schema: .init(outputConstraintEncoding: .descriptionHints, wrapsNonObjectRoots: false),
         ))
+  }
+
+  @Test("Distinct OpenAICompatibleAPI endpoint types interoperate generically and expose model baseURL and endpointURL")
+  func distinctTypedEndpointsGenericInteropAndURLReadBack() async throws {
+    let transport = SurfaceTransport()
+    let openAI: OpenAIEndpoint = .openAI(authentication: .apiKey("k-oa"), transport: transport)
+    let openRouter: RemoteEndpoint<OpenRouterAPI> = OpenRouterEndpoint.openRouter(
+      authentication: .apiKey("k-or"), transport: transport,
+    )
+    let deepSeek: RemoteEndpoint<DeepSeekAPI> = DeepSeekEndpoint.deepSeek(
+      authentication: .apiKey("k-ds"), transport: transport,
+    )
+    let ollama: RemoteEndpoint<OllamaAPI> = OllamaEndpoint.ollama(transport: transport)
+    let vLLM: RemoteEndpoint<VLLMAPI> = VLLMEndpoint.vLLM(transport: transport)
+
+    let openAIDiscovery = try await discover(openAI)
+    let openRouterDiscovery = try await discover(openRouter)
+    let deepSeekDiscovery = try await discover(deepSeek)
+    let ollamaDiscovery = try await discover(ollama)
+    let vLLMDiscovery = try await discover(vLLM)
+
+    #expect(openAIDiscovery.baseURL == RemoteEndpoint.openAIBaseURL)
+    #expect(openRouterDiscovery.baseURL == RemoteEndpoint.openRouterBaseURL)
+    #expect(deepSeekDiscovery.baseURL == RemoteEndpoint.deepSeekBaseURL)
+    #expect(ollamaDiscovery.baseURL == RemoteEndpoint.ollamaBaseURL)
+    #expect(vLLMDiscovery.baseURL == RemoteEndpoint.vLLMBaseURL)
+    for ids in [
+      openAIDiscovery.modelIDs,
+      openRouterDiscovery.modelIDs,
+      deepSeekDiscovery.modelIDs,
+      ollamaDiscovery.modelIDs,
+      vLLMDiscovery.modelIDs,
+    ] {
+      #expect(ids == ["gateway-model"])
+    }
+
+    let openAIChat = openAI.chatModel(id: "gpt-6-luna")
+    let openAICompatChat = openAI.compatibleChatModel(id: "compat")
+    let openRouterChat = openRouter.chatModel(id: "openai/gpt-5.2")
+    let deepSeekChat = deepSeek.chatModel(id: "deepseek-flash")
+    let ollamaChat = ollama.chatModel(id: "qwen3:8b")
+    let vLLMChat = vLLM.chatModel(id: "Qwen/Qwen3-8B")
+
+    #expect(openAIChat.baseURL == RemoteEndpoint.openAIBaseURL)
+    #expect(openAIChat.endpointURL.absoluteString == "https://api.openai.com/v1/chat/completions")
+    #expect(openAICompatChat.baseURL == RemoteEndpoint.openAIBaseURL)
+    #expect(openAICompatChat.endpointURL.absoluteString == "https://api.openai.com/v1/chat/completions")
+    #expect(openRouterChat.baseURL == RemoteEndpoint.openRouterBaseURL)
+    #expect(openRouterChat.endpointURL.absoluteString == "https://openrouter.ai/api/v1/chat/completions")
+    #expect(deepSeekChat.baseURL == RemoteEndpoint.deepSeekBaseURL)
+    #expect(deepSeekChat.endpointURL.absoluteString == "https://api.deepseek.com/chat/completions")
+    #expect(ollamaChat.baseURL == RemoteEndpoint.ollamaBaseURL)
+    #expect(ollamaChat.endpointURL.absoluteString == "http://localhost:11434/v1/chat/completions")
+    #expect(vLLMChat.baseURL == RemoteEndpoint.vLLMBaseURL)
+    #expect(vLLMChat.endpointURL.absoluteString == "http://localhost:8000/v1/chat/completions")
+
+    let openAIResponses = openAI.responsesModel(id: "gpt-6-luna")
+    let openAICompatResponses = openAI.compatibleResponsesModel(id: "compat")
+    let openRouterResponses = openRouter.responsesModel(id: "openai/gpt-5.2")
+    let deepSeekResponses = deepSeek.responsesModel(id: "deepseek-flash")
+    let ollamaResponses = ollama.responsesModel(id: "qwen3:8b")
+    let vLLMResponses = vLLM.responsesModel(id: "Qwen/Qwen3-8B")
+
+    #expect(openAIResponses.baseURL == RemoteEndpoint.openAIBaseURL)
+    #expect(openAIResponses.endpointURL.absoluteString == "https://api.openai.com/v1/responses")
+    #expect(openAICompatResponses.baseURL == RemoteEndpoint.openAIBaseURL)
+    #expect(openAICompatResponses.endpointURL.absoluteString == "https://api.openai.com/v1/responses")
+    #expect(openRouterResponses.baseURL == RemoteEndpoint.openRouterBaseURL)
+    #expect(openRouterResponses.endpointURL.absoluteString == "https://openrouter.ai/api/v1/responses")
+    #expect(deepSeekResponses.baseURL == RemoteEndpoint.deepSeekBaseURL)
+    #expect(deepSeekResponses.endpointURL.absoluteString == "https://api.deepseek.com/responses")
+    #expect(ollamaResponses.baseURL == RemoteEndpoint.ollamaBaseURL)
+    #expect(ollamaResponses.endpointURL.absoluteString == "http://localhost:11434/v1/responses")
+    #expect(vLLMResponses.baseURL == RemoteEndpoint.vLLMBaseURL)
+    #expect(vLLMResponses.endpointURL.absoluteString == "http://localhost:8000/v1/responses")
+  }
+
+  @Test(
+    "Single configure closure supports @dynamicMemberLookup forwarding, whole options assignment, namespace separation, and preset preservation"
+  )
+  func configureClosureErgonomicsAndDynamicMemberLookup() {
+    let openAI = RemoteEndpoint.openAI(authentication: .apiKey("k-oa"))
+    let openRouter = RemoteEndpoint.openRouter(authentication: .apiKey("k-or"))
+    let deepSeek = RemoteEndpoint.deepSeek(authentication: .apiKey("k-ds"))
+    let ollama = RemoteEndpoint.ollama()
+    let vLLM = RemoteEndpoint.vLLM()
+
+    // RemoteModelConfiguration: @dynamicMemberLookup read/write forwarding + whole options assignment + observer.
+    let oaOfficialChat = openAI.chatModel(id: "gpt-6-luna") {
+      #expect($0.execution.retryPolicy == OpenAIChatCompletionsModel.Options.default.execution.retryPolicy)
+      $0.execution.retryPolicy = .disabled
+      #expect($0.execution.retryPolicy == .disabled)
+      #expect($0.options.execution.retryPolicy == .disabled)
+      $0.tokenUsageObserver = { _ in }
+    }
+    #expect(oaOfficialChat.options.execution.retryPolicy == .disabled)
+    #expect(oaOfficialChat.compatibleOptions == nil)
+
+    let oaWholeOptionsChat = openAI.chatModel(id: "gpt-6-luna") {
+      $0.options = .init(
+        execution: .init(retryPolicy: .disabled),
+        structuredOutput: .jsonObject,
+        tools: .init(schema: .init(strict: false)),
+      )
+      #expect($0.structuredOutput == .jsonObject)
+      #expect($0.tools.schema.strict == false)
+    }
+    #expect(oaWholeOptionsChat.options.execution.retryPolicy == .disabled)
+    #expect(oaWholeOptionsChat.options.structuredOutput == .jsonObject)
+    #expect(oaWholeOptionsChat.options.tools.schema.strict == false)
+
+    let oaOfficialResponses = openAI.responsesModel(id: "gpt-6-luna") {
+      #expect($0.reasoningScope == .currentTurn)
+      $0.reasoningScope = .allTurns
+      #expect($0.reasoningScope == .allTurns)
+      #expect($0.options.reasoningScope == .allTurns)
+      $0.tokenUsageObserver = { _ in }
+    }
+    #expect(oaOfficialResponses.options.reasoningScope == .allTurns)
+    #expect(oaOfficialResponses.compatibleOptions == nil)
+
+    // CompatibleModelConfiguration: @dynamicMemberLookup forwarding + .compatible namespace separation + whole options assignment.
+    let oaCompatChat = openAI.compatibleChatModel(id: "gw") {
+      #expect($0.compatible == .default)
+      $0.execution.retryPolicy = .disabled
+      $0.tools.schema.strict = false
+      $0.compatible.usesLegacyMaxTokens = true
+      $0.compatible.schema.wrapsNonObjectRoots = false
+      #expect($0.options.tools.schema.strict == false)
+      #expect($0.compatible.usesLegacyMaxTokens == true)
+    }
+    #expect(oaCompatChat.options.execution.retryPolicy == .disabled)
+    #expect(oaCompatChat.options.tools.schema.strict == false)
+    #expect(oaCompatChat.compatibleOptions?.usesLegacyMaxTokens == true)
+    #expect(oaCompatChat.compatibleOptions?.schema.wrapsNonObjectRoots == false)
+
+    let oaCompatWholeOptions = openAI.compatibleChatModel(id: "gw") {
+      $0.compatible.extractsTaggedReasoning = true
+      $0.options = .init(structuredOutput: .jsonObject)
+      #expect($0.structuredOutput == .jsonObject)
+      #expect($0.compatible.extractsTaggedReasoning == true)
+    }
+    #expect(oaCompatWholeOptions.options.structuredOutput == .jsonObject)
+    #expect(oaCompatWholeOptions.compatibleOptions?.extractsTaggedReasoning == true)
+
+    let oaCompatResponses = openAI.compatibleResponsesModel(id: "gw") {
+      #expect($0.compatible == .default)
+      $0.reasoningScope = .allTurns
+      $0.compatible.requestsEncryptedReasoning = true
+      #expect($0.options.reasoningScope == .allTurns)
+    }
+    #expect(oaCompatResponses.options.reasoningScope == .allTurns)
+    #expect(oaCompatResponses.compatibleOptions?.requestsEncryptedReasoning == true)
+
+    // OpenRouterModelConfiguration: @dynamicMemberLookup forwarding + .openRouter namespace separation + observers.
+    let orChat = openRouter.chatModel(id: "anthropic/claude-sonnet-4") {
+      #expect($0.openRouter == .default)
+      $0.execution.retryPolicy = .disabled
+      $0.openRouter.provider = .init(zdr: true)
+      $0.openRouter.fallbacks = ["openai/gpt-5.2"]
+      $0.tokenUsageObserver = { _ in }
+      $0.responseMetadataObserver = { _ in }
+      #expect($0.options.execution.retryPolicy == .disabled)
+      #expect($0.openRouter.provider?.zdr == true)
+    }
+    #expect(orChat.options.execution.retryPolicy == .disabled)
+    #expect(orChat.openRouterOptions?.provider?.zdr == true)
+    #expect(orChat.openRouterOptions?.fallbacks == ["openai/gpt-5.2"])
+
+    let orWholeOptions = openRouter.responsesModel(id: "anthropic/claude-sonnet-4") {
+      $0.openRouter.reasoningReplay = .replay(scope: .allTurns)
+      $0.options = .init(execution: .init(retryPolicy: .disabled), reasoningScope: .allTurns)
+      $0.tokenUsageObserver = { _ in }
+      $0.responseMetadataObserver = { _ in }
+      #expect($0.reasoningScope == .allTurns)
+      #expect($0.openRouter.reasoningReplay == .replay(scope: .allTurns))
+    }
+    #expect(orWholeOptions.options.execution.retryPolicy == .disabled)
+    #expect(orWholeOptions.options.reasoningScope == .allTurns)
+    #expect(orWholeOptions.openRouterOptions?.reasoningReplay == .replay(scope: .allTurns))
+
+    // Vendor presets preserve seeded defaults when mutating individual fields via @dynamicMemberLookup and $0.compatible.
+    let dsChat = deepSeek.chatModel(id: "deepseek-flash") {
+      #expect($0.structuredOutput == .jsonObject)
+      #expect($0.tools.schema.strict == false)
+      #expect($0.compatible == .deepSeek)
+      $0.execution.retryPolicy = .disabled
+      $0.compatible.extractsTaggedReasoning = true
+      $0.tokenUsageObserver = { _ in }
+    }
+    #expect(dsChat.options.execution.retryPolicy == .disabled)
+    #expect(dsChat.options.structuredOutput == .jsonObject)
+    #expect(dsChat.options.tools.schema.strict == false)
+    #expect(dsChat.compatibleOptions?.extractsTaggedReasoning == true)
+    #expect(dsChat.compatibleOptions?.usesLegacyMaxTokens == true)
+    #expect(dsChat.compatibleOptions?.reasoningReplay == .replay(scope: .allTurns, dialect: .reasoningContent))
+
+    let dsResponses = deepSeek.responsesModel(id: "deepseek-flash") {
+      #expect($0.reasoningScope == .allTurns)
+      #expect($0.tools.schema.strict == false)
+      #expect($0.compatible == .deepSeek)
+      $0.execution.retryPolicy = .disabled
+      $0.compatible.requestsEncryptedReasoning = true
+    }
+    #expect(dsResponses.options.execution.retryPolicy == .disabled)
+    #expect(dsResponses.options.reasoningScope == .allTurns)
+    #expect(dsResponses.options.tools.schema.strict == false)
+    #expect(dsResponses.compatibleOptions?.requestsEncryptedReasoning == true)
+    #expect(dsResponses.compatibleOptions?.replaysUnsignedReasoningText == true)
+
+    let olChat = ollama.chatModel(id: "qwen3:8b") {
+      #expect($0.compatible == .ollama)
+      $0.execution.retryPolicy = .disabled
+      $0.tools.schema.strict = false
+      $0.compatible.extractsTaggedReasoning = true
+    }
+    #expect(olChat.options.execution.retryPolicy == .disabled)
+    #expect(olChat.options.tools.schema.strict == false)
+    #expect(olChat.compatibleOptions?.extractsTaggedReasoning == true)
+    #expect(olChat.compatibleOptions?.usesLegacyMaxTokens == true)
+    #expect(olChat.compatibleOptions?.reasoningReplay == .replay(scope: .currentTurn, dialect: .reasoning))
+
+    let vlChat = vLLM.chatModel(id: "Qwen/Qwen3-8B") {
+      #expect($0.compatible == .vLLM)
+      $0.execution.retryPolicy = .disabled
+      $0.tools.schema.strict = false
+      $0.compatible.reasoningReplay = .replay(scope: .allTurns, dialect: .reasoning)
+    }
+    #expect(vlChat.options.execution.retryPolicy == .disabled)
+    #expect(vlChat.options.tools.schema.strict == false)
+    #expect(vlChat.compatibleOptions?.reasoningReplay == .replay(scope: .allTurns, dialect: .reasoning))
+    #expect(vlChat.compatibleOptions?.usesLegacyMaxTokens == true)
   }
 
   @Test(
@@ -80,16 +325,11 @@ struct OpenAICompatiblePublicSurfaceTests {
       transport: SurfaceTransport(),
     )
 
-    let chatOfficial = OpenAIChatCompletionsModel(id: "m", endpoint: firstEndpoint)
-    let chatDefaultA = OpenAIChatCompletionsModel.compatible(
-      id: "m",
-      endpoint: firstEndpoint,
-      tokenUsageObserver: { _ in },
-    )
-    let chatDefaultB = OpenAIChatCompletionsModel.compatible(
-      id: "m",
-      endpoint: secondEndpoint,
-    )
+    let chatOfficial = firstEndpoint.chatModel(id: "m")
+    let chatDefaultA = firstEndpoint.compatibleChatModel(id: "m") {
+      $0.tokenUsageObserver = { _ in }
+    }
+    let chatDefaultB = secondEndpoint.compatibleChatModel(id: "m")
     #expect(chatDefaultA.executorConfiguration == chatDefaultB.executorConfiguration)
     #expect(Set([chatDefaultA.executorConfiguration, chatDefaultB.executorConfiguration]).count == 1)
     #expect(chatOfficial.executorConfiguration != chatDefaultA.executorConfiguration)
@@ -109,21 +349,16 @@ struct OpenAICompatiblePublicSurfaceTests {
     ]
     let chatConfigs =
       [chatOfficial.executorConfiguration]
-      + chatVariants.map {
-        OpenAIChatCompletionsModel.compatible(id: "m", endpoint: firstEndpoint, compatible: $0).executorConfiguration
+      + chatVariants.map { variant in
+        firstEndpoint.compatibleChatModel(id: "m") { $0.compatible = variant }.executorConfiguration
       }
     #expect(Set(chatConfigs).count == chatVariants.count + 1)
 
-    let responsesOfficial = OpenAIResponsesModel(id: "m", endpoint: firstEndpoint)
-    let responsesDefaultA = OpenAIResponsesModel.compatible(
-      id: "m",
-      endpoint: firstEndpoint,
-      tokenUsageObserver: { _ in },
-    )
-    let responsesDefaultB = OpenAIResponsesModel.compatible(
-      id: "m",
-      endpoint: secondEndpoint,
-    )
+    let responsesOfficial = firstEndpoint.responsesModel(id: "m")
+    let responsesDefaultA = firstEndpoint.compatibleResponsesModel(id: "m") {
+      $0.tokenUsageObserver = { _ in }
+    }
+    let responsesDefaultB = secondEndpoint.compatibleResponsesModel(id: "m")
     #expect(responsesDefaultA.executorConfiguration == responsesDefaultB.executorConfiguration)
     #expect(Set([responsesDefaultA.executorConfiguration, responsesDefaultB.executorConfiguration]).count == 1)
     #expect(responsesOfficial.executorConfiguration != responsesDefaultA.executorConfiguration)
@@ -138,8 +373,8 @@ struct OpenAICompatiblePublicSurfaceTests {
     ]
     let responsesConfigs =
       [responsesOfficial.executorConfiguration]
-      + responsesVariants.map {
-        OpenAIResponsesModel.compatible(id: "m", endpoint: firstEndpoint, compatible: $0).executorConfiguration
+      + responsesVariants.map { variant in
+        firstEndpoint.compatibleResponsesModel(id: "m") { $0.compatible = variant }.executorConfiguration
       }
     #expect(Set(responsesConfigs).count == responsesVariants.count + 1)
   }

@@ -27,7 +27,7 @@ Inspect ``RemoteModelError/statusCode``, ``RemoteModelError/providerCode``, ``Re
 
 ### Model Discovery Error Contract
 
-The official endpoint factories don't throw. When you pass `baseURL`, both factories validate the HTTP(S) address and throw ``RemoteModelError/invalidConfiguration(message:)`` for invalid URLs without checking whether the server supports the path. Inspect the model's `endpointURL` to see the full request URL.
+The official endpoint factories don't throw. When you pass `baseURL`, both factories validate the HTTP(S) address and throw ``RemoteModelError/invalidConfiguration(message:)`` for invalid URLs without checking whether the server supports the path. Inspect the model's `baseURL` and `endpointURL` to see the configured prefix and full request URL.
 
 ``RemoteEndpoint/listModels(requestTimeout:retryPolicy:maxPages:)`` does not translate failures to `LanguageModelError`. Instead it throws:
 
@@ -59,7 +59,7 @@ Many providers return HTTP 429 for both temporary rate limits and exhausted bill
 - **Server retry directives**: Backoff respects `Retry-After` (delta seconds or HTTP-date), `retry-after-ms`, and Google RPC `google.rpc.RetryInfo` (`retryDelay`). If the requested wait exceeds ``RetryPolicy/longestServerWait``, the adapter fails fast even if the error body is interrupted or the server asks for a retry. An explicit `x-should-retry: false` header disables retries; `x-should-retry: true` allows retrying an HTTP status error before commit (except `CancellationError` and `quotaExceeded`).
 - **Strict cancellation**: `CancellationError` (and cancelled `URLError`s when `Task.isCancelled` is true) is never retried and always propagates promptly.
 
-Set `options.execution.retryPolicy = .disabled` or pass `retryPolicy: .disabled` to `listModels` to turn off automatic retries. ``ExecutionPolicy/requestTimeout`` defaults to 120 seconds per inference request, not a deadline across retries or continuations. Discovery defaults to 30 seconds per request.
+Set `$0.execution.retryPolicy = .disabled` in the model factory's `configure` closure (which forwards ``RemoteModelConfiguration/options`` properties via `@dynamicMemberLookup`), or pass `retryPolicy: .disabled` to `listModels`, to turn off automatic retries. ``ExecutionPolicy/requestTimeout`` defaults to 120 seconds per inference request, not a deadline across retries or continuations. Discovery defaults to 30 seconds per request.
 
 ### Frame-Level SSE Idle Watchdog and Continuation Hops
 

@@ -7,32 +7,6 @@ extension OpenAIChatCompletionsModel {
   public var openRouterOptions: OpenRouterOptions? {
     compatibleExtension(as: OpenRouterExtension.self)?.options
   }
-
-  /// Creates an `OpenAIChatCompletionsModel` configured with OpenRouter routing and fallback options.
-  public static func openRouter(
-    id: String,
-    endpoint: OpenAIEndpoint,
-    support: ModelSupport = .openAIChatCompletions,
-    options: Options = .default,
-    openRouter: OpenRouterOptions = .default,
-    tokenUsageObserver: TokenUsageObserver? = nil,
-    responseMetadataObserver: OpenRouterResponseMetadataObserver? = nil,
-  ) -> OpenAIChatCompletionsModel {
-    OpenAIChatCompletionsModel(
-      id: id,
-      endpoint: endpoint,
-      support: support,
-      options: options,
-      tokenUsageObserver: tokenUsageObserver,
-      wireExtension: AnyOpenAICompatibleExtension(
-        OpenRouterExtension(
-          options: openRouter,
-          isDynamicRouter: OpenRouterModelID.isDynamicRouter(id),
-        )
-      ),
-      responseMetadataObserver: wrapOpenRouterMetadataObserver(responseMetadataObserver),
-    )
-  }
 }
 
 extension OpenAIResponsesModel {
@@ -40,37 +14,69 @@ extension OpenAIResponsesModel {
   public var openRouterOptions: OpenRouterOptions? {
     compatibleExtension(as: OpenRouterExtension.self)?.options
   }
+}
 
-  /// Creates an `OpenAIResponsesModel` configured with OpenRouter routing and fallback options.
+extension RemoteEndpoint where API == OpenRouterAPI {
+  /// Creates an `OpenAIChatCompletionsModel` configured with OpenRouter routing and fallback options.
   ///
-  /// When `responseMetadataObserver` is non-`nil`, the model attaches `X-OpenRouter-Metadata: enabled`
-  /// on Responses inference requests unless the endpoint's `extraHeaders` already specifies
-  /// `X-OpenRouter-Metadata` (leaving `listModels()` discovery requests unchanged).
-  public static func openRouter(
+  /// The `configure` closure receives an ``OpenRouterModelConfiguration`` seeded with
+  /// ``OpenAIChatCompletionsModel/Options/default`` (forwarded via `@dynamicMemberLookup`) and
+  /// ``OpenRouterOptions/default`` under `openRouter`.
+  public func chatModel(
     id: String,
-    endpoint: OpenAIEndpoint,
-    support: ModelSupport = .openAIResponses,
-    hostedTools: [HostedTool] = [],
-    options: Options = .default,
-    openRouter: OpenRouterOptions = .default,
-    tokenUsageObserver: TokenUsageObserver? = nil,
-    responseMetadataObserver: OpenRouterResponseMetadataObserver? = nil,
-  ) -> OpenAIResponsesModel {
-    OpenAIResponsesModel(
+    support: ModelSupport = .openAIChatCompletions,
+    configure: (inout OpenRouterModelConfiguration<OpenAIChatCompletionsModel.Options>) -> Void = { _ in },
+  ) -> OpenAIChatCompletionsModel {
+    var configuration = OpenRouterModelConfiguration(options: OpenAIChatCompletionsModel.Options.default)
+    configure(&configuration)
+    return OpenAIChatCompletionsModel(
       id: id,
-      endpoint: endpoint,
+      endpoint: openAIExecutionEndpoint(),
       support: support,
-      hostedTools: hostedTools,
-      options: options,
-      tokenUsageObserver: tokenUsageObserver,
+      options: configuration.options,
+      tokenUsageObserver: configuration.tokenUsageObserver,
       wireExtension: AnyOpenAICompatibleExtension(
         OpenRouterExtension(
-          options: openRouter,
+          options: configuration.openRouter,
           isDynamicRouter: OpenRouterModelID.isDynamicRouter(id),
         )
       ),
-      responseMetadataObserver: wrapOpenRouterMetadataObserver(responseMetadataObserver),
-      defaultInferenceHeaders: responseMetadataObserver != nil ? ["X-OpenRouter-Metadata": "enabled"] : [:],
+      responseMetadataObserver: wrapOpenRouterMetadataObserver(configuration.responseMetadataObserver),
+    )
+  }
+
+  /// Creates an `OpenAIResponsesModel` configured with OpenRouter routing and fallback options.
+  ///
+  /// The `configure` closure receives an ``OpenRouterModelConfiguration`` seeded with
+  /// ``OpenAIResponsesModel/Options/default`` (forwarded via `@dynamicMemberLookup`) and
+  /// ``OpenRouterOptions/default`` under `openRouter`. When `responseMetadataObserver` is set inside
+  /// `configure`, the model attaches `X-OpenRouter-Metadata: enabled` on Responses inference requests
+  /// unless the endpoint's `extraHeaders` already specifies `X-OpenRouter-Metadata` (leaving
+  /// `listModels()` discovery requests unchanged).
+  public func responsesModel(
+    id: String,
+    support: ModelSupport = .openAIResponses,
+    hostedTools: [OpenAIResponsesModel.HostedTool] = [],
+    configure: (inout OpenRouterModelConfiguration<OpenAIResponsesModel.Options>) -> Void = { _ in },
+  ) -> OpenAIResponsesModel {
+    var configuration = OpenRouterModelConfiguration(options: OpenAIResponsesModel.Options.default)
+    configure(&configuration)
+    return OpenAIResponsesModel(
+      id: id,
+      endpoint: openAIExecutionEndpoint(),
+      support: support,
+      hostedTools: hostedTools,
+      options: configuration.options,
+      tokenUsageObserver: configuration.tokenUsageObserver,
+      wireExtension: AnyOpenAICompatibleExtension(
+        OpenRouterExtension(
+          options: configuration.openRouter,
+          isDynamicRouter: OpenRouterModelID.isDynamicRouter(id),
+        )
+      ),
+      responseMetadataObserver: wrapOpenRouterMetadataObserver(configuration.responseMetadataObserver),
+      defaultInferenceHeaders: configuration.responseMetadataObserver != nil
+        ? ["X-OpenRouter-Metadata": "enabled"] : [:],
     )
   }
 }

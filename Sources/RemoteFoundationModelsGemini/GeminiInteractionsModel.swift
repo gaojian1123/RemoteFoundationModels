@@ -181,8 +181,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
 
   /// Model identifier at the remote endpoint.
   public let id: String
-  /// Remote endpoint used for inference.
-  public let endpoint: GeminiEndpoint
+  let endpoint: GeminiEndpoint
   /// Features and file inputs, defaulting to `ModelSupport.geminiInteractions`.
   public let support: ModelSupport
   /// Server-executed hosted tools authorized for this model.
@@ -196,18 +195,27 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
   /// Pure-value executor configuration required by `LanguageModel`.
   public var executorConfiguration: Executor.Configuration {
     Executor.Configuration(
-      executorURL: endpoint.api.interactions.executorURL, apiVersion: endpoint.apiVersion, id: id,
+      executorURL: endpoint.geminiRoutes.interactions.executorURL, apiVersion: endpoint.apiVersion, id: id,
       support: support, hostedTools: hostedTools, options: options,
     )
   }
 
-  /// The supplied prefix with the endpoint's API version and `interactions` appended.
-  public var endpointURL: URL {
-    endpoint.api.interactions.url
+  /// The caller-provided, opaque service root or proxy prefix configured on the originating endpoint.
+  public var baseURL: URL {
+    endpoint.baseURL
   }
 
-  /// Creates a native Google Gemini Interactions `LanguageModel`.
-  public init(
+  /// The Gemini API version shared by discovery and inference on the originating endpoint.
+  public var apiVersion: GeminiAPIVersion {
+    endpoint.apiVersion
+  }
+
+  /// The supplied prefix with the endpoint's API version and `interactions` appended.
+  public var endpointURL: URL {
+    endpoint.geminiRoutes.interactions.url
+  }
+
+  init(
     id: String,
     endpoint: GeminiEndpoint,
     support: ModelSupport = .geminiInteractions,
@@ -239,5 +247,30 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
   @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
   public nonisolated(nonsending) func supportsDataEntryType(_ type: UTType) async throws -> Bool {
     support.supportsDataEntryType(type)
+  }
+}
+
+extension RemoteEndpoint where API == GeminiNative {
+  /// Creates a native Google Gemini Interactions `LanguageModel` targeting this endpoint.
+  ///
+  /// The `configure` closure receives a `RemoteModelConfiguration` seeded with
+  /// ``GeminiInteractionsModel/Options/default`` and forwards ``GeminiInteractionsModel/Options``
+  /// properties via `@dynamicMemberLookup`.
+  public func interactionsModel(
+    id: String,
+    support: ModelSupport = .geminiInteractions,
+    hostedTools: [GeminiInteractionsModel.HostedTool] = [],
+    configure: (inout RemoteModelConfiguration<GeminiInteractionsModel.Options>) -> Void = { _ in },
+  ) -> GeminiInteractionsModel {
+    var configuration = RemoteModelConfiguration(options: GeminiInteractionsModel.Options.default)
+    configure(&configuration)
+    return GeminiInteractionsModel(
+      id: id,
+      endpoint: self,
+      support: support,
+      hostedTools: hostedTools,
+      options: configuration.options,
+      tokenUsageObserver: configuration.tokenUsageObserver,
+    )
   }
 }

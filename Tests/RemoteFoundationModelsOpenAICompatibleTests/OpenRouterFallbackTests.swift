@@ -35,16 +35,12 @@ struct OpenRouterFallbackTests {
       models: candidates,
     )
 
-    let chatModel = OpenAIChatCompletionsModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: endpoint,
-      openRouter: openRouter,
-    )
-    let responsesModel = OpenAIResponsesModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: endpoint,
-      openRouter: openRouter,
-    )
+    let chatModel = endpoint.chatModel(id: "anthropic/claude-sonnet-4") {
+      $0.openRouter = openRouter
+    }
+    let responsesModel = endpoint.responsesModel(id: "anthropic/claude-sonnet-4") {
+      $0.openRouter = openRouter
+    }
 
     #expect(chatModel.openRouterOptions == openRouter)
     #expect(responsesModel.openRouterOptions == openRouter)
@@ -97,16 +93,12 @@ struct OpenRouterFallbackTests {
       ]
     )
 
-    let chatModel = OpenAIChatCompletionsModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: endpoint,
-      openRouter: openRouter,
-    )
-    let responsesModel = OpenAIResponsesModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: endpoint,
-      openRouter: openRouter,
-    )
+    let chatModel = endpoint.chatModel(id: "anthropic/claude-sonnet-4") {
+      $0.openRouter = openRouter
+    }
+    let responsesModel = endpoint.responsesModel(id: "anthropic/claude-sonnet-4") {
+      $0.openRouter = openRouter
+    }
 
     let chatReply = try await LanguageModelSession(model: chatModel).respond(to: "Fallback list")
     #expect(chatReply.content == "Fallbacks chat")
@@ -178,11 +170,9 @@ struct OpenRouterFallbackTests {
     ]
 
     for (modelID, options) in invalidConfigs {
-      let chatModel = OpenAIChatCompletionsModel.openRouter(
-        id: modelID,
-        endpoint: endpoint,
-        openRouter: options,
-      )
+      let chatModel = endpoint.chatModel(id: modelID) {
+        $0.openRouter = options
+      }
       #expect {
         _ = try OpenAIChatCompletionsModel.Executor(configuration: chatModel.executorConfiguration)
       } throws: { error in
@@ -196,11 +186,9 @@ struct OpenRouterFallbackTests {
         return true
       }
 
-      let responsesModel = OpenAIResponsesModel.openRouter(
-        id: modelID,
-        endpoint: endpoint,
-        openRouter: options,
-      )
+      let responsesModel = endpoint.responsesModel(id: modelID) {
+        $0.openRouter = options
+      }
       #expect {
         _ = try OpenAIResponsesModel.Executor(configuration: responsesModel.executorConfiguration)
       } throws: { error in
@@ -247,12 +235,12 @@ struct OpenRouterFallbackTests {
 
       var chatSupport = ModelSupport.openAIChatCompletions
       chatSupport.fileInputs = [.document(.pdf), .audio(.wav)]
-      let chatModel = OpenAIChatCompletionsModel.openRouter(
+      let chatModel = endpoint.chatModel(
         id: "anthropic/claude-sonnet-4",
-        endpoint: endpoint,
         support: chatSupport,
-        openRouter: routing,
-      )
+      ) {
+        $0.openRouter = routing
+      }
       let chatReply = try await LanguageModelSession(model: chatModel).respond(
         to: Prompt {
           "Summarize"
@@ -264,12 +252,12 @@ struct OpenRouterFallbackTests {
 
       var responsesSupport = ModelSupport.openAIResponses
       responsesSupport.fileInputs = [.document(.pdf), .audio(.wav)]
-      let responsesModel = OpenAIResponsesModel.openRouter(
+      let responsesModel = endpoint.responsesModel(
         id: "anthropic/claude-sonnet-4",
-        endpoint: endpoint,
         support: responsesSupport,
-        openRouter: routing,
-      )
+      ) {
+        $0.openRouter = routing
+      }
       let responsesReply = try await LanguageModelSession(model: responsesModel).respond(
         to: Prompt {
           "Summarize"
@@ -310,7 +298,11 @@ struct OpenRouterFallbackTests {
   }
 
   @Test("Executor.Configuration distinguishes every OpenRouter provider and fallback option on Chat and Responses")
-  func exhaustiveExecutorConfigurationIdentity() {
+  func exhaustiveExecutorConfigurationIdentity() throws {
+    let openAIEndpoint = try RemoteEndpoint.openAI(
+      baseURL: RemoteEndpoint.openRouterBaseURL,
+      authentication: .apiKey("sk-or-id"),
+    )
     let endpoint = RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-id"))
 
     let variants: [OpenRouterOptions] = [
@@ -342,21 +334,21 @@ struct OpenRouterFallbackTests {
 
     let chatConfigs =
       [
-        OpenAIChatCompletionsModel(id: "m", endpoint: endpoint).executorConfiguration,
-        OpenAIChatCompletionsModel.compatible(id: "m", endpoint: endpoint).executorConfiguration,
+        openAIEndpoint.chatModel(id: "m").executorConfiguration,
+        openAIEndpoint.compatibleChatModel(id: "m").executorConfiguration,
       ]
-      + variants.map {
-        OpenAIChatCompletionsModel.openRouter(id: "m", endpoint: endpoint, openRouter: $0).executorConfiguration
+      + variants.map { variant in
+        endpoint.chatModel(id: "m") { $0.openRouter = variant }.executorConfiguration
       }
     #expect(Set(chatConfigs).count == variants.count + 2)
 
     let responsesConfigs =
       [
-        OpenAIResponsesModel(id: "m", endpoint: endpoint).executorConfiguration,
-        OpenAIResponsesModel.compatible(id: "m", endpoint: endpoint).executorConfiguration,
+        openAIEndpoint.responsesModel(id: "m").executorConfiguration,
+        openAIEndpoint.compatibleResponsesModel(id: "m").executorConfiguration,
       ]
-      + variants.map {
-        OpenAIResponsesModel.openRouter(id: "m", endpoint: endpoint, openRouter: $0).executorConfiguration
+      + variants.map { variant in
+        endpoint.responsesModel(id: "m") { $0.openRouter = variant }.executorConfiguration
       }
     #expect(Set(responsesConfigs).count == variants.count + 2)
   }

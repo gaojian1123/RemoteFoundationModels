@@ -21,7 +21,7 @@ struct GeminiInteractionsConfigurationTests {
       authentication: .apiKey("test"), transport: transport,
     )
     let models = try await endpoint.listModels()
-    let model = GeminiInteractionsModel(id: try #require(models.first?.id), endpoint: endpoint)
+    let model = endpoint.interactionsModel(id: try #require(models.first?.id))
     try await LanguageModelSession(model: model).respond(to: "Hi")
 
     let requests = transport.recordedRequests
@@ -37,7 +37,7 @@ struct GeminiInteractionsConfigurationTests {
     for prefix in ["proxy/v1", "v1beta", "v1beta/interactions", "v1beta/openai", "models", "%76%31/%69nteractions"] {
       let base = "https://example.test/\(prefix)"
       let endpoint = try RemoteEndpoint.gemini(baseURL: #require(URL(string: base)), authentication: .none)
-      let model = GeminiInteractionsModel(id: "model", endpoint: endpoint)
+      let model = endpoint.interactionsModel(id: "model")
       #expect(model.endpointURL.absoluteString == "\(base)/v1beta/interactions")
     }
   }
@@ -45,7 +45,7 @@ struct GeminiInteractionsConfigurationTests {
   @Test("Invalid model IDs fail before any request", arguments: ["", "   \n\t  "])
   func blankModelID(_ id: String) async throws {
     let transport = StubHTTPTransport()
-    let model = GeminiInteractionsModel(id: id, endpoint: .gemini(authentication: .none, transport: transport))
+    let model = RemoteEndpoint.gemini(authentication: .none, transport: transport).interactionsModel(id: id)
     do {
       _ = try GeminiInteractionsModel.Executor(configuration: model.executorConfiguration)
       Issue.record("Expected invalidConfiguration for blank Gemini model ID")
@@ -68,8 +68,9 @@ struct GeminiInteractionsConfigurationTests {
       baseURL: #require(URL(string: "https://proxy.example/v1beta")), apiVersion: .v1,
       authentication: .none, transport: transport,
     )
-    let model = GeminiInteractionsModel(
-      id: "gemini-4-hydrogen", endpoint: endpoint, options: .init(functionCallArguments: .streamingPreview),
+    let model = endpoint.interactionsModel(
+      id: "gemini-4-hydrogen",
+      configure: { $0.options = .init(functionCallArguments: .streamingPreview) },
     )
     do {
       _ = try GeminiInteractionsModel.Executor(configuration: model.executorConfiguration)
@@ -90,23 +91,29 @@ struct GeminiInteractionsConfigurationTests {
     #expect(options.maxContinuations == 0)
     options.imageEncoding = .losslessPNG
 
-    let model = GeminiInteractionsModel(
-      id: "sample", endpoint: .gemini(authentication: .apiKey("key-A")), options: options,
+    let endpoint = RemoteEndpoint.gemini(authentication: .apiKey("key-A"))
+    let model = endpoint.interactionsModel(
+      id: "sample",
+      configure: { $0.options = options },
     )
-    let differentAccess = GeminiInteractionsModel(
+    let differentAccess = RemoteEndpoint.gemini(
+      apiVersion: .v1beta, authentication: .apiKey("key-B"), extraHeaders: ["X-Trace-ID": "sample"],
+      transport: StubHTTPTransport(),
+    ).interactionsModel(
       id: model.id,
-      endpoint: .gemini(
-        apiVersion: .v1beta, authentication: .apiKey("key-B"), extraHeaders: ["X-Trace-ID": "sample"],
-        transport: StubHTTPTransport(),
-      ),
-      options: options, tokenUsageObserver: { _ in },
+      configure: {
+        $0.options = options
+        $0.tokenUsageObserver = { _ in }
+      },
     )
-    let stable = GeminiInteractionsModel(
-      id: model.id, endpoint: .gemini(apiVersion: .v1, authentication: .none), options: options,
+    let stable = RemoteEndpoint.gemini(apiVersion: .v1, authentication: .none).interactionsModel(
+      id: model.id,
+      configure: { $0.options = options },
     )
-    let other = GeminiInteractionsModel(id: "other", endpoint: model.endpoint, options: options)
-    let defaults = GeminiInteractionsModel(id: model.id, endpoint: model.endpoint)
-    #expect(model.endpoint.apiVersion == .v1beta)
+    let other = endpoint.interactionsModel(id: "other", configure: { $0.options = options })
+    let defaults = endpoint.interactionsModel(id: model.id)
+    #expect(model.apiVersion == .v1beta)
+    #expect(model.baseURL == endpoint.baseURL)
     #expect(model.endpointURL.absoluteString == "https://generativelanguage.googleapis.com/v1beta/interactions")
     #expect(model.capabilities.contains(.vision))
     #expect(model.capabilities.contains(.guidedGeneration))

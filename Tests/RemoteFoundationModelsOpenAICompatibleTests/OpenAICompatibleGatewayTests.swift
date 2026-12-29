@@ -73,7 +73,7 @@ private struct GatewayEnvelopeEntry {
 
 @Suite("OpenAICompatible generic gateway hooks")
 struct OpenAICompatibleGatewayTests {
-  @Test("Chat Completions .compatible applies descriptionHints and still enforces local schema validation")
+  @Test("compatibleChatModel applies descriptionHints and still enforces local schema validation")
   func chatDescriptionHintsAndLocalValidation() async throws {
     let validBody =
       #"{"choices":[{"message":{"content":"{\"score\":7}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":4,"total_tokens":14}}"#
@@ -82,24 +82,19 @@ struct OpenAICompatibleGatewayTests {
     let transport = StubHTTPTransport([.json(body: validBody), .json(body: invalidBody)])
     let observedUsage = Mutex<[RemoteTokenUsage]>([])
 
-    let model = OpenAIChatCompletionsModel.compatible(
-      id: "local-qwen",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
-        authentication: .none,
-        transport: transport,
-      ),
-      options: .init(tools: .init(schema: .init(strict: false))),
-      compatible: .init(
-        schema: .init(
-          outputConstraintEncoding: .descriptionHints,
-          toolConstraintEncoding: .descriptionHints,
-        )
-      ),
-      tokenUsageObserver: { usage in
-        observedUsage.withLock { $0.append(usage) }
-      },
+    let endpoint = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
+      authentication: .none,
+      transport: transport,
     )
+    let model = endpoint.compatibleChatModel(id: "local-qwen") {
+      $0.tools.schema.strict = false
+      $0.compatible.schema.outputConstraintEncoding = .descriptionHints
+      $0.compatible.schema.toolConstraintEncoding = .descriptionHints
+      $0.tokenUsageObserver = { usage in
+        observedUsage.withLock { $0.append(usage) }
+      }
+    }
 
     let session = LanguageModelSession(model: model, tools: [BoundedLookupTool()])
     let response = try await session.respond(to: "Rate this", generating: GatewayScore.self)
@@ -129,20 +124,19 @@ struct OpenAICompatibleGatewayTests {
     #expect(usages[1].outputTokens == 5)
   }
 
-  @Test("Chat Completions .compatible supports wrapsNonObjectRoots: false with bare strict scalar/array roots")
+  @Test("compatibleChatModel supports wrapsNonObjectRoots: false with bare strict scalar/array roots")
   func chatBareNonObjectRoots() async throws {
     let transport = StubHTTPTransport([
       .json(body: #"{"choices":[{"message":{"content":"[\"alpha\",\"beta\"]"},"finish_reason":"stop"}]}"#)
     ])
-    let model = OpenAIChatCompletionsModel.compatible(
-      id: "bare-root-gateway",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
-        authentication: .none,
-        transport: transport,
-      ),
-      compatible: .init(schema: .init(wrapsNonObjectRoots: false)),
+    let endpoint = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
+      authentication: .none,
+      transport: transport,
     )
+    let model = endpoint.compatibleChatModel(id: "bare-root-gateway") {
+      $0.compatible.schema.wrapsNonObjectRoots = false
+    }
 
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(to: "List two tags", generating: [String].self)
@@ -154,7 +148,8 @@ struct OpenAICompatibleGatewayTests {
     #expect(wireSchema["properties"] == nil)
   }
 
-  @Test("Responses .compatible applies descriptionHints and wrapsNonObjectRoots: false while keeping local validation")
+  @Test(
+    "compatibleResponsesModel applies descriptionHints and wrapsNonObjectRoots: false while keeping local validation")
   func responsesSchemaPolicyAndLocalValidation() async throws {
     let validSSE = """
       event: response.completed
@@ -172,25 +167,20 @@ struct OpenAICompatibleGatewayTests {
     ])
     let observedUsage = Mutex<[RemoteTokenUsage]>([])
 
-    let model = OpenAIResponsesModel.compatible(
-      id: "meta-llama-4",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
-        authentication: .none,
-        transport: transport,
-      ),
-      options: .init(tools: .init(schema: .init(strict: false))),
-      compatible: .init(
-        schema: .init(
-          outputConstraintEncoding: .descriptionHints,
-          toolConstraintEncoding: .descriptionHints,
-          wrapsNonObjectRoots: false,
-        )
-      ),
-      tokenUsageObserver: { usage in
-        observedUsage.withLock { $0.append(usage) }
-      },
+    let endpoint = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
+      authentication: .none,
+      transport: transport,
     )
+    let model = endpoint.compatibleResponsesModel(id: "meta-llama-4") {
+      $0.tools.schema.strict = false
+      $0.compatible.schema.outputConstraintEncoding = .descriptionHints
+      $0.compatible.schema.toolConstraintEncoding = .descriptionHints
+      $0.compatible.schema.wrapsNonObjectRoots = false
+      $0.tokenUsageObserver = { usage in
+        observedUsage.withLock { $0.append(usage) }
+      }
+    }
 
     let session = LanguageModelSession(model: model, tools: [BoundedLookupTool()])
     let answer = try await session.respond(to: "Answer", generating: Int.self)
@@ -216,7 +206,7 @@ struct OpenAICompatibleGatewayTests {
     #expect(usages[1].inputTokens == 9)
   }
 
-  @Test("Chat Completions .compatible prepares legacy max_tokens, omits stream_options, and preserves attachments")
+  @Test("compatibleChatModel prepares legacy max_tokens, omits stream_options, and preserves attachments")
   func chatPrepareRequestVariationsAndAttachments() async throws {
     let sse = """
       data: {"choices":[{"index":0,"delta":{"content":"Seen image."},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":3,"total_tokens":23}}
@@ -227,19 +217,21 @@ struct OpenAICompatibleGatewayTests {
     let transport = StubHTTPTransport([.stream(chunks: [Data(sse.utf8)])])
     let observedUsage = Mutex<[RemoteTokenUsage]>([])
 
-    let model = OpenAIChatCompletionsModel.compatible(
-      id: "legacy-vllm",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
-        authentication: .none,
-        transport: transport,
-      ),
-      support: .openAIChatCompletions,
-      compatible: .init(usesLegacyMaxTokens: true, includesStreamUsage: false),
-      tokenUsageObserver: { usage in
-        observedUsage.withLock { $0.append(usage) }
-      },
+    let endpoint = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
+      authentication: .none,
+      transport: transport,
     )
+    let model = endpoint.compatibleChatModel(
+      id: "legacy-vllm",
+      support: .openAIChatCompletions,
+    ) {
+      $0.compatible.usesLegacyMaxTokens = true
+      $0.compatible.includesStreamUsage = false
+      $0.tokenUsageObserver = { usage in
+        observedUsage.withLock { $0.append(usage) }
+      }
+    }
 
     let image = try makeTestImage()
     let session = LanguageModelSession(model: model)
@@ -268,7 +260,7 @@ struct OpenAICompatibleGatewayTests {
     #expect(usages[0].outputTokens == 3)
   }
 
-  @Test("Responses .compatible injects reasoning.encrypted_content into include alongside hosted tool selectors")
+  @Test("compatibleResponsesModel injects reasoning.encrypted_content into include alongside hosted tool selectors")
   func responsesRequestsEncryptedReasoning() async throws {
     let sse = """
       event: response.completed
@@ -285,22 +277,20 @@ struct OpenAICompatibleGatewayTests {
       transport: transport,
     )
 
-    let plainModel = OpenAIResponsesModel.compatible(
-      id: "meta-llama-4",
-      endpoint: endpoint,
-      compatible: .init(requestsEncryptedReasoning: true),
-    )
+    let plainModel = endpoint.compatibleResponsesModel(id: "meta-llama-4") {
+      $0.compatible.requestsEncryptedReasoning = true
+    }
     _ = try await LanguageModelSession(model: plainModel).respond(to: "Hi")
 
     let plainReq = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
     #expect(plainReq["include"] == .array([.string("reasoning.encrypted_content")]))
 
-    let hostedModel = OpenAIResponsesModel.compatible(
+    let hostedModel = endpoint.compatibleResponsesModel(
       id: "meta-llama-4",
-      endpoint: endpoint,
       hostedTools: [.webSearch()],
-      compatible: .init(requestsEncryptedReasoning: true),
-    )
+    ) {
+      $0.compatible.requestsEncryptedReasoning = true
+    }
     _ = try await LanguageModelSession(model: hostedModel).respond(to: "Search")
 
     let hostedReq = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
@@ -318,15 +308,14 @@ struct OpenAICompatibleGatewayTests {
     let transport = StubHTTPTransport([
       .json(statusCode: 400, body: errorBody)
     ])
-    let model = OpenAIChatCompletionsModel.compatible(
-      id: "strict-gateway",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
-        authentication: .none,
-        transport: transport,
-      ),
-      compatible: .init(usesLegacyMaxTokens: false),
+    let endpoint = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
+      authentication: .none,
+      transport: transport,
     )
+    let model = endpoint.compatibleChatModel(id: "strict-gateway") {
+      $0.compatible.usesLegacyMaxTokens = false
+    }
 
     do {
       _ = try await LanguageModelSession(model: model).respond(
@@ -358,7 +347,7 @@ struct OpenAICompatibleGatewayTests {
       transport: transport,
     )
 
-    let chatModel = OpenAIChatCompletionsModel.compatible(id: "m", endpoint: endpoint)
+    let chatModel = endpoint.compatibleChatModel(id: "m")
     do {
       _ = try await LanguageModelSession(model: chatModel).respond(
         to: "Hi",
@@ -372,7 +361,7 @@ struct OpenAICompatibleGatewayTests {
       }
     }
 
-    let responsesModel = OpenAIResponsesModel.compatible(id: "m", endpoint: endpoint)
+    let responsesModel = endpoint.compatibleResponsesModel(id: "m")
     do {
       _ = try await LanguageModelSession(model: responsesModel).respond(
         to: "Hi",
@@ -420,18 +409,17 @@ struct OpenAICompatibleGatewayTests {
     ])
     let observedUsage = Mutex<[RemoteTokenUsage]>([])
 
-    let model = OpenAIChatCompletionsModel.compatible(
-      id: "quirky-gateway",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
-        authentication: .none,
-        transport: transport,
-      ),
-      compatible: .init(extractsTaggedReasoning: true),
-      tokenUsageObserver: { usage in
-        observedUsage.withLock { $0.append(usage) }
-      },
+    let endpoint = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
+      authentication: .none,
+      transport: transport,
     )
+    let model = endpoint.compatibleChatModel(id: "quirky-gateway") {
+      $0.compatible.extractsTaggedReasoning = true
+      $0.tokenUsageObserver = { usage in
+        observedUsage.withLock { $0.append(usage) }
+      }
+    }
     let session = LanguageModelSession(model: model, tools: [BoundedLookupTool()])
 
     do {
@@ -482,14 +470,14 @@ struct OpenAICompatibleGatewayTests {
       """
     let observedUsage = Mutex<[RemoteTokenUsage]>([])
     let transport = StubHTTPTransport([.stream(chunks: [Data(invalidSSE.utf8)])])
-    let model = OpenAIChatCompletionsModel.compatible(
-      id: "legacy-gateway",
-      endpoint: .openAI(authentication: .none, transport: transport),
-      compatible: .init(includesStreamUsage: false),
-      tokenUsageObserver: { usage in
+    let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).compatibleChatModel(
+      id: "legacy-gateway"
+    ) {
+      $0.compatible.includesStreamUsage = false
+      $0.tokenUsageObserver = { usage in
         observedUsage.withLock { $0.append(usage) }
-      },
-    )
+      }
+    }
     await #expect(throws: GeneratedContent.ParsingError.self) {
       _ = try await LanguageModelSession(model: model).respond(to: "Rate", generating: GatewayScore.self)
     }
@@ -528,19 +516,17 @@ struct OpenAICompatibleGatewayTests {
     let nonStrictSession =
       chat
       ? LanguageModelSession(
-        model: OpenAIChatCompletionsModel.compatible(
-          id: "gw", endpoint: nonStrictEndpoint,
-          options: .init(structuredOutput: .jsonSchema(.init(strict: false))),
-          compatible: .init(schema: nonStrictSchema),
-        ),
+        model: nonStrictEndpoint.compatibleChatModel(id: "gw") {
+          $0.structuredOutput = .jsonSchema(.init(strict: false))
+          $0.compatible.schema = nonStrictSchema
+        },
         tools: [OptionalBoundedTool()],
       )
       : LanguageModelSession(
-        model: OpenAIResponsesModel.compatible(
-          id: "gw", endpoint: nonStrictEndpoint,
-          options: .init(structuredOutput: .jsonSchema(.init(strict: false))),
-          compatible: .init(schema: nonStrictSchema),
-        ),
+        model: nonStrictEndpoint.compatibleResponsesModel(id: "gw") {
+          $0.structuredOutput = .jsonSchema(.init(strict: false))
+          $0.compatible.schema = nonStrictSchema
+        },
         tools: [OptionalBoundedTool()],
       )
     let answer = try await nonStrictSession.respond(to: "Ping", generating: OptionalBoundedTool.Arguments.self)
@@ -591,19 +577,17 @@ struct OpenAICompatibleGatewayTests {
     let jsonObjSession =
       chat
       ? LanguageModelSession(
-        model: OpenAIChatCompletionsModel.compatible(
-          id: "gw", endpoint: jsonObjEndpoint,
-          options: .init(structuredOutput: .jsonObject),
-          compatible: .init(schema: toolHintsSchema),
-        ),
+        model: jsonObjEndpoint.compatibleChatModel(id: "gw") {
+          $0.structuredOutput = .jsonObject
+          $0.compatible.schema = toolHintsSchema
+        },
         tools: [tool],
       )
       : LanguageModelSession(
-        model: OpenAIResponsesModel.compatible(
-          id: "gw", endpoint: jsonObjEndpoint,
-          options: .init(structuredOutput: .jsonObject),
-          compatible: .init(schema: toolHintsSchema),
-        ),
+        model: jsonObjEndpoint.compatibleResponsesModel(id: "gw") {
+          $0.structuredOutput = .jsonObject
+          $0.compatible.schema = toolHintsSchema
+        },
         tools: [tool],
       )
     do {
@@ -640,15 +624,13 @@ struct OpenAICompatibleGatewayTests {
     let envSession =
       chat
       ? LanguageModelSession(
-        model: OpenAIChatCompletionsModel.compatible(
-          id: "gw", endpoint: envEndpoint,
-          compatible: .init(schema: .init(outputConstraintEncoding: .descriptionHints)),
-        ))
+        model: envEndpoint.compatibleChatModel(id: "gw") {
+          $0.compatible.schema.outputConstraintEncoding = .descriptionHints
+        })
       : LanguageModelSession(
-        model: OpenAIResponsesModel.compatible(
-          id: "gw", endpoint: envEndpoint,
-          compatible: .init(schema: .init(outputConstraintEncoding: .descriptionHints)),
-        ))
+        model: envEndpoint.compatibleResponsesModel(id: "gw") {
+          $0.compatible.schema.outputConstraintEncoding = .descriptionHints
+        })
     do {
       _ = try await envSession.respond(to: "Entries", generating: [GatewayEnvelopeEntry].self)
       Issue.record("Expected count outside original guide to fail")
@@ -674,15 +656,14 @@ struct OpenAICompatibleGatewayTests {
       """
     let tool = CompatibleLargeIntTool()
     let transport = StubHTTPTransport([.stream(chunks: [Data(badLargeIntSSE.utf8)])])
-    let model = OpenAIChatCompletionsModel.compatible(
-      id: "compat-chat",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
-        authentication: .none,
-        transport: transport,
-      ),
-      compatible: .init(schema: .init(toolConstraintEncoding: .descriptionHints)),
+    let endpoint = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
+      authentication: .none,
+      transport: transport,
     )
+    let model = endpoint.compatibleChatModel(id: "compat-chat") {
+      $0.compatible.schema.toolConstraintEncoding = .descriptionHints
+    }
     do {
       _ = try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Run tool")
       Issue.record("Expected GeneratedContent.ParsingError for \(id)")
@@ -715,16 +696,15 @@ struct OpenAICompatibleGatewayTests {
       .stream(chunks: [Data(round2SSE.utf8)]),
       .stream(chunks: [Data(turn2SSE.utf8)]),
     ])
-    let model = OpenAIResponsesModel.compatible(
-      id: "meta-llama-4",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
-        authentication: .none,
-        transport: transport,
-      ),
-      options: .init(reasoningScope: .currentTurn),
-      compatible: .init(requestsEncryptedReasoning: true),
+    let endpoint = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
+      authentication: .none,
+      transport: transport,
     )
+    let model = endpoint.compatibleResponsesModel(id: "meta-llama-4") {
+      $0.reasoningScope = .currentTurn
+      $0.compatible.requestsEncryptedReasoning = true
+    }
     let session = LanguageModelSession(model: model, tools: [BoundedLookupTool()])
     _ = try await session.respond(to: "Check 3")
     _ = try await session.respond(to: "Thanks")

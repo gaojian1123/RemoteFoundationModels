@@ -64,12 +64,13 @@ struct GeminiHostedToolsAndMediaTests {
       let turn2SSE = try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse")
       let transport = StubHTTPTransport([.stream(chunks: [Data(turn1SSE.utf8)]), turn2SSE, turn2SSE])
       let endpoint = RemoteEndpoint.gemini(authentication: .none, transport: transport)
-      let model = GeminiInteractionsModel(
+      let model = endpoint.interactionsModel(
         id: "gemini-3-pro-image",
-        endpoint: endpoint,
-        options: .init(
-          responseFormats: [.text, .image(.init(aspectRatio: "16:9", imageSize: .size2K, mimeType: "image/png"))]
-        ),
+        configure: {
+          $0.options = .init(
+            responseFormats: [.text, .image(.init(aspectRatio: "16:9", imageSize: .size2K, mimeType: "image/png"))]
+          )
+        },
       )
 
       let session = LanguageModelSession(model: model)
@@ -101,10 +102,9 @@ struct GeminiHostedToolsAndMediaTests {
       #expect(blocks[3]["data"] == .string(png2B64))
 
       // Turn 3 with mediaReplay: .disabled omits historical image bytes.
-      let noMediaModel = GeminiInteractionsModel(
+      let noMediaModel = endpoint.interactionsModel(
         id: "gemini-3-pro-image",
-        endpoint: endpoint,
-        options: .init(mediaReplay: .disabled),
+        configure: { $0.options = .init(mediaReplay: .disabled) },
       )
       let sessionNoMedia = LanguageModelSession(model: noMediaModel, transcript: session.transcript)
       try await sessionNoMedia.respond(to: "Summarize")
@@ -114,11 +114,11 @@ struct GeminiHostedToolsAndMediaTests {
       #expect(body3["store"] == .bool(false))
 
       // Removing `.vision` rejects replaying historical image steps before network dispatch.
-      let noVisionModel = GeminiInteractionsModel(
-        id: "gemini-3-pro-image",
-        endpoint: .gemini(authentication: .none, transport: StubHTTPTransport()),
-        support: .init(capabilities: [.reasoning, .toolCalling], dataOutputs: [.image(.png)]),
-      )
+      let noVisionModel = RemoteEndpoint.gemini(authentication: .none, transport: StubHTTPTransport())
+        .interactionsModel(
+          id: "gemini-3-pro-image",
+          support: .init(capabilities: [.reasoning, .toolCalling], dataOutputs: [.image(.png)]),
+        )
       let noVisionSession = LanguageModelSession(model: noVisionModel, transcript: session.transcript)
       await #expect(throws: LanguageModelError.self) {
         try await noVisionSession.respond(to: "Edit")
@@ -150,13 +150,14 @@ struct GeminiHostedToolsAndMediaTests {
         """
 
       let transport = StubHTTPTransport([.stream(chunks: [Data(ttsSSE.utf8)])])
-      let model = GeminiInteractionsModel(
+      let model = RemoteEndpoint.gemini(authentication: .none, transport: transport).interactionsModel(
         id: "gemini-3.8-flash-tts",
-        endpoint: .gemini(authentication: .none, transport: transport),
-        options: .init(
-          responseFormats: [.audio],
-          speechConfig: .voices([.init(voice: "Kore", language: "en-US")]),
-        ),
+        configure: {
+          $0.options = .init(
+            responseFormats: [.audio],
+            speechConfig: .voices([.init(voice: "Kore", language: "en-US")]),
+          )
+        },
       )
 
       let resp = try await LanguageModelSession(model: model).respond(to: "Speak softly")
@@ -205,11 +206,10 @@ struct GeminiHostedToolsAndMediaTests {
         """
 
       let transport = StubHTTPTransport([.json(statusCode: 200, body: unaryJSON)])
-      let model = GeminiInteractionsModel(
+      let model = RemoteEndpoint.gemini(authentication: .none, transport: transport).interactionsModel(
         id: "gemini-3-pro",
-        endpoint: .gemini(authentication: .none, transport: transport),
         hostedTools: [.googleSearch(), .codeExecution, .urlContext],
-        options: .init(responseFormats: [.text, .image()]),
+        configure: { $0.options = .init(responseFormats: [.text, .image()]) },
       )
 
       // Combined local Tool + hosted tools omits `tool_choice` (letting server use `"validated"`).
@@ -280,9 +280,8 @@ struct GeminiHostedToolsAndMediaTests {
 
         """
       let sseCodeTransport = StubHTTPTransport([.stream(chunks: [Data(streamedCodeSSE.utf8)])])
-      let sseCodeModel = GeminiInteractionsModel(
+      let sseCodeModel = RemoteEndpoint.gemini(authentication: .none, transport: sseCodeTransport).interactionsModel(
         id: "gemini-3.1-flash-lite",
-        endpoint: .gemini(authentication: .none, transport: sseCodeTransport),
         hostedTools: [.codeExecution],
       )
       let sseCodeResp = try await LanguageModelSession(model: sseCodeModel).respond(to: "6*7")
@@ -305,12 +304,12 @@ struct GeminiHostedToolsAndMediaTests {
         throw CancellationError()
       }
       // 1. streamingPreview + hostedTools rejected.
-      let conflictStream = GeminiInteractionsModel(
-        id: "gemini-3-pro",
-        endpoint: .gemini(authentication: failAuth, transport: StubHTTPTransport()),
-        hostedTools: [.googleSearch()],
-        options: .init(functionCallArguments: .streamingPreview),
-      )
+      let conflictStream = RemoteEndpoint.gemini(authentication: failAuth, transport: StubHTTPTransport())
+        .interactionsModel(
+          id: "gemini-3-pro",
+          hostedTools: [.googleSearch()],
+          configure: { $0.options = .init(functionCallArguments: .streamingPreview) },
+        )
       do {
         try await LanguageModelSession(model: conflictStream).respond(to: "Hi")
         Issue.record("Expected invalidRequest")
@@ -318,11 +317,11 @@ struct GeminiHostedToolsAndMediaTests {
         // expected
       }
       // 1b. Duplicate hosted tool kinds rejected as invalidConfiguration.
-      let duplicateHosted = GeminiInteractionsModel(
-        id: "gemini-3-pro",
-        endpoint: .gemini(authentication: failAuth, transport: StubHTTPTransport()),
-        hostedTools: [.googleSearch(), .googleSearch()],
-      )
+      let duplicateHosted = RemoteEndpoint.gemini(authentication: failAuth, transport: StubHTTPTransport())
+        .interactionsModel(
+          id: "gemini-3-pro",
+          hostedTools: [.googleSearch(), .googleSearch()],
+        )
       do {
         try await LanguageModelSession(model: duplicateHosted).respond(to: "Hi")
         Issue.record("Expected invalidConfiguration")
@@ -330,11 +329,11 @@ struct GeminiHostedToolsAndMediaTests {
         // expected
       }
       // 2. Structured output with pure [.image] format rejected.
-      let pureImageModel = GeminiInteractionsModel(
-        id: "gemini-3-pro-image",
-        endpoint: .gemini(authentication: failAuth, transport: StubHTTPTransport()),
-        options: .init(responseFormats: [.image()]),
-      )
+      let pureImageModel = RemoteEndpoint.gemini(authentication: failAuth, transport: StubHTTPTransport())
+        .interactionsModel(
+          id: "gemini-3-pro-image",
+          configure: { $0.options = .init(responseFormats: [.image()]) },
+        )
       do {
         try await LanguageModelSession(model: pureImageModel).respond(
           to: "Report", generating: GeminiGroundedReport.self,
@@ -351,10 +350,9 @@ struct GeminiHostedToolsAndMediaTests {
             #"{"interaction":{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"{\"title\":\"OK\"}"}]}]}}"#,
         )
       ])
-      let mergedModel = GeminiInteractionsModel(
+      let mergedModel = RemoteEndpoint.gemini(authentication: .none, transport: structuredTransport).interactionsModel(
         id: "gemini-3-pro-image",
-        endpoint: .gemini(authentication: .none, transport: structuredTransport),
-        options: .init(responseFormats: [.text, .image()]),
+        configure: { $0.options = .init(responseFormats: [.text, .image()]) },
       )
       let report = try await LanguageModelSession(model: mergedModel).respond(
         to: "Report", generating: GeminiGroundedReport.self,
@@ -403,9 +401,8 @@ struct GeminiHostedToolsAndMediaTests {
       let turn2SSE = try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse")
       let transport = StubHTTPTransport([.json(body: unaryJSON), turn2SSE, turn2SSE])
       let endpoint = RemoteEndpoint.gemini(authentication: .none, transport: transport)
-      let model = GeminiInteractionsModel(
+      let model = endpoint.interactionsModel(
         id: "gemini-3.5-flash",
-        endpoint: endpoint,
         hostedTools: [.googleMaps(), .codeExecution],
       )
       let session = LanguageModelSession(model: model)
@@ -448,17 +445,17 @@ struct GeminiHostedToolsAndMediaTests {
       #expect(codeResult2["result"]?[1]?["data"] == .string(plotB64))
 
       // With mediaReplay: .disabled, code_execution image bytes are omitted on replay.
-      let disabledMedia = GeminiInteractionsModel(
-        id: "gemini-3.5-flash", endpoint: endpoint, options: .init(mediaReplay: .disabled),
+      let disabledMedia = endpoint.interactionsModel(
+        id: "gemini-3.5-flash",
+        configure: { $0.options = .init(mediaReplay: .disabled) },
       )
       try await LanguageModelSession(model: disabledMedia, transcript: session.transcript).respond(to: "Again")
       let rawBody3 = String(decoding: try #require(transport.recordedRequests[2].body), as: UTF8.self)
       #expect(!rawBody3.contains(plotB64))
 
       // Without `.vision`, replaying code_execution inline image throws unsupportedTranscriptContent before auth.
-      let noVision = GeminiInteractionsModel(
+      let noVision = RemoteEndpoint.gemini(authentication: .none, transport: StubHTTPTransport()).interactionsModel(
         id: "gemini-3.5-flash",
-        endpoint: .gemini(authentication: .none, transport: StubHTTPTransport()),
         support: .init(capabilities: [.reasoning, .toolCalling], dataOutputs: [.citations, .hostedToolOutputs]),
       )
       await #expect(throws: LanguageModelError.self) {
@@ -473,11 +470,10 @@ struct GeminiHostedToolsAndMediaTests {
       Issue.record("Invalid Gemini TurnControls must fail before auth")
       throw CancellationError()
     }
-    let restricted = GeminiInteractionsModel(
+    let restricted = RemoteEndpoint.gemini(authentication: failAuth, transport: StubHTTPTransport()).interactionsModel(
       id: "gemini-3.5-flash",
-      endpoint: .gemini(authentication: failAuth, transport: StubHTTPTransport()),
       hostedTools: [.googleSearch()],
-      options: .init(responseFormats: [.text]),
+      configure: { $0.options = .init(responseFormats: [.text]) },
     )
     // Unauthorized responseFormats modality rejected before auth.
     do {
@@ -516,9 +512,8 @@ struct GeminiHostedToolsAndMediaTests {
       try .sseFixture(named: "gemini-text-streaming.sse"),
       try .sseFixture(named: "gemini-text-streaming.sse"),
     ])
-    let model = GeminiInteractionsModel(
+    let model = RemoteEndpoint.gemini(authentication: .none, transport: cleanTransport).interactionsModel(
       id: "gemini-3.5-flash",
-      endpoint: .gemini(authentication: .none, transport: cleanTransport),
       hostedTools: [.googleSearch()],
     )
     let session = LanguageModelSession(model: model, tools: [GeminiCalendarTool()])
@@ -592,11 +587,10 @@ struct GeminiHostedToolsAndMediaTests {
         .stream(chunks: [Data(failedAttemptSSE.utf8)]),
         .stream(chunks: [Data(goodAttemptSSE.utf8)]),
       ])
-      let retryModel = GeminiInteractionsModel(
+      let retryModel = RemoteEndpoint.gemini(authentication: .none, transport: retryTransport).interactionsModel(
         id: "gemini-3.5-flash",
-        endpoint: .gemini(authentication: .none, transport: retryTransport),
         hostedTools: [.googleSearch()],
-        options: .init(execution: .init(retryPolicy: .init(maxRetries: 1))),
+        configure: { $0.options = .init(execution: .init(retryPolicy: .init(maxRetries: 1))) },
       )
       let resp = try await LanguageModelSession(model: retryModel).respond(to: "Go")
       #expect(resp.content == "First Second")
@@ -652,10 +646,9 @@ struct GeminiHostedToolsAndMediaTests {
         .stream(chunks: [Data(hop1SSE.utf8)]),
         .stream(chunks: [Data(hop2FailSSE.utf8)]),
       ])
-      let hopFailModel = GeminiInteractionsModel(
+      let hopFailModel = RemoteEndpoint.gemini(authentication: .none, transport: hopFailTransport).interactionsModel(
         id: "gemini-3.5-flash",
-        endpoint: .gemini(authentication: .none, transport: hopFailTransport),
-        options: .init(execution: .init(retryPolicy: .disabled), maxContinuations: 2),
+        configure: { $0.options = .init(execution: .init(retryPolicy: .disabled), maxContinuations: 2) },
       )
       await #expect(throws: RemoteModelError.self) {
         try await LanguageModelSession(model: hopFailModel).respond(
@@ -667,9 +660,10 @@ struct GeminiHostedToolsAndMediaTests {
       let forbiddenGeminiJSON = """
         {"interaction":{"status":"requires_action","steps":[{"type":"function_call","id":"fc_g1","name":"get_calendar","arguments":{"day":"today"}}]}}
         """
-      let forbidGeminiModel = GeminiInteractionsModel(
+      let forbidGeminiModel = RemoteEndpoint.gemini(
+        authentication: .none, transport: StubHTTPTransport([.json(body: forbiddenGeminiJSON)]),
+      ).interactionsModel(
         id: "gemini-3.5-flash",
-        endpoint: .gemini(authentication: .none, transport: StubHTTPTransport([.json(body: forbiddenGeminiJSON)])),
         hostedTools: [.googleSearch()],
       )
       await #expect(throws: GeneratedContent.ParsingError.self) {

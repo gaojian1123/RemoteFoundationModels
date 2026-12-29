@@ -7,7 +7,7 @@ import Testing
 
 @Suite("OpenRouter endpoint, residency regions, attribution, and discovery")
 struct OpenRouterEndpointTests {
-  @Test("Default, EU, and US OpenRouter endpoints resolve official v1 prefixes and return OpenAIEndpoint")
+  @Test("Default, EU, and US OpenRouter endpoints resolve official v1 prefixes and return OpenRouterEndpoint")
   func regionalPrefixesAndDiscovery() async throws {
     let modelsJSON =
       #"{"data":[{"id":"anthropic/claude-sonnet-4","name":"Claude Sonnet 4","context_length":200000,"supported_parameters":["tools","structured_outputs","reasoning"]}]}"#
@@ -17,16 +17,16 @@ struct OpenRouterEndpointTests {
       .json(body: modelsJSON),
     ])
 
-    let globalEndpoint: OpenAIEndpoint = .openRouter(
+    let globalEndpoint: OpenRouterEndpoint = .openRouter(
       authentication: .apiKey("sk-or-global"),
       transport: transport,
     )
-    let euEndpoint: OpenAIEndpoint = .openRouter(
+    let euEndpoint: OpenRouterEndpoint = .openRouter(
       region: .eu,
       authentication: .apiKey("sk-or-eu"),
       transport: transport,
     )
-    let usEndpoint: OpenAIEndpoint = .openRouter(
+    let usEndpoint: OpenRouterEndpoint = .openRouter(
       region: .us,
       authentication: .apiKey("sk-or-us"),
       transport: transport,
@@ -62,14 +62,13 @@ struct OpenRouterEndpointTests {
     #expect(requests[1].url.absoluteString == "https://eu.openrouter.ai/api/v1/models")
     #expect(requests[2].url.absoluteString == "https://us.openrouter.ai/api/v1/models")
 
-    #expect(
-      OpenAIChatCompletionsModel.openRouter(id: "openai/gpt-5.2", endpoint: euEndpoint).endpointURL.absoluteString
-        == "https://eu.openrouter.ai/api/v1/chat/completions"
-    )
-    #expect(
-      OpenAIResponsesModel.openRouter(id: "openai/gpt-5.2", endpoint: usEndpoint).endpointURL.absoluteString
-        == "https://us.openrouter.ai/api/v1/responses"
-    )
+    let euChat = euEndpoint.chatModel(id: "openai/gpt-5.2")
+    #expect(euChat.baseURL == RemoteEndpoint.openRouterEUBaseURL)
+    #expect(euChat.endpointURL.absoluteString == "https://eu.openrouter.ai/api/v1/chat/completions")
+
+    let usResponses = usEndpoint.responsesModel(id: "openai/gpt-5.2")
+    #expect(usResponses.baseURL == RemoteEndpoint.openRouterUSBaseURL)
+    #expect(usResponses.endpointURL.absoluteString == "https://us.openrouter.ai/api/v1/responses")
   }
 
   @Test("Custom proxy URLs resolve cleanly and invalid URLs throw invalidConfiguration")
@@ -78,13 +77,21 @@ struct OpenRouterEndpointTests {
       .json(body: #"{"data":[{"id":"openai/gpt-5.2"}]}"#)
     ])
     let proxyURL = try #require(URL(string: "https://proxy.example.test/openrouter/v1"))
-    let endpoint: OpenAIEndpoint = try .openRouter(
+    let endpoint: OpenRouterEndpoint = try .openRouter(
       baseURL: proxyURL,
       authentication: .apiKey("sk-or-proxy"),
       referer: "https://app.example.test",
       title: "Proxy App",
       transport: transport,
     )
+    #expect(endpoint.chatModel(id: "openai/gpt-5.2").baseURL == proxyURL)
+    #expect(
+      endpoint.chatModel(id: "openai/gpt-5.2").endpointURL.absoluteString
+        == "https://proxy.example.test/openrouter/v1/chat/completions")
+    #expect(endpoint.responsesModel(id: "openai/gpt-5.2").baseURL == proxyURL)
+    #expect(
+      endpoint.responsesModel(id: "openai/gpt-5.2").endpointURL.absoluteString
+        == "https://proxy.example.test/openrouter/v1/responses")
 
     let discovered = try await endpoint.listModels(retryPolicy: .disabled)
     #expect(discovered.map(\.id) == ["openai/gpt-5.2"])
@@ -228,10 +235,7 @@ struct OpenRouterEndpointTests {
       extraHeaders: ["x-openrouter-title": "Other App"],
       transport: transport,
     )
-    let chatModel = OpenAIChatCompletionsModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: regionTitleConflict,
-    )
+    let chatModel = regionTitleConflict.chatModel(id: "anthropic/claude-sonnet-4")
     await #expect {
       _ = try await LanguageModelSession(model: chatModel).respond(to: "Hi")
     } throws: { error in

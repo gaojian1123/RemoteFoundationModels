@@ -45,13 +45,21 @@ struct OpenAIStructuredOutputEnvelopeTests {
   ) -> LanguageModelSession {
     let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
     if chat {
-      let model = OpenAIChatCompletionsModel(
-        id: "test", endpoint: endpoint, options: .init(structuredOutput: output), tokenUsageObserver: observer,
+      let model = endpoint.chatModel(
+        id: "test",
+        configure: {
+          $0.options = .init(structuredOutput: output)
+          $0.tokenUsageObserver = observer
+        },
       )
       return LanguageModelSession(model: model)
     }
-    let model = OpenAIResponsesModel(
-      id: "test", endpoint: endpoint, options: .init(structuredOutput: output), tokenUsageObserver: observer,
+    let model = endpoint.responsesModel(
+      id: "test",
+      configure: {
+        $0.options = .init(structuredOutput: output)
+        $0.tokenUsageObserver = observer
+      },
     )
     return LanguageModelSession(model: model)
   }
@@ -337,11 +345,11 @@ struct OpenAIStructuredOutputEnvelopeTests {
     }
     defer { reader.cancel() }
     if chat {
-      let model = OpenAIChatCompletionsModel(id: "test", endpoint: endpoint, options: .init(execution: execution))
+      let model = endpoint.chatModel(id: "test", configure: { $0.options = .init(execution: execution) })
       try await OpenAIChatCompletionsModel.Executor(configuration: model.executorConfiguration)
         .respond(to: request, model: model, streamingInto: channel)
     } else {
-      let model = OpenAIResponsesModel(id: "test", endpoint: endpoint, options: .init(execution: execution))
+      let model = endpoint.responsesModel(id: "test", configure: { $0.options = .init(execution: execution) })
       try await OpenAIResponsesModel.Executor(configuration: model.executorConfiguration)
         .respond(to: request, model: model, streamingInto: channel)
     }

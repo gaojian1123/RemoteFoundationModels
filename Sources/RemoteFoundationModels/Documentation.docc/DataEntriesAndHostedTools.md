@@ -37,15 +37,15 @@ through native `session.respond(..., metadata:)` or `streamResponse(..., metadat
 direct tool selection within the authorized set:
 
 ```swift
-let model = OpenAIResponsesModel(
+let model = openAI.responsesModel(
   id: "gpt-6.2-sol",
-  endpoint: endpoint,
   hostedTools: [
     .webSearch(.init(allowedDomains: ["apple.com"])),
     .imageGeneration(.init(quality: .high, background: .transparent, partialImages: 2)),
-  ],
-  options: .init(imageEncoding: .losslessPNG)
-)
+  ]
+) {
+  $0.imageEncoding = .losslessPNG
+}
 
 let session = LanguageModelSession(model: model, tools: [WeatherTool()])
 

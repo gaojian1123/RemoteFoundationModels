@@ -44,13 +44,9 @@ struct OpenRouterReasoningReplayTests {
       authentication: .apiKey("sk-or-test"),
       transport: transport,
     )
-    let model = OpenAIChatCompletionsModel.openRouter(
-      id: "anthropic/claude-opus",
-      endpoint: endpoint,
-      openRouter: .init(
-        provider: .init(order: ["anthropic"], allowFallbacks: false, zdr: true)
-      ),
-    )
+    let model = endpoint.chatModel(id: "anthropic/claude-opus") {
+      $0.openRouter.provider = .init(order: ["anthropic"], allowFallbacks: false, zdr: true)
+    }
 
     let session = LanguageModelSession(model: model, tools: [OpenRouterPriceTool()])
     let reply = try await session.respond(to: "Espresso price?")
@@ -107,10 +103,7 @@ struct OpenRouterReasoningReplayTests {
       .json(body: unaryFinal),
     ])
     let endpoint = RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: transport)
-    let model = OpenAIChatCompletionsModel.openRouter(
-      id: "google/gemini-2.5-pro",
-      endpoint: endpoint,
-    )
+    let model = endpoint.chatModel(id: "google/gemini-2.5-pro")
 
     let session = LanguageModelSession(model: model, tools: [OpenRouterPriceTool()])
     let reply = try await session.respond(to: "Matcha price?")
@@ -153,10 +146,7 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(round2FinalSSE.utf8)]),
     ])
     let endpoint = RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: transport)
-    let requestedClaude = OpenAIChatCompletionsModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: endpoint,
-    )
+    let requestedClaude = endpoint.chatModel(id: "anthropic/claude-sonnet-4")
     let session = LanguageModelSession(model: requestedClaude, tools: [OpenRouterPriceTool()])
     let reply = try await session.respond(to: "Tea price?")
     #expect(reply.content == "Tea is 5.")
@@ -177,11 +167,12 @@ struct OpenRouterReasoningReplayTests {
     let sameServedTransport = StubHTTPTransport([
       .json(body: #"{"choices":[{"message":{"content":"GPT ok"},"finish_reason":"stop"}]}"#)
     ])
-    let sameServedModel = OpenAIChatCompletionsModel.openRouter(
-      id: "openai/gpt-5.2",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: sameServedTransport),
-      openRouter: .init(reasoningReplay: .replay(scope: .allTurns)),
-    )
+    let sameServedModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: sameServedTransport,
+    ).chatModel(id: "openai/gpt-5.2") {
+      $0.openRouter.reasoningReplay = .replay(scope: .allTurns)
+    }
     _ = try await LanguageModelSession(
       model: sameServedModel,
       tools: [OpenRouterPriceTool()],
@@ -198,11 +189,12 @@ struct OpenRouterReasoningReplayTests {
     let thirdTransport = StubHTTPTransport([
       .json(body: #"{"choices":[{"message":{"content":"Gem ok"},"finish_reason":"stop"}]}"#)
     ])
-    let thirdModel = OpenAIChatCompletionsModel.openRouter(
-      id: "google/gemini-2.5-pro",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: thirdTransport),
-      openRouter: .init(reasoningReplay: .replay(scope: .allTurns)),
-    )
+    let thirdModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: thirdTransport,
+    ).chatModel(id: "google/gemini-2.5-pro") {
+      $0.openRouter.reasoningReplay = .replay(scope: .allTurns)
+    }
     _ = try await LanguageModelSession(
       model: thirdModel,
       tools: [OpenRouterPriceTool()],
@@ -245,10 +237,10 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: Fixtures.chunk(Data(mismatchedSSE.utf8), mode: .splitUTF8AndCRLF)),
       .stream(chunks: [Data(completedFinalSSE.utf8)]),
     ])
-    let mismatchModel = OpenAIResponsesModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: mismatchTransport),
-    )
+    let mismatchModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: mismatchTransport,
+    ).responsesModel(id: "anthropic/claude-sonnet-4")
     let mismatchReply = try await LanguageModelSession(model: mismatchModel, tools: [OpenRouterPriceTool()])
       .respond(to: "Cocoa price?")
     #expect(mismatchReply.content == "Cocoa is 5.")
@@ -268,10 +260,10 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(sameModelSSE.utf8)]),
       .stream(chunks: [Data(completedFinalSSE.utf8)]),
     ])
-    let sameModel = OpenAIResponsesModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: sameTransport),
-    )
+    let sameModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: sameTransport,
+    ).responsesModel(id: "anthropic/claude-sonnet-4")
     let sameReply = try await LanguageModelSession(model: sameModel, tools: [OpenRouterPriceTool()])
       .respond(to: "Cocoa price?")
     #expect(sameReply.content == "Cocoa is 5.")
@@ -327,11 +319,9 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(turn2SSE.utf8)]),
     ])
     let endpoint = RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: transport)
-    let model = OpenAIChatCompletionsModel.openRouter(
-      id: modelID,
-      endpoint: endpoint,
-      openRouter: openRouter,
-    )
+    let model = endpoint.chatModel(id: modelID) {
+      $0.openRouter = openRouter
+    }
     let image = try makeTestImage()
     let session = LanguageModelSession(model: model, tools: [OpenRouterPriceTool()])
     let turn1 = try await session.respond(
@@ -410,12 +400,10 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(turn2SSE.utf8)]),
     ])
     let endpoint = RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: transport)
-    let model = OpenAIResponsesModel.openRouter(
-      id: modelID,
-      endpoint: endpoint,
-      options: .init(reasoningScope: .allTurns),
-      openRouter: openRouter,
-    )
+    let model = endpoint.responsesModel(id: modelID) {
+      $0.reasoningScope = .allTurns
+      $0.openRouter = openRouter
+    }
     let image = try makeTestImage()
     let session = LanguageModelSession(model: model, tools: [OpenRouterPriceTool()])
     let turn1 = try await session.respond(
@@ -476,11 +464,12 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(round1SSE.utf8)]),
       .stream(chunks: [Data(round2SSE.utf8)]),
     ])
-    let disabledModel = OpenAIChatCompletionsModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: disabledTransport),
-      openRouter: .init(reasoningReplay: .disabled),
-    )
+    let disabledModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: disabledTransport,
+    ).chatModel(id: "anthropic/claude-sonnet-4") {
+      $0.openRouter.reasoningReplay = .disabled
+    }
     _ = try await LanguageModelSession(model: disabledModel, tools: [OpenRouterPriceTool()]).respond(to: "Chai?")
     let disabledReq2 = try TestJSON.parse(try #require(disabledTransport.recordedRequests[1].body))
     let disabledAssistant = try #require(
@@ -494,19 +483,20 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(round1SSE.utf8)]),
       .stream(chunks: [Data(round2SSE.utf8)]),
     ])
-    let routerModel = OpenAIChatCompletionsModel.openRouter(
-      id: OpenRouterRouter.auto.modelID,
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: routerTransport),
-    )
+    let routerModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: routerTransport,
+    ).chatModel(id: OpenRouterRouter.auto.modelID)
     let routerSession = LanguageModelSession(model: routerModel, tools: [OpenRouterPriceTool()])
     _ = try await routerSession.respond(to: "Chai?")
 
     let foreignTransport = StubHTTPTransport([.stream(chunks: [Data(round2SSE.utf8)])])
-    let foreignModel = OpenAIChatCompletionsModel.openRouter(
-      id: "openai/gpt-5.2",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: foreignTransport),
-      openRouter: .init(reasoningReplay: .replay(scope: .allTurns)),
-    )
+    let foreignModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: foreignTransport,
+    ).chatModel(id: "openai/gpt-5.2") {
+      $0.openRouter.reasoningReplay = .replay(scope: .allTurns)
+    }
     _ = try await LanguageModelSession(
       model: foreignModel,
       tools: [OpenRouterPriceTool()],
@@ -532,10 +522,10 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(signedOnlyResponsesSSE.utf8)]),
       .stream(chunks: [Data(signedFinalSSE.utf8)]),
     ])
-    let sigModel = OpenAIResponsesModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: sigTransport),
-    )
+    let sigModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: sigTransport,
+    ).responsesModel(id: "anthropic/claude-sonnet-4")
     let sigReply = try await LanguageModelSession(model: sigModel, tools: [OpenRouterPriceTool()]).respond(to: "Chai?")
     #expect(sigReply.content == "Chai is 5.")
 
@@ -568,10 +558,10 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(chatRound1SSE.utf8)]),
       .stream(chunks: [Data(chatRound2SSE.utf8)]),
     ])
-    let chatModel = OpenAIChatCompletionsModel.openRouter(
-      id: OpenRouterModelID.applying(.exacto, to: "anthropic/claude-sonnet-4"),
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: chatTransport),
-    )
+    let chatModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: chatTransport,
+    ).chatModel(id: OpenRouterModelID.applying(.exacto, to: "anthropic/claude-sonnet-4"))
     let chatReply = try await LanguageModelSession(model: chatModel, tools: [OpenRouterPriceTool()])
       .respond(to: "Espresso?")
     #expect(chatReply.content == "Espresso is 5.")
@@ -601,10 +591,10 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(respRound1SSE.utf8)]),
       .stream(chunks: [Data(respRound2SSE.utf8)]),
     ])
-    let respModel = OpenAIResponsesModel.openRouter(
-      id: OpenRouterModelID.applying([.floor, .nitro], to: "anthropic/claude-sonnet-4"),
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: respTransport),
-    )
+    let respModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: respTransport,
+    ).responsesModel(id: OpenRouterModelID.applying([.floor, .nitro], to: "anthropic/claude-sonnet-4"))
     let respReply = try await LanguageModelSession(model: respModel, tools: [OpenRouterPriceTool()])
       .respond(to: "Latte?")
     #expect(respReply.content == "Latte is 5.")
@@ -624,10 +614,10 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(nonTrailingSSE.utf8)]),
       .stream(chunks: [Data(chatRound2SSE.utf8)]),
     ])
-    let nonTrailingModel = OpenAIChatCompletionsModel.openRouter(
-      id: "meta-llama/llama-3.3-70b-instruct:nitro:free",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: nonTrailingTransport),
-    )
+    let nonTrailingModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: nonTrailingTransport,
+    ).chatModel(id: "meta-llama/llama-3.3-70b-instruct:nitro:free")
     _ = try await LanguageModelSession(model: nonTrailingModel, tools: [OpenRouterPriceTool()]).respond(
       to: "Espresso?"
     )
@@ -645,10 +635,10 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(crossChatSSE.utf8)]),
       .stream(chunks: [Data(chatRound2SSE.utf8)]),
     ])
-    let crossChatModel = OpenAIChatCompletionsModel.openRouter(
-      id: "anthropic/claude-sonnet-4:exacto",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: crossChatTransport),
-    )
+    let crossChatModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: crossChatTransport,
+    ).chatModel(id: "anthropic/claude-sonnet-4:exacto")
     _ = try await LanguageModelSession(model: crossChatModel, tools: [OpenRouterPriceTool()]).respond(to: "Espresso?")
     let crossChatReq2 = try TestJSON.parse(try #require(crossChatTransport.recordedRequests[1].body))
     let crossChatAssistant = try #require(
@@ -661,10 +651,10 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(crossRespSSE.utf8)]),
       .stream(chunks: [Data(respRound2SSE.utf8)]),
     ])
-    let crossRespModel = OpenAIResponsesModel.openRouter(
-      id: "anthropic/claude-sonnet-4:exacto",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: crossRespTransport),
-    )
+    let crossRespModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: crossRespTransport,
+    ).responsesModel(id: "anthropic/claude-sonnet-4:exacto")
     _ = try await LanguageModelSession(model: crossRespModel, tools: [OpenRouterPriceTool()]).respond(to: "Latte?")
     let crossRespReq2 = try TestJSON.parse(try #require(crossRespTransport.recordedRequests[1].body))
     let crossRespInputs = try #require(crossRespReq2["input"]?.arrayValue)
@@ -690,10 +680,10 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(interleavedRound1.utf8)]),
       .stream(chunks: [Data(finalRound.utf8)]),
     ])
-    let ordModel = OpenAIResponsesModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: ordTransport),
-    )
+    let ordModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: ordTransport,
+    ).responsesModel(id: "anthropic/claude-sonnet-4")
     let ordReply = try await LanguageModelSession(model: ordModel, tools: [OpenRouterPriceTool()]).respond(to: "Oat?")
     #expect(ordReply.content.contains("Oat is 5."))
 
@@ -717,11 +707,12 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(trailingDanglingTurn1.utf8)]),
       .stream(chunks: [Data(finalRound.utf8)]),
     ])
-    let danglingModel = OpenAIResponsesModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: danglingTransport),
-      openRouter: .init(reasoningReplay: .replay(scope: .allTurns)),
-    )
+    let danglingModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: danglingTransport,
+    ).responsesModel(id: "anthropic/claude-sonnet-4") {
+      $0.openRouter.reasoningReplay = .replay(scope: .allTurns)
+    }
     let danglingSession = LanguageModelSession(model: danglingModel)
     _ = try await danglingSession.respond(to: "First")
     _ = try await danglingSession.respond(to: "Second")
@@ -743,10 +734,10 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(dualSignedRound1.utf8)]),
       .stream(chunks: [Data(finalRound.utf8)]),
     ])
-    let dupModel = OpenAIResponsesModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: dupTransport),
-    )
+    let dupModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: dupTransport,
+    ).responsesModel(id: "anthropic/claude-sonnet-4")
     _ = try await LanguageModelSession(model: dupModel, tools: [OpenRouterPriceTool()]).respond(to: "Milk?")
     let dupReq2 = try TestJSON.parse(try #require(dupTransport.recordedRequests[1].body))
     let dupReasonings = try #require(dupReq2["input"]?.arrayValue).filter { $0["type"] == .string("reasoning") }
@@ -763,12 +754,15 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(imageReasoningTurn1.utf8)]),
       .stream(chunks: [Data(finalRound.utf8)]),
     ])
-    let visionModel = OpenAIResponsesModel.openRouter(
+    let visionModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: imageCaptureTransport,
+    ).responsesModel(
       id: "anthropic/claude-sonnet-4",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: imageCaptureTransport),
       support: .init(capabilities: [.vision, .reasoning]),
-      openRouter: .init(reasoningReplay: .replay(scope: .allTurns)),
-    )
+    ) {
+      $0.openRouter.reasoningReplay = .replay(scope: .allTurns)
+    }
     let visionSession = LanguageModelSession(model: visionModel)
     _ = try await visionSession.respond(to: "Turn 1")
 
@@ -781,18 +775,18 @@ struct OpenRouterReasoningReplayTests {
     // Without .vision (allowsImageReplay == false), core validateReplay rejects it BEFORE authentication.
     let noVisionAuthCalls = Mutex<Int>(0)
     let noVisionTransport = StubHTTPTransport()
-    let noVisionModel = OpenAIResponsesModel.openRouter(
+    let noVisionModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey {
+        noVisionAuthCalls.withLock { $0 += 1 }
+        return "sk-never"
+      },
+      transport: noVisionTransport,
+    ).responsesModel(
       id: "anthropic/claude-sonnet-4",
-      endpoint: RemoteEndpoint.openRouter(
-        authentication: .apiKey {
-          noVisionAuthCalls.withLock { $0 += 1 }
-          return "sk-never"
-        },
-        transport: noVisionTransport,
-      ),
       support: .init(capabilities: [.reasoning]),
-      openRouter: .init(reasoningReplay: .replay(scope: .allTurns)),
-    )
+    ) {
+      $0.openRouter.reasoningReplay = .replay(scope: .allTurns)
+    }
     do {
       _ = try await LanguageModelSession(model: noVisionModel, transcript: visionSession.transcript)
         .respond(to: "Turn 2 without vision")
@@ -810,29 +804,32 @@ struct OpenRouterReasoningReplayTests {
 
       """
     let fileCaptureTransport = StubHTTPTransport([.stream(chunks: [Data(fileReasoningTurn1.utf8)])])
-    let fileCaptureModel = OpenAIResponsesModel.openRouter(
+    let fileCaptureModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: fileCaptureTransport,
+    ).responsesModel(
       id: "anthropic/claude-sonnet-4",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: fileCaptureTransport),
       support: .init(capabilities: [.vision, .reasoning], fileInputs: [.document(.pdf)]),
-      openRouter: .init(reasoningReplay: .replay(scope: .allTurns)),
-    )
+    ) {
+      $0.openRouter.reasoningReplay = .replay(scope: .allTurns)
+    }
     let fileSession = LanguageModelSession(model: fileCaptureModel)
     _ = try await fileSession.respond(to: "Turn 1")
 
     let fileAuthCalls = Mutex<Int>(0)
     let fileReplayTransport = StubHTTPTransport()
-    let fileReplayModel = OpenAIResponsesModel.openRouter(
+    let fileReplayModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey {
+        fileAuthCalls.withLock { $0 += 1 }
+        return "sk-never"
+      },
+      transport: fileReplayTransport,
+    ).responsesModel(
       id: "anthropic/claude-sonnet-4",
-      endpoint: RemoteEndpoint.openRouter(
-        authentication: .apiKey {
-          fileAuthCalls.withLock { $0 += 1 }
-          return "sk-never"
-        },
-        transport: fileReplayTransport,
-      ),
       support: .init(capabilities: [.vision, .reasoning], fileInputs: [.document(.pdf)]),
-      openRouter: .init(reasoningReplay: .replay(scope: .allTurns)),
-    )
+    ) {
+      $0.openRouter.reasoningReplay = .replay(scope: .allTurns)
+    }
     do {
       _ = try await LanguageModelSession(model: fileReplayModel, transcript: fileSession.transcript)
         .respond(to: "Turn 2")
@@ -866,11 +863,12 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(turn1SSE.utf8)]),
       .stream(chunks: [Data(turn2SSE.utf8)]),
     ])
-    let model = OpenAIChatCompletionsModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: transport),
-      openRouter: .init(reasoningReplay: .replay(scope: .allTurns)),
-    )
+    let model = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: transport,
+    ).chatModel(id: "anthropic/claude-sonnet-4") {
+      $0.openRouter.reasoningReplay = .replay(scope: .allTurns)
+    }
     let session = LanguageModelSession(model: model)
     _ = try await session.respond(to: "First")
 
@@ -918,10 +916,10 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(round1SSE.utf8)]),
       .stream(chunks: [Data(round2SSE.utf8)]),
     ])
-    let model = OpenAIChatCompletionsModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: transport),
-    )
+    let model = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: transport,
+    ).chatModel(id: "anthropic/claude-sonnet-4")
     let reply = try await LanguageModelSession(model: model, tools: [OpenRouterPriceTool()]).respond(to: "Matcha?")
     #expect(reply.content == "Matcha is 5.")
 
@@ -954,10 +952,10 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(round1SSE.utf8)]),
       .stream(chunks: [Data(round2SSE.utf8)]),
     ])
-    let model = OpenAIChatCompletionsModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: transport),
-    )
+    let model = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: transport,
+    ).chatModel(id: "anthropic/claude-sonnet-4")
     let reply = try await LanguageModelSession(model: model, tools: [OpenRouterPriceTool()]).respond(to: "Chai?")
     #expect(reply.content == "Chai is 5.")
 
@@ -993,10 +991,10 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(mixedRound1.utf8)]),
       .stream(chunks: [Data(mixedRound2.utf8)]),
     ])
-    let mixedModel = OpenAIChatCompletionsModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: mixedTransport),
-    )
+    let mixedModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: mixedTransport,
+    ).chatModel(id: "anthropic/claude-sonnet-4")
     let mixedSession = LanguageModelSession(model: mixedModel, tools: [OpenRouterPriceTool()])
     let mixedReply = try await mixedSession.respond(to: "Mocha?")
     #expect(mixedReply.content == "Mocha is 5.")
@@ -1033,10 +1031,10 @@ struct OpenRouterReasoningReplayTests {
       .stream(chunks: [Data(plainRound1.utf8)]),
       .stream(chunks: [Data(plainRound2.utf8)]),
     ])
-    let plainModel = OpenAIChatCompletionsModel.openRouter(
-      id: "deepseek/deepseek-r1",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: plainTransport),
-    )
+    let plainModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: plainTransport,
+    ).chatModel(id: "deepseek/deepseek-r1")
     let plainReply = try await LanguageModelSession(model: plainModel, tools: [OpenRouterPriceTool()]).respond(
       to: "Tea?"
     )
@@ -1055,10 +1053,10 @@ struct OpenRouterReasoningReplayTests {
 
       """
     let summaryTransport = StubHTTPTransport([.stream(chunks: [Data(emptyTextSummarySSE.utf8)])])
-    let summaryModel = OpenAIChatCompletionsModel.openRouter(
-      id: "google/gemini-2.5-pro",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: summaryTransport),
-    )
+    let summaryModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: summaryTransport,
+    ).chatModel(id: "google/gemini-2.5-pro")
     let summarySession = LanguageModelSession(model: summaryModel)
     _ = try await summarySession.respond(to: "Summarize")
     let summaryText = summarySession.transcript.compactMap { entry -> String? in

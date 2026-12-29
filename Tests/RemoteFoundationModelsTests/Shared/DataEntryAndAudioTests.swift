@@ -269,7 +269,7 @@
           id: "op-1", contentType: opusMimeType, content: Data([0x4F, 0x67, 0x67, 0x53]),
         )
         #expect(try GeneratedAudio(opusEntry).contentType == opusMimeType)
-        let chat = OpenAIChatCompletionsModel(id: "gpt-audio-1.5", endpoint: .openAI(authentication: .none))
+        let chat = RemoteEndpoint.openAI(authentication: .none).chatModel(id: "gpt-audio-1.5")
         #expect(try await chat.supportsDataEntryType(opusMimeType))
       }
     }
@@ -279,10 +279,10 @@
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
       let openAI = RemoteEndpoint.openAI(authentication: .none)
-      let responses = OpenAIResponsesModel(id: "gpt-5", endpoint: openAI)
-      let chat = OpenAIChatCompletionsModel(id: "gpt-audio-1.5", endpoint: openAI)
-      let gemini = GeminiInteractionsModel(id: "gemini-3", endpoint: .gemini(authentication: .none))
-      let neutral = OpenAIResponsesModel(id: "gpt-5", endpoint: openAI, support: .default)
+      let responses = openAI.responsesModel(id: "gpt-5")
+      let chat = openAI.chatModel(id: "gpt-audio-1.5")
+      let gemini = RemoteEndpoint.gemini(authentication: .none).interactionsModel(id: "gemini-3")
+      let neutral = openAI.responsesModel(id: "gpt-5", support: .default)
 
       #expect(try await responses.supportsDataEntryType(.png))
       #expect(try await responses.supportsDataEntryType(.svg))
@@ -319,14 +319,14 @@
         try .sseFixture(named: "gemini-text-streaming.sse"),
       ])
 
-      let chat = OpenAIChatCompletionsModel(
-        id: "gpt-audio-1.5", endpoint: .openAI(authentication: .none, transport: transport),
+      let chat = RemoteEndpoint.openAI(authentication: .none, transport: transport).chatModel(
+        id: "gpt-audio-1.5"
       )
-      let responses = OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: .openAI(authentication: .none, transport: transport),
+      let responses = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
+        id: "gpt-6.3-astra"
       )
-      let gemini = GeminiInteractionsModel(
-        id: "gemini-3", endpoint: .gemini(authentication: .none, transport: transport),
+      let gemini = RemoteEndpoint.gemini(authentication: .none, transport: transport).interactionsModel(
+        id: "gemini-3"
       )
 
       // 1. Chat Completions encodes WAV as `input_audio: { data, format: "wav" }`.
@@ -384,11 +384,11 @@
         throw CancellationError()
       }
       let transport = StubHTTPTransport()
-      let responses = OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: .openAI(authentication: failAuth, transport: transport),
+      let responses = RemoteEndpoint.openAI(authentication: failAuth, transport: transport).responsesModel(
+        id: "gpt-6.3-astra"
       )
-      let chat = OpenAIChatCompletionsModel(
-        id: "gpt-audio-1.5", endpoint: .openAI(authentication: failAuth, transport: transport),
+      let chat = RemoteEndpoint.openAI(authentication: failAuth, transport: transport).chatModel(
+        id: "gpt-audio-1.5"
       )
 
       // Invalid WAV header rejected before auth.
@@ -411,8 +411,8 @@
           Attachment(linearPCMData: Data([0, 1, 2]), sampleRate: 16_000)
         }
       }
-      let geminiFail = GeminiInteractionsModel(
-        id: "gemini-3", endpoint: .gemini(authentication: failAuth, transport: transport),
+      let geminiFail = RemoteEndpoint.gemini(authentication: failAuth, transport: transport).interactionsModel(
+        id: "gemini-3"
       )
       await #expect(throws: LanguageModelError.self) {
         try await LanguageModelSession(model: geminiFail).respond {
@@ -463,11 +463,11 @@
         try .sseFixture(named: "openai-responses-basic-stream.sse"),
         try .sseFixture(named: "gemini-text-streaming.sse"),
       ])
-      let respOK = OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: .openAI(authentication: .none, transport: mediaTransport),
+      let respOK = RemoteEndpoint.openAI(authentication: .none, transport: mediaTransport).responsesModel(
+        id: "gpt-6.3-astra"
       )
-      let geminiOK = GeminiInteractionsModel(
-        id: "gemini-3", endpoint: .gemini(authentication: .none, transport: mediaTransport),
+      let geminiOK = RemoteEndpoint.gemini(authentication: .none, transport: mediaTransport).interactionsModel(
+        id: "gemini-3"
       )
       try await LanguageModelSession(model: respOK, transcript: history).respond(to: "Done")
       try await LanguageModelSession(model: geminiOK, transcript: history).respond(to: "Done")

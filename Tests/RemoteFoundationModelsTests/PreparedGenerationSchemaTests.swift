@@ -798,7 +798,7 @@ struct PreparedGenerationSchemaTests {
       },
       transport: transport,
     )
-    let session = LanguageModelSession(model: OpenAIResponsesModel(id: "test", endpoint: endpoint))
+    let session = LanguageModelSession(model: endpoint.responsesModel(id: "test"))
     do {
       try await session.respond(to: "Choose", generating: PreparedChoice.self)
       Issue.record("Expected the root union to be rejected")

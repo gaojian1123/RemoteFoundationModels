@@ -8,7 +8,7 @@ Configure regional OpenRouter endpoints, attribution headers, provider routing p
 
 ### Regional Endpoints, Attribution Headers, and Model Discovery
 
-Use `RemoteEndpoint.openRouter(...)` to target OpenRouter's official v1 API prefix without `try`, or pass a custom proxy `baseURL` with `try`:
+Use `RemoteEndpoint.openRouter(...)` to construct an ``OpenRouterEndpoint`` (`RemoteEndpoint<OpenRouterAPI>`) targeting OpenRouter's official v1 API prefix without `try`, or pass a custom proxy `baseURL` with `try`:
 
 ```swift
 import FoundationModels
@@ -37,31 +37,27 @@ let proxy = try RemoteEndpoint.openRouter(
 
 ``OpenRouterRegion`` provides ``OpenRouterRegion/global`` (`https://openrouter.ai/api/v1`), ``OpenRouterRegion/eu`` (`https://eu.openrouter.ai/api/v1`), and ``OpenRouterRegion/us`` (`https://us.openrouter.ai/api/v1`). Non-blank `referer` and `title` values are attached as `HTTP-Referer` and `X-OpenRouter-Title` headers. Supplying a conflicting value in `extraHeaders` fails before dispatch with ``RemoteModelError/invalidConfiguration(message:)``.
 
-Call ``RemoteEndpoint/listModels(requestTimeout:retryPolicy:maxPages:)`` on the same ``OpenAIEndpoint`` for model discovery. Catalog `GET .../models` requests carry your authentication and attribution headers without injecting inference-only routing fields.
+Call ``RemoteEndpoint/listModels(requestTimeout:retryPolicy:maxPages:)`` on the same ``OpenRouterEndpoint`` for model discovery. Catalog `GET .../models` requests carry your authentication and attribution headers without injecting inference-only routing fields.
 
 ### Upstream Provider Routing Preferences
 
-Pass ``OpenRouterOptions`` with ``OpenRouterProviderPreferences`` to `OpenAIResponsesModel.openRouter(...)` or `OpenAIChatCompletionsModel.openRouter(...)`. The `provider` object is serialized only when at least one preference is set:
+Configure OpenRouter routing, protocol options, and observers inside the single `configure` trailing `inout` closure on ``OpenRouterEndpoint``'s `responsesModel(id:support:hostedTools:configure:)` or `chatModel(id:support:configure:)` factory. The closure receives an ``OpenRouterModelConfiguration`` seeded with the dialect's default `Options` and ``OpenRouterOptions/default``: mutable properties on ``OpenRouterModelConfiguration/options`` are forwarded directly onto `$0` via `@dynamicMemberLookup` (for example `$0.execution.retryPolicy = .disabled`), while OpenRouter-specific routing, fallback, and replay preferences live under the explicit `$0.openRouter` namespace (``OpenRouterOptions`` / ``OpenRouterProviderPreferences``). The `provider` object is serialized only when at least one preference is set:
 
 ```swift
-let provider = OpenRouterProviderPreferences(
-  order: ["anthropic", "amazon-bedrock"],
-  allowFallbacks: true,
-  requireParameters: true,
-  dataCollection: .deny,
-  zdr: true,
-  quantizations: [.bf16, .fp8],
-  sort: .by(.latency, partition: .model),
-  preferredMinThroughput: .percentiles(p50: 40, p90: 25),
-  preferredMaxLatency: .scalar(2.0),
-  maxPrice: OpenRouterMaxPrice(prompt: 5.0, completion: 15.0)
-)
-
-let model = OpenAIResponsesModel.openRouter(
-  id: "anthropic/claude-sonnet-4",
-  endpoint: global,
-  openRouter: OpenRouterOptions(provider: provider)
-)
+let model = global.responsesModel(id: "anthropic/claude-sonnet-4") {
+  $0.openRouter.provider = OpenRouterProviderPreferences(
+    order: ["anthropic", "amazon-bedrock"],
+    allowFallbacks: true,
+    requireParameters: true,
+    dataCollection: .deny,
+    zdr: true,
+    quantizations: [.bf16, .fp8],
+    sort: .by(.latency, partition: .model),
+    preferredMinThroughput: .percentiles(p50: 40, p90: 25),
+    preferredMaxLatency: .scalar(2.0),
+    maxPrice: OpenRouterMaxPrice(prompt: 5.0, completion: 15.0)
+  )
+}
 ```
 
 Key routing controls:
@@ -84,10 +80,7 @@ let fast = OpenRouterRoutingVariant.nitro.applying(to: "meta-llama/llama-4-maver
 let exacto = OpenRouterModelID.applying(.exacto, to: "deepseek/deepseek-r1:free")
 
 // Dynamic router aliases
-let autoModel = OpenAIChatCompletionsModel.openRouter(
-  id: OpenRouterRouter.auto.modelID,
-  endpoint: global
-)
+let autoModel = global.chatModel(id: OpenRouterRouter.auto.modelID)
 let fastFree = OpenRouterRouter.free.with(.nitro)
 ```
 
@@ -96,13 +89,9 @@ let fastFree = OpenRouterRouter.free.with(.nitro)
 Configure cross-model failover using either ``OpenRouterOptions/models`` or ``OpenRouterOptions/fallbacks``:
 
 ```swift
-let failover = OpenAIChatCompletionsModel.openRouter(
-  id: "anthropic/claude-sonnet-4",
-  endpoint: global,
-  openRouter: OpenRouterOptions(
-    fallbacks: ["openai/gpt-6.2-sol", "google/gemini-3.5-pro"]
-  )
-)
+let failover = global.chatModel(id: "anthropic/claude-sonnet-4") {
+  $0.openRouter.fallbacks = ["openai/gpt-6.2-sol", "google/gemini-3.5-pro"]
+}
 ```
 
 - `models` and `fallbacks` are **mutually exclusive**. In both cases the model's primary `id` is sent in `model` (tried first), and the failover list is serialized to OpenRouter's `models` array on OpenAI Chat Completions and Responses endpoints.
@@ -111,23 +100,21 @@ let failover = OpenAIChatCompletionsModel.openRouter(
 
 ### Observing Cost, Upstream Provider, and Served Model
 
-Pass an ``OpenRouterResponseMetadataObserver`` to `OpenAIResponsesModel.openRouter(...)` or `OpenAIChatCompletionsModel.openRouter(...)` to receive ``OpenRouterResponseMetadata`` (`billedCost`, `provider`, and `servedModelID`) decoded in the exact same SSE or unary pass as the response stream:
+Set ``OpenRouterModelConfiguration/responseMetadataObserver`` (an ``OpenRouterResponseMetadataObserver``) inside the `configure` closure on ``OpenRouterEndpoint``'s `responsesModel(...)` or `chatModel(...)` factory to receive ``OpenRouterResponseMetadata`` (`billedCost`, `provider`, and `servedModelID`) decoded in the exact same SSE or unary pass as the response stream:
 
 ```swift
-let model = OpenAIChatCompletionsModel.openRouter(
-  id: OpenRouterModelID.auto,
-  endpoint: global,
-  tokenUsageObserver: { usage in
+let model = global.chatModel(id: OpenRouterModelID.auto) {
+  $0.tokenUsageObserver = { usage in
     print("Tokens: \(usage.inputTokens) in / \(usage.outputTokens) out")
-  },
-  responseMetadataObserver: { metadata in
+  }
+  $0.responseMetadataObserver = { metadata in
     print("Cost: \(metadata.billedCost ?? 0), provider: \(metadata.provider ?? "-"), model: \(metadata.servedModelID ?? "-")")
   }
-)
+}
 ```
 
 - The observer is stored on the model alongside ``TokenUsageObserver``, **outside** keyless `Executor.Configuration`, so closures never affect executor identity.
-- On `OpenAIResponsesModel.openRouter(...)`, attaching `responseMetadataObserver` automatically sends `X-OpenRouter-Metadata: enabled` on inference requests so OpenRouter includes upstream provider metadata (unless `X-OpenRouter-Metadata` is already set in `extraHeaders`; `listModels()` is unchanged).
+- On `OpenRouterEndpoint.responsesModel(...)`, setting `$0.responseMetadataObserver` inside `configure` automatically sends `X-OpenRouter-Metadata: enabled` on inference requests so OpenRouter includes upstream provider metadata (unless `X-OpenRouter-Metadata` is already set in `extraHeaders`; `listModels()` is unchanged).
 - Like ``TokenUsageObserver``, it fires before client-side structured-output or tool-argument validation throws `GeneratedContent.ParsingError`, so consumed spend is still recorded on invalid generations.
 - Failed and cancelled attempts never invoke the observer.
 
@@ -142,7 +129,7 @@ Control cross-turn reasoning replay with ``OpenRouterOptions/reasoningReplay`` (
 
 ### Inspecting Attached Configuration
 
-Both concrete model types expose an optional ``OpenAIChatCompletionsModel/openRouterOptions`` / ``OpenAIResponsesModel/openRouterOptions`` read-back property (returning `nil` on official instances or models created with `.compatible(...)`):
+Both concrete model types expose an optional ``OpenAIChatCompletionsModel/openRouterOptions`` / ``OpenAIResponsesModel/openRouterOptions`` read-back property (returning `nil` on official instances or models created with `compatibleChatModel(...)` / `compatibleResponsesModel(...)`):
 
 ```swift
 if let routing = model.openRouterOptions {

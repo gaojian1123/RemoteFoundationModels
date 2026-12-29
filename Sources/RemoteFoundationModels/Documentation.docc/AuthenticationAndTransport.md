@@ -13,7 +13,7 @@ let endpoint = try RemoteEndpoint.openAI(
   extraHeaders: ["X-Tenant-ID": tenant]
 )
 let available = try await endpoint.listModels()
-let model = OpenAIResponsesModel(id: "gpt-6.2-sol", endpoint: endpoint)
+let model = endpoint.responsesModel(id: "gpt-6.2-sol")
 ```
 
 Executor configurations are opaque `Hashable & Sendable` values. The operation address (including the native Gemini version), model ID, ``ModelSupport``, and model options determine executor identity. Credentials, additional headers, transports, callbacks, and URL user information, query, and fragment do not. Routing queries such as `api-version` come from the runtime endpoint only when the operation paths match. A direct executor call rejects a model with a different scheme, host, or effective port with ``RemoteModelError/invalidConfiguration(message:)`` before looking up credentials. Store application preferences separately from model options.
@@ -45,17 +45,15 @@ Your app chooses the endpoint, obtains consent, and decides what to send, save, 
 
 Keep transcripts separate by account and tenant. Their [replay metadata](doc:StructuredOutputAndTools#Reasoning-Continuity-Pruning-and-Origin-Isolation) can contain complete URLs with temporary credentials. Treat [structured error details](doc:ErrorHandlingAndRetries) as sensitive too. The library doesn't save transcripts to disk or send usage reports to an analytics service.
 
-Pass a ``TokenUsageObserver`` to a model to receive ``RemoteTokenUsage`` for completed attempts, including output that subsequently fails client-side validation. Failed or cancelled attempts do not contribute usage. If a Gemini continuation fails, the observer still receives the total from previously completed hops once.
+Set ``RemoteModelConfiguration/tokenUsageObserver`` inside the model factory's `configure` closure (alongside any protocol options forwarded via `@dynamicMemberLookup`) to receive ``RemoteTokenUsage`` for completed attempts, including output that subsequently fails client-side validation. Failed or cancelled attempts do not contribute usage. If a Gemini continuation fails, the observer still receives the total from previously completed hops once.
 
 ```swift
-let model = OpenAIResponsesModel(
-  id: "gpt-6.2-sol",
-  endpoint: endpoint,
-  tokenUsageObserver: { usage in
+let model = endpoint.responsesModel(id: "gpt-6.2-sol") {
+  $0.tokenUsageObserver = { usage in
     print("Input: \(usage.inputTokens), cached: \(usage.cachedInputTokens)")
     print("Output: \(usage.outputTokens), reasoning: \(usage.reasoningTokens)")
   }
-)
+}
 ```
 
 Output tokens already include reasoning tokens. Gemini reports them separately, so the adapter sets `output.totalTokenCount` to `total_output_tokens + total_thought_tokens` and `output.reasoningTokenCount` to `total_thought_tokens`. For `requires_action` or a tool-only turn, it attaches usage to `.toolCalls`, falling back to `.reasoning` if there is no tool-call entry.

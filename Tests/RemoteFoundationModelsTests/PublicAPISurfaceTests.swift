@@ -46,17 +46,59 @@ private struct ReadmeWeatherTool: Tool {
 
 @Suite("Single-import public interface")
 struct PublicAPISurfaceTests {
-  @Test("A send-only transport supplies a catalog whose identifiers work across model constructors")
+  @Test("A send-only transport supplies a catalog whose identifiers work across endpoint model factories")
   func consumerTransport() async throws {
-    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: ConsumerTransport())
-    let models = try await endpoint.listModels(requestTimeout: .seconds(15), retryPolicy: .disabled)
+    func discover<API: OpenAICompatibleAPI>(
+      _ endpoint: RemoteEndpoint<API>
+    ) async throws -> [DiscoveredModel] {
+      try await endpoint.listModels(requestTimeout: .seconds(15), retryPolicy: .disabled)
+    }
+
+    let endpoint: OpenAIEndpoint = .openAI(authentication: .none, transport: ConsumerTransport())
+    let models = try await discover(endpoint)
     let selected = try #require(models.first)
     #expect(selected.id == "consumer-model")
-    let model = OpenAIResponsesModel(id: selected.id, endpoint: endpoint)
-    #expect(model.endpoint.baseURL == endpoint.baseURL)
+    let model = endpoint.responsesModel(id: selected.id)
+    #expect(model.baseURL == endpoint.baseURL)
     #expect(model.id == selected.id)
     #expect(model.endpointURL.absoluteString == "https://api.openai.com/v1/responses")
-    #expect(OpenAIChatCompletionsModel(id: selected.id, endpoint: endpoint).endpointURL.path == "/v1/chat/completions")
+    #expect(endpoint.chatModel(id: selected.id).endpointURL.path == "/v1/chat/completions")
+  }
+
+  @Test(
+    "Official endpoint factories forward Options via @dynamicMemberLookup and configure observers in one closure"
+  )
+  func endpointInoutOptionsPreserveDefaults() {
+    let openAI = RemoteEndpoint.openAI(authentication: .none)
+    let chat = openAI.chatModel(id: "gpt-6-luna") {
+      #expect($0.execution.retryPolicy == .default)
+      $0.execution.retryPolicy = .disabled
+      $0.tokenUsageObserver = { _ in }
+    }
+    #expect(chat.options.execution.retryPolicy == .disabled)
+    #expect(chat.options.execution.requestTimeout == ExecutionPolicy.default.requestTimeout)
+    #expect(chat.options.structuredOutput == .default)
+    #expect(chat.options.tools.schema.strict)
+    #expect(chat.baseURL == RemoteEndpoint.openAIBaseURL)
+
+    let responses = openAI.responsesModel(id: "gpt-6.2-sol") {
+      $0.maxToolCalls = 3
+    }
+    #expect(responses.options.maxToolCalls == 3)
+    #expect(responses.options.reasoningScope == .currentTurn)
+    #expect(responses.options.structuredOutput == .default)
+    #expect(responses.baseURL == RemoteEndpoint.openAIBaseURL)
+
+    let gemini = RemoteEndpoint.gemini(apiVersion: .v1, authentication: .none)
+    let interactions = gemini.interactionsModel(id: "gemini-3.5-flash-lite") {
+      $0.maxContinuations = 0
+      $0.tokenUsageObserver = { _ in }
+    }
+    #expect(interactions.options.maxContinuations == 0)
+    #expect(interactions.options.thinkingSummaries == .auto)
+    #expect(interactions.options.cacheWrites == .providerDefault)
+    #expect(interactions.baseURL == RemoteEndpoint.geminiBaseURL)
+    #expect(interactions.apiVersion == .v1)
   }
 
   @Test("Runtime credentials, headers, transports and observers do not participate in executor identity")
@@ -66,12 +108,12 @@ struct PublicAPISurfaceTests {
       baseURL: first.baseURL, authentication: .headers { ["api-key": "other"] }, extraHeaders: ["X-Tenant": "b"],
       transport: ConsumerTransport(),
     )
-    let a = OpenAIResponsesModel(id: "sample", endpoint: first, tokenUsageObserver: { _ in })
-    let b = OpenAIResponsesModel(id: "sample", endpoint: second)
+    let a = first.responsesModel(id: "sample") { $0.tokenUsageObserver = { _ in } }
+    let b = second.responsesModel(id: "sample")
     #expect(Set([a.executorConfiguration, b.executorConfiguration]).count == 1)
     #expect(
-      OpenAIChatCompletionsModel(id: "sample", endpoint: first).executorConfiguration
-        == OpenAIChatCompletionsModel(id: "sample", endpoint: second).executorConfiguration)
+      first.chatModel(id: "sample").executorConfiguration
+        == second.chatModel(id: "sample").executorConfiguration)
     let chatVariants: [OpenAIChatCompletionsModel.Options] = [
       .default,
       .init(imageEncoding: .losslessPNG),
@@ -83,11 +125,11 @@ struct PublicAPISurfaceTests {
       .init(audioReplay: .serverIDWhenUnexpired),
       .init(webSearch: .init()),
     ]
-    let chatOptionConfigurations = chatVariants.map {
-      OpenAIChatCompletionsModel(id: "sample", endpoint: first, options: $0).executorConfiguration
+    let chatOptionConfigurations = chatVariants.map { variant in
+      first.chatModel(id: "sample") { $0.options = variant }.executorConfiguration
     }
     #expect(Set(chatOptionConfigurations).count == chatVariants.count)
-    #expect(a.executorConfiguration != OpenAIResponsesModel(id: "other", endpoint: first).executorConfiguration)
+    #expect(a.executorConfiguration != first.responsesModel(id: "other").executorConfiguration)
     let variants: [OpenAIResponsesModel.Options] = [
       .default,
       .init(imageEncoding: .losslessPNG),
@@ -98,19 +140,19 @@ struct PublicAPISurfaceTests {
       .init(reasoningScope: .allTurns),
       .init(maxToolCalls: 4),
     ]
-    let optionConfigurations = variants.map {
-      OpenAIResponsesModel(id: "sample", endpoint: first, options: $0).executorConfiguration
+    let optionConfigurations = variants.map { variant in
+      first.responsesModel(id: "sample") { $0.options = variant }.executorConfiguration
     }
-    let responsesWithSearch = OpenAIResponsesModel(id: "sample", endpoint: first, hostedTools: [.webSearch()])
+    let responsesWithSearch = first.responsesModel(id: "sample", hostedTools: [.webSearch()])
     #expect(a.hostedTools.isEmpty)
     #expect(responsesWithSearch.hostedTools == [.webSearch()])
     let hostedToolConfigurations = [
       responsesWithSearch.executorConfiguration,
-      OpenAIResponsesModel(
-        id: "sample", endpoint: first, hostedTools: [.imageGeneration(.init(partialImages: 2))],
+      first.responsesModel(
+        id: "sample", hostedTools: [.imageGeneration(.init(partialImages: 2))],
       ).executorConfiguration,
-      OpenAIResponsesModel(
-        id: "sample", endpoint: first,
+      first.responsesModel(
+        id: "sample",
         hostedTools: [
           .shell(
             .init(
@@ -121,12 +163,12 @@ struct PublicAPISurfaceTests {
               )))
         ],
       ).executorConfiguration,
-      OpenAIResponsesModel(
-        id: "sample", endpoint: first,
+      first.responsesModel(
+        id: "sample",
         hostedTools: [.codeInterpreter(.init(container: .auto(networkPolicy: .disabled)))],
       ).executorConfiguration,
-      OpenAIResponsesModel(
-        id: "sample", endpoint: first,
+      first.responsesModel(
+        id: "sample",
         hostedTools: [
           .fileSearch(
             .init(
@@ -136,8 +178,8 @@ struct PublicAPISurfaceTests {
             ))
         ],
       ).executorConfiguration,
-      OpenAIResponsesModel(
-        id: "sample", endpoint: first,
+      first.responsesModel(
+        id: "sample",
         hostedTools: [
           .webSearch(
             .init(
@@ -152,17 +194,18 @@ struct PublicAPISurfaceTests {
       Set(optionConfigurations + hostedToolConfigurations).count == variants.count + hostedToolConfigurations.count)
 
     let geminiEndpoint = RemoteEndpoint.gemini(authentication: .none)
-    let geminiDefault = GeminiInteractionsModel(id: "sample", endpoint: geminiEndpoint)
-    let geminiWithSearch = GeminiInteractionsModel(
-      id: "sample", endpoint: geminiEndpoint, hostedTools: [.googleSearch()],
+    let geminiDefault = geminiEndpoint.interactionsModel(id: "sample")
+    let geminiWithSearch = geminiEndpoint.interactionsModel(
+      id: "sample", hostedTools: [.googleSearch()],
     )
     #expect(geminiDefault.hostedTools.isEmpty)
+    #expect(geminiDefault.baseURL == geminiEndpoint.baseURL)
+    #expect(geminiDefault.apiVersion == .v1beta)
     #expect(geminiWithSearch.hostedTools == [.googleSearch()])
     let geminiConfigs = [
       geminiDefault.executorConfiguration,
       geminiWithSearch.executorConfiguration,
-      GeminiInteractionsModel(id: "sample", endpoint: geminiEndpoint, hostedTools: [.codeExecution])
-        .executorConfiguration,
+      geminiEndpoint.interactionsModel(id: "sample", hostedTools: [.codeExecution]).executorConfiguration,
     ]
     #expect(Set(geminiConfigs).count == geminiConfigs.count)
   }
@@ -189,11 +232,9 @@ struct PublicAPISurfaceTests {
   func adapterFilePresets() async throws {
     let gateway = try #require(URL(string: "https://gateway.example.test"))
     let openAI = try RemoteEndpoint.openAI(baseURL: gateway, authentication: .none)
-    let chat = OpenAIChatCompletionsModel(id: "sample", endpoint: openAI)
-    let responses = OpenAIResponsesModel(id: "sample", endpoint: openAI)
-    let gemini = GeminiInteractionsModel(
-      id: "sample", endpoint: try .gemini(baseURL: gateway, authentication: .none),
-    )
+    let chat = openAI.chatModel(id: "sample")
+    let responses = openAI.responsesModel(id: "sample")
+    let gemini = try RemoteEndpoint.gemini(baseURL: gateway, authentication: .none).interactionsModel(id: "sample")
     #expect(chat.support == .openAIChatCompletions)
     #expect(responses.support == .openAIResponses)
     #expect(gemini.support == .geminiInteractions)
@@ -214,11 +255,13 @@ struct PublicAPISurfaceTests {
   @Test("Models sharing options keep separate capabilities, file inputs, and executor identities")
   func sharedOptions() async throws {
     let endpoint = RemoteEndpoint.openAI(authentication: .none)
-    let options = OpenAIResponsesModel.Options(imageEncoding: .losslessPNG)
-    func model(_ support: ModelSupport) -> OpenAIResponsesModel {
-      OpenAIResponsesModel(id: "sample", endpoint: endpoint, support: support, options: options)
+    let configureModel: (inout RemoteModelConfiguration<OpenAIResponsesModel.Options>) -> Void = {
+      $0.imageEncoding = .losslessPNG
     }
-    let standard = OpenAIResponsesModel(id: "sample", endpoint: endpoint, options: options)
+    func model(_ support: ModelSupport) -> OpenAIResponsesModel {
+      endpoint.responsesModel(id: "sample", support: support, configure: configureModel)
+    }
+    let standard = endpoint.responsesModel(id: "sample", configure: configureModel)
     let noFeatures = model(.init(capabilities: []))
     let textFiles = model(.init(fileInputs: [.utf8Text]))
     let files = model(.init(fileInputs: [.utf8Text, .document(.pdf)]))
@@ -244,20 +287,14 @@ struct PublicAPISurfaceTests {
   @Test("Image encoding and PDF support cannot add vision", arguments: [false, true])
   func declaredCapabilities(pdfEnabled: Bool) async throws {
     let openAI = RemoteEndpoint.openAI(authentication: .none)
+    let gemini = RemoteEndpoint.gemini(authentication: .none)
     let support = ModelSupport(
       capabilities: [.toolCalling, .reasoning], fileInputs: pdfEnabled ? [.document(.pdf)] : [],
     )
     let models: [any LanguageModel] = [
-      OpenAIChatCompletionsModel(
-        id: "test", endpoint: openAI, support: support, options: .init(imageEncoding: .losslessPNG),
-      ),
-      OpenAIResponsesModel(
-        id: "test", endpoint: openAI, support: support, options: .init(imageEncoding: .losslessPNG),
-      ),
-      GeminiInteractionsModel(
-        id: "test", endpoint: .gemini(authentication: .none), support: support,
-        options: .init(imageEncoding: .losslessPNG),
-      ),
+      openAI.chatModel(id: "test", support: support) { $0.imageEncoding = .losslessPNG },
+      openAI.responsesModel(id: "test", support: support) { $0.imageEncoding = .losslessPNG },
+      gemini.interactionsModel(id: "test", support: support) { $0.imageEncoding = .losslessPNG },
     ]
     for model in models {
       #expect(!model.capabilities.contains(.vision))
@@ -283,7 +320,7 @@ struct PublicAPISurfaceTests {
       },
       transport: ConsumerTransport(),
     )
-    let model = OpenAIResponsesModel(id: "sample", endpoint: endpoint, support: .init(capabilities: []))
+    let model = endpoint.responsesModel(id: "sample", support: .init(capabilities: []))
     let executor = try OpenAIResponsesModel.Executor(configuration: model.executorConfiguration)
     let tool = Transcript.ToolDefinition(
       name: "weather", description: "Forecast", parameters: ReadmeWeatherTool.Arguments.generationSchema,
@@ -296,7 +333,7 @@ struct PublicAPISurfaceTests {
       metadata: [:],
     )
     do {
-      try await executor.respond(to: request, model: .init(id: model.id, endpoint: endpoint), streamingInto: .init())
+      try await executor.respond(to: request, model: endpoint.responsesModel(id: model.id), streamingInto: .init())
       Issue.record("Expected the unsupported capability to be rejected")
     } catch LanguageModelError.unsupportedCapability(let error) {
       #expect(error.capability == feature)
@@ -310,28 +347,27 @@ struct PublicAPISurfaceTests {
       capabilities: [.vision, .guidedGeneration, .toolCalling],
       fileInputs: [.utf8Text, .document(.pdf)],
     )
-    let execution = ExecutionPolicy(requestTimeout: .seconds(90), retryPolicy: .disabled)
-    let responses = OpenAIResponsesModel(
-      id: "gpt-5", endpoint: endpoint, support: support,
-      options: .init(execution: execution, imageEncoding: .losslessPNG),
-      tokenUsageObserver: { usage in
+    let responses = endpoint.responsesModel(id: "gpt-5", support: support) {
+      $0.execution = ExecutionPolicy(requestTimeout: .seconds(90), retryPolicy: .disabled)
+      $0.imageEncoding = .losslessPNG
+      $0.tokenUsageObserver = { usage in
         _ = (usage.inputTokens, usage.outputTokens, usage.cachedInputTokens, usage.reasoningTokens)
-      },
-    )
-    let chat = OpenAIChatCompletionsModel(id: "gpt-4.1", endpoint: endpoint)
+      }
+    }
+    let chat = endpoint.chatModel(id: "gpt-4.1")
     let geminiEndpoint = RemoteEndpoint.gemini(authentication: .apiKey { "test" })
-    let gemini = GeminiInteractionsModel(
-      id: "gemini-2.5-flash", endpoint: geminiEndpoint,
-      options: GeminiInteractionsModel.Options(imageEncoding: .losslessPNG),
+    let gemini = geminiEndpoint.interactionsModel(id: "gemini-2.5-flash") {
+      $0.imageEncoding = .losslessPNG
+    }
+    let proxyEndpoint = try RemoteEndpoint.openAI(
+      baseURL: #require(URL(string: "https://proxy.example.test/v1")),
+      authentication: .none,
     )
-    let proxy = OpenAIChatCompletionsModel(
-      id: "gpt-4.1",
-      endpoint: try .openAI(baseURL: #require(URL(string: "https://proxy.example.test/v1")), authentication: .none),
-      options: OpenAIChatCompletionsModel.Options(
-        structuredOutput: .jsonSchema(.init(strict: false)),
-        tools: .init(schema: .init(strict: false), parallelToolCalls: false),
-      ),
-    )
+    let proxy = proxyEndpoint.chatModel(id: "gpt-4.1") {
+      $0.structuredOutput = .jsonSchema(.init(strict: false))
+      $0.tools.schema.strict = false
+      $0.tools.parallelToolCalls = false
+    }
     #expect(gemini.endpointURL.absoluteString == "https://generativelanguage.googleapis.com/v1beta/interactions")
     #expect(proxy.endpointURL.absoluteString == "https://proxy.example.test/v1/chat/completions")
     #expect(responses.support.fileInputs.contains(.document(.pdf)))

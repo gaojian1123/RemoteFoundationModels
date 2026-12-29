@@ -59,7 +59,7 @@ import FoundationModels
 import RemoteFoundationModels
 
 let openAI = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
-let model = OpenAIResponsesModel(id: "gpt-6.2-sol", endpoint: openAI)
+let model = openAI.responsesModel(id: "gpt-6.2-sol")
 let session = LanguageModelSession(model: model)
 
 let prompt = Prompt("Explain Swift structured concurrency in one paragraph.")
@@ -78,21 +78,19 @@ for try await snapshot in session.streamResponse(to: prompt) {
 使用 **OpenAI Chat Completions** 时，复用 `openAI`，只替换 `model` 的声明：
 
 ```swift
-let model = OpenAIChatCompletionsModel(id: "gpt-6-luna", endpoint: openAI)
+let model = openAI.chatModel(id: "gpt-6-luna")
 ```
 
 使用 **Google Gemini Interactions** 时，将 `openAI` 和 `model` 的声明一起替换为：
 
 ```swift
-let model = GeminiInteractionsModel(
-  id: "gemini-3.5-flash-lite",
-  endpoint: .gemini(authentication: .apiKey(geminiKey))
-)
+let gemini = RemoteEndpoint.gemini(authentication: .apiKey(geminiKey))
+let model = gemini.interactionsModel(id: "gemini-3.5-flash-lite")
 ```
 
 ### OpenRouter 与第三方网关（`RemoteFoundationModelsOpenAICompatible`）
 
-导入 `RemoteFoundationModelsOpenAICompatible` 后，直接在相同的 `OpenAIResponsesModel` 和 `OpenAIChatCompletionsModel` 上配置 OpenRouter、DeepSeek、Ollama、vLLM 或自定义网关：
+导入 `RemoteFoundationModelsOpenAICompatible` 后，为 OpenRouter、DeepSeek、Ollama、vLLM 或自定义网关构造类型化端点，返回相同的具体 `OpenAIResponsesModel` 和 `OpenAIChatCompletionsModel` 类型：
 
 ```swift
 import FoundationModels
@@ -104,21 +102,19 @@ let openRouter = RemoteEndpoint.openRouter(
   referer: "https://myapp.example",
   title: "MyApp"
 )
-let routedModel = OpenAIResponsesModel.openRouter(
-  id: OpenRouterRoutingVariant.nitro.applying(to: "openai/gpt-6.2-sol"),
-  endpoint: openRouter,
-  openRouter: .init(provider: .init(zdr: true, sort: .latency)),
-  responseMetadataObserver: { metadata in
+let routedModel = openRouter.responsesModel(
+  id: OpenRouterRoutingVariant.nitro.applying(to: "openai/gpt-6.2-sol")
+) {
+  $0.openRouter.provider = .init(zdr: true, sort: .latency)
+  $0.responseMetadataObserver = { metadata in
     print("Provider: \(metadata.provider ?? "-"), cost: \(metadata.billedCost ?? 0)")
   }
-)
+}
 
 // DeepSeek 与本地 Ollama / vLLM 预设
-let deepSeek = OpenAIChatCompletionsModel.deepSeek(
-  id: "deepseek-flash",
-  endpoint: .deepSeek(authentication: .apiKey(deepSeekKey))
-)
-let ollama = OpenAIChatCompletionsModel.ollama(id: "qwen3:8b")
+let deepSeek = RemoteEndpoint.deepSeek(authentication: .apiKey(deepSeekKey))
+  .chatModel(id: "deepseek-flash")
+let ollama = RemoteEndpoint.ollama().chatModel(id: "qwen3:8b")
 ```
 
 > [!IMPORTANT]
@@ -129,7 +125,7 @@ let ollama = OpenAIChatCompletionsModel.ollama(id: "qwen3:8b")
 **中文指南**
 
 - [官方核心中文进阶指南（`RemoteFoundationModels`）](Sources/RemoteFoundationModels/Documentation.docc/ChineseGuide.md)：从一张订单出发，配置官方端点或后端代理、提取结构化数据、调用工具查询库存，并按需发送 PDF。
-- [OpenRouter 与第三方网关中文指南（`RemoteFoundationModelsOpenAICompatible`）](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/ChineseGatewayGuide.md)：OpenRouter 路由与回退、DeepSeek、Ollama/vLLM 与通用 `.compatible(...)` 线缆变体配置。
+- [OpenRouter 与第三方网关中文指南（`RemoteFoundationModelsOpenAICompatible`）](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/ChineseGatewayGuide.md)：OpenRouter 路由与回退、DeepSeek、Ollama/vLLM 与通用 `compatibleChatModel` / `compatibleResponsesModel` 线缆变体配置。
 
 **英文专题（`RemoteFoundationModels`）**
 
@@ -143,7 +139,7 @@ let ollama = OpenAIChatCompletionsModel.ollama(id: "qwen3:8b")
 **英文专题（`RemoteFoundationModelsOpenAICompatible`）**
 
 - [OpenRouter 路由、回退与元数据](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/OpenRouterGuide.md)：区域端点、来源标头、供应商路由偏好、路由变体、跨模型回退、费用/实际服务模型观察与推理回放安全。
-- [第三方网关与预设](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/ThirdPartyGateways.md)：DeepSeek、Ollama、vLLM、Meta Responses、Gemini OpenAI 兼容入口与通用 `.compatible(...)` 选项。
+- [第三方网关与预设](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/ThirdPartyGateways.md)：DeepSeek、Ollama、vLLM、Meta Responses、Gemini OpenAI 兼容入口与通用 `compatibleChatModel` / `compatibleResponsesModel` 选项。
 
 [在 Swift Package Index 查看两个产品的英文 API 参考文档](https://swiftpackageindex.com/gaojian1123/RemoteFoundationModels/documentation)。
 

@@ -55,17 +55,11 @@ struct OpenRouterRoutingAndSurfaceTests {
       transport: transport,
     )
 
-    let chatModel = OpenAIChatCompletionsModel.openRouter(
-      id: OpenRouterModelID.applying(.nitro, to: "openai/gpt-5.2"),
-      endpoint: endpoint,
-    )
+    let chatModel = endpoint.chatModel(id: OpenRouterModelID.applying(.nitro, to: "openai/gpt-5.2"))
     let chatReply = try await LanguageModelSession(model: chatModel).respond(to: "Ping")
     #expect(chatReply.content == "Hi from nitro")
 
-    let responsesModel = OpenAIResponsesModel.openRouter(
-      id: OpenRouterRouter.auto.modelID,
-      endpoint: endpoint,
-    )
+    let responsesModel = endpoint.responsesModel(id: OpenRouterRouter.auto.modelID)
     let responsesReply = try await LanguageModelSession(model: responsesModel).respond(to: "Ping")
     #expect(responsesReply.content == "Hi from auto")
 
@@ -91,8 +85,12 @@ struct OpenRouterRoutingAndSurfaceTests {
     #expect(responsesJSON["fallbacks"] == nil)
   }
 
-  @Test("Concrete non-generic .openRouter factories expose isolated read-back accessors and keyless identity")
+  @Test("Endpoint-owned OpenRouter factories expose isolated read-back accessors and keyless identity")
   func nonGenericInteropReadBackAndKeylessIdentity() throws {
+    let openAIEndpoint = try RemoteEndpoint.openAI(
+      baseURL: RemoteEndpoint.openRouterBaseURL,
+      authentication: .apiKey("secret-a"),
+    )
     let endpointA = RemoteEndpoint.openRouter(
       authentication: .apiKey("secret-a"),
       referer: "https://a.example.test",
@@ -111,24 +109,18 @@ struct OpenRouterRoutingAndSurfaceTests {
       authentication: .apiKey("secret-a"),
     )
 
-    let officialChat = OpenAIChatCompletionsModel(id: "openai/gpt-5.2", endpoint: endpointA)
-    let compatibleChat = OpenAIChatCompletionsModel.compatible(id: "openai/gpt-5.2", endpoint: endpointA)
-    let openRouterChatA = OpenAIChatCompletionsModel.openRouter(
-      id: "openai/gpt-5.2",
-      endpoint: endpointA,
-      tokenUsageObserver: { _ in },
-    )
-    let openRouterChatB = OpenAIChatCompletionsModel.openRouter(
-      id: "openai/gpt-5.2",
-      endpoint: endpointB,
-    )
-    let openRouterChatEU = OpenAIChatCompletionsModel.openRouter(
-      id: "openai/gpt-5.2",
-      endpoint: euEndpoint,
-    )
+    let officialChat = openAIEndpoint.chatModel(id: "openai/gpt-5.2")
+    let compatibleChat = openAIEndpoint.compatibleChatModel(id: "openai/gpt-5.2")
+    let openRouterChatA = endpointA.chatModel(id: "openai/gpt-5.2") {
+      $0.tokenUsageObserver = { _ in }
+    }
+    let openRouterChatB = endpointB.chatModel(id: "openai/gpt-5.2")
+    let openRouterChatEU = euEndpoint.chatModel(id: "openai/gpt-5.2")
 
     let allChatModels: [OpenAIChatCompletionsModel] = [officialChat, compatibleChat, openRouterChatA]
     #expect(allChatModels.count == 3)
+    #expect(officialChat.baseURL == openRouterChatA.baseURL)
+    #expect(officialChat.endpointURL == openRouterChatA.endpointURL)
     #expect(officialChat.openRouterOptions == nil)
     #expect(compatibleChat.openRouterOptions == nil)
     #expect(openRouterChatA.openRouterOptions == .default)
@@ -140,24 +132,18 @@ struct OpenRouterRoutingAndSurfaceTests {
     #expect(openRouterChatA.executorConfiguration != compatibleChat.executorConfiguration)
     #expect(openRouterChatA.executorConfiguration != openRouterChatEU.executorConfiguration)
 
-    let officialResponses = OpenAIResponsesModel(id: "openai/gpt-5.2", endpoint: endpointA)
-    let compatibleResponses = OpenAIResponsesModel.compatible(id: "openai/gpt-5.2", endpoint: endpointA)
-    let openRouterResponsesA = OpenAIResponsesModel.openRouter(
-      id: "openai/gpt-5.2",
-      endpoint: endpointA,
-      tokenUsageObserver: { _ in },
-    )
-    let openRouterResponsesB = OpenAIResponsesModel.openRouter(
-      id: "openai/gpt-5.2",
-      endpoint: endpointB,
-    )
-    let openRouterResponsesEU = OpenAIResponsesModel.openRouter(
-      id: "openai/gpt-5.2",
-      endpoint: euEndpoint,
-    )
+    let officialResponses = openAIEndpoint.responsesModel(id: "openai/gpt-5.2")
+    let compatibleResponses = openAIEndpoint.compatibleResponsesModel(id: "openai/gpt-5.2")
+    let openRouterResponsesA = endpointA.responsesModel(id: "openai/gpt-5.2") {
+      $0.tokenUsageObserver = { _ in }
+    }
+    let openRouterResponsesB = endpointB.responsesModel(id: "openai/gpt-5.2")
+    let openRouterResponsesEU = euEndpoint.responsesModel(id: "openai/gpt-5.2")
 
     let allResponsesModels: [OpenAIResponsesModel] = [officialResponses, compatibleResponses, openRouterResponsesA]
     #expect(allResponsesModels.count == 3)
+    #expect(officialResponses.baseURL == openRouterResponsesA.baseURL)
+    #expect(officialResponses.endpointURL == openRouterResponsesA.endpointURL)
     #expect(officialResponses.openRouterOptions == nil)
     #expect(compatibleResponses.openRouterOptions == nil)
     #expect(openRouterResponsesA.openRouterOptions == .default)

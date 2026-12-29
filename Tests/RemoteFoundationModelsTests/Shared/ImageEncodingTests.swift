@@ -118,12 +118,11 @@ struct ImageEncodingTests {
     let transport = StubHTTPTransport([
       try .sseFixture(named: "openai-responses-basic-stream.sse", chunking: .whole)
     ])
-    let model = OpenAIResponsesModel(
+    let model = RemoteEndpoint.openAI(
+      authentication: .apiKey("sk-img-test"), transport: transport,
+    ).responsesModel(
       id: "gpt-5",
-      endpoint: .openAI(
-        authentication: .apiKey("sk-img-test"), transport: transport,
-      ),
-      options: .init(imageEncoding: encoding),
+      configure: { $0.options = .init(imageEncoding: encoding) },
     )
     let transcript = Transcript(entries: [.prompt(.init(segments: [.attachment(segment)]))])
     let session = LanguageModelSession(model: model, transcript: transcript)
@@ -583,12 +582,11 @@ struct ImageEncodingTests {
         for encoding in [ImageEncoding.default, ImageEncoding(format: .png, maxLongEdge: nil)] {
           for badBytes in [Data(), Data("not-an-image".utf8)] {
             let transport = StubHTTPTransport()
-            let model = OpenAIResponsesModel(
+            let model = RemoteEndpoint.openAI(
+              authentication: .apiKey("sk-test"), transport: transport,
+            ).responsesModel(
               id: "gpt-5",
-              endpoint: .openAI(
-                authentication: .apiKey("sk-test"), transport: transport,
-              ),
-              options: .init(imageEncoding: encoding),
+              configure: { $0.options = .init(imageEncoding: encoding) },
             )
             let session = LanguageModelSession(model: model)
             let badPrompt = Prompt {

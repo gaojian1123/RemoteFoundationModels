@@ -62,7 +62,9 @@ struct OpenAICompatiblePresetsTests {
     let discovered = try await endpoint.listModels(retryPolicy: .disabled)
     #expect(discovered.map(\.id) == ["deepseek-reasoner"])
 
-    let model = OpenAIChatCompletionsModel.deepSeek(id: "deepseek-flash", endpoint: endpoint)
+    let model = endpoint.chatModel(id: "deepseek-flash")
+    #expect(model.baseURL == RemoteEndpoint.deepSeekBaseURL)
+    #expect(model.endpointURL.absoluteString == "https://api.deepseek.com/chat/completions")
     #expect(model.options == .deepSeek)
     #expect(model.options.structuredOutput == .jsonObject)
     #expect(model.options.tools.schema.strict == false)
@@ -99,10 +101,10 @@ struct OpenAICompatiblePresetsTests {
         body: #"{"choices":[{"message":{"role":"assistant","content":"{\"item\":\"mocha\"}"},"finish_reason":"stop"}]}"#
       )
     ])
-    let structuredModel = OpenAIChatCompletionsModel.deepSeek(
-      id: "deepseek-flash",
-      endpoint: .deepSeek(authentication: .apiKey("sk-deepseek"), transport: structuredTransport),
-    )
+    let structuredModel = RemoteEndpoint.deepSeek(
+      authentication: .apiKey("sk-deepseek"),
+      transport: structuredTransport,
+    ).chatModel(id: "deepseek-flash")
     let structuredReply = try await LanguageModelSession(model: structuredModel).respond(
       to: "Name one coffee item.",
       generating: PresetPriceTool.Arguments.self,
@@ -142,11 +144,12 @@ struct OpenAICompatiblePresetsTests {
       authentication: .apiKey("sk-proxy"),
       transport: overrideTransport,
     )
-    let overriddenChat = OpenAIChatCompletionsModel.deepSeek(
-      id: "deepseek-chat",
-      endpoint: proxyEndpoint,
-      compatible: .init(usesLegacyMaxTokens: false, includesStreamUsage: false, reasoningReplay: .disabled),
-    )
+    let overriddenChat = proxyEndpoint.chatModel(id: "deepseek-chat") {
+      $0.compatible.usesLegacyMaxTokens = false
+      $0.compatible.includesStreamUsage = false
+      $0.compatible.reasoningReplay = .disabled
+    }
+    #expect(overriddenChat.baseURL == proxyEndpoint.baseURL)
     #expect(overriddenChat.compatibleOptions?.usesLegacyMaxTokens == false)
     #expect(overriddenChat.compatibleOptions?.reasoningReplay == .disabled)
     _ = try await LanguageModelSession(model: overriddenChat).respond(
@@ -161,10 +164,11 @@ struct OpenAICompatiblePresetsTests {
     #expect(overrideBody["max_tokens"] == nil)
     #expect(overrideBody["stream_options"] == nil)
 
-    let dsResponses = OpenAIResponsesModel.deepSeek(
-      id: "deepseek-flash",
-      endpoint: .deepSeek(authentication: .apiKey("sk-deepseek"), transport: overrideTransport),
-    )
+    let dsResponses = RemoteEndpoint.deepSeek(
+      authentication: .apiKey("sk-deepseek"),
+      transport: overrideTransport,
+    ).responsesModel(id: "deepseek-flash")
+    #expect(dsResponses.baseURL == RemoteEndpoint.deepSeekBaseURL)
     #expect(dsResponses.endpointURL.absoluteString == "https://api.deepseek.com/responses")
     #expect(dsResponses.options == .deepSeek)
     #expect(dsResponses.options.tools.schema.strict == false)
@@ -197,10 +201,10 @@ struct OpenAICompatiblePresetsTests {
       .stream(chunks: [Data(dsRespTurn1Answer.utf8)]),
       .json(body: dsRespTurn2Answer),
     ])
-    let dsRespModel = OpenAIResponsesModel.deepSeek(
-      id: "deepseek-flash",
-      endpoint: .deepSeek(authentication: .apiKey("ds-resp-key"), transport: dsRespTransport),
-    )
+    let dsRespModel = RemoteEndpoint.deepSeek(
+      authentication: .apiKey("ds-resp-key"),
+      transport: dsRespTransport,
+    ).responsesModel(id: "deepseek-flash")
     let dsRespSession = LanguageModelSession(model: dsRespModel, tools: [PresetPriceTool()])
     let dsTurn1 = try await dsRespSession.respond(to: "How much is a latte?")
     #expect(dsTurn1.content == "Latte is 5.")
@@ -246,23 +250,19 @@ struct OpenAICompatiblePresetsTests {
     } catch RemoteModelError.invalidConfiguration {}
     #expect(authCalls.withLock { $0 } == 0)
 
-    let dsA = OpenAIChatCompletionsModel.deepSeek(
-      id: "deepseek-flash",
-      endpoint: .deepSeek(authentication: .apiKey("k1")),
-      tokenUsageObserver: { _ in },
-    )
-    let dsB = OpenAIChatCompletionsModel.deepSeek(
-      id: "deepseek-flash",
-      endpoint: .deepSeek(authentication: .apiKey("k2"), extraHeaders: ["X-Trace": "1"]),
-    )
-    let dsCustom = OpenAIChatCompletionsModel.deepSeek(
-      id: "deepseek-flash", endpoint: proxyEndpoint,
-    )
-    let dsDisabled = OpenAIChatCompletionsModel.deepSeek(
-      id: "deepseek-flash",
-      endpoint: .deepSeek(authentication: .apiKey("k1")),
-      compatible: .init(reasoningReplay: .disabled),
-    )
+    let dsA = RemoteEndpoint.deepSeek(authentication: .apiKey("k1")).chatModel(id: "deepseek-flash") {
+      $0.tokenUsageObserver = { _ in }
+    }
+    let dsB = RemoteEndpoint.deepSeek(
+      authentication: .apiKey("k2"),
+      extraHeaders: ["X-Trace": "1"],
+    ).chatModel(id: "deepseek-flash")
+    let dsCustom = proxyEndpoint.chatModel(id: "deepseek-flash")
+    let dsDisabled = RemoteEndpoint.deepSeek(authentication: .apiKey("k1")).chatModel(id: "deepseek-flash") {
+      $0.compatible.reasoningReplay = .disabled
+    }
+    #expect(dsDisabled.compatibleOptions?.usesLegacyMaxTokens == true)
+    #expect(dsDisabled.compatibleOptions?.includesStreamUsage == true)
     #expect(dsA.executorConfiguration == dsB.executorConfiguration)
     #expect(
       Set([
@@ -313,11 +313,12 @@ struct OpenAICompatiblePresetsTests {
     #expect(ollamaTransport.recordedRequests[0].url.absoluteString == "http://localhost:11434/v1/models")
     #expect(ollamaTransport.recordedRequests[0].headers["Authorization"] == nil)
 
-    let defaultOllama = OpenAIChatCompletionsModel.ollama(id: "qwen3:8b")
+    let defaultOllama = RemoteEndpoint.ollama().chatModel(id: "qwen3:8b")
+    #expect(defaultOllama.baseURL == RemoteEndpoint.ollamaBaseURL)
     #expect(defaultOllama.endpointURL.absoluteString == "http://localhost:11434/v1/chat/completions")
     #expect(defaultOllama.compatibleOptions == .ollama)
 
-    let ollamaChat = OpenAIChatCompletionsModel.ollama(id: "qwen3:8b", endpoint: ollamaEndpoint)
+    let ollamaChat = ollamaEndpoint.chatModel(id: "qwen3:8b")
     let session = LanguageModelSession(model: ollamaChat, tools: [PresetPriceTool()])
     let turn1 = try await session.respond(
       to: "Price of matcha?",
@@ -366,14 +367,12 @@ struct OpenAICompatiblePresetsTests {
       authentication: .apiKey("ollama-cloud-key"),
       transport: customOllamaTransport,
     )
-    var taggedOpts = OpenAIChatCompletionsModel.CompatibleOptions.ollama
-    taggedOpts.extractsTaggedReasoning = true
-    taggedOpts.includesStreamUsage = false
-    let taggedOllama = OpenAIChatCompletionsModel.ollama(
-      id: "deepseek-r1:8b",
-      endpoint: cloudEndpoint,
-      compatible: taggedOpts,
-    )
+    let taggedOllama = cloudEndpoint.chatModel(id: "deepseek-r1:8b") {
+      $0.compatible.extractsTaggedReasoning = true
+      $0.compatible.includesStreamUsage = false
+    }
+    #expect(taggedOllama.compatibleOptions?.usesLegacyMaxTokens == true)
+    #expect(taggedOllama.compatibleOptions?.reasoningReplay == .replay(scope: .currentTurn, dialect: .reasoning))
     let taggedReply = try await LanguageModelSession(model: taggedOllama).respond(to: "Compute")
     #expect(taggedReply.content == "The answer is 7.")
     #expect(customOllamaTransport.recordedRequests[0].url.absoluteString == "https://ollama.com/v1/chat/completions")
@@ -381,13 +380,15 @@ struct OpenAICompatiblePresetsTests {
     let taggedBody = try TestJSON.parse(try #require(customOllamaTransport.recordedRequests[0].body))
     #expect(taggedBody["stream_options"] == nil)
 
-    let ollamaResponses = OpenAIResponsesModel.ollama(id: "qwen3:8b", endpoint: cloudEndpoint)
+    let ollamaResponses = cloudEndpoint.responsesModel(id: "qwen3:8b")
+    #expect(ollamaResponses.baseURL == cloudEndpoint.baseURL)
     #expect(ollamaResponses.endpointURL.absoluteString == "https://ollama.com/v1/responses")
     #expect(ollamaResponses.compatibleOptions == .default)
     let ollamaResponsesReply = try await LanguageModelSession(model: ollamaResponses).respond(to: "Hi")
     #expect(ollamaResponsesReply.content == "Ollama responses")
-    #expect(
-      OpenAIResponsesModel.ollama(id: "qwen3:8b").endpointURL.absoluteString == "http://localhost:11434/v1/responses")
+    let defaultOllamaResponses = RemoteEndpoint.ollama().responsesModel(id: "qwen3:8b")
+    #expect(defaultOllamaResponses.baseURL == RemoteEndpoint.ollamaBaseURL)
+    #expect(defaultOllamaResponses.endpointURL.absoluteString == "http://localhost:11434/v1/responses")
 
     // vLLM defaults to http://localhost:8000/v1, .none auth (optional Bearer), max_tokens, and reasoning replay.
     let vllmTransport = StubHTTPTransport([
@@ -408,25 +409,23 @@ struct OpenAICompatiblePresetsTests {
     #expect(vllmEndpoint.baseURL == RemoteEndpoint.vLLMBaseURL)
     #expect(vllmEndpoint.baseURL.absoluteString == "http://localhost:8000/v1")
 
-    var vllmAllTurns = OpenAIChatCompletionsModel.CompatibleOptions.vLLM
-    vllmAllTurns.reasoningReplay = .replay(scope: .allTurns, dialect: .reasoning)
-    let vllmChat = OpenAIChatCompletionsModel.vLLM(
-      id: "Qwen/Qwen3-8B",
-      endpoint: vllmEndpoint,
-      compatible: vllmAllTurns,
-    )
+    let vllmChat = vllmEndpoint.chatModel(id: "Qwen/Qwen3-8B") {
+      $0.compatible.reasoningReplay = .replay(scope: .allTurns, dialect: .reasoning)
+    }
+    #expect(vllmChat.compatibleOptions?.usesLegacyMaxTokens == true)
     let vllmSession = LanguageModelSession(model: vllmChat)
     _ = try await vllmSession.respond(to: "First", options: GenerationOptions(maximumResponseTokens: 100))
     _ = try await vllmSession.respond(to: "Second")
 
-    let vllmResponses = OpenAIResponsesModel.vLLM(id: "Qwen/Qwen3-8B", endpoint: vllmEndpoint)
+    let vllmResponses = vllmEndpoint.responsesModel(id: "Qwen/Qwen3-8B")
     let vllmResponsesReply = try await LanguageModelSession(model: vllmResponses).respond(to: "Hi")
     #expect(vllmResponsesReply.content == "vLLM responses")
-    #expect(
-      OpenAIChatCompletionsModel.vLLM(id: "Qwen/Qwen3-8B").endpointURL.absoluteString
-        == "http://localhost:8000/v1/chat/completions")
-    #expect(
-      OpenAIResponsesModel.vLLM(id: "Qwen/Qwen3-8B").endpointURL.absoluteString == "http://localhost:8000/v1/responses")
+    let defaultVLLMChat = RemoteEndpoint.vLLM().chatModel(id: "Qwen/Qwen3-8B")
+    #expect(defaultVLLMChat.baseURL == RemoteEndpoint.vLLMBaseURL)
+    #expect(defaultVLLMChat.endpointURL.absoluteString == "http://localhost:8000/v1/chat/completions")
+    let defaultVLLMResponses = RemoteEndpoint.vLLM().responsesModel(id: "Qwen/Qwen3-8B")
+    #expect(defaultVLLMResponses.baseURL == RemoteEndpoint.vLLMBaseURL)
+    #expect(defaultVLLMResponses.endpointURL.absoluteString == "http://localhost:8000/v1/responses")
 
     try #require(vllmTransport.recordedRequests.count == 3)
     #expect(vllmTransport.recordedRequests[0].url.absoluteString == "http://localhost:8000/v1/chat/completions")
@@ -464,15 +463,18 @@ struct OpenAICompatiblePresetsTests {
     }
 
     // Blank model IDs fail fast with invalidConfiguration before auth/HTTP.
-    let deepSeekBlank = OpenAIChatCompletionsModel.deepSeek(
-      id: "  ", endpoint: .deepSeek(authentication: guardedAuth, transport: emptyTransport),
-    )
-    let ollamaBlank = OpenAIChatCompletionsModel.ollama(
-      id: "", endpoint: .ollama(authentication: guardedAuth, transport: emptyTransport),
-    )
-    let vllmBlank = OpenAIResponsesModel.vLLM(
-      id: "\n", endpoint: .vLLM(authentication: guardedAuth, transport: emptyTransport),
-    )
+    let deepSeekBlank = RemoteEndpoint.deepSeek(
+      authentication: guardedAuth,
+      transport: emptyTransport,
+    ).chatModel(id: "  ")
+    let ollamaBlank = RemoteEndpoint.ollama(
+      authentication: guardedAuth,
+      transport: emptyTransport,
+    ).chatModel(id: "")
+    let vllmBlank = RemoteEndpoint.vLLM(
+      authentication: guardedAuth,
+      transport: emptyTransport,
+    ).responsesModel(id: "\n")
     for session in [
       LanguageModelSession(model: deepSeekBlank),
       LanguageModelSession(model: ollamaBlank),
@@ -485,9 +487,10 @@ struct OpenAICompatiblePresetsTests {
     }
 
     // Per-turn conflicts fail with invalidRequest before auth/HTTP.
-    let ollamaGuarded = OpenAIChatCompletionsModel.ollama(
-      id: "qwen3:8b", endpoint: .ollama(authentication: guardedAuth, transport: emptyTransport),
-    )
+    let ollamaGuarded = RemoteEndpoint.ollama(
+      authentication: guardedAuth,
+      transport: emptyTransport,
+    ).chatModel(id: "qwen3:8b")
     do {
       _ = try await LanguageModelSession(model: ollamaGuarded).respond(
         to: "Hi",
@@ -496,9 +499,10 @@ struct OpenAICompatiblePresetsTests {
       Issue.record("Expected invalidRequest for top-K on Ollama Chat")
     } catch RemoteModelError.invalidRequest {}
 
-    let vllmGuarded = OpenAIResponsesModel.vLLM(
-      id: "Qwen/Qwen3-8B", endpoint: .vLLM(authentication: guardedAuth, transport: emptyTransport),
-    )
+    let vllmGuarded = RemoteEndpoint.vLLM(
+      authentication: guardedAuth,
+      transport: emptyTransport,
+    ).responsesModel(id: "Qwen/Qwen3-8B")
     do {
       _ = try await LanguageModelSession(model: vllmGuarded).respond(
         to: "Hi",
@@ -514,10 +518,10 @@ struct OpenAICompatiblePresetsTests {
     let ds400Transport = StubHTTPTransport([
       .json(statusCode: 400, body: #"{"error":{"message":"Invalid reasoning replay","code":"invalid_request_error"}}"#)
     ])
-    let ds400 = OpenAIChatCompletionsModel.deepSeek(
-      id: "deepseek-flash",
-      endpoint: .deepSeek(authentication: .apiKey("k"), transport: ds400Transport),
-    )
+    let ds400 = RemoteEndpoint.deepSeek(
+      authentication: .apiKey("k"),
+      transport: ds400Transport,
+    ).chatModel(id: "deepseek-flash")
     do {
       _ = try await LanguageModelSession(model: ds400).respond(to: "Hi")
       Issue.record("Expected HTTP 400 on DeepSeek")
@@ -531,12 +535,17 @@ struct OpenAICompatiblePresetsTests {
     #expect(ds400Transport.recordedRequests.count == 1)
 
     // Concrete non-generic collection interop and keyless Executor.Configuration identity across all presets.
+    let openAI = RemoteEndpoint.openAI(authentication: .none)
+    let deepSeek = RemoteEndpoint.deepSeek(authentication: .apiKey("ds"))
+    let ollama = RemoteEndpoint.ollama()
+    let vLLM = RemoteEndpoint.vLLM()
+
     let chatModels: [OpenAIChatCompletionsModel] = [
-      OpenAIChatCompletionsModel(id: "gpt-6-luna", endpoint: .openAI(authentication: .none)),
-      OpenAIChatCompletionsModel.compatible(id: "custom", endpoint: .openAI(authentication: .none)),
-      OpenAIChatCompletionsModel.deepSeek(id: "deepseek-flash", endpoint: .deepSeek(authentication: .apiKey("ds"))),
-      OpenAIChatCompletionsModel.ollama(id: "qwen3:8b"),
-      OpenAIChatCompletionsModel.vLLM(id: "qwen3:8b"),
+      openAI.chatModel(id: "gpt-6-luna"),
+      openAI.compatibleChatModel(id: "custom"),
+      deepSeek.chatModel(id: "deepseek-flash"),
+      ollama.chatModel(id: "qwen3:8b"),
+      vLLM.chatModel(id: "qwen3:8b"),
     ]
     #expect(chatModels.count == 5)
     #expect(Set(chatModels.map(\.executorConfiguration)).count == 5)
@@ -546,19 +555,22 @@ struct OpenAICompatiblePresetsTests {
     #expect(chatModels[3].compatibleOptions == .ollama)
     #expect(chatModels[4].compatibleOptions == .vLLM)
 
-    let ollamaKeylessA = OpenAIChatCompletionsModel.ollama(id: "qwen3:8b", tokenUsageObserver: { _ in })
-    let ollamaKeylessB = OpenAIChatCompletionsModel.ollama(
-      id: "qwen3:8b",
-      endpoint: .ollama(authentication: .apiKey("secret"), extraHeaders: ["X-A": "1"], transport: emptyTransport),
-    )
+    let ollamaKeylessA = RemoteEndpoint.ollama().chatModel(id: "qwen3:8b") {
+      $0.tokenUsageObserver = { _ in }
+    }
+    let ollamaKeylessB = RemoteEndpoint.ollama(
+      authentication: .apiKey("secret"),
+      extraHeaders: ["X-A": "1"],
+      transport: emptyTransport,
+    ).chatModel(id: "qwen3:8b")
     #expect(ollamaKeylessA.executorConfiguration == ollamaKeylessB.executorConfiguration)
 
     let responsesModels: [OpenAIResponsesModel] = [
-      OpenAIResponsesModel(id: "gpt-6-luna", endpoint: .openAI(authentication: .none)),
-      OpenAIResponsesModel.compatible(id: "custom", endpoint: .openAI(authentication: .none)),
-      OpenAIResponsesModel.deepSeek(id: "deepseek-flash", endpoint: .deepSeek(authentication: .apiKey("ds"))),
-      OpenAIResponsesModel.ollama(id: "qwen3:8b"),
-      OpenAIResponsesModel.vLLM(id: "qwen3:8b"),
+      openAI.responsesModel(id: "gpt-6-luna"),
+      openAI.compatibleResponsesModel(id: "custom"),
+      deepSeek.responsesModel(id: "deepseek-flash"),
+      ollama.responsesModel(id: "qwen3:8b"),
+      vLLM.responsesModel(id: "qwen3:8b"),
     ]
     #expect(responsesModels.count == 5)
     #expect(Set(responsesModels.map(\.executorConfiguration)).count == 5)
@@ -567,6 +579,75 @@ struct OpenAICompatiblePresetsTests {
     #expect(responsesModels[2].compatibleOptions == .deepSeek)
     #expect(responsesModels[3].compatibleOptions == .default)
     #expect(responsesModels[4].compatibleOptions == .default)
+  }
+
+  @Test("Vendor preset configure closures preserve sibling defaults across DeepSeek, Ollama, and vLLM")
+  func presetPreservingConfigureClosures() {
+    let deepSeek = RemoteEndpoint.deepSeek(authentication: .apiKey("sk-ds"))
+    let ollama = RemoteEndpoint.ollama()
+    let vLLM = RemoteEndpoint.vLLM()
+
+    let dsChatOptions = deepSeek.chatModel(id: "deepseek-flash") {
+      #expect($0.structuredOutput == .jsonObject)
+      #expect($0.tools.schema.strict == false)
+      #expect($0.compatible == .deepSeek)
+      $0.execution.retryPolicy = .disabled
+    }
+    #expect(dsChatOptions.options.execution.retryPolicy == .disabled)
+    #expect(dsChatOptions.options.structuredOutput == .jsonObject)
+    #expect(dsChatOptions.options.tools.schema.strict == false)
+    #expect(dsChatOptions.compatibleOptions == .deepSeek)
+
+    let dsChatCompatible = deepSeek.chatModel(id: "deepseek-flash") {
+      $0.execution.retryPolicy = .disabled
+      $0.compatible.reasoningReplay = .disabled
+    }
+    #expect(dsChatCompatible.options.execution.retryPolicy == .disabled)
+    #expect(dsChatCompatible.options.structuredOutput == .jsonObject)
+    #expect(dsChatCompatible.options.tools.schema.strict == false)
+    #expect(dsChatCompatible.compatibleOptions?.reasoningReplay == .disabled)
+    #expect(dsChatCompatible.compatibleOptions?.usesLegacyMaxTokens == true)
+    #expect(dsChatCompatible.compatibleOptions?.includesStreamUsage == true)
+    #expect(dsChatCompatible.compatibleOptions?.extractsTaggedReasoning == false)
+
+    let dsResponsesOptions = deepSeek.responsesModel(id: "deepseek-flash") {
+      #expect($0.reasoningScope == .allTurns)
+      #expect($0.tools.schema.strict == false)
+      #expect($0.compatible == .deepSeek)
+      $0.execution.retryPolicy = .disabled
+    }
+    #expect(dsResponsesOptions.options.execution.retryPolicy == .disabled)
+    #expect(dsResponsesOptions.options.reasoningScope == .allTurns)
+    #expect(dsResponsesOptions.options.tools.schema.strict == false)
+    #expect(dsResponsesOptions.compatibleOptions == .deepSeek)
+
+    let dsResponsesCompatible = deepSeek.responsesModel(id: "deepseek-flash") {
+      $0.compatible.requestsEncryptedReasoning = true
+    }
+    #expect(dsResponsesCompatible.compatibleOptions?.requestsEncryptedReasoning == true)
+    #expect(dsResponsesCompatible.compatibleOptions?.replaysUnsignedReasoningText == true)
+    #expect(dsResponsesCompatible.options == .deepSeek)
+
+    let ollamaChat = ollama.chatModel(id: "qwen3:8b") {
+      #expect($0.compatible == .ollama)
+      $0.execution.retryPolicy = .disabled
+      $0.compatible.extractsTaggedReasoning = true
+    }
+    #expect(ollamaChat.options.execution.retryPolicy == .disabled)
+    #expect(ollamaChat.compatibleOptions?.extractsTaggedReasoning == true)
+    #expect(ollamaChat.compatibleOptions?.usesLegacyMaxTokens == true)
+    #expect(ollamaChat.compatibleOptions?.includesStreamUsage == true)
+    #expect(ollamaChat.compatibleOptions?.reasoningReplay == .replay(scope: .currentTurn, dialect: .reasoning))
+
+    let vLLMChat = vLLM.chatModel(id: "Qwen/Qwen3-8B") {
+      #expect($0.compatible == .vLLM)
+      $0.execution.retryPolicy = .disabled
+      $0.compatible.reasoningReplay = .replay(scope: .allTurns, dialect: .reasoning)
+    }
+    #expect(vLLMChat.options.execution.retryPolicy == .disabled)
+    #expect(vLLMChat.compatibleOptions?.reasoningReplay == .replay(scope: .allTurns, dialect: .reasoning))
+    #expect(vLLMChat.compatibleOptions?.usesLegacyMaxTokens == true)
+    #expect(vLLMChat.compatibleOptions?.includesStreamUsage == true)
   }
 
   @Test(
@@ -610,17 +691,14 @@ struct OpenAICompatiblePresetsTests {
         .json(body: unaryToolJSON),
       ])
 
-      var customCompatible = OpenAIChatCompletionsModel.CompatibleOptions.deepSeek
-      customCompatible.extractsTaggedReasoning = true
-      var deepSeekOptions = OpenAIChatCompletionsModel.Options.deepSeek
-      deepSeekOptions.execution = .init(retryPolicy: .disabled)
-      let model = OpenAIChatCompletionsModel.deepSeek(
-        id: "deepseek-flash",
-        endpoint: .deepSeek(authentication: .apiKey("sk-deepseek"), transport: transport),
-        options: deepSeekOptions,
-        compatible: customCompatible,
-        tokenUsageObserver: { usage in observedUsages.withLock { $0.append(usage) } },
-      )
+      let model = RemoteEndpoint.deepSeek(
+        authentication: .apiKey("sk-deepseek"),
+        transport: transport,
+      ).chatModel(id: "deepseek-flash") {
+        $0.execution.retryPolicy = .disabled
+        $0.compatible.extractsTaggedReasoning = true
+        $0.tokenUsageObserver = { usage in observedUsages.withLock { $0.append(usage) } }
+      }
 
       for prompt in ["Stream text", "Stream tool", "Unary text", "Unary tool"] {
         let session = LanguageModelSession(

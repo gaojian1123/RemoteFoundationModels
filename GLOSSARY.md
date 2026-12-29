@@ -29,7 +29,7 @@ A pure-value, `package`-scoped hook conformance (`OpenAICompatibleExtension`) at
 _Avoid_: Middleware, transport wrapper, vendor model subclass, plugin
 
 **Remote Endpoint**:
-A destination and access context for one **Protocol Family**, shared by **Model Discovery** and inference. A single endpoint can serve multiple models and more than one **Wire Protocol Dialect**, so it does not by itself identify a **Canonical Origin**.
+A typed destination, access context, and model factory (`RemoteEndpoint<API>`) for one **Protocol Family** or vendor `OpenAICompatibleAPI` dialect tag (`OpenAIEndpoint`, `GeminiEndpoint`, `OpenRouterEndpoint`, `DeepSeekEndpoint`, `OllamaEndpoint`, `VLLMEndpoint`), shared by **Model Discovery** and inference. A single endpoint can serve multiple models and more than one **Wire Protocol Dialect**, so it does not by itself identify a **Canonical Origin**.
 _Avoid_: Base URL, model, canonical origin
 
 **Model Identifier**:

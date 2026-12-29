@@ -14,8 +14,8 @@
       let text = "  Café\n收据  \n"
       let data = Data(text.utf8)
       let transport = StubHTTPTransport([try .sseFixture(named: "openai-responses-basic-stream.sse")])
-      let model = OpenAIResponsesModel(
-        id: "test", endpoint: .openAI(authentication: .none, transport: transport),
+      let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
+        id: "test",
         support: .init(capabilities: [], fileInputs: [.utf8Text]),
       )
       #expect(try await model.supportsDataAttachmentType(.plainText))
@@ -37,8 +37,9 @@
       let transport = StubHTTPTransport([try .sseFixture(named: "openai-chat-basic-stream.sse")])
       var support = ModelSupport.openAIChatCompletions
       support.fileInputs.insert(.document(.docx))
-      let model = OpenAIChatCompletionsModel(
-        id: "test", endpoint: .openAI(authentication: .none, transport: transport), support: support,
+      let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).chatModel(
+        id: "test",
+        support: support,
       )
       let markdown = try #require(UTType(filenameExtension: "md"))
       let log = try #require(UTType(filenameExtension: "log", conformingTo: .plainText))
@@ -83,8 +84,8 @@
       let transport = StubHTTPTransport([
         .json(statusCode: 400, body: #"{"error":{"code":"unsupported_file_type"}}"#)
       ])
-      let model = OpenAIResponsesModel(
-        id: "test", endpoint: .openAI(authentication: .none, transport: transport),
+      let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
+        id: "test",
         support: .init(fileInputs: [.document(.ods)]),
       )
       let type = try #require(UTType(filenameExtension: "ods"))
@@ -118,11 +119,11 @@
         try .sseFixture(named: "openai-responses-basic-stream.sse"),
         try .sseFixture(named: "gemini-text-streaming.sse"),
       ])
-      let responses = OpenAIResponsesModel(
-        id: "test", endpoint: .openAI(authentication: .none, transport: transport),
+      let responses = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
+        id: "test"
       )
-      let gemini = GeminiInteractionsModel(
-        id: "test", endpoint: .gemini(authentication: .none, transport: transport),
+      let gemini = RemoteEndpoint.gemini(authentication: .none, transport: transport).interactionsModel(
+        id: "test"
       )
       let prompt: Prompt
       do {
@@ -163,8 +164,8 @@
     func invalidFileURLs() async throws {
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let transport = StubHTTPTransport()
-      let model = OpenAIResponsesModel(
-        id: "test", endpoint: .openAI(authentication: .none, transport: transport),
+      let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
+        id: "test",
         support: .init(fileInputs: [.document(.docx)]),
       )
       let remote = try #require(URL(string: "https://example.invalid/report.docx"))
@@ -200,10 +201,10 @@
     func invalidRoles() async throws {
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let transport = StubHTTPTransport()
-      let model = OpenAIResponsesModel(
-        id: "test", endpoint: .openAI(authentication: .none, transport: transport),
+      let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
+        id: "test",
         support: .init(fileInputs: [.utf8Text, .document(.docx)]),
-        options: .init(reasoningScope: .allTurns),
+        configure: { $0.options = .init(reasoningScope: .allTurns) },
       )
       let files: [Transcript.DataAttachment] = [
         .init(contentType: .plainText, content: Data("notes".utf8)),
@@ -246,8 +247,8 @@
     func chatToolInputs() async throws {
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let transport = StubHTTPTransport([try .sseFixture(named: "openai-chat-basic-stream.sse")])
-      let model = OpenAIChatCompletionsModel(
-        id: "test", endpoint: .openAI(authentication: .none, transport: transport),
+      let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).chatModel(
+        id: "test"
       )
       let text = Transcript.DataAttachment(contentType: .plainText, content: Data("Hello".utf8))
       let history = try toolHistory([.attachment(.init(content: .data(text), label: " Note "))])
@@ -263,7 +264,7 @@
           throw CancellationError()
         }, transport: transport,
       )
-      let restricted = OpenAIChatCompletionsModel(id: "test", endpoint: endpoint)
+      let restricted = endpoint.chatModel(id: "test")
       for (type, bytes) in [(UTType.pdf, Data("%PDF-1.7".utf8)), (.png, Data())] {
         #expect(try await restricted.supportsDataAttachmentType(type))
         let media = Transcript.DataAttachment(contentType: type, content: bytes)
@@ -301,11 +302,13 @@
         capabilities: [.toolCalling],
         fileInputs: [.utf8Text, .document(.pdf), .document(.docx)],
       )
-      let responses = OpenAIResponsesModel(
-        id: "test", endpoint: .openAI(authentication: .none, transport: transport), support: support,
+      let responses = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
+        id: "test",
+        support: support,
       )
-      let gemini = GeminiInteractionsModel(
-        id: "test", endpoint: .gemini(authentication: .none, transport: transport), support: support,
+      let gemini = RemoteEndpoint.gemini(authentication: .none, transport: transport).interactionsModel(
+        id: "test",
+        support: support,
       )
       try await LanguageModelSession(model: responses, transcript: history).respond(to: "Continue")
       try await LanguageModelSession(model: gemini, transcript: history).respond(to: "Continue")
@@ -341,9 +344,9 @@
       let formats: [ModelSupport.DocumentFormat] = [.doc, .docx, .dotx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp]
       let support = ModelSupport(fileInputs: Set(formats.map { .document($0) }))
       let models: [any LanguageModel] = [
-        OpenAIChatCompletionsModel(id: "test", endpoint: endpoint, support: support),
-        OpenAIResponsesModel(id: "test", endpoint: endpoint, support: support),
-        GeminiInteractionsModel(id: "test", endpoint: .gemini(authentication: .none), support: support),
+        endpoint.chatModel(id: "test", support: support),
+        endpoint.responsesModel(id: "test", support: support),
+        RemoteEndpoint.gemini(authentication: .none).interactionsModel(id: "test", support: support),
       ]
       for model in models {
         for format in formats {
@@ -364,9 +367,9 @@
       let support = ModelSupport(fileInputs: [.utf8Text, .document(.pdf), .document(.docx)])
       let endpoint = RemoteEndpoint.openAI(authentication: .none)
       let models: [any LanguageModel] = [
-        OpenAIChatCompletionsModel(id: "test", endpoint: endpoint, support: support),
-        OpenAIResponsesModel(id: "test", endpoint: endpoint, support: support),
-        GeminiInteractionsModel(id: "test", endpoint: .gemini(authentication: .none), support: support),
+        endpoint.chatModel(id: "test", support: support),
+        endpoint.responsesModel(id: "test", support: support),
+        RemoteEndpoint.gemini(authentication: .none).interactionsModel(id: "test", support: support),
       ]
       for model in models {
         for type in [UTType.png, .jpeg, .plainText, .json, .geoJSON, .delimitedText, .commaSeparatedText, .pdf, docx] {
@@ -408,16 +411,16 @@
         }
       }
       try await check(
-        OpenAIChatCompletionsModel(id: "test", endpoint: openAI, support: .init(fileInputs: [])),
-        runtime: .init(id: "test", endpoint: openAI),
+        openAI.chatModel(id: "test", support: .init(fileInputs: [])),
+        runtime: openAI.chatModel(id: "test"),
       )
       try await check(
-        OpenAIResponsesModel(id: "test", endpoint: openAI, support: .default),
-        runtime: .init(id: "test", endpoint: openAI),
+        openAI.responsesModel(id: "test", support: .default),
+        runtime: openAI.responsesModel(id: "test"),
       )
       try await check(
-        GeminiInteractionsModel(id: "test", endpoint: gemini, support: ModelSupport()),
-        runtime: .init(id: "test", endpoint: gemini),
+        gemini.interactionsModel(id: "test", support: ModelSupport()),
+        runtime: gemini.interactionsModel(id: "test"),
       )
       #expect(transport.recordedRequests.isEmpty)
     }
@@ -441,9 +444,9 @@
 
       func reject(_ file: Transcript.DataAttachment, support: ModelSupport, replay: Bool = false) async throws {
         let models: [any LanguageModel] = [
-          OpenAIChatCompletionsModel(id: "test", endpoint: endpoint, support: support),
-          OpenAIResponsesModel(id: "test", endpoint: endpoint, support: support),
-          GeminiInteractionsModel(id: "test", endpoint: native, support: support),
+          endpoint.chatModel(id: "test", support: support),
+          endpoint.responsesModel(id: "test", support: support),
+          native.interactionsModel(id: "test", support: support),
         ]
         for model in models {
           do {

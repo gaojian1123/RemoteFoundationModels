@@ -37,26 +37,62 @@ extension OpenAIResponsesModel {
   public var compatibleOptions: CompatibleOptions? {
     compatibleExtension(as: GenericResponsesCompatibleExtension.self)?.options
   }
+}
 
-  /// Creates an `OpenAIResponsesModel` configured with explicit third-party gateway wire variations.
-  public static func compatible(
+extension RemoteEndpoint where API: OpenAICompatibleAPI {
+  func makeCompatibleResponsesModel(
     id: String,
-    endpoint: OpenAIEndpoint,
-    support: ModelSupport = .openAIResponses,
-    hostedTools: [HostedTool] = [],
-    options: Options = .default,
-    compatible: CompatibleOptions = .default,
-    tokenUsageObserver: TokenUsageObserver? = nil,
+    support: ModelSupport,
+    hostedTools: [OpenAIResponsesModel.HostedTool],
+    defaultOptions: OpenAIResponsesModel.Options = .default,
+    defaultCompatible: OpenAIResponsesModel.CompatibleOptions = .default,
+    configure: (
+      inout CompatibleModelConfiguration<
+        OpenAIResponsesModel.Options, OpenAIResponsesModel.CompatibleOptions
+      >
+    ) -> Void,
   ) -> OpenAIResponsesModel {
-    OpenAIResponsesModel(
+    var configuration = CompatibleModelConfiguration(
+      options: defaultOptions,
+      compatible: defaultCompatible,
+    )
+    configure(&configuration)
+    return OpenAIResponsesModel(
       id: id,
-      endpoint: endpoint,
+      endpoint: openAIExecutionEndpoint(),
       support: support,
       hostedTools: hostedTools,
-      options: options,
-      tokenUsageObserver: tokenUsageObserver,
-      wireExtension: AnyOpenAICompatibleExtension(GenericResponsesCompatibleExtension(options: compatible)),
+      options: configuration.options,
+      tokenUsageObserver: configuration.tokenUsageObserver,
+      wireExtension: AnyOpenAICompatibleExtension(
+        GenericResponsesCompatibleExtension(options: configuration.compatible)
+      ),
       responseMetadataObserver: nil,
+    )
+  }
+}
+
+extension RemoteEndpoint where API == OpenAICompatible {
+  /// Creates an `OpenAIResponsesModel` configured with explicit third-party gateway wire variations.
+  ///
+  /// The `configure` closure receives a ``CompatibleModelConfiguration`` seeded with
+  /// ``OpenAIResponsesModel/Options/default`` (forwarded via `@dynamicMemberLookup`) and
+  /// ``OpenAIResponsesModel/CompatibleOptions/default`` under `compatible`.
+  public func compatibleResponsesModel(
+    id: String,
+    support: ModelSupport = .openAIResponses,
+    hostedTools: [OpenAIResponsesModel.HostedTool] = [],
+    configure: (
+      inout CompatibleModelConfiguration<
+        OpenAIResponsesModel.Options, OpenAIResponsesModel.CompatibleOptions
+      >
+    ) -> Void = { _ in },
+  ) -> OpenAIResponsesModel {
+    makeCompatibleResponsesModel(
+      id: id,
+      support: support,
+      hostedTools: hostedTools,
+      configure: configure,
     )
   }
 }

@@ -2,19 +2,23 @@ public import Foundation
 public import RemoteFoundationModelsCore
 public import RemoteFoundationModelsOpenAI
 
-extension RemoteEndpoint where API == OpenAICompatible {
+/// The Ollama OpenAI-compatible API tag for ``RemoteEndpoint``.
+public enum OllamaAPI: OpenAICompatibleAPI {}
+
+/// An Ollama endpoint for model discovery, Chat Completions, and Responses.
+public typealias OllamaEndpoint = RemoteEndpoint<OllamaAPI>
+
+/// The vLLM OpenAI-compatible API tag for ``RemoteEndpoint``.
+public enum VLLMAPI: OpenAICompatibleAPI {}
+
+/// A vLLM endpoint for model discovery, Chat Completions, and Responses.
+public typealias VLLMEndpoint = RemoteEndpoint<VLLMAPI>
+
+extension RemoteEndpoint where API == OllamaAPI {
   /// The default local Ollama OpenAI-compatible API prefix (`http://localhost:11434/v1`).
   public static let ollamaBaseURL: URL = {
     guard let url = URL(string: "http://localhost:11434/v1") else {
       preconditionFailure("Invalid Ollama base URL literal.")
-    }
-    return url
-  }()
-
-  /// The default local vLLM OpenAI-compatible API prefix (`http://localhost:8000/v1`).
-  public static let vLLMBaseURL: URL = {
-    guard let url = URL(string: "http://localhost:8000/v1") else {
-      preconditionFailure("Invalid vLLM base URL literal.")
     }
     return url
   }()
@@ -51,13 +55,68 @@ extension RemoteEndpoint where API == OpenAICompatible {
     extraHeaders: [String: String] = [:],
     transport: any HTTPTransport = HTTPTransports.shared,
   ) throws -> Self {
-    try openAI(
+    try makeOpenAICompatible(
       baseURL: baseURL,
       authentication: authentication,
       extraHeaders: extraHeaders,
       transport: transport,
     )
   }
+
+  /// Creates an `OpenAIChatCompletionsModel` configured with Ollama wire variations on this endpoint.
+  ///
+  /// The `configure` closure receives a ``CompatibleModelConfiguration`` seeded with
+  /// ``OpenAIChatCompletionsModel/Options/default`` (forwarded via `@dynamicMemberLookup`) and
+  /// ``OpenAIChatCompletionsModel/CompatibleOptions/ollama`` under `compatible`.
+  public func chatModel(
+    id: String,
+    support: ModelSupport = .openAIChatCompletions,
+    configure: (
+      inout CompatibleModelConfiguration<
+        OpenAIChatCompletionsModel.Options, OpenAIChatCompletionsModel.CompatibleOptions
+      >
+    ) -> Void = { _ in },
+  ) -> OpenAIChatCompletionsModel {
+    makeCompatibleChatModel(
+      id: id,
+      support: support,
+      defaultCompatible: .ollama,
+      configure: configure,
+    )
+  }
+
+  /// Creates an `OpenAIResponsesModel` targeting this Ollama Responses endpoint.
+  ///
+  /// The `configure` closure receives a ``CompatibleModelConfiguration`` seeded with
+  /// ``OpenAIResponsesModel/Options/default`` (forwarded via `@dynamicMemberLookup`) and
+  /// ``OpenAIResponsesModel/CompatibleOptions/default`` under `compatible`.
+  public func responsesModel(
+    id: String,
+    support: ModelSupport = .openAIResponses,
+    hostedTools: [OpenAIResponsesModel.HostedTool] = [],
+    configure: (
+      inout CompatibleModelConfiguration<
+        OpenAIResponsesModel.Options, OpenAIResponsesModel.CompatibleOptions
+      >
+    ) -> Void = { _ in },
+  ) -> OpenAIResponsesModel {
+    makeCompatibleResponsesModel(
+      id: id,
+      support: support,
+      hostedTools: hostedTools,
+      configure: configure,
+    )
+  }
+}
+
+extension RemoteEndpoint where API == VLLMAPI {
+  /// The default local vLLM OpenAI-compatible API prefix (`http://localhost:8000/v1`).
+  public static let vLLMBaseURL: URL = {
+    guard let url = URL(string: "http://localhost:8000/v1") else {
+      preconditionFailure("Invalid vLLM base URL literal.")
+    }
+    return url
+  }()
 
   /// Creates an endpoint targeting a local vLLM OpenAI-compatible server (`http://localhost:8000/v1`).
   ///
@@ -90,11 +149,56 @@ extension RemoteEndpoint where API == OpenAICompatible {
     extraHeaders: [String: String] = [:],
     transport: any HTTPTransport = HTTPTransports.shared,
   ) throws -> Self {
-    try openAI(
+    try makeOpenAICompatible(
       baseURL: baseURL,
       authentication: authentication,
       extraHeaders: extraHeaders,
       transport: transport,
+    )
+  }
+
+  /// Creates an `OpenAIChatCompletionsModel` configured with vLLM wire variations on this endpoint.
+  ///
+  /// The `configure` closure receives a ``CompatibleModelConfiguration`` seeded with
+  /// ``OpenAIChatCompletionsModel/Options/default`` (forwarded via `@dynamicMemberLookup`) and
+  /// ``OpenAIChatCompletionsModel/CompatibleOptions/vLLM`` under `compatible`.
+  public func chatModel(
+    id: String,
+    support: ModelSupport = .openAIChatCompletions,
+    configure: (
+      inout CompatibleModelConfiguration<
+        OpenAIChatCompletionsModel.Options, OpenAIChatCompletionsModel.CompatibleOptions
+      >
+    ) -> Void = { _ in },
+  ) -> OpenAIChatCompletionsModel {
+    makeCompatibleChatModel(
+      id: id,
+      support: support,
+      defaultCompatible: .vLLM,
+      configure: configure,
+    )
+  }
+
+  /// Creates an `OpenAIResponsesModel` targeting this vLLM Responses endpoint.
+  ///
+  /// The `configure` closure receives a ``CompatibleModelConfiguration`` seeded with
+  /// ``OpenAIResponsesModel/Options/default`` (forwarded via `@dynamicMemberLookup`) and
+  /// ``OpenAIResponsesModel/CompatibleOptions/default`` under `compatible`.
+  public func responsesModel(
+    id: String,
+    support: ModelSupport = .openAIResponses,
+    hostedTools: [OpenAIResponsesModel.HostedTool] = [],
+    configure: (
+      inout CompatibleModelConfiguration<
+        OpenAIResponsesModel.Options, OpenAIResponsesModel.CompatibleOptions
+      >
+    ) -> Void = { _ in },
+  ) -> OpenAIResponsesModel {
+    makeCompatibleResponsesModel(
+      id: id,
+      support: support,
+      hostedTools: hostedTools,
+      configure: configure,
     )
   }
 }
@@ -117,98 +221,4 @@ extension OpenAIChatCompletionsModel.CompatibleOptions {
     reasoningReplay: .replay(scope: .currentTurn, dialect: .reasoning),
     schema: .default,
   )
-}
-
-extension OpenAIChatCompletionsModel {
-  /// Creates an `OpenAIChatCompletionsModel` configured with Ollama wire variations.
-  ///
-  /// Defaults to `RemoteEndpoint.ollama()` (`http://localhost:11434/v1` without authentication) and
-  /// `CompatibleOptions.ollama`. Pass a custom `endpoint` or `compatible` value to override any setting.
-  public static func ollama(
-    id: String,
-    endpoint: OpenAIEndpoint = .ollama(),
-    support: ModelSupport = .openAIChatCompletions,
-    options: Options = .default,
-    compatible: CompatibleOptions = .ollama,
-    tokenUsageObserver: TokenUsageObserver? = nil,
-  ) -> OpenAIChatCompletionsModel {
-    .compatible(
-      id: id,
-      endpoint: endpoint,
-      support: support,
-      options: options,
-      compatible: compatible,
-      tokenUsageObserver: tokenUsageObserver,
-    )
-  }
-
-  /// Creates an `OpenAIChatCompletionsModel` configured with vLLM wire variations.
-  ///
-  /// Defaults to `RemoteEndpoint.vLLM()` (`http://localhost:8000/v1` without authentication) and
-  /// `CompatibleOptions.vLLM`. Pass a custom `endpoint` or `compatible` value to override any setting.
-  public static func vLLM(
-    id: String,
-    endpoint: OpenAIEndpoint = .vLLM(),
-    support: ModelSupport = .openAIChatCompletions,
-    options: Options = .default,
-    compatible: CompatibleOptions = .vLLM,
-    tokenUsageObserver: TokenUsageObserver? = nil,
-  ) -> OpenAIChatCompletionsModel {
-    .compatible(
-      id: id,
-      endpoint: endpoint,
-      support: support,
-      options: options,
-      compatible: compatible,
-      tokenUsageObserver: tokenUsageObserver,
-    )
-  }
-}
-
-extension OpenAIResponsesModel {
-  /// Creates an `OpenAIResponsesModel` targeting an Ollama Responses endpoint.
-  ///
-  /// Defaults to `RemoteEndpoint.ollama()` (`http://localhost:11434/v1` without authentication).
-  public static func ollama(
-    id: String,
-    endpoint: OpenAIEndpoint = .ollama(),
-    support: ModelSupport = .openAIResponses,
-    hostedTools: [HostedTool] = [],
-    options: Options = .default,
-    compatible: CompatibleOptions = .default,
-    tokenUsageObserver: TokenUsageObserver? = nil,
-  ) -> OpenAIResponsesModel {
-    .compatible(
-      id: id,
-      endpoint: endpoint,
-      support: support,
-      hostedTools: hostedTools,
-      options: options,
-      compatible: compatible,
-      tokenUsageObserver: tokenUsageObserver,
-    )
-  }
-
-  /// Creates an `OpenAIResponsesModel` targeting a vLLM Responses endpoint.
-  ///
-  /// Defaults to `RemoteEndpoint.vLLM()` (`http://localhost:8000/v1` without authentication).
-  public static func vLLM(
-    id: String,
-    endpoint: OpenAIEndpoint = .vLLM(),
-    support: ModelSupport = .openAIResponses,
-    hostedTools: [HostedTool] = [],
-    options: Options = .default,
-    compatible: CompatibleOptions = .default,
-    tokenUsageObserver: TokenUsageObserver? = nil,
-  ) -> OpenAIResponsesModel {
-    .compatible(
-      id: id,
-      endpoint: endpoint,
-      support: support,
-      hostedTools: hostedTools,
-      options: options,
-      compatible: compatible,
-      tokenUsageObserver: tokenUsageObserver,
-    )
-  }
 }
