@@ -1,5 +1,18 @@
 # ``RemoteFoundationModels``
 
+@Metadata {
+  @PageImage(
+    purpose: icon,
+    source: "icon",
+    alt: "RemoteFoundationModels icon"
+  )
+  @PageImage(
+    purpose: card,
+    source: "icon",
+    alt: "RemoteFoundationModels icon"
+  )
+}
+
 Apple `FoundationModels` adapters for official OpenAI and Google Gemini inference protocols, model discovery, images, and file inputs.
 
 ## Overview

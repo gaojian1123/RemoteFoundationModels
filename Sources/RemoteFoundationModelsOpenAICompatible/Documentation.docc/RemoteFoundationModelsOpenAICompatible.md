@@ -1,5 +1,18 @@
 # ``RemoteFoundationModelsOpenAICompatible``
 
+@Metadata {
+  @PageImage(
+    purpose: icon,
+    source: "icon",
+    alt: "RemoteFoundationModelsOpenAICompatible icon"
+  )
+  @PageImage(
+    purpose: card,
+    source: "icon",
+    alt: "RemoteFoundationModelsOpenAICompatible icon"
+  )
+}
+
 Third-party OpenAI-compatible gateway and OpenRouter extensions for ``OpenAIChatCompletionsModel``, ``OpenAIResponsesModel``, and ``RemoteEndpoint``.
 
 ## Overview
