@@ -8,7 +8,7 @@ Configure regional OpenRouter endpoints, attribution headers, provider routing p
 
 ### Regional Endpoints, Attribution Headers, and Model Discovery
 
-Use `RemoteEndpoint.openRouter(...)` to construct an ``OpenRouterEndpoint`` (`RemoteEndpoint<OpenRouter>`) targeting OpenRouter's official v1 API prefix without `try`, or pass a custom proxy `baseURL` with `try`:
+Use `RemoteEndpoint.openRouter(...)` to construct an ``OpenRouterEndpoint`` (`RemoteEndpoint<OpenRouterAPI>`) targeting OpenRouter's official v1 API prefix without `try`, or pass a custom proxy `baseURL` with `try`:
 
 ```swift
 import FoundationModels

@@ -80,10 +80,14 @@ struct OpenAICompatiblePublicSurfaceTests {
   func distinctTypedEndpointsGenericInteropAndURLReadBack() async throws {
     let transport = SurfaceTransport()
     let openAI: OpenAIEndpoint = .openAI(authentication: .apiKey("k-oa"), transport: transport)
-    let openRouter: OpenRouterEndpoint = .openRouter(authentication: .apiKey("k-or"), transport: transport)
-    let deepSeek: DeepSeekEndpoint = .deepSeek(authentication: .apiKey("k-ds"), transport: transport)
-    let ollama: OllamaEndpoint = .ollama(transport: transport)
-    let vLLM: VLLMEndpoint = .vLLM(transport: transport)
+    let openRouter: RemoteEndpoint<OpenRouterAPI> = OpenRouterEndpoint.openRouter(
+      authentication: .apiKey("k-or"), transport: transport,
+    )
+    let deepSeek: RemoteEndpoint<DeepSeekAPI> = DeepSeekEndpoint.deepSeek(
+      authentication: .apiKey("k-ds"), transport: transport,
+    )
+    let ollama: RemoteEndpoint<OllamaAPI> = OllamaEndpoint.ollama(transport: transport)
+    let vLLM: RemoteEndpoint<VLLMAPI> = VLLMEndpoint.vLLM(transport: transport)
 
     let openAIDiscovery = try await discover(openAI)
     let openRouterDiscovery = try await discover(openRouter)

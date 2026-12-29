@@ -16,7 +16,7 @@ extension OpenAIResponsesModel {
   }
 }
 
-extension RemoteEndpoint where API == OpenRouter {
+extension RemoteEndpoint where API == OpenRouterAPI {
   /// Creates an `OpenAIChatCompletionsModel` configured with OpenRouter routing and fallback options.
   ///
   /// The `configure` closure receives an ``OpenRouterModelConfiguration`` seeded with

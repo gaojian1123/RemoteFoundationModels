@@ -58,13 +58,13 @@ All three values above have concrete type ``OpenAIResponsesModel`` or ``OpenAICh
 ### Vendor Endpoints and API Tags
 
 - ``OpenAICompatibleAPI``
-- ``OpenRouter``
+- ``OpenRouterAPI``
 - ``OpenRouterEndpoint``
-- ``DeepSeek``
+- ``DeepSeekAPI``
 - ``DeepSeekEndpoint``
-- ``Ollama``
+- ``OllamaAPI``
 - ``OllamaEndpoint``
-- ``VLLM``
+- ``VLLMAPI``
 - ``VLLMEndpoint``
 
 ### OpenRouter Routing and Metadata

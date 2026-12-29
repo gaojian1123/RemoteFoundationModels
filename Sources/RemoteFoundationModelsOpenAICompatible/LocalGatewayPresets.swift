@@ -3,18 +3,18 @@ public import RemoteFoundationModelsCore
 public import RemoteFoundationModelsOpenAI
 
 /// The Ollama OpenAI-compatible API tag for ``RemoteEndpoint``.
-public enum Ollama: OpenAICompatibleAPI {}
+public enum OllamaAPI: OpenAICompatibleAPI {}
 
 /// An Ollama endpoint for model discovery, Chat Completions, and Responses.
-public typealias OllamaEndpoint = RemoteEndpoint<Ollama>
+public typealias OllamaEndpoint = RemoteEndpoint<OllamaAPI>
 
 /// The vLLM OpenAI-compatible API tag for ``RemoteEndpoint``.
-public enum VLLM: OpenAICompatibleAPI {}
+public enum VLLMAPI: OpenAICompatibleAPI {}
 
 /// A vLLM endpoint for model discovery, Chat Completions, and Responses.
-public typealias VLLMEndpoint = RemoteEndpoint<VLLM>
+public typealias VLLMEndpoint = RemoteEndpoint<VLLMAPI>
 
-extension RemoteEndpoint where API == Ollama {
+extension RemoteEndpoint where API == OllamaAPI {
   /// The default local Ollama OpenAI-compatible API prefix (`http://localhost:11434/v1`).
   public static let ollamaBaseURL: URL = {
     guard let url = URL(string: "http://localhost:11434/v1") else {
@@ -109,7 +109,7 @@ extension RemoteEndpoint where API == Ollama {
   }
 }
 
-extension RemoteEndpoint where API == VLLM {
+extension RemoteEndpoint where API == VLLMAPI {
   /// The default local vLLM OpenAI-compatible API prefix (`http://localhost:8000/v1`).
   public static let vLLMBaseURL: URL = {
     guard let url = URL(string: "http://localhost:8000/v1") else {

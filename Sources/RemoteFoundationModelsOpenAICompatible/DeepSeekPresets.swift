@@ -3,12 +3,12 @@ public import RemoteFoundationModelsCore
 public import RemoteFoundationModelsOpenAI
 
 /// The DeepSeek OpenAI-compatible API tag for ``RemoteEndpoint``.
-public enum DeepSeek: OpenAICompatibleAPI {}
+public enum DeepSeekAPI: OpenAICompatibleAPI {}
 
 /// A DeepSeek endpoint for model discovery, Chat Completions, and Responses.
-public typealias DeepSeekEndpoint = RemoteEndpoint<DeepSeek>
+public typealias DeepSeekEndpoint = RemoteEndpoint<DeepSeekAPI>
 
-extension RemoteEndpoint where API == DeepSeek {
+extension RemoteEndpoint where API == DeepSeekAPI {
   /// DeepSeek Chat Completions `finish_reason` values indicating an interrupted generation
   /// rather than a normal completion.
   private static let deepSeekInterruptedFinishReasons: Set<String> = [

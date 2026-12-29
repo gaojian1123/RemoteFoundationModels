@@ -2,10 +2,10 @@ public import Foundation
 public import RemoteFoundationModelsCore
 
 /// The OpenRouter API tag for ``RemoteEndpoint``.
-public enum OpenRouter: OpenAICompatibleAPI {}
+public enum OpenRouterAPI: OpenAICompatibleAPI {}
 
 /// An OpenRouter endpoint for model discovery, Chat Completions, and Responses.
-public typealias OpenRouterEndpoint = RemoteEndpoint<OpenRouter>
+public typealias OpenRouterEndpoint = RemoteEndpoint<OpenRouterAPI>
 
 /// Regional OpenRouter v1 API prefix for global or in-region routing.
 public enum OpenRouterRegion: String, Sendable, Hashable, Codable, CaseIterable {
@@ -26,7 +26,7 @@ public enum OpenRouterRegion: String, Sendable, Hashable, Codable, CaseIterable 
   }
 }
 
-extension RemoteEndpoint where API == OpenRouter {
+extension RemoteEndpoint where API == OpenRouterAPI {
   /// Official global OpenRouter v1 API prefix (`https://openrouter.ai/api/v1`).
   public static let openRouterBaseURL: URL = {
     guard let url = URL(string: "https://openrouter.ai/api/v1") else {
