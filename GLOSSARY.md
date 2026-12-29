@@ -8,6 +8,10 @@ The domain of bridging Apple's language-model sessions to stateless remote infer
 A single end-to-end model invocation from a prepared conversation history through final assistant output, potentially spanning multiple network attempts or **Continuation Hop** exchanges behind one caller-visible response.
 _Avoid_: Request, round-trip, API call
 
+**Runtime Core**:
+The shared, protocol-independent internal target (`RemoteFoundationModelsCore`) that owns caller-facing shared domain types alongside byte-level HTTP execution, SSE framing, idle watchdogs, pre-commit retries, transcript bridging, **Tool Pairing**, **Turn Controls** validation, **Committed Output Barrier** enforcement, `GenerationSchema` normalization and local validation, and **Model Discovery**. All official and gateway targets build on it behind `package`-scoped seams rather than duplicating runtime infrastructure.
+_Avoid_: Shared utilities, common helpers, base SDK
+
 **Protocol Family**:
 A group of **Wire Protocol Dialects** sharing the same access and **Model Discovery** conventions. OpenAI-compatible and native Gemini are different families even when served by the same provider.
 _Avoid_: Provider, vendor, host
@@ -17,11 +21,15 @@ The request and streaming response grammar through which an **Inference Turn** i
 _Avoid_: Provider SDK, API wrapper, client
 
 **Wire Variation**:
-A difference in how endpoints using the same **Wire Protocol Dialect** express or accept a feature, such as a token limit or streamed usage reporting. A change of address or credentials alone is not a **Wire Variation**.
+A difference in how endpoints using the same **Wire Protocol Dialect** express or accept a feature, such as a token limit, streamed usage reporting, schema **Constraint Encoding**, or vendor reasoning replay. Explicit third-party OpenAI **Wire Variations** live in `RemoteFoundationModelsOpenAICompatible` through a **Dialect Extension** rather than in the official `RemoteFoundationModels` product. A change of address or credentials alone is not a **Wire Variation**.
 _Avoid_: Compatibility mode, transport customization
 
+**Dialect Extension**:
+A pure-value, `package`-scoped hook conformance (`OpenAICompatibleExtension`) attached to a non-generic OpenAI model (`OpenAIChatCompletionsModel` or `OpenAIResponsesModel`) to express explicit third-party **Wire Variations**, provider routing, single-pass stream metadata extraction, and same-origin replay fields without introducing vendor model subclasses, generic model parameters, or direct channel emission.
+_Avoid_: Middleware, transport wrapper, vendor model subclass, plugin
+
 **Remote Endpoint**:
-A destination and access context for one **Protocol Family**, shared by **Model Discovery** and inference. A single endpoint can serve multiple models and more than one **Wire Protocol Dialect**, so it does not by itself identify a **Canonical Origin**.
+A typed destination, access context, and model factory (`RemoteEndpoint<API>`) for one **Protocol Family** or vendor `OpenAICompatibleAPI` dialect tag (`OpenAIEndpoint`, `GeminiEndpoint`, `OpenRouterEndpoint`, `DeepSeekEndpoint`, `OllamaEndpoint`, `VLLMEndpoint`), shared by **Model Discovery** and inference. A single endpoint can serve multiple models and more than one **Wire Protocol Dialect**, so it does not by itself identify a **Canonical Origin**.
 _Avoid_: Base URL, model, canonical origin
 
 **Model Identifier**:
@@ -53,7 +61,7 @@ A feature a configured model presents to a session from its **Model Support**, i
 _Avoid_: Discovered capability, probed capability
 
 **Canonical Origin**:
-The normalized, credential-free identity combining a resolved endpoint address, **Wire Protocol Dialect**, and **Model Identifier** that determines eligibility for replay. It does not identify an account or tenant.
+The normalized, credential-free identity combining a resolved endpoint address, **Wire Protocol Dialect**, and **Model Identifier** (using the served **Model Identifier** when a router or fallback gateway reports one) that determines eligibility for replay. It does not identify an account or tenant.
 _Avoid_: Base URL, endpoint string, provider tag
 
 **Replay Metadata**:
@@ -89,11 +97,11 @@ How a **Remote Endpoint** is asked to produce a structured answer: a strict or b
 _Avoid_: JSON mode, schema fallback
 
 **Structured Output Envelope**:
-A single-field object that carries a non-object structured answer as a **Wire Variation**. An object requested by the caller is the answer itself, not an envelope, even when its shape is identical.
+A single-field object that carries a non-object structured answer as a **Wire Variation**—applied unconditionally by official OpenAI adapters for strict scalar and array roots, and configurable via a **Dialect Extension** for third-party gateways. An object requested by the caller is the answer itself, not an envelope, even when its shape is identical.
 _Avoid_: Wrapper type, response envelope, schema fallback
 
 **Constraint Encoding**:
-How an output or function parameter schema expresses a value constraint to a **Remote Endpoint**: as a schema keyword or as a description hint. The original constraints remain the local acceptance criteria.
+How an output or function parameter schema expresses a value constraint to a **Remote Endpoint**: as a schema keyword (always used by official OpenAI adapters) or as a description hint (used by native Gemini for selected constraints and available to third-party OpenAI gateways via a **Dialect Extension**). The original constraints remain the local acceptance criteria.
 _Avoid_: Structured output tiers, fallback levels, schema fallback, JSON mode
 
 **Continuation Hop**:

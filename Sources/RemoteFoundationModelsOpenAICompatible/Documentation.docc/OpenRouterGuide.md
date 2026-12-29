@@ -1,0 +1,138 @@
+# Configuring OpenRouter Routing, Fallbacks, and Metadata
+
+Configure regional OpenRouter endpoints, attribution headers, provider routing preferences, cross-model fallbacks, cost and provider observation, and safe reasoning replay.
+
+## Overview
+
+`RemoteFoundationModelsOpenAICompatible` supports OpenRouter on both ``OpenAIResponsesModel`` and ``OpenAIChatCompletionsModel`` through an isolated dialect extension. Routing fields are inserted directly into the structured request payload before JSON serialization, so large image, audio, or document attachments are serialized only once per inference turn.
+
+### Regional Endpoints, Attribution Headers, and Model Discovery
+
+Use `RemoteEndpoint.openRouter(...)` to construct an ``OpenRouterEndpoint`` (`RemoteEndpoint<OpenRouterAPI>`) targeting OpenRouter's official v1 API prefix without `try`, or pass a custom proxy `baseURL` with `try`:
+
+```swift
+import FoundationModels
+import RemoteFoundationModelsOpenAICompatible
+
+// Official global, EU, or US in-region routing
+let global = RemoteEndpoint.openRouter(
+  region: .global,
+  authentication: .apiKey(openRouterKey),
+  referer: "https://myapp.example",
+  title: "MyApp"
+)
+let eu = RemoteEndpoint.openRouter(
+  region: .eu,
+  authentication: .apiKey(openRouterKey)
+)
+
+// Custom reverse proxy prefix (throws RemoteModelError.invalidConfiguration for invalid URLs)
+let proxy = try RemoteEndpoint.openRouter(
+  baseURL: proxyAPIPrefix,
+  authentication: .apiKey { try await tokenStore.currentToken() },
+  referer: "https://myapp.example",
+  title: "MyApp"
+)
+```
+
+``OpenRouterRegion`` provides ``OpenRouterRegion/global`` (`https://openrouter.ai/api/v1`), ``OpenRouterRegion/eu`` (`https://eu.openrouter.ai/api/v1`), and ``OpenRouterRegion/us`` (`https://us.openrouter.ai/api/v1`). Non-blank `referer` and `title` values are attached as `HTTP-Referer` and `X-OpenRouter-Title` headers. Supplying a conflicting value in `extraHeaders` fails before dispatch with ``RemoteModelError/invalidConfiguration(message:)``.
+
+Call ``RemoteEndpoint/listModels(requestTimeout:retryPolicy:maxPages:)`` on the same ``OpenRouterEndpoint`` for model discovery. Catalog `GET .../models` requests carry your authentication and attribution headers without injecting inference-only routing fields.
+
+### Upstream Provider Routing Preferences
+
+Configure OpenRouter routing, protocol options, and observers inside the single `configure` trailing `inout` closure on ``OpenRouterEndpoint``'s `responsesModel(id:support:hostedTools:configure:)` or `chatModel(id:support:configure:)` factory. The closure receives an ``OpenRouterModelConfiguration`` seeded with the dialect's default `Options` and ``OpenRouterOptions/default``: mutable properties on ``OpenRouterModelConfiguration/options`` are forwarded directly onto `$0` via `@dynamicMemberLookup` (for example `$0.execution.retryPolicy = .disabled`), while OpenRouter-specific routing, fallback, and replay preferences live under the explicit `$0.openRouter` namespace (``OpenRouterOptions`` / ``OpenRouterProviderPreferences``). The `provider` object is serialized only when at least one preference is set:
+
+```swift
+let model = global.responsesModel(id: "anthropic/claude-sonnet-4") {
+  $0.openRouter.provider = OpenRouterProviderPreferences(
+    order: ["anthropic", "amazon-bedrock"],
+    allowFallbacks: true,
+    requireParameters: true,
+    dataCollection: .deny,
+    zdr: true,
+    quantizations: [.bf16, .fp8],
+    sort: .by(.latency, partition: .model),
+    preferredMinThroughput: .percentiles(p50: 40, p90: 25),
+    preferredMaxLatency: .scalar(2.0),
+    maxPrice: OpenRouterMaxPrice(prompt: 5.0, completion: 15.0)
+  )
+}
+```
+
+Key routing controls:
+
+- **Provider selection**: `order`, `only`, `ignore`, `allowFallbacks`, and `requireParameters`.
+- **Privacy & compliance**: `dataCollection` (``OpenRouterProviderPreferences/DataCollection/allow`` or `.deny`), `zdr` (Zero Data Retention), and `enforceDistillableText`.
+- **Quantization filtering**: `quantizations` using ``OpenRouterProviderPreferences/Quantization`` presets (`.fp8`, `.bf16`, `.int4`, `.mxfp4`, etc.) or string literals.
+- **Sorting**: ``OpenRouterProviderPreferences/Sort`` supports shorthand strings (`.price`, `.throughput`, `.latency`, `.exacto`) and object forms (`.by(_:)`, `.by(_:partition:)`, `.partition(_:)`).
+- **Performance & price**: ``OpenRouterPerformanceThreshold`` accepts either `.scalar(_:)` or per-percentile ``OpenRouterPercentileCutoffs`` (`p50`, `p75`, `p90`, `p99`), and ``OpenRouterMaxPrice`` sets USD caps (`prompt`, `completion`, `image`, `audio`, `request`).
+
+Negative, `NaN`, or infinite numbers and blank provider slugs fail locally before authentication with ``RemoteModelError/invalidConfiguration(message:)``.
+
+### Routing Variants and Dynamic Routers
+
+Use ``OpenRouterRoutingVariant``, ``OpenRouterRouter``, and ``OpenRouterModelID`` to compose OpenRouter model identifiers without typo-prone string concatenation:
+
+```swift
+// Append :nitro, :floor, or :exacto while preserving existing suffixes such as :free
+let fast = OpenRouterRoutingVariant.nitro.applying(to: "meta-llama/llama-4-maverick")
+let exacto = OpenRouterModelID.applying(.exacto, to: "deepseek/deepseek-r1:free")
+
+// Dynamic router aliases
+let autoModel = global.chatModel(id: OpenRouterRouter.auto.modelID)
+let fastFree = OpenRouterRouter.free.with(.nitro)
+```
+
+### Cross-Model Fallbacks
+
+Configure cross-model failover using either ``OpenRouterOptions/models`` or ``OpenRouterOptions/fallbacks``:
+
+```swift
+let failover = global.chatModel(id: "anthropic/claude-sonnet-4") {
+  $0.openRouter.fallbacks = ["openai/gpt-6.2-sol", "google/gemini-3.5-pro"]
+}
+```
+
+- `models` and `fallbacks` are **mutually exclusive**. In both cases the model's primary `id` is sent in `model` (tried first), and the failover list is serialized to OpenRouter's `models` array on OpenAI Chat Completions and Responses endpoints.
+- When supplied, `models` accepts any non-empty list of non-blank model identifiers; `fallbacks` enforces a 1 to ``OpenRouterOptions/maxFallbacksCount`` (3) backup-entry ceiling.
+- Invalid combinations fail locally at executor initialization before authentication or network I/O with ``RemoteModelError/invalidConfiguration(message:)``.
+
+### Observing Cost, Upstream Provider, and Served Model
+
+Set ``OpenRouterModelConfiguration/responseMetadataObserver`` (an ``OpenRouterResponseMetadataObserver``) inside the `configure` closure on ``OpenRouterEndpoint``'s `responsesModel(...)` or `chatModel(...)` factory to receive ``OpenRouterResponseMetadata`` (`billedCost`, `provider`, and `servedModelID`) decoded in the exact same SSE or unary pass as the response stream:
+
+```swift
+let model = global.chatModel(id: OpenRouterModelID.auto) {
+  $0.tokenUsageObserver = { usage in
+    print("Tokens: \(usage.inputTokens) in / \(usage.outputTokens) out")
+  }
+  $0.responseMetadataObserver = { metadata in
+    print("Cost: \(metadata.billedCost ?? 0), provider: \(metadata.provider ?? "-"), model: \(metadata.servedModelID ?? "-")")
+  }
+}
+```
+
+- The observer is stored on the model alongside ``TokenUsageObserver``, **outside** keyless `Executor.Configuration`, so closures never affect executor identity.
+- On `OpenRouterEndpoint.responsesModel(...)`, setting `$0.responseMetadataObserver` inside `configure` automatically sends `X-OpenRouter-Metadata: enabled` on inference requests so OpenRouter includes upstream provider metadata (unless `X-OpenRouter-Metadata` is already set in `extraHeaders`; `listModels()` is unchanged).
+- Like ``TokenUsageObserver``, it fires before client-side structured-output or tool-argument validation throws `GeneratedContent.ParsingError`, so consumed spend is still recorded on invalid generations.
+- Failed and cancelled attempts never invoke the observer.
+
+### Reasoning Replay and Served-Model Origin Safety
+
+Control cross-turn reasoning replay with ``OpenRouterOptions/reasoningReplay`` (``OpenRouterOptions/ReasoningReplay``), which defaults to ``OpenRouterOptions/ReasoningReplay/automatic``:
+
+- **Pinned single models** (including same-model `provider` routing): `.automatic` replays same-origin reasoning using the dialect's configured scope (defaulting to `.currentTurn`). On Chat Completions, streaming `reasoning_details` chunks are merged across frames and filtered to drop unsigned `reasoning.text` entries for `anthropic-claude-v1` and `google-gemini-v1` formats before replay. On Responses, signed reasoning items are replayed in order.
+- **Cross-model fallbacks and dynamic routers**: Whenever `models`, `fallbacks`, `openrouter/auto`, or `openrouter/free` is active, `.automatic` suppresses opaque reasoning signature replay across turns so a server-side failover to another model cannot trigger signature verification errors—while keeping logical text, tool calls/results, and media replay intact.
+- **Served-model canonical origin**: Whenever OpenRouter reports a served model identifier (`model` / `response.model`), the adapter records that served model in the turn's canonical origin tag rather than the requested alias, blocking signatures emitted by a prior mismatched model from replaying on later turns. Because server-side failover during an upcoming request cannot be predicted before dispatch, prefer `.automatic` whenever `models`/`fallbacks` or dynamic routers are active instead of forcing `.replay(scope:)`.
+- Use `.disabled` to turn off all opaque reasoning replay on OpenRouter unconditionally.
+
+### Inspecting Attached Configuration
+
+Both concrete model types expose an optional ``OpenAIChatCompletionsModel/openRouterOptions`` / ``OpenAIResponsesModel/openRouterOptions`` read-back property (returning `nil` on official instances or models created with `compatibleChatModel(...)` / `compatibleResponsesModel(...)`):
+
+```swift
+if let routing = model.openRouterOptions {
+  print("ZDR enabled: \(routing.provider?.zdr == true)")
+}
+```

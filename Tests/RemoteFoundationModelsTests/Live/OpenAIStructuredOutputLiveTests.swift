@@ -14,10 +14,10 @@ struct OpenAIStructuredOutputLiveTests {
     let endpoint = try OpenAILiveSmokeEnvironment.endpoint
     let execution = ExecutionPolicy(retryPolicy: .disabled)
     if chat {
-      let model = OpenAIChatCompletionsModel(id: id, endpoint: endpoint, options: .init(execution: execution))
+      let model = endpoint.chatModel(id: id) { $0.execution = execution }
       return LanguageModelSession(model: model)
     }
-    let model = OpenAIResponsesModel(id: id, endpoint: endpoint, options: .init(execution: execution))
+    let model = endpoint.responsesModel(id: id) { $0.execution = execution }
     return LanguageModelSession(model: model)
   }
 

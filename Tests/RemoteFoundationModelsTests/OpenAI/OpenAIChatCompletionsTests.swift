@@ -14,32 +14,28 @@ struct OpenAIChatCompletionsTests {
     let defaultOptions = OpenAIChatCompletionsModel.Options.default
     #expect(defaultOptions.structuredOutput == .default)
     #expect(defaultOptions.tools.schema.strict)
-    #expect(!defaultOptions.compatibility.usesLegacyMaxTokens)
-    #expect(defaultOptions.compatibility.includesStreamUsage)
-    #expect(!defaultOptions.compatibility.extractsTaggedReasoning)
-    #expect(defaultOptions.reasoningReplay == .replay(scope: .currentTurn, dialect: .auto))
+    #expect(defaultOptions.tools.parallelToolCalls == nil)
     #expect(defaultOptions.imageEncoding == .default)
+    #expect(defaultOptions.audio == nil)
+    #expect(defaultOptions.audioReplay == .default)
+    #expect(defaultOptions.webSearch == nil)
 
-    let modelA = OpenAIChatCompletionsModel(
+    let endpointA = try RemoteEndpoint.openAI(baseURL: baseURL, authentication: .apiKey("sk-secret-A"))
+    let modelA = endpointA.chatModel(id: "gpt-5.2")
+    let modelB = try RemoteEndpoint.openAI(
+      baseURL: baseURL,
+      authentication: .apiKey("sk-secret-B"),
+      extraHeaders: ["X-Trace-ID": "chat"],
+      transport: StubHTTPTransport(),
+    ).chatModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-secret-A")),
+      configure: {
+        $0.options = .init()
+        $0.tokenUsageObserver = { _ in }
+      },
     )
-    let modelB = OpenAIChatCompletionsModel(
-      id: "gpt-5.2",
-      endpoint: try .openAI(
-        baseURL: baseURL,
-        authentication: .apiKey("sk-secret-B"),
-        extraHeaders: ["X-Trace-ID": "chat"],
-        transport: StubHTTPTransport(),
-      ),
-      options: .init(),
-      tokenUsageObserver: { _ in },
-    )
-    let differentModel = OpenAIChatCompletionsModel(
-      id: "gpt-4.1",
-      endpoint: modelA.endpoint,
-    )
-    #expect(modelA.endpoint.baseURL == baseURL)
+    let differentModel = endpointA.chatModel(id: "gpt-4.1")
+    #expect(modelA.baseURL == baseURL)
     #expect(modelA.id == "gpt-5.2")
     #expect(modelA.options == .default)
     #expect(modelA.capabilities.contains(.vision))
@@ -50,11 +46,9 @@ struct OpenAIChatCompletionsTests {
     #expect(modelA.executorConfiguration.hashValue == modelB.executorConfiguration.hashValue)
     #expect(modelA.executorConfiguration != differentModel.executorConfiguration)
 
-    let disabledWatchdog = OpenAIChatCompletionsModel(
-      id: modelA.id,
-      endpoint: modelA.endpoint,
-      options: .init(execution: .init(sseIdleTimeout: nil)),
-    )
+    let disabledWatchdog = endpointA.chatModel(id: modelA.id) {
+      $0.execution.sseIdleTimeout = nil
+    }
     #expect(disabledWatchdog.options.execution.sseIdleTimeout == nil)
     #expect(disabledWatchdog.executorConfiguration != modelA.executorConfiguration)
   }
@@ -65,13 +59,12 @@ struct OpenAIChatCompletionsTests {
       try .sseFixture(named: "openai-chat-basic-stream.sse", chunking: .splitUTF8AndCRLF)
     ])
 
-    let model = OpenAIChatCompletionsModel(
-      id: "gpt-5.2",
-      endpoint: .openAI(
-        authentication: .apiKey("sk-secret-key-123"),
-        extraHeaders: ["X-Trace-ID": "chat", "authorization": "ignored", "content-type": "text/plain"],
-        transport: transport,
-      ),
+    let model = RemoteEndpoint.openAI(
+      authentication: .apiKey("sk-secret-key-123"),
+      extraHeaders: ["X-Trace-ID": "chat", "authorization": "ignored", "content-type": "text/plain"],
+      transport: transport,
+    ).chatModel(
+      id: "gpt-5.2"
     )
 
     let session = LanguageModelSession(model: model, instructions: "Be brief.")
@@ -101,6 +94,53 @@ struct OpenAIChatCompletionsTests {
     #expect(body["stream_options"]?["include_usage"] == .bool(true))
   }
 
+  @Test("Official Chat Completions ignores non-official reasoning fields and leaves <think> tags literal")
+  func officialChatIgnoresThirdPartyReasoningDialects() async throws {
+    let firstSSE = """
+      data: {"choices":[{"index":0,"delta":{"reasoning_content":"hidden","reasoning":"hidden2","reasoning_details":[{"type":"reasoning.text","text":"hidden3","signature":"sig"}],"extra_content":{"google":{"thought_signature":"sig-g"}},"content":"<think>literal</think> answer"},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let secondSSE = """
+      data: {"choices":[{"index":0,"delta":{"content":"Follow-up"},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let transport = StubHTTPTransport([
+      .stream(chunks: [Data(firstSSE.utf8)]),
+      .stream(chunks: [Data(secondSSE.utf8)]),
+    ])
+    let model = RemoteEndpoint.openAI(authentication: .apiKey("sk-test"), transport: transport).chatModel(
+      id: "gpt-5.2"
+    )
+    let session = LanguageModelSession(model: model)
+    let first = try await session.respond(to: "First", options: GenerationOptions(maximumResponseTokens: 128))
+    #expect(first.content == "<think>literal</think> answer")
+
+    let reasoningEntries = session.transcript.filter {
+      if case .reasoning = $0 { return true }
+      return false
+    }
+    #expect(reasoningEntries.isEmpty)
+
+    _ = try await session.respond(to: "Second")
+    try #require(transport.recordedRequests.count == 2)
+    let req1 = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
+    #expect(req1["max_completion_tokens"] == .integer(128))
+    #expect(req1["max_tokens"] == nil)
+    #expect(req1["stream_options"]?["include_usage"] == .bool(true))
+
+    let req2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
+    let assistant = try #require(req2["messages"]?.arrayValue?.first { $0["role"] == .string("assistant") })
+    #expect(assistant["content"] == .string("<think>literal</think> answer"))
+    #expect(assistant["reasoning_content"] == nil)
+    #expect(assistant["reasoning"] == nil)
+    #expect(assistant["reasoning_details"] == nil)
+    #expect(assistant["extra_content"] == nil)
+  }
+
   @Test("Counts unlisted reasoning tokens when total_tokens exceeds prompt + completion tokens")
   func countsUnlistedReasoningTokens() async throws {
     let sse = """
@@ -114,13 +154,12 @@ struct OpenAIChatCompletionsTests {
     let transport = StubHTTPTransport([
       .stream(chunks: [Data(sse.utf8)])
     ])
-    let model = OpenAIChatCompletionsModel(
-      id: "gemini-compat-model",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://api.example.com/v1")),
-        authentication: .none,
-        transport: transport,
-      ),
+    let model = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://api.example.com/v1")),
+      authentication: .none,
+      transport: transport,
+    ).chatModel(
+      id: "gemini-compat-model"
     )
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(to: "Answer")
@@ -139,10 +178,9 @@ struct OpenAIChatCompletionsTests {
     let transport = StubHTTPTransport([
       .stream(chunks: [Data(truncated.utf8)])
     ])
-    let model = OpenAIChatCompletionsModel(
+    let model = RemoteEndpoint.openAI(authentication: .apiKey("sk-test"), transport: transport).chatModel(
       id: "gpt-5.2",
-      endpoint: .openAI(authentication: .apiKey("sk-test"), transport: transport),
-      options: .init(execution: .init(retryPolicy: .disabled)),
+      configure: { $0.options = .init(execution: .init(retryPolicy: .disabled)) },
     )
     let session = LanguageModelSession(model: model)
     do {
@@ -169,10 +207,9 @@ struct OpenAIChatCompletionsTests {
       .json(statusCode: 503, body: #"{"error":{"message":"Temporarily overloaded"}}"#),
       .stream(chunks: [Data(okSSE.utf8)]),
     ])
-    let model = OpenAIChatCompletionsModel(
+    let model = RemoteEndpoint.openAI(authentication: .apiKey("sk-test"), transport: transport).chatModel(
       id: "gpt-5.2",
-      endpoint: .openAI(authentication: .apiKey("sk-test"), transport: transport),
-      options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
+      configure: { $0.options = .init(execution: .init(retryPolicy: .init(maxRetries: 2))) },
     )
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(to: "Hi")
@@ -190,13 +227,12 @@ struct OpenAIChatCompletionsTests {
       ),
       .stream(chunks: [Data(okSSE.utf8)]),
     ])
-    let postModel = OpenAIChatCompletionsModel(
+    let postModel = RemoteEndpoint.openAI(
+      authentication: .apiKey("sk-test"),
+      transport: postOutputTransport,
+    ).chatModel(
       id: "gpt-5.2",
-      endpoint: .openAI(
-        authentication: .apiKey("sk-test"),
-        transport: postOutputTransport,
-      ),
-      options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
+      configure: { $0.options = .init(execution: .init(retryPolicy: .init(maxRetries: 2))) },
     )
     let postSession = LanguageModelSession(model: postModel)
     do {
@@ -225,13 +261,12 @@ struct OpenAIChatCompletionsTests {
     let transport = StubHTTPTransport([
       .json(statusCode: 200, body: jsonBody)
     ])
-    let model = OpenAIChatCompletionsModel(
-      id: "qwen-test",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://proxy.example.com/compatible-mode")),
-        authentication: .apiKey("sk-test"),
-        transport: transport,
-      ),
+    let model = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://proxy.example.com/compatible-mode")),
+      authentication: .apiKey("sk-test"),
+      transport: transport,
+    ).chatModel(
+      id: "qwen-test"
     )
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(to: "Ping")
@@ -242,29 +277,30 @@ struct OpenAIChatCompletionsTests {
 
   @Test("Exposes resolved public endpointURL (including v1.0 and classic Azure with query) and validates Executor init")
   func exposesPublicEndpointURLAndValidatesConfiguration() throws {
-    let bare = OpenAIChatCompletionsModel(
-      id: "gpt-5.2",
-      endpoint: try .openAI(baseURL: try #require(URL(string: "https://api.openai.com")), authentication: .none),
+    let bare = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://api.openai.com")), authentication: .none,
+    ).chatModel(
+      id: "gpt-5.2"
     )
     #expect(bare.endpointURL.absoluteString == "https://api.openai.com/chat/completions")
 
-    let v10 = OpenAIChatCompletionsModel(
-      id: "gpt-5.2",
-      endpoint: try .openAI(baseURL: try #require(URL(string: "https://api.example.com/v1.0")), authentication: .none),
+    let v10 = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://api.example.com/v1.0")), authentication: .none,
+    ).chatModel(
+      id: "gpt-5.2"
     )
     #expect(v10.endpointURL.absoluteString == "https://api.example.com/v1.0/chat/completions")
 
-    let azureClassic = OpenAIChatCompletionsModel(
-      id: "gpt-4o",
-      endpoint: try .openAI(
-        baseURL: try #require(
-          URL(
-            string:
-              "https://my-resource.openai.azure.com/openai/deployments/gpt-4o?api-version=2024-10-21#section"
-          )
-        ),
-        authentication: .none,
+    let azureClassic = try RemoteEndpoint.openAI(
+      baseURL: try #require(
+        URL(
+          string:
+            "https://my-resource.openai.azure.com/openai/deployments/gpt-4o?api-version=2024-10-21#section"
+        )
       ),
+      authentication: .none,
+    ).chatModel(
+      id: "gpt-4o"
     )
     #expect(
       azureClassic.endpointURL.absoluteString
@@ -272,9 +308,8 @@ struct OpenAIChatCompletionsTests {
 
     // Blank modelID rejected
     do {
-      let blankModel = OpenAIChatCompletionsModel(
-        id: "  ",
-        endpoint: .openAI(authentication: .none),
+      let blankModel = RemoteEndpoint.openAI(authentication: .none).chatModel(
+        id: "  "
       )
       _ = try OpenAIChatCompletionsModel.Executor(configuration: blankModel.executorConfiguration)
       Issue.record("Expected invalidConfiguration for blank modelID")
@@ -299,9 +334,8 @@ struct OpenAIChatCompletionsTests {
       .stream(chunks: [Data(okSSE.utf8)]),
       .stream(chunks: [Data(okSSE.utf8)]),
     ])
-    let model = OpenAIChatCompletionsModel(
-      id: "gpt-5.2",
-      endpoint: .openAI(authentication: .apiKey("sk-test"), transport: transport),
+    let model = RemoteEndpoint.openAI(authentication: .apiKey("sk-test"), transport: transport).chatModel(
+      id: "gpt-5.2"
     )
     let session = LanguageModelSession(model: model)
     try await session.respond(to: "Blank effort", contextOptions: ContextOptions(reasoningLevel: .custom("  ")))
@@ -331,9 +365,8 @@ struct OpenAIChatCompletionsTests {
       .stream(chunks: [Data(sseWithNullError.utf8)]),
       .json(statusCode: 200, body: unaryWithNullError),
     ])
-    let model = OpenAIChatCompletionsModel(
-      id: "gpt-5.2",
-      endpoint: .openAI(authentication: .apiKey("sk-test"), transport: transport),
+    let model = RemoteEndpoint.openAI(authentication: .apiKey("sk-test"), transport: transport).chatModel(
+      id: "gpt-5.2"
     )
     let session = LanguageModelSession(model: model)
     let streamed = try await session.respond(to: "First")
@@ -356,10 +389,12 @@ struct OpenAIChatCompletionsTests {
       streaming ? .stream(chunks: [Data("data: \(payload)\n\ndata: [DONE]\n\n".utf8)]) : .json(body: payload)
     let transport = StubHTTPTransport([reply])
     let usage = Mutex<[RemoteTokenUsage]>([])
-    let model = OpenAIChatCompletionsModel(
-      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
-      options: .init(execution: .init(retryPolicy: .disabled)),
-      tokenUsageObserver: { value in usage.withLock { $0.append(value) } },
+    let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).chatModel(
+      id: "test",
+      configure: {
+        $0.options = .init(execution: .init(retryPolicy: .disabled))
+        $0.tokenUsageObserver = { value in usage.withLock { $0.append(value) } }
+      },
     )
     let session = LanguageModelSession(model: model)
     do {
@@ -395,13 +430,14 @@ struct OpenAIChatCompletionsTests {
       ),
       try .sseFixture(named: "openai-chat-basic-stream.sse", chunking: .whole),
     ])
-    let stalledModel = OpenAIChatCompletionsModel(
+    let stalledModel = RemoteEndpoint.openAI(
+      authentication: .apiKey("sk-test"),
+      transport: stalledTransport,
+    ).chatModel(
       id: "gpt-5.2",
-      endpoint: .openAI(
-        authentication: .apiKey("sk-test"),
-        transport: stalledTransport,
-      ),
-      options: .init(execution: .init(sseIdleTimeout: .milliseconds(50), retryPolicy: .init(maxRetries: 2))),
+      configure: {
+        $0.options = .init(execution: .init(sseIdleTimeout: .milliseconds(50), retryPolicy: .init(maxRetries: 2)))
+      },
     )
     do {
       try await LanguageModelSession(model: stalledModel).respond(to: "Hello")
@@ -427,13 +463,14 @@ struct OpenAIChatCompletionsTests {
       ),
       try .sseFixture(named: "openai-chat-basic-stream.sse", chunking: .whole),
     ])
-    let droppedModel = OpenAIChatCompletionsModel(
+    let droppedModel = RemoteEndpoint.openAI(
+      authentication: .apiKey("sk-test"),
+      transport: droppedTransport,
+    ).chatModel(
       id: "gpt-5.2",
-      endpoint: .openAI(
-        authentication: .apiKey("sk-test"),
-        transport: droppedTransport,
-      ),
-      options: .init(execution: .init(retryPolicy: .init(maxRetries: 2, longestServerWait: .seconds(5)))),
+      configure: {
+        $0.options = .init(execution: .init(retryPolicy: .init(maxRetries: 2, longestServerWait: .seconds(5))))
+      },
     )
     do {
       try await LanguageModelSession(model: droppedModel).respond(to: "Hello")
@@ -455,13 +492,14 @@ struct OpenAIChatCompletionsTests {
       ),
       try .sseFixture(named: "openai-chat-basic-stream.sse", chunking: .whole),
     ])
-    let flatSSEModel = OpenAIChatCompletionsModel(
+    let flatSSEModel = RemoteEndpoint.openAI(
+      authentication: .apiKey("sk-test"),
+      transport: flatSSETransport,
+    ).chatModel(
       id: "gpt-5.2",
-      endpoint: .openAI(
-        authentication: .apiKey("sk-test"),
-        transport: flatSSETransport,
-      ),
-      options: .init(execution: .init(sseIdleTimeout: .milliseconds(50), retryPolicy: .init(maxRetries: 2))),
+      configure: {
+        $0.options = .init(execution: .init(sseIdleTimeout: .milliseconds(50), retryPolicy: .init(maxRetries: 2)))
+      },
     )
     do {
       try await LanguageModelSession(model: flatSSEModel).respond(to: "Hello")
@@ -483,10 +521,12 @@ struct OpenAIChatCompletionsTests {
     let frame =
       #"data: {"type":"error","code":503,"message":"Busy","usage":{"prompt_tokens":20}}"# + "\n\ndata: [DONE]\n\n"
     let transport = StubHTTPTransport([.stream(chunks: [Data(frame.utf8)])])
-    let model = OpenAIChatCompletionsModel(
-      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
-      options: .init(execution: .init(retryPolicy: .disabled)),
-      tokenUsageObserver: { _ in Issue.record("An error frame must not report usage") },
+    let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).chatModel(
+      id: "test",
+      configure: {
+        $0.options = .init(execution: .init(retryPolicy: .disabled))
+        $0.tokenUsageObserver = { _ in Issue.record("An error frame must not report usage") }
+      },
     )
     do {
       try await LanguageModelSession(model: model).respond(to: "Hi")
@@ -509,10 +549,11 @@ struct OpenAIChatCompletionsTests {
       .json(statusCode: 200, headers: ["x-should-retry": "false"], body: overloadedJSON),
       .json(statusCode: 200, body: okJSON),
     ])
-    let noRetryModel = OpenAIChatCompletionsModel(
+    let noRetryModel = try RemoteEndpoint.openAI(
+      baseURL: baseURL, authentication: .apiKey("sk-test"), transport: noRetryTransport,
+    ).chatModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: noRetryTransport),
-      options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
+      configure: { $0.options = .init(execution: .init(retryPolicy: .init(maxRetries: 2))) },
     )
     do {
       try await LanguageModelSession(model: noRetryModel).respond(to: "Hello")
@@ -532,10 +573,13 @@ struct OpenAIChatCompletionsTests {
       .json(statusCode: 200, headers: ["Retry-After": "120"], body: rateLimitedJSON),
       .json(statusCode: 200, body: okJSON),
     ])
-    let retryAfterModel = OpenAIChatCompletionsModel(
+    let retryAfterModel = try RemoteEndpoint.openAI(
+      baseURL: baseURL, authentication: .apiKey("sk-test"), transport: retryAfterTransport,
+    ).chatModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: retryAfterTransport),
-      options: .init(execution: .init(retryPolicy: .init(maxRetries: 2, longestServerWait: .seconds(5)))),
+      configure: {
+        $0.options = .init(execution: .init(retryPolicy: .init(maxRetries: 2, longestServerWait: .seconds(5))))
+      },
     )
     do {
       try await LanguageModelSession(model: retryAfterModel).respond(to: "Hello")
@@ -550,10 +594,11 @@ struct OpenAIChatCompletionsTests {
       .json(statusCode: 200, headers: ["x-should-retry": "true"], body: invalidRequestJSON),
       .json(statusCode: 200, body: okJSON),
     ])
-    let guardModel = OpenAIChatCompletionsModel(
+    let guardModel = try RemoteEndpoint.openAI(
+      baseURL: baseURL, authentication: .apiKey("sk-test"), transport: guardTransport,
+    ).chatModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: guardTransport),
-      options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
+      configure: { $0.options = .init(execution: .init(retryPolicy: .init(maxRetries: 2))) },
     )
     do {
       try await LanguageModelSession(model: guardModel).respond(to: "Hello")
@@ -573,10 +618,11 @@ struct OpenAIChatCompletionsTests {
       .json(statusCode: 200, body: overloadedJSON),
       .json(statusCode: 200, body: okJSON),
     ])
-    let maxRetriesModel = OpenAIChatCompletionsModel(
+    let maxRetriesModel = try RemoteEndpoint.openAI(
+      baseURL: baseURL, authentication: .apiKey("sk-test"), transport: maxRetriesTransport,
+    ).chatModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: maxRetriesTransport),
-      options: .init(execution: .init(retryPolicy: .init(maxRetries: 1))),
+      configure: { $0.options = .init(execution: .init(retryPolicy: .init(maxRetries: 1))) },
     )
     do {
       try await LanguageModelSession(model: maxRetriesModel).respond(to: "Hello")
@@ -600,10 +646,11 @@ struct OpenAIChatCompletionsTests {
       ),
       .json(statusCode: 200, body: okJSON),
     ])
-    let flatDetailModel = OpenAIChatCompletionsModel(
+    let flatDetailModel = try RemoteEndpoint.openAI(
+      baseURL: baseURL, authentication: .apiKey("sk-test"), transport: flatDetailTransport,
+    ).chatModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: flatDetailTransport),
-      options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
+      configure: { $0.options = .init(execution: .init(retryPolicy: .init(maxRetries: 2))) },
     )
     do {
       try await LanguageModelSession(model: flatDetailModel).respond(to: "Hello")
@@ -633,10 +680,11 @@ struct OpenAIChatCompletionsTests {
         body: #"{"type":"error","code":"overloaded"}"#,
       ),
     ])
-    let choiceErrorModel = OpenAIChatCompletionsModel(
+    let choiceErrorModel = try RemoteEndpoint.openAI(
+      baseURL: baseURL, authentication: .apiKey("sk-test"), transport: choiceErrorTransport,
+    ).chatModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(baseURL: baseURL, authentication: .apiKey("sk-test"), transport: choiceErrorTransport),
-      options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
+      configure: { $0.options = .init(execution: .init(retryPolicy: .init(maxRetries: 2))) },
     )
     do {
       try await LanguageModelSession(model: choiceErrorModel).respond(to: "Hello")

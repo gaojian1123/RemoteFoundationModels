@@ -1,42 +1,44 @@
-# Choosing a Protocol and Configuring Gateways
+# Choosing a Protocol and Configuring Endpoints
 
-Choose a protocol family, set the endpoint URL and configure model-specific behavior.
+Choose an official protocol family, configure the endpoint prefix, declare model capabilities, and discover available models.
 
 ## Overview
 
-`RemoteFoundationModels` provides three stateless `LanguageModel` adapters covering the major remote inference wire protocols:
+`RemoteFoundationModels` provides three stateless `LanguageModel` adapters covering official OpenAI and Google Gemini remote inference wire protocols:
 
 | Adapter | Endpoint | Default Auth Header | Typical Targets |
 | --- | --- | --- | --- |
-| ``OpenAIResponsesModel`` | `POST .../responses` | `Authorization: Bearer` | OpenAI reasoning models and Responses-compatible gateways |
-| ``OpenAIChatCompletionsModel`` | `POST .../chat/completions` | `Authorization: Bearer` | OpenAI-compatible gateways and local servers (OpenRouter, Azure, Ollama, vLLM, LM Studio) |
-| ``GeminiInteractionsModel`` | `POST .../{version}/interactions` | `x-goog-api-key` | Google Gemini models via the native Interactions `steps` SSE protocol |
+| ``OpenAIResponsesModel`` | `POST .../responses` | `Authorization: Bearer` | Official OpenAI Responses API (and reverse proxies serving the official contract) |
+| ``OpenAIChatCompletionsModel`` | `POST .../chat/completions` | `Authorization: Bearer` | Official OpenAI Chat Completions API (and reverse proxies serving the official contract) |
+| ``GeminiInteractionsModel`` | `POST .../{version}/interactions` | `x-goog-api-key` | Official Google Gemini native Interactions `steps` SSE API |
 
-The generic parameter of ``RemoteEndpoint`` identifies a protocol family, not a provider. Swift infers the type from the factory. For stored properties and return types use ``OpenAIEndpoint`` (`RemoteEndpoint<OpenAICompatible>`) or ``GeminiEndpoint`` (`RemoteEndpoint<GeminiNative>`). The two OpenAI models accept the former; native Interactions accepts only the latter. Even a Google-hosted **OpenAI-compatible** route uses the OpenAI factory.
+The generic parameter of ``RemoteEndpoint`` identifies a protocol family (or vendor dialect tag), not an arbitrary host. Swift infers the type from the factory. For stored properties and return types use ``OpenAIEndpoint`` (`RemoteEndpoint<OpenAICompatible>`) or ``GeminiEndpoint`` (`RemoteEndpoint<GeminiNative>`). Call ``RemoteEndpoint/chatModel(id:support:configure:)`` or ``RemoteEndpoint/responsesModel(id:support:hostedTools:configure:)`` on an ``OpenAIEndpoint``, and ``RemoteEndpoint/interactionsModel(id:support:hostedTools:configure:)`` on a ``GeminiEndpoint`` so mismatched protocols fail at compile time.
+
+> Note: For third-party or local OpenAI-compatible gateways—including OpenRouter, DeepSeek, Ollama, vLLM, Meta Responses, and Gemini's OpenAI-compatible route—link the opt-in `RemoteFoundationModelsOpenAICompatible` library product. It adds distinct ``OpenAICompatibleAPI`` vendor endpoints (`OpenRouterEndpoint`, `DeepSeekEndpoint`, `OllamaEndpoint`, `VLLMEndpoint`) and explicit wire variations while returning the same concrete ``OpenAIChatCompletionsModel`` and ``OpenAIResponsesModel`` types. Endpoints serving the official OpenAI v1 wire contract (such as Azure OpenAI v1 `https://<resource>.openai.azure.com/openai/v1`) connect directly through ``RemoteEndpoint/openAI(baseURL:authentication:extraHeaders:transport:)`` in `RemoteFoundationModels`.
 
 ```swift
 let openAI = RemoteEndpoint.openAI(authentication: .apiKey(openAIKey))
-let chat = OpenAIChatCompletionsModel(id: chatID, endpoint: openAI)
-let responses = OpenAIResponsesModel(id: responsesID, endpoint: openAI)
+let chat = openAI.chatModel(id: chatID)
+let responses = openAI.responsesModel(id: responsesID)
 
 let gemini = RemoteEndpoint.gemini(apiVersion: .v1, authentication: .apiKey(geminiKey))
-let interactions = GeminiInteractionsModel(id: geminiID, endpoint: gemini)
+let interactions = gemini.interactionsModel(id: geminiID)
 ```
 
 ### Declare model capabilities
 
-Each model initializer defaults to its own ``ModelSupport`` preset: ``ModelSupport/openAIChatCompletions``, ``ModelSupport/openAIResponses``, or ``ModelSupport/geminiInteractions``. All three declare `[.vision, .guidedGeneration, .reasoning, .toolCalling]` but use different file inputs. Passing `support` replaces the preset, including both sets. For example, a text model that supports only tool calling and no files can use:
+Each endpoint model factory defaults to its dialect's ``ModelSupport`` preset: ``ModelSupport/openAIChatCompletions``, ``ModelSupport/openAIResponses``, or ``ModelSupport/geminiInteractions``. All three declare `[.vision, .guidedGeneration, .reasoning, .toolCalling]` but use different file inputs. Passing `support` replaces the preset, including both sets. For example, a text model that supports only tool calling and no files can use:
 
 ```swift
-let textModel = OpenAIResponsesModel(
-  id: textModelID, endpoint: openAI,
+let textModel = openAI.responsesModel(
+  id: textModelID,
   support: .init(capabilities: [.toolCalling])
 )
 ```
 
 `.vision` covers native images and image data. To change capabilities while retaining the preset's ``ModelSupport/fileInputs``, copy the preset and edit its ``ModelSupport/capabilities``. See <doc:ImageAndFileAttachments> for file defaults and tool result restrictions.
 
-Models using the same adapter can share options without sharing `support`. This model omits reasoning, accepts UTF-8 files and PDFs on OS 27.2+, encodes images as PNG, and disables automatic retries:
+Configure protocol options and ``TokenUsageObserver`` inside the single `configure` trailing `inout` closure, which receives a ``RemoteModelConfiguration`` seeded with the dialect's default options and preserves any fields you don't touch. Because ``RemoteModelConfiguration`` forwards mutable properties on ``RemoteModelConfiguration/options`` via `@dynamicMemberLookup`, you can mutate fields such as `$0.execution` or `$0.imageEncoding` directly alongside `$0.tokenUsageObserver` (or assign `$0.options` as a whole value). This model omits reasoning, accepts UTF-8 files and PDFs on OS 27.2+, encodes images as PNG, and disables automatic retries:
 
 ```swift
 let support = ModelSupport(
@@ -44,8 +46,10 @@ let support = ModelSupport(
   fileInputs: [.utf8Text, .document(.pdf)]
 )
 let execution = ExecutionPolicy(requestTimeout: .seconds(90), retryPolicy: .disabled)
-let options = OpenAIResponsesModel.Options(execution: execution, imageEncoding: .losslessPNG)
-let model = OpenAIResponsesModel(id: responsesID, endpoint: openAI, support: support, options: options)
+let model = openAI.responsesModel(id: responsesID, support: support) {
+  $0.execution = execution
+  $0.imageEncoding = .losslessPNG
+}
 ```
 
 The executor captures both `support` and `options` when configured. Supplying another model at execution time cannot override them. Both sets in ``ModelSupport`` participate in executor identity, independent of element order.
@@ -68,62 +72,35 @@ The factories join paths at a slash, preserve encoded path components and routin
 | `https://example.test/a%2Fb?tenant=A%2BB` | Gemini discovery, `.v1` | `/a%2Fb/v1/models?tenant=A%2BB&pageSize=1000` |
 | `https://example.test/proxy/v1` | Gemini Interactions, `.v1beta` | `/proxy/v1/v1beta/interactions` |
 
-Inspect the model's nonthrowing `endpointURL` before deploying. A prefix ending in `responses`, `models` or `v1` can be a legitimate proxy address and doesn't cause a configuration error.
+Inspect the model's nonthrowing `baseURL` and `endpointURL` (plus `apiVersion` on ``GeminiInteractionsModel``) before deploying. A prefix ending in `responses`, `models` or `v1` can be a legitimate proxy address and doesn't cause a configuration error.
 
-### Local and OpenAI-compatible servers
+### Reverse Proxies and Third-Party Gateways
 
-Only configure differences your server needs. The adapter doesn't infer capabilities from a model ID or retry HTTP 400 errors with fewer parameters.
-
-For a local server, use its full API prefix (for example, `http://localhost:11434/v1`) as `localAPIPrefix` and a model ID it serves, such as `qwen3:8b`. Use `.none` only if the server doesn't require authentication.
+For corporate reverse proxies or OpenAI v1-conformant services (such as Azure OpenAI v1 `https://<resource>.openai.azure.com/openai/v1`) serving the official OpenAI or Gemini wire contract, pass the full API prefix to `baseURL` on ``RemoteEndpoint/openAI(baseURL:authentication:extraHeaders:transport:)`` or ``RemoteEndpoint/gemini(baseURL:apiVersion:authentication:extraHeaders:transport:)``—use `.apiKey(_:)` for Bearer keys, or `.headers(...)` for `api-key` or Microsoft Entra ID tokens. For third-party gateways with non-official wire variations (such as OpenRouter, DeepSeek, Ollama, vLLM, or Meta Responses), import the opt-in `RemoteFoundationModelsOpenAICompatible` library product.
 
 ```swift
-let local = try RemoteEndpoint.openAI(baseURL: localAPIPrefix, authentication: .none)
-let localModel = OpenAIChatCompletionsModel(
-  id: localModelID,
-  endpoint: local,
-  options: .init(
-    structuredOutput: .jsonSchema(.init(constraintEncoding: .descriptionHints)),
-    tools: .init(schema: .init(strict: false)),
-    compatibility: .init(extractsTaggedReasoning: true)
-  )
-)
-```
-
-Here only output constraints move to descriptions. The non-strict tools keep their constraint keywords and allow optional parameters to be omitted. See <doc:StructuredOutputAndTools> for the independent output and tool settings.
-
-If the server also supports Responses, reuse the endpoint. Verify multi-turn reasoning and tool replay separately: a successful text prompt doesn't establish support for either.
-
-```swift
-let gatewayResponses = OpenAIResponsesModel(
-  id: localModelID, endpoint: local, options: .init(tools: .init(schema: .init(strict: false)))
-)
+let proxy = try RemoteEndpoint.openAI(baseURL: proxyAPIPrefix, authentication: .apiKey(proxyKey))
+let proxyChat = proxy.chatModel(id: chatID) {
+  $0.tools.schema.strict = false
+}
+let proxyResponses = proxy.responsesModel(id: responsesID) {
+  $0.tools.schema.strict = false
+}
 ```
 
 Neither OpenAI protocol supports top-K sampling (`.random(top:seed:)`). Omit `samplingMode` or use `.random(probabilityThreshold: 0.9)` for top-P. Only Chat Completions accepts a seed with top-P, up to `Int64.max`. Both adapters reject unsupported requests with ``RemoteModelError/invalidRequest(message:)`` before credential lookup or HTTP. They don't convert top-K to top-P, drop a seed or clamp it to a different value.
 
-``OpenAIChatCompletionsModel/Compatibility/usesLegacyMaxTokens`` changes only the field name for a requested token limit. ``OpenAIChatCompletionsModel/Compatibility/includesStreamUsage`` requests a final usage frame by default. Disabling it omits `stream_options` but doesn't discard usage a server sends anyway.
-
-For gateways requiring a custom authentication header (such as Azure OpenAI's `api-key`), use ``RemoteAuthentication/headers(provider:)``:
+For proxies requiring a custom authentication header, use ``RemoteAuthentication/headers(provider:)``:
 
 ```swift
-let azure = try RemoteEndpoint.openAI(
-  baseURL: azureDeploymentBaseURL,
-  authentication: .headers { ["api-key": try await secretStore.loadAzureKey()] }
+let customAuth = try RemoteEndpoint.openAI(
+  baseURL: proxyAPIPrefix,
+  authentication: .headers { ["x-proxy-token": try await secretStore.loadProxyToken()] }
 )
-let azureModel = OpenAIChatCompletionsModel(id: deploymentName, endpoint: azure)
+let customAuthModel = customAuth.chatModel(id: chatID)
 ```
 
-``OpenAIResponsesModel`` always sends `"store": false` and never emits `previous_response_id` or `conversation`. [OpenAI](https://developers.openai.com/api/docs/guides/reasoning#preserve-reasoning-without-stored-responses) returns encrypted reasoning items by default in stateless mode. [Meta's Responses API](https://dev.meta.ai/docs/protocols/responses#reasoning-items) requires `include: ["reasoning.encrypted_content"]` to return that state.
-
-Set ``OpenAIResponsesModel/Options/requestsEncryptedReasoning`` to `true` for endpoints that require this selector. The adapter sends it on every request, including tool rounds, without inspecting the host or model ID. ``OpenAIResponsesModel/Options/reasoningScope`` independently selects which returned items to replay.
-
-```swift
-let endpoint = try RemoteEndpoint.openAI(baseURL: gatewayPrefix, authentication: .apiKey(key))
-let model = OpenAIResponsesModel(
-  id: modelID, endpoint: endpoint,
-  options: .init(requestsEncryptedReasoning: true)
-)
-```
+``OpenAIResponsesModel`` always sends `"store": false` and never emits `previous_response_id` or `conversation`. [OpenAI](https://developers.openai.com/api/docs/guides/reasoning#preserve-reasoning-without-stored-responses) returns encrypted reasoning items by default in stateless mode, and ``OpenAIResponsesModel/Options/reasoningScope`` selects which same-origin items to replay.
 
 ### Gemini Interactions Options
 
@@ -155,4 +132,4 @@ let geminiModels = try await gemini.listModels(maxPages: 5)
 
 Each lookup reads up to 20 pages by default. The timeout and retry policy apply per page, independently of inference settings. Relative pagination links resolve against the final page URL after redirects. Only same-origin links are followed. Same-path links retain configured routing parameters that the link does not override.
 
-Pass the selected ``DiscoveredModel/id``, not its display name, to the model initializer. A `models/` prefix is removed only from native Gemini resource names, not OpenAI-compatible IDs. The directory can also report ownership, context and output limits, and optional support for vision, tools, structured output, and reasoning. Missing capability information stays `nil`, not `false`. These hints never set the model's `support` automatically. For an application-specific directory, supply identifiers from your own catalog.
+Pass the selected ``DiscoveredModel/id``, not its display name, to the endpoint's model factory. A `models/` prefix is removed only from native Gemini resource names, not OpenAI-compatible IDs. The directory can also report ownership, context and output limits, and optional support for vision, tools, structured output, and reasoning. Missing capability information stays `nil`, not `false`. These hints never set the model's `support` automatically. For an application-specific directory, supply identifiers from your own catalog.

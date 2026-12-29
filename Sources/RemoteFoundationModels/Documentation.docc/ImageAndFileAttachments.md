@@ -18,22 +18,23 @@ Omit `support` to use the adapter's preset, even with a custom endpoint. On OS 2
 | ``ModelSupport/openAIResponses`` | PDF, DOC, DOCX, XLS, XLSX, PPT, PPTX, ODT |
 | ``ModelSupport/geminiInteractions`` | PDF, DOC, DOCX, DOTX, XLS, XLSX, PPT, PPTX, ODT, ODS, ODP |
 
-These presets are starting points, not server probes or format restrictions. All adapters can encode every ``ModelSupport/DocumentFormat``. For example, to add DOCX on a Chat Completions gateway that accepts it, copy and edit the preset:
+These presets are starting points, not server probes or format restrictions. All adapters can encode every ``ModelSupport/DocumentFormat``. For example, to add DOCX on a Chat Completions endpoint that accepts it, copy and edit the preset:
 
 ```swift
 var support = ModelSupport.openAIChatCompletions
 support.fileInputs.insert(.document(.docx))
-let chat = OpenAIChatCompletionsModel(id: modelID, endpoint: endpoint, support: support)
+let chat = openAI.chatModel(id: modelID, support: support)
 ```
 
 Passing `support` **replaces the entire preset**. `ModelSupport()` and ``ModelSupport/default`` have an empty ``ModelSupport/fileInputs`` set. Pass `support: .default` to disable non-image files, or declare just the inputs you need:
 
 ```swift
-let model = OpenAIResponsesModel(
-  id: modelID, endpoint: endpoint,
-  support: .init(fileInputs: [.utf8Text, .document(.pdf)]),
-  options: .init(imageEncoding: .losslessPNG)
-)
+let model = openAI.responsesModel(
+  id: modelID,
+  support: .init(fileInputs: [.utf8Text, .document(.pdf)])
+) {
+  $0.imageEncoding = .losslessPNG
+}
 ```
 
 `supportsDataAttachmentType(_:)` reports whether the adapter can encode a type in a user prompt given the declared support. It doesn't inspect bytes, contact the endpoint, or guarantee acceptance in other roles. If the server rejects a document, the adapter reports the error rather than dropping the file or converting it to text.
@@ -61,7 +62,7 @@ import FoundationModels
 import RemoteFoundationModels
 import UniformTypeIdentifiers
 
-let model = OpenAIResponsesModel(id: modelID, endpoint: endpoint)
+let model = openAI.responsesModel(id: modelID)
 let response = try await LanguageModelSession(model: model).respond {
   "Compare the notes with the report."
   Attachment(data: notesData, contentType: .plainText).label("Notes")
@@ -108,7 +109,7 @@ let response = try await session.respond(to: prompt)
 
 ### Customizing `ImageEncoding`
 
-Set `options.imageEncoding` on any adapter for alpha preservation, different JPEG compression quality, or full native resolution. This controls the outgoing format, not the input type:
+Set `$0.imageEncoding` inside any adapter's `configure` closure (forwarded to `options.imageEncoding` via `@dynamicMemberLookup` on ``RemoteModelConfiguration``) for alpha preservation, different JPEG compression quality, or full native resolution. This controls the outgoing format, not the input type:
 
 ```swift
 // Lossless alpha-preserving PNG (still downscaled to 2048px)
@@ -119,7 +120,10 @@ let fullResolutionPNG = ImageEncoding(format: .png, maxLongEdge: nil)
 
 // Compact JPEG tuned for lower payload size
 let compactJPEG = ImageEncoding(format: .jpeg(quality: 0.75), maxLongEdge: 1536)
-let options = GeminiInteractionsModel.Options(imageEncoding: compactJPEG, imageResolution: .high)
+let geminiModel = gemini.interactionsModel(id: geminiID) {
+  $0.imageEncoding = compactJPEG
+  $0.imageResolution = .high
+}
 ```
 
 ### Protocol Wire Representation and Gemini Resolution

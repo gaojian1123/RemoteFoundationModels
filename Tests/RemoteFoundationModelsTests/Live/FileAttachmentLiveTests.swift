@@ -12,32 +12,31 @@
 
     @Test("Chat Completions reads a text file", .enabled(if: OpenAILiveSmokeEnvironment.isEnabled))
     func chatText() async throws {
-      let model = OpenAIChatCompletionsModel(
-        id: OpenAILiveSmokeEnvironment.modelID, endpoint: try OpenAILiveSmokeEnvironment.endpoint,
-        options: .init(execution: execution),
-      )
+      let model = try OpenAILiveSmokeEnvironment.endpoint.chatModel(id: OpenAILiveSmokeEnvironment.modelID) {
+        $0.execution = execution
+      }
       try await readReferences(model: model, includeDocument: false)
     }
 
     @Test("Responses reads text and DOCX files", .enabled(if: OpenAILiveSmokeEnvironment.isEnabled))
     func responsesFiles() async throws {
-      let model = OpenAIResponsesModel(
-        id: OpenAILiveSmokeEnvironment.modelID, endpoint: try OpenAILiveSmokeEnvironment.endpoint,
-        options: .init(execution: execution),
-      )
+      let model = try OpenAILiveSmokeEnvironment.endpoint.responsesModel(id: OpenAILiveSmokeEnvironment.modelID) {
+        $0.execution = execution
+      }
       try await readReferences(model: model, includeDocument: true)
     }
 
     @Test("Gemini Interactions reads text and DOCX files", .enabled(if: GeminiLiveSmokeEnv.isEnabled))
     func geminiFiles() async throws {
-      let model = GeminiInteractionsModel(
-        id: GeminiLiveSmokeEnv.modelID,
-        endpoint: try .gemini(
-          baseURL: GeminiLiveSmokeEnv.baseURL, authentication: .apiKey(GeminiLiveSmokeEnv.apiKey),
-          transport: StatelessLiveTransport(),
-        ),
-        options: .init(execution: execution, thinkingSummaries: .none, maxContinuations: 0),
+      let endpoint = try RemoteEndpoint.gemini(
+        baseURL: GeminiLiveSmokeEnv.baseURL, authentication: .apiKey(GeminiLiveSmokeEnv.apiKey),
+        transport: StatelessLiveTransport(),
       )
+      let model = endpoint.interactionsModel(id: GeminiLiveSmokeEnv.modelID) {
+        $0.execution = execution
+        $0.thinkingSummaries = .none
+        $0.maxContinuations = 0
+      }
       try await readReferences(model: model, includeDocument: true)
     }
 

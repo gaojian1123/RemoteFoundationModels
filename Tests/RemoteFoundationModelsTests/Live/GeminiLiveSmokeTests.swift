@@ -56,15 +56,14 @@ private struct LiveSmokeGreeting {
 struct GeminiLiveSmokeTests {
   @Test("GeminiInteractionsModel streams text and structured output with store: false")
   func interactionsTextAndStructuredOutput() async throws {
-    let model = GeminiInteractionsModel(
-      id: GeminiLiveSmokeEnv.modelID,
-      endpoint: try .gemini(
-        baseURL: GeminiLiveSmokeEnv.baseURL,
-        authentication: .apiKey(GeminiLiveSmokeEnv.apiKey),
-        transport: StatelessLiveTransport(),
-      ),
-      options: .init(thinkingSummaries: .none),
+    let endpoint = try RemoteEndpoint.gemini(
+      baseURL: GeminiLiveSmokeEnv.baseURL,
+      authentication: .apiKey(GeminiLiveSmokeEnv.apiKey),
+      transport: StatelessLiveTransport(),
     )
+    let model = endpoint.interactionsModel(id: GeminiLiveSmokeEnv.modelID) {
+      $0.thinkingSummaries = .none
+    }
 
     let session = LanguageModelSession(model: model, instructions: "Respond concisely.")
     let reply = try await session.respond(to: Prompt("Reply with one word: pong"))
@@ -105,15 +104,16 @@ struct GeminiLiveSmokeTests {
     ctx.fill(CGRect(x: 0, y: 0, width: 128, height: 128))
     let redSquare = try #require(ctx.makeImage())
 
-    let model = GeminiInteractionsModel(
-      id: GeminiLiveSmokeEnv.modelID,
-      endpoint: try .gemini(
-        baseURL: GeminiLiveSmokeEnv.baseURL,
-        authentication: .apiKey(GeminiLiveSmokeEnv.apiKey),
-        transport: StatelessLiveTransport(expectsGeminiImage: true),
-      ),
-      options: .init(cacheWrites: .off, thinkingSummaries: .none, imageResolution: .high),
+    let endpoint = try RemoteEndpoint.gemini(
+      baseURL: GeminiLiveSmokeEnv.baseURL,
+      authentication: .apiKey(GeminiLiveSmokeEnv.apiKey),
+      transport: StatelessLiveTransport(expectsGeminiImage: true),
     )
+    let model = endpoint.interactionsModel(id: GeminiLiveSmokeEnv.modelID) {
+      $0.cacheWrites = .off
+      $0.thinkingSummaries = .none
+      $0.imageResolution = .high
+    }
 
     let session = LanguageModelSession(model: model)
     let prompt = Prompt {
