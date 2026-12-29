@@ -56,6 +56,8 @@ for try await snapshot in session.streamResponse(to: Prompt("Write a haiku about
 Use ``OpenRouterEndpoint`` or built-in gateway presets (`DeepSeekEndpoint`, `OllamaEndpoint`, `VLLMEndpoint`) with the same concrete OpenAI model types:
 
 ```swift
+import RemoteFoundationModels
+
 let openRouter = RemoteEndpoint.openRouter(
   authentication: .apiKey(openRouterKey),
   referer: "https://myapp.example",
