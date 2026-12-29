@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import FoundationModels
-import RemoteFoundationModelsOpenAICompatible
+import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
 import Synchronization
 import Testing
@@ -278,18 +278,18 @@ struct OpenRouterReasoningReplayTests {
     "Chat Completions disables opaque reasoning replay by default for fallbacks and dynamic routers while preserving text, tools, and media",
     arguments: [
       (
-        "anthropic/claude-sonnet-4", OpenRouterOptions(models: ["anthropic/claude-sonnet-4", "openai/gpt-5.2"]),
+        "anthropic/claude-sonnet-4", OpenRouter.Options(models: ["anthropic/claude-sonnet-4", "openai/gpt-5.2"]),
         "anthropic/claude-sonnet-4",
       ),
-      ("anthropic/claude-sonnet-4", OpenRouterOptions(fallbacks: ["openai/gpt-5.2"]), "anthropic/claude-sonnet-4"),
-      (OpenRouterRouter.auto.modelID, OpenRouterOptions.default, "anthropic/claude-sonnet-4"),
-      (OpenRouterRouter.auto.modelID, OpenRouterOptions.default, OpenRouterRouter.auto.modelID),
-      (OpenRouterRouter.free.with(.nitro), OpenRouterOptions.default, "meta-llama/llama-3.3-70b-instruct:free"),
+      ("anthropic/claude-sonnet-4", OpenRouter.Options(fallbacks: ["openai/gpt-5.2"]), "anthropic/claude-sonnet-4"),
+      (OpenRouter.Router.auto.modelID, OpenRouter.Options.default, "anthropic/claude-sonnet-4"),
+      (OpenRouter.Router.auto.modelID, OpenRouter.Options.default, OpenRouter.Router.auto.modelID),
+      (OpenRouter.Router.free.with(.nitro), OpenRouter.Options.default, "meta-llama/llama-3.3-70b-instruct:free"),
     ],
   )
   func chatFallbackAndDynamicRouterSuppressOpaqueReasoning(
     modelID: String,
-    openRouter: OpenRouterOptions,
+    openRouter: OpenRouter.Options,
     servedModel: String,
   ) async throws {
     let round1SSE = """
@@ -365,17 +365,17 @@ struct OpenRouterReasoningReplayTests {
     "Responses disables opaque reasoning replay by default for fallbacks and dynamic routers while preserving text, tools, and media",
     arguments: [
       (
-        "anthropic/claude-sonnet-4", OpenRouterOptions(models: ["anthropic/claude-sonnet-4", "openai/gpt-5.2"]),
+        "anthropic/claude-sonnet-4", OpenRouter.Options(models: ["anthropic/claude-sonnet-4", "openai/gpt-5.2"]),
         "anthropic/claude-sonnet-4",
       ),
-      ("anthropic/claude-sonnet-4", OpenRouterOptions(fallbacks: ["openai/gpt-5.2"]), "anthropic/claude-sonnet-4"),
-      (OpenRouterRouter.auto.with(.exacto), OpenRouterOptions.default, "anthropic/claude-sonnet-4"),
-      (OpenRouterRouter.free.modelID, OpenRouterOptions.default, "meta-llama/llama-3.3-70b-instruct:free"),
+      ("anthropic/claude-sonnet-4", OpenRouter.Options(fallbacks: ["openai/gpt-5.2"]), "anthropic/claude-sonnet-4"),
+      (OpenRouter.Router.auto.with(.exacto), OpenRouter.Options.default, "anthropic/claude-sonnet-4"),
+      (OpenRouter.Router.free.modelID, OpenRouter.Options.default, "meta-llama/llama-3.3-70b-instruct:free"),
     ],
   )
   func responsesFallbackAndDynamicRouterSuppressOpaqueReasoning(
     modelID: String,
-    openRouter: OpenRouterOptions,
+    openRouter: OpenRouter.Options,
     servedModel: String,
   ) async throws {
     let round1SSE = """
@@ -486,7 +486,7 @@ struct OpenRouterReasoningReplayTests {
     let routerModel = RemoteEndpoint.openRouter(
       authentication: .apiKey("sk-or-test"),
       transport: routerTransport,
-    ).chatModel(id: OpenRouterRouter.auto.modelID)
+    ).chatModel(id: OpenRouter.Router.auto.modelID)
     let routerSession = LanguageModelSession(model: routerModel, tools: [OpenRouterPriceTool()])
     _ = try await routerSession.respond(to: "Chai?")
 
@@ -561,7 +561,7 @@ struct OpenRouterReasoningReplayTests {
     let chatModel = RemoteEndpoint.openRouter(
       authentication: .apiKey("sk-or-test"),
       transport: chatTransport,
-    ).chatModel(id: OpenRouterModelID.applying(.exacto, to: "anthropic/claude-sonnet-4"))
+    ).chatModel(id: OpenRouter.ModelID.applying(.exacto, to: "anthropic/claude-sonnet-4"))
     let chatReply = try await LanguageModelSession(model: chatModel, tools: [OpenRouterPriceTool()])
       .respond(to: "Espresso?")
     #expect(chatReply.content == "Espresso is 5.")
@@ -594,7 +594,7 @@ struct OpenRouterReasoningReplayTests {
     let respModel = RemoteEndpoint.openRouter(
       authentication: .apiKey("sk-or-test"),
       transport: respTransport,
-    ).responsesModel(id: OpenRouterModelID.applying([.floor, .nitro], to: "anthropic/claude-sonnet-4"))
+    ).responsesModel(id: OpenRouter.ModelID.applying([.floor, .nitro], to: "anthropic/claude-sonnet-4"))
     let respReply = try await LanguageModelSession(model: respModel, tools: [OpenRouterPriceTool()])
       .respond(to: "Latte?")
     #expect(respReply.content == "Latte is 5.")

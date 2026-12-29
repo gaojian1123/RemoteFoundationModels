@@ -1,6 +1,6 @@
 import Foundation
 import FoundationModels
-import RemoteFoundationModelsOpenAICompatible
+import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
 import Synchronization
 import Testing
@@ -35,9 +35,9 @@ struct OpenRouterEndpointTests {
     #expect(globalEndpoint.baseURL.absoluteString == "https://openrouter.ai/api/v1")
     #expect(euEndpoint.baseURL.absoluteString == "https://eu.openrouter.ai/api/v1")
     #expect(usEndpoint.baseURL.absoluteString == "https://us.openrouter.ai/api/v1")
-    #expect(OpenRouterRegion.global.baseURL == RemoteEndpoint.openRouterBaseURL)
-    #expect(OpenRouterRegion.eu.baseURL == RemoteEndpoint.openRouterEUBaseURL)
-    #expect(OpenRouterRegion.us.baseURL == RemoteEndpoint.openRouterUSBaseURL)
+    #expect(OpenRouter.Region.global.baseURL == RemoteEndpoint.openRouterBaseURL)
+    #expect(OpenRouter.Region.eu.baseURL == RemoteEndpoint.openRouterEUBaseURL)
+    #expect(OpenRouter.Region.us.baseURL == RemoteEndpoint.openRouterUSBaseURL)
 
     let globalModels = try await globalEndpoint.listModels(retryPolicy: .disabled)
     let euModels = try await euEndpoint.listModels(retryPolicy: .disabled)

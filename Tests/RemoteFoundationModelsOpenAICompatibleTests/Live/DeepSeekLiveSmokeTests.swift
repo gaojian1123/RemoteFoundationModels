@@ -1,6 +1,6 @@
 import Foundation
 import FoundationModels
-import RemoteFoundationModelsOpenAICompatible
+import RemoteFoundationModels
 import Testing
 
 private enum DeepSeekLiveEnv {

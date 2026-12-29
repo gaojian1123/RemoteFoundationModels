@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import FoundationModels
-import RemoteFoundationModelsOpenAICompatible
+import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
 import Synchronization
 import Testing
@@ -25,7 +25,7 @@ struct OpenRouterProviderRoutingTests {
       transport: transport,
     )
 
-    let preferences = OpenRouterProviderPreferences(
+    let preferences = OpenRouter.ProviderPreferences(
       order: [" anthropic ", "google-vertex/us-east5"],
       allowFallbacks: false,
       requireParameters: true,
@@ -40,7 +40,7 @@ struct OpenRouterProviderRoutingTests {
       preferredMaxLatency: .percentiles(p50: 0.4, p75: 0.8, p90: 1.2, p99: 2.5),
       maxPrice: .init(prompt: 0.5, completion: 2, image: 0.04, audio: 0.1, request: 0),
     )
-    let openRouter = OpenRouterOptions(provider: preferences)
+    let openRouter = OpenRouter.Options(provider: preferences)
 
     let chatModel = endpoint.chatModel(id: "anthropic/claude-sonnet-4") {
       $0.openRouter.provider = preferences
@@ -108,17 +108,17 @@ struct OpenRouterProviderRoutingTests {
     ])
     let endpoint = RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-1"), transport: transport)
 
-    let cases: [OpenRouterProviderPreferences] = [
-      OpenRouterProviderPreferences(
+    let cases: [OpenRouter.ProviderPreferences] = [
+      OpenRouter.ProviderPreferences(
         dataCollection: .allow,
         sort: .throughput,
         preferredMinThroughput: .scalar(120),
         preferredMaxLatency: .scalar(1.5),
       ),
-      OpenRouterProviderPreferences(sort: .exacto),
-      OpenRouterProviderPreferences(sort: .by(.latency)),
-      OpenRouterProviderPreferences(sort: .partition(.none)),
-      OpenRouterProviderPreferences(
+      OpenRouter.ProviderPreferences(sort: .exacto),
+      OpenRouter.ProviderPreferences(sort: .by(.latency)),
+      OpenRouter.ProviderPreferences(sort: .partition(.none)),
+      OpenRouter.ProviderPreferences(
         order: [],
         only: [],
         ignore: [],
@@ -179,7 +179,7 @@ struct OpenRouterProviderRoutingTests {
       title: "Vision App",
       transport: transport,
     )
-    let routing = OpenRouterOptions(
+    let routing = OpenRouter.Options(
       provider: .init(order: ["openai"], zdr: true, sort: .latency, maxPrice: .init(image: 0.05))
     )
     let image = try makeTestImage()
@@ -249,7 +249,7 @@ struct OpenRouterProviderRoutingTests {
       transport: transport,
     )
 
-    let invalidPreferences: [OpenRouterProviderPreferences] = [
+    let invalidPreferences: [OpenRouter.ProviderPreferences] = [
       .init(order: ["openai", "   "]),
       .init(only: [""]),
       .init(ignore: ["\n"]),

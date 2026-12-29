@@ -1,6 +1,6 @@
 import Foundation
 import FoundationModels
-import RemoteFoundationModelsOpenAICompatible
+import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
 import Synchronization
 import Testing
@@ -65,13 +65,13 @@ struct OpenRouterResponseMetadataAndErrorsTests {
       .json(body: unaryWithOpenRouterMetadata),
       .json(body: unaryNoMetadata),
     ])
-    let observedMetadata = Mutex<[OpenRouterResponseMetadata]>([])
+    let observedMetadata = Mutex<[OpenRouter.ResponseMetadata]>([])
     let observedUsage = Mutex<[RemoteTokenUsage]>([])
 
     let model = RemoteEndpoint.openRouter(
       authentication: .apiKey("sk-or-test"),
       transport: transport,
-    ).chatModel(id: OpenRouterRouter.auto.modelID) {
+    ).chatModel(id: OpenRouter.Router.auto.modelID) {
       $0.tokenUsageObserver = { usage in observedUsage.withLock { $0.append(usage) } }
       $0.responseMetadataObserver = { metadata in observedMetadata.withLock { $0.append(metadata) } }
     }
@@ -89,7 +89,7 @@ struct OpenRouterResponseMetadataAndErrorsTests {
     try #require(allMeta.count == 3)
     #expect(
       allMeta[0]
-        == OpenRouterResponseMetadata(
+        == OpenRouter.ResponseMetadata(
           billedCost: 0.00145,
           provider: "Anthropic",
           servedModelID: "anthropic/claude-sonnet-4",
@@ -97,7 +97,7 @@ struct OpenRouterResponseMetadataAndErrorsTests {
     )
     #expect(
       allMeta[1]
-        == OpenRouterResponseMetadata(
+        == OpenRouter.ResponseMetadata(
           billedCost: 0.0,
           provider: "Together",
           servedModelID: "meta-llama/llama-3.3-70b-instruct:free",
@@ -105,7 +105,7 @@ struct OpenRouterResponseMetadataAndErrorsTests {
     )
     #expect(
       allMeta[2]
-        == OpenRouterResponseMetadata(
+        == OpenRouter.ResponseMetadata(
           billedCost: 0.0008,
           provider: "OpenAI",
           servedModelID: "openai/gpt-5.2",
@@ -146,12 +146,12 @@ struct OpenRouterResponseMetadataAndErrorsTests {
       .json(body: unaryWithAttemptsFallback),
       .json(body: unaryWithAttemptsStatusFallback),
     ])
-    let observedMetadata = Mutex<[OpenRouterResponseMetadata]>([])
+    let observedMetadata = Mutex<[OpenRouter.ResponseMetadata]>([])
 
     let model = RemoteEndpoint.openRouter(
       authentication: .apiKey("sk-or-test"),
       transport: transport,
-    ).responsesModel(id: OpenRouterRouter.auto.modelID) {
+    ).responsesModel(id: OpenRouter.Router.auto.modelID) {
       $0.responseMetadataObserver = { metadata in observedMetadata.withLock { $0.append(metadata) } }
     }
 
@@ -164,7 +164,7 @@ struct OpenRouterResponseMetadataAndErrorsTests {
     try #require(allMeta.count == 4)
     #expect(
       allMeta[0]
-        == OpenRouterResponseMetadata(
+        == OpenRouter.ResponseMetadata(
           billedCost: 0.0021,
           provider: "Google AI Studio",
           servedModelID: "google/gemini-2.5-pro",
@@ -172,7 +172,7 @@ struct OpenRouterResponseMetadataAndErrorsTests {
     )
     #expect(
       allMeta[1]
-        == OpenRouterResponseMetadata(
+        == OpenRouter.ResponseMetadata(
           billedCost: 0.0009,
           provider: "Anthropic",
           servedModelID: "anthropic/claude-sonnet-4",
@@ -180,7 +180,7 @@ struct OpenRouterResponseMetadataAndErrorsTests {
     )
     #expect(
       allMeta[2]
-        == OpenRouterResponseMetadata(
+        == OpenRouter.ResponseMetadata(
           billedCost: 0.0004,
           provider: "OpenAI",
           servedModelID: "openai/gpt-5.2",
@@ -188,7 +188,7 @@ struct OpenRouterResponseMetadataAndErrorsTests {
     )
     #expect(
       allMeta[3]
-        == OpenRouterResponseMetadata(
+        == OpenRouter.ResponseMetadata(
           billedCost: 0.0,
           provider: "Recursive",
           servedModelID: "recursive/flint-v1.1:free",
@@ -234,7 +234,7 @@ struct OpenRouterResponseMetadataAndErrorsTests {
     ])
     let endpoint = RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: transport)
     let usages = Mutex<[RemoteTokenUsage]>([])
-    let metas = Mutex<[OpenRouterResponseMetadata]>([])
+    let metas = Mutex<[OpenRouter.ResponseMetadata]>([])
 
     let chatModel = endpoint.chatModel(id: "anthropic/claude-sonnet-4") {
       $0.tokenUsageObserver = { usage in usages.withLock { $0.append(usage) } }
@@ -309,7 +309,7 @@ struct OpenRouterResponseMetadataAndErrorsTests {
       .stream(chunks: [Data(cancelledSSE.utf8)]),
     ])
     let usages = Mutex<[RemoteTokenUsage]>([])
-    let metas = Mutex<[OpenRouterResponseMetadata]>([])
+    let metas = Mutex<[OpenRouter.ResponseMetadata]>([])
     let model = RemoteEndpoint.openRouter(
       authentication: .apiKey("sk-or-test"),
       transport: transport,
@@ -352,7 +352,7 @@ struct OpenRouterResponseMetadataAndErrorsTests {
     #expect(recordedUsages[0] == RemoteTokenUsage(inputTokens: 10, outputTokens: 4))
     #expect(
       recordedMetas[0]
-        == OpenRouterResponseMetadata(
+        == OpenRouter.ResponseMetadata(
           billedCost: 0.00042,
           provider: "Anthropic",
           servedModelID: "anthropic/claude-sonnet-4",

@@ -31,36 +31,38 @@ public struct CompatibleModelConfiguration<Options: Sendable, CompatibleOptions:
   }
 }
 
-/// Construction-time configuration passed to the `configure` closure of OpenRouter model factories.
-///
-/// Protocol option properties on ``options`` are forwarded via `@dynamicMemberLookup`, while
-/// OpenRouter routing, fallback, and reasoning-replay preferences live under ``openRouter``.
-@dynamicMemberLookup
-public struct OpenRouterModelConfiguration<Options: Sendable>: Sendable {
-  /// Protocol options seeded with the dialect's defaults.
-  public var options: Options
-  /// OpenRouter routing, fallback, and reasoning-replay preferences.
-  public var openRouter: OpenRouterOptions
-  /// Optional callback invoked with token usage reported for completed turns.
-  public var tokenUsageObserver: TokenUsageObserver?
-  /// Optional callback invoked with OpenRouter billed cost, upstream provider, and served model metadata.
-  public var responseMetadataObserver: OpenRouterResponseMetadataObserver?
+extension OpenRouter {
+  /// Construction-time configuration passed to the `configure` closure of OpenRouter model factories.
+  ///
+  /// Protocol option properties on ``options`` are forwarded via `@dynamicMemberLookup`, while
+  /// OpenRouter routing, fallback, and reasoning-replay preferences live under ``openRouter``.
+  @dynamicMemberLookup
+  public struct ModelConfiguration<Options: Sendable>: Sendable {
+    /// Protocol options seeded with the dialect's defaults.
+    public var options: Options
+    /// OpenRouter routing, fallback, and reasoning-replay preferences.
+    public var openRouter: OpenRouter.Options
+    /// Optional callback invoked with token usage reported for completed turns.
+    public var tokenUsageObserver: TokenUsageObserver?
+    /// Optional callback invoked with OpenRouter billed cost, upstream provider, and served model metadata.
+    public var responseMetadataObserver: OpenRouter.ResponseMetadataObserver?
 
-  init(
-    options: Options,
-    openRouter: OpenRouterOptions = .default,
-    tokenUsageObserver: TokenUsageObserver? = nil,
-    responseMetadataObserver: OpenRouterResponseMetadataObserver? = nil,
-  ) {
-    self.options = options
-    self.openRouter = openRouter
-    self.tokenUsageObserver = tokenUsageObserver
-    self.responseMetadataObserver = responseMetadataObserver
-  }
+    init(
+      options: Options,
+      openRouter: OpenRouter.Options = .default,
+      tokenUsageObserver: TokenUsageObserver? = nil,
+      responseMetadataObserver: OpenRouter.ResponseMetadataObserver? = nil,
+    ) {
+      self.options = options
+      self.openRouter = openRouter
+      self.tokenUsageObserver = tokenUsageObserver
+      self.responseMetadataObserver = responseMetadataObserver
+    }
 
-  /// Forwards read and write access to mutable properties on ``options``.
-  public subscript<Value>(dynamicMember keyPath: WritableKeyPath<Options, Value>) -> Value {
-    get { options[keyPath: keyPath] }
-    set { options[keyPath: keyPath] = newValue }
+    /// Forwards read and write access to mutable properties on ``options``.
+    public subscript<Value>(dynamicMember keyPath: WritableKeyPath<Options, Value>) -> Value {
+      get { options[keyPath: keyPath] }
+      set { options[keyPath: keyPath] = newValue }
+    }
   }
 }

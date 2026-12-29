@@ -1,3 +1,4 @@
 @_exported public import RemoteFoundationModelsCore
 @_exported public import RemoteFoundationModelsGemini
 @_exported public import RemoteFoundationModelsOpenAI
+@_exported public import RemoteFoundationModelsOpenAICompatible

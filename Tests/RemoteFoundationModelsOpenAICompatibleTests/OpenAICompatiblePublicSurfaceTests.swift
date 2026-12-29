@@ -1,6 +1,6 @@
 import Foundation
 import FoundationModels
-import RemoteFoundationModelsOpenAICompatible
+import RemoteFoundationModels
 import Testing
 
 private struct SurfaceTransport: HTTPTransport {
@@ -17,7 +17,7 @@ private struct SurfaceTransport: HTTPTransport {
   }
 }
 
-@Suite("RemoteFoundationModelsOpenAICompatible single-import public surface")
+@Suite("OpenAI-compatible single-import public surface")
 struct OpenAICompatiblePublicSurfaceTests {
   private func discover<API: OpenAICompatibleAPI>(
     _ endpoint: RemoteEndpoint<API>
@@ -80,6 +80,7 @@ struct OpenAICompatiblePublicSurfaceTests {
   func distinctTypedEndpointsGenericInteropAndURLReadBack() async throws {
     let transport = SurfaceTransport()
     let openAI: OpenAIEndpoint = .openAI(authentication: .apiKey("k-oa"), transport: transport)
+    let gemini: GeminiEndpoint = .gemini(apiVersion: .v1, authentication: .apiKey("k-gm"), transport: transport)
     let openRouter: RemoteEndpoint<OpenRouterAPI> = OpenRouterEndpoint.openRouter(
       authentication: .apiKey("k-or"), transport: transport,
     )
@@ -88,6 +89,13 @@ struct OpenAICompatiblePublicSurfaceTests {
     )
     let ollama: RemoteEndpoint<OllamaAPI> = OllamaEndpoint.ollama(transport: transport)
     let vLLM: RemoteEndpoint<VLLMAPI> = VLLMEndpoint.vLLM(transport: transport)
+
+    #expect(gemini.baseURL == RemoteEndpoint.geminiBaseURL)
+    #expect(gemini.apiVersion == .v1)
+    let geminiModel = gemini.interactionsModel(id: "gemini-3.5-flash-lite")
+    #expect(geminiModel.baseURL == RemoteEndpoint.geminiBaseURL)
+    #expect(geminiModel.apiVersion == .v1)
+    #expect(geminiModel.endpointURL.absoluteString == "https://generativelanguage.googleapis.com/v1/interactions")
 
     let openAIDiscovery = try await discover(openAI)
     let openRouterDiscovery = try await discover(openRouter)
@@ -228,7 +236,7 @@ struct OpenAICompatiblePublicSurfaceTests {
     #expect(oaCompatResponses.options.reasoningScope == .allTurns)
     #expect(oaCompatResponses.compatibleOptions?.requestsEncryptedReasoning == true)
 
-    // OpenRouterModelConfiguration: @dynamicMemberLookup forwarding + .openRouter namespace separation + observers.
+    // OpenRouter.ModelConfiguration: @dynamicMemberLookup forwarding + .openRouter namespace separation + observers.
     let orChat = openRouter.chatModel(id: "anthropic/claude-sonnet-4") {
       #expect($0.openRouter == .default)
       $0.execution.retryPolicy = .disabled

@@ -4,14 +4,14 @@ public import RemoteFoundationModelsOpenAI
 
 extension OpenAIChatCompletionsModel {
   /// OpenRouter options attached to this model, or `nil` for official or non-OpenRouter instances.
-  public var openRouterOptions: OpenRouterOptions? {
+  public var openRouterOptions: OpenRouter.Options? {
     compatibleExtension(as: OpenRouterExtension.self)?.options
   }
 }
 
 extension OpenAIResponsesModel {
   /// OpenRouter options attached to this model, or `nil` for official or non-OpenRouter instances.
-  public var openRouterOptions: OpenRouterOptions? {
+  public var openRouterOptions: OpenRouter.Options? {
     compatibleExtension(as: OpenRouterExtension.self)?.options
   }
 }
@@ -19,15 +19,15 @@ extension OpenAIResponsesModel {
 extension RemoteEndpoint where API == OpenRouterAPI {
   /// Creates an `OpenAIChatCompletionsModel` configured with OpenRouter routing and fallback options.
   ///
-  /// The `configure` closure receives an ``OpenRouterModelConfiguration`` seeded with
-  /// ``OpenAIChatCompletionsModel/Options/default`` (forwarded via `@dynamicMemberLookup`) and
-  /// ``OpenRouterOptions/default`` under `openRouter`.
+  /// The `configure` closure receives an ``OpenRouter/ModelConfiguration`` seeded with
+  /// `OpenAIChatCompletionsModel.Options.default` (forwarded via `@dynamicMemberLookup`) and
+  /// ``OpenRouter/Options/default`` under `openRouter`.
   public func chatModel(
     id: String,
     support: ModelSupport = .openAIChatCompletions,
-    configure: (inout OpenRouterModelConfiguration<OpenAIChatCompletionsModel.Options>) -> Void = { _ in },
+    configure: (inout OpenRouter.ModelConfiguration<OpenAIChatCompletionsModel.Options>) -> Void = { _ in },
   ) -> OpenAIChatCompletionsModel {
-    var configuration = OpenRouterModelConfiguration(options: OpenAIChatCompletionsModel.Options.default)
+    var configuration = OpenRouter.ModelConfiguration(options: OpenAIChatCompletionsModel.Options.default)
     configure(&configuration)
     return OpenAIChatCompletionsModel(
       id: id,
@@ -38,7 +38,7 @@ extension RemoteEndpoint where API == OpenRouterAPI {
       wireExtension: AnyOpenAICompatibleExtension(
         OpenRouterExtension(
           options: configuration.openRouter,
-          isDynamicRouter: OpenRouterModelID.isDynamicRouter(id),
+          isDynamicRouter: OpenRouter.ModelID.isDynamicRouter(id),
         )
       ),
       responseMetadataObserver: wrapOpenRouterMetadataObserver(configuration.responseMetadataObserver),
@@ -47,9 +47,9 @@ extension RemoteEndpoint where API == OpenRouterAPI {
 
   /// Creates an `OpenAIResponsesModel` configured with OpenRouter routing and fallback options.
   ///
-  /// The `configure` closure receives an ``OpenRouterModelConfiguration`` seeded with
-  /// ``OpenAIResponsesModel/Options/default`` (forwarded via `@dynamicMemberLookup`) and
-  /// ``OpenRouterOptions/default`` under `openRouter`. When `responseMetadataObserver` is set inside
+  /// The `configure` closure receives an ``OpenRouter/ModelConfiguration`` seeded with
+  /// `OpenAIResponsesModel.Options.default` (forwarded via `@dynamicMemberLookup`) and
+  /// ``OpenRouter/Options/default`` under `openRouter`. When `responseMetadataObserver` is set inside
   /// `configure`, the model attaches `X-OpenRouter-Metadata: enabled` on Responses inference requests
   /// unless the endpoint's `extraHeaders` already specifies `X-OpenRouter-Metadata` (leaving
   /// `listModels()` discovery requests unchanged).
@@ -57,9 +57,9 @@ extension RemoteEndpoint where API == OpenRouterAPI {
     id: String,
     support: ModelSupport = .openAIResponses,
     hostedTools: [OpenAIResponsesModel.HostedTool] = [],
-    configure: (inout OpenRouterModelConfiguration<OpenAIResponsesModel.Options>) -> Void = { _ in },
+    configure: (inout OpenRouter.ModelConfiguration<OpenAIResponsesModel.Options>) -> Void = { _ in },
   ) -> OpenAIResponsesModel {
-    var configuration = OpenRouterModelConfiguration(options: OpenAIResponsesModel.Options.default)
+    var configuration = OpenRouter.ModelConfiguration(options: OpenAIResponsesModel.Options.default)
     configure(&configuration)
     return OpenAIResponsesModel(
       id: id,
@@ -71,7 +71,7 @@ extension RemoteEndpoint where API == OpenRouterAPI {
       wireExtension: AnyOpenAICompatibleExtension(
         OpenRouterExtension(
           options: configuration.openRouter,
-          isDynamicRouter: OpenRouterModelID.isDynamicRouter(id),
+          isDynamicRouter: OpenRouter.ModelID.isDynamicRouter(id),
         )
       ),
       responseMetadataObserver: wrapOpenRouterMetadataObserver(configuration.responseMetadataObserver),
@@ -82,11 +82,11 @@ extension RemoteEndpoint where API == OpenRouterAPI {
 }
 
 private func wrapOpenRouterMetadataObserver(
-  _ observer: OpenRouterResponseMetadataObserver?
+  _ observer: OpenRouter.ResponseMetadataObserver?
 ) -> OpenAIResponseMetadataObserver? {
   guard let observer else { return nil }
   return { raw in
-    if let metadata = raw as? OpenRouterResponseMetadata {
+    if let metadata = raw as? OpenRouter.ResponseMetadata {
       observer(metadata)
     }
   }
@@ -100,7 +100,7 @@ private enum OpenRouterReplayMetadata {
 
 /// Independent `OpenAICompatibleExtension` conformance dedicated exclusively to OpenRouter.
 struct OpenRouterExtension: OpenAICompatibleExtension {
-  let options: OpenRouterOptions
+  let options: OpenRouter.Options
   let isDynamicRouter: Bool
 
   private var suppressesOpaqueReasoningByDefault: Bool {
@@ -112,7 +112,7 @@ struct OpenRouterExtension: OpenAICompatibleExtension {
   }
 
   func canonicalOriginModelID(for modelID: String) -> String {
-    OpenRouterModelID.canonicalOriginModelID(for: modelID)
+    OpenRouter.ModelID.canonicalOriginModelID(for: modelID)
   }
 
   func effectiveReasoningScope(base: ReasoningReplayScope?) -> ReasoningReplayScope? {
@@ -311,7 +311,7 @@ struct OpenRouterStreamExtension: OpenAIStreamExtension {
     } else if !reasoningContentText.isEmpty {
       reasoningMeta[OpenRouterReplayMetadata.reasoningContent] = reasoningContentText
     }
-    let metadata = OpenRouterResponseMetadata(
+    let metadata = OpenRouter.ResponseMetadata(
       billedCost: billedCost,
       provider: provider,
       servedModelID: servedModelID,

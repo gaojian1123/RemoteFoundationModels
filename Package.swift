@@ -21,11 +21,7 @@ let package = Package(
     .library(
       name: "RemoteFoundationModels",
       targets: ["RemoteFoundationModels"],
-    ),
-    .library(
-      name: "RemoteFoundationModelsOpenAICompatible",
-      targets: ["RemoteFoundationModelsOpenAICompatible"],
-    ),
+    )
   ],
   targets: [
     .target(
@@ -47,19 +43,20 @@ let package = Package(
       swiftSettings: sharedSwiftSettings,
     ),
     .target(
+      name: "RemoteFoundationModelsOpenAICompatible",
+      dependencies: [
+        "RemoteFoundationModelsCore",
+        "RemoteFoundationModelsOpenAI",
+      ],
+      swiftSettings: sharedSwiftSettings,
+    ),
+    .target(
       name: "RemoteFoundationModels",
       dependencies: [
         "RemoteFoundationModelsCore",
         "RemoteFoundationModelsOpenAI",
         "RemoteFoundationModelsGemini",
-      ],
-      swiftSettings: sharedSwiftSettings,
-    ),
-    .target(
-      name: "RemoteFoundationModelsOpenAICompatible",
-      dependencies: [
-        "RemoteFoundationModelsCore",
-        "RemoteFoundationModelsOpenAI",
+        "RemoteFoundationModelsOpenAICompatible",
       ],
       swiftSettings: sharedSwiftSettings,
     ),
@@ -86,7 +83,7 @@ let package = Package(
     .testTarget(
       name: "RemoteFoundationModelsOpenAICompatibleTests",
       dependencies: [
-        "RemoteFoundationModelsOpenAICompatible",
+        "RemoteFoundationModels",
         "RemoteFoundationModelsTestSupport",
       ],
       swiftSettings: sharedSwiftSettings,

@@ -36,17 +36,6 @@ public enum ReasoningReplayScope: String, Sendable, Hashable, Codable {
   case allTurns
 }
 
-/// REST path version selected once for a native Gemini endpoint.
-public enum GeminiAPIVersion: String, Sendable, Hashable, Codable {
-  /// Default Gemini REST version, including preview features.
-  case v1beta
-  /// Stable Gemini REST API segment (`v1`).
-  case v1
-
-  /// Default API version segment (`.v1beta`).
-  public static let `default`: GeminiAPIVersion = .v1beta
-}
-
 extension Duration {
   /// Returns `timeout` when strictly positive, or `nil` when `nil` or non-positive (`<= .zero`).
   package static func normalizedPositiveTimeout(_ timeout: Duration?) -> Duration? {

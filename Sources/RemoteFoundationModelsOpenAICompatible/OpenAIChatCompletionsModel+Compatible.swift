@@ -114,8 +114,8 @@ extension RemoteEndpoint where API == OpenAICompatible {
   /// Creates an `OpenAIChatCompletionsModel` configured with explicit third-party gateway wire variations.
   ///
   /// The `configure` closure receives a ``CompatibleModelConfiguration`` seeded with
-  /// ``OpenAIChatCompletionsModel/Options/default`` (forwarded via `@dynamicMemberLookup`) and
-  /// ``OpenAIChatCompletionsModel/CompatibleOptions/default`` under `compatible`.
+  /// `OpenAIChatCompletionsModel.Options.default` (forwarded via `@dynamicMemberLookup`) and
+  /// `OpenAIChatCompletionsModel.CompatibleOptions.default` under `compatible`.
   public func compatibleChatModel(
     id: String,
     support: ModelSupport = .openAIChatCompletions,

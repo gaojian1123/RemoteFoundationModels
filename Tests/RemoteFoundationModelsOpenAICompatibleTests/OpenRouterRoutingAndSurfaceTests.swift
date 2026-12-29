@@ -1,6 +1,6 @@
 import Foundation
 import FoundationModels
-import RemoteFoundationModelsOpenAICompatible
+import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
 import Testing
 
@@ -8,35 +8,35 @@ import Testing
 struct OpenRouterRoutingAndSurfaceTests {
   @Test("Routing variant helpers and router aliases compose model identifiers cleanly and send exact wire model IDs")
   func routingVariantsAndRouterAliases() async throws {
-    #expect(OpenRouterRoutingVariant.nitro.suffix == ":nitro")
-    #expect(OpenRouterRoutingVariant.floor.suffix == ":floor")
-    #expect(OpenRouterRoutingVariant.exacto.suffix == ":exacto")
-    #expect(OpenRouterRouter.auto.modelID == "openrouter/auto")
-    #expect(OpenRouterRouter.free.modelID == "openrouter/free")
-    #expect(OpenRouterModelID.auto == "openrouter/auto")
-    #expect(OpenRouterModelID.free == "openrouter/free")
+    #expect(OpenRouter.RoutingVariant.nitro.suffix == ":nitro")
+    #expect(OpenRouter.RoutingVariant.floor.suffix == ":floor")
+    #expect(OpenRouter.RoutingVariant.exacto.suffix == ":exacto")
+    #expect(OpenRouter.Router.auto.modelID == "openrouter/auto")
+    #expect(OpenRouter.Router.free.modelID == "openrouter/free")
+    #expect(OpenRouter.ModelID.auto == "openrouter/auto")
+    #expect(OpenRouter.ModelID.free == "openrouter/free")
 
-    #expect(OpenRouterRoutingVariant.nitro.applying(to: "openai/gpt-5.2") == "openai/gpt-5.2:nitro")
-    #expect(OpenRouterModelID.applying(.floor, to: "anthropic/claude-sonnet-4") == "anthropic/claude-sonnet-4:floor")
+    #expect(OpenRouter.RoutingVariant.nitro.applying(to: "openai/gpt-5.2") == "openai/gpt-5.2:nitro")
+    #expect(OpenRouter.ModelID.applying(.floor, to: "anthropic/claude-sonnet-4") == "anthropic/claude-sonnet-4:floor")
     #expect(
-      OpenRouterModelID.applying(.exacto, to: "meta-llama/llama-3.3-70b-instruct:free")
+      OpenRouter.ModelID.applying(.exacto, to: "meta-llama/llama-3.3-70b-instruct:free")
         == "meta-llama/llama-3.3-70b-instruct:free:exacto"
     )
     #expect(
-      OpenRouterModelID.applying([.nitro, .exacto], to: "openai/gpt-5.2")
+      OpenRouter.ModelID.applying([.nitro, .exacto], to: "openai/gpt-5.2")
         == "openai/gpt-5.2:nitro:exacto"
     )
     #expect(
-      OpenRouterModelID.applying(.nitro, to: "openai/gpt-5.2:nitro")
+      OpenRouter.ModelID.applying(.nitro, to: "openai/gpt-5.2:nitro")
         == "openai/gpt-5.2:nitro"
     )
     #expect(
-      OpenRouterModelID.applying(.nitro, to: "openai/gpt-5.2:nitro:exacto")
+      OpenRouter.ModelID.applying(.nitro, to: "openai/gpt-5.2:nitro:exacto")
         == "openai/gpt-5.2:exacto:nitro"
     )
-    #expect(OpenRouterRouter.auto.with(.nitro) == "openrouter/auto:nitro")
-    #expect(OpenRouterRouter.free.with(variants: [.floor, .exacto]) == "openrouter/free:floor:exacto")
-    #expect(OpenRouterModelID.applying(.nitro, to: "   ") == "")
+    #expect(OpenRouter.Router.auto.with(.nitro) == "openrouter/auto:nitro")
+    #expect(OpenRouter.Router.free.with(variants: [.floor, .exacto]) == "openrouter/free:floor:exacto")
+    #expect(OpenRouter.ModelID.applying(.nitro, to: "   ") == "")
 
     let chatBody = #"{"choices":[{"message":{"content":"Hi from nitro"},"finish_reason":"stop"}]}"#
     let responsesSSE = """
@@ -55,11 +55,11 @@ struct OpenRouterRoutingAndSurfaceTests {
       transport: transport,
     )
 
-    let chatModel = endpoint.chatModel(id: OpenRouterModelID.applying(.nitro, to: "openai/gpt-5.2"))
+    let chatModel = endpoint.chatModel(id: OpenRouter.ModelID.applying(.nitro, to: "openai/gpt-5.2"))
     let chatReply = try await LanguageModelSession(model: chatModel).respond(to: "Ping")
     #expect(chatReply.content == "Hi from nitro")
 
-    let responsesModel = endpoint.responsesModel(id: OpenRouterRouter.auto.modelID)
+    let responsesModel = endpoint.responsesModel(id: OpenRouter.Router.auto.modelID)
     let responsesReply = try await LanguageModelSession(model: responsesModel).respond(to: "Ping")
     #expect(responsesReply.content == "Hi from auto")
 

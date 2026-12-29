@@ -1,4 +1,4 @@
 version: 1
 builder:
   configs:
-    - documentation_targets: [RemoteFoundationModels, RemoteFoundationModelsOpenAICompatible]
+    - documentation_targets: [RemoteFoundationModels]

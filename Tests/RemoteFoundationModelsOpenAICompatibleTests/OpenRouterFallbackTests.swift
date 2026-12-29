@@ -1,6 +1,6 @@
 import Foundation
 import FoundationModels
-import RemoteFoundationModelsOpenAICompatible
+import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
 import Synchronization
 import Testing
@@ -30,7 +30,7 @@ struct OpenRouterFallbackTests {
       "google/gemini-2.5-pro",
       "deepseek/deepseek-v3:exacto",
     ]
-    let openRouter = OpenRouterOptions(
+    let openRouter = OpenRouter.Options(
       provider: .init(sort: .by(.latency, partition: .none)),
       models: candidates,
     )
@@ -69,7 +69,7 @@ struct OpenRouterFallbackTests {
 
   @Test("Serializes fallbacks onto OpenRouter's models failover array up to the 3-entry ceiling on Chat and Responses")
   func fallbacksListSerialization() async throws {
-    #expect(OpenRouterOptions.maxFallbacksCount == 3)
+    #expect(OpenRouter.Options.maxFallbacksCount == 3)
 
     let chatResponse = #"{"choices":[{"message":{"content":"Fallbacks chat"},"finish_reason":"stop"}]}"#
     let responsesSSE = """
@@ -85,7 +85,7 @@ struct OpenRouterFallbackTests {
       authentication: .apiKey("sk-or-fb"),
       transport: transport,
     )
-    let openRouter = OpenRouterOptions(
+    let openRouter = OpenRouter.Options(
       fallbacks: [
         " openai/gpt-5.2 ",
         "google/gemini-2.5-pro",
@@ -130,7 +130,7 @@ struct OpenRouterFallbackTests {
       transport: transport,
     )
 
-    let invalidConfigs: [(id: String, options: OpenRouterOptions)] = [
+    let invalidConfigs: [(id: String, options: OpenRouter.Options)] = [
       (
         "anthropic/claude-sonnet-4",
         .init(models: ["openai/gpt-5.2"], fallbacks: ["google/gemini-2.5-pro"]),
@@ -164,7 +164,7 @@ struct OpenRouterFallbackTests {
         .init(fallbacks: ["m1", "m2", "m3", "m4"]),
       ),
       (
-        OpenRouterModelID.applying(.nitro, to: "   "),
+        OpenRouter.ModelID.applying(.nitro, to: "   "),
         .default,
       ),
     ]
@@ -228,7 +228,7 @@ struct OpenRouterFallbackTests {
         .stream(chunks: [Data(responsesSSE.utf8)]),
       ])
       let endpoint = RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-pdf"), transport: transport)
-      let routing = OpenRouterOptions(
+      let routing = OpenRouter.Options(
         provider: .init(requireParameters: true, zdr: true),
         models: ["anthropic/claude-sonnet-4", "openai/gpt-5.2"],
       )
@@ -305,7 +305,7 @@ struct OpenRouterFallbackTests {
     )
     let endpoint = RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-id"))
 
-    let variants: [OpenRouterOptions] = [
+    let variants: [OpenRouter.Options] = [
       .default,
       .init(provider: .init(order: ["anthropic"])),
       .init(provider: .init(allowFallbacks: false)),

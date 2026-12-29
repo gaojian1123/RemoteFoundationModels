@@ -4,7 +4,7 @@
 
 ## Considered Options
 
-- **Require callers to opt in, or expose a bare-root escape hatch in official core.** Requiring opt-in leaves default adapters unable to serve strict scalar and array answers on official OpenAI endpoints, while keeping a bare-root toggle on official `OpenAIStructuredOutput` invites misconfiguration on official calls. Third-party gateways that accept bare strict values opt out explicitly via `OpenAICompatibleSchemaOptions(wrapsNonObjectRoots: false)` in `RemoteFoundationModelsOpenAICompatible` ([ADR 0011](0011-split-official-core-and-openai-compatible-dialect-extensions.md)). We neither infer support from the host nor [retry rejected schemas in a different format](0003-retire-automatic-compatibility-and-schema-fallbacks.md).
+- **Require callers to opt in, or expose a bare-root escape hatch in official core.** Requiring opt-in leaves default adapters unable to serve strict scalar and array answers on official OpenAI endpoints, while keeping a bare-root toggle on official `OpenAIStructuredOutput` invites misconfiguration on official calls. Third-party gateways that accept bare strict values opt out explicitly via `OpenAICompatibleSchemaOptions(wrapsNonObjectRoots: false)` implemented in `RemoteFoundationModelsOpenAICompatible` ([ADR 0011](0011-split-official-core-and-openai-compatible-dialect-extensions.md)). We neither infer support from the host nor [retry rejected schemas in a different format](0003-retire-automatic-compatibility-and-schema-fallbacks.md).
 - **Buffer every enveloped answer.** This would hide invalid partial results, but it would also delay valid output until the entire answer arrived. We forward only the inner JSON fragments as they arrive, leaving snapshot generation to Foundation Models.
 
 ## Consequences

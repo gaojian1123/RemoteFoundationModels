@@ -6,9 +6,6 @@ public protocol OpenAICompatibleAPI: Sendable {}
 /// The official OpenAI protocol family tag, serving Chat Completions and Responses.
 public enum OpenAICompatible: OpenAICompatibleAPI {}
 
-/// The native Gemini protocol family tag, serving Interactions and versioned model discovery.
-public enum GeminiNative: Sendable {}
-
 package struct OpenAIInferenceRoutes: Sendable {
   package let chatCompletions: InferenceRoute
   package let responses: InferenceRoute
@@ -16,16 +13,6 @@ package struct OpenAIInferenceRoutes: Sendable {
   package init(prefix: URL) throws {
     self.chatCompletions = try InferenceRoute(prefix: prefix, path: "chat/completions")
     self.responses = try InferenceRoute(prefix: prefix, path: "responses")
-  }
-}
-
-package struct GeminiInferenceRoutes: Sendable {
-  package let apiVersion: GeminiAPIVersion
-  package let interactions: InferenceRoute
-
-  package init(apiVersion: GeminiAPIVersion, interactions: InferenceRoute) {
-    self.apiVersion = apiVersion
-    self.interactions = interactions
   }
 }
 
@@ -41,25 +28,13 @@ package struct RemoteEndpointCatalog: Sendable {
   }
 }
 
-private enum RemoteEndpointPayload: Sendable {
-  case openAI(OpenAIInferenceRoutes)
-  case gemini(GeminiInferenceRoutes)
-  case custom(any Sendable)
-}
-
 /// An endpoint for official OpenAI (and generic OpenAI-compatible gateway) model discovery,
 /// Chat Completions, and Responses.
 public typealias OpenAIEndpoint = RemoteEndpoint<OpenAICompatible>
 
-/// An endpoint for native Gemini model discovery and Interactions.
-public typealias GeminiEndpoint = RemoteEndpoint<GeminiNative>
-
 extension RemoteEndpoint where API: OpenAICompatibleAPI {
   package var openAIRoutes: OpenAIInferenceRoutes {
-    guard case .openAI(let routes) = payload else {
-      preconditionFailure("OpenAICompatibleAPI endpoints must carry OpenAI routes.")
-    }
-    return routes
+    customPayload(as: OpenAIInferenceRoutes.self)
   }
 
   package static func makeOpenAICompatible(
@@ -71,7 +46,7 @@ extension RemoteEndpoint where API: OpenAICompatibleAPI {
     let prefix = try EndpointURLResolver.requestPrefix(baseURL)
     return Self(
       baseURL: baseURL,
-      payload: .openAI(try OpenAIInferenceRoutes(prefix: prefix)),
+      customPayload: try OpenAIInferenceRoutes(prefix: prefix),
       authentication: authentication,
       authStyle: .bearer,
       extraHeaders: extraHeaders,
@@ -87,7 +62,7 @@ extension RemoteEndpoint where API: OpenAICompatibleAPI {
   package func openAIExecutionEndpoint() -> OpenAIEndpoint {
     OpenAIEndpoint(
       baseURL: baseURL,
-      payload: payload,
+      customPayload: openAIRoutes,
       authentication: authentication,
       authStyle: authStyle,
       extraHeaders: extraHeaders,
@@ -143,85 +118,6 @@ extension RemoteEndpoint where API == OpenAICompatible {
   }
 }
 
-extension RemoteEndpoint where API == GeminiNative {
-  /// The official Gemini service root, without a version or operation suffix.
-  public static let geminiBaseURL: URL = {
-    guard let url = URL(string: "https://generativelanguage.googleapis.com") else {
-      preconditionFailure("Invalid Gemini base URL literal.")
-    }
-    return url
-  }()
-
-  package var geminiRoutes: GeminiInferenceRoutes {
-    guard case .gemini(let routes) = payload else {
-      preconditionFailure("GeminiNative endpoints must carry Gemini routes.")
-    }
-    return routes
-  }
-
-  /// The API version shared by discovery and inference.
-  public var apiVersion: GeminiAPIVersion { geminiRoutes.apiVersion }
-
-  /// Creates an endpoint at the official Gemini service root for discovery and inference.
-  public static func gemini(
-    apiVersion: GeminiAPIVersion = .v1beta,
-    authentication: RemoteAuthentication,
-    extraHeaders: [String: String] = [:],
-    transport: any HTTPTransport = HTTPTransports.shared,
-  ) -> Self {
-    guard
-      let endpoint = try? gemini(
-        baseURL: geminiBaseURL, apiVersion: apiVersion, authentication: authentication,
-        extraHeaders: extraHeaders, transport: transport,
-      )
-    else {
-      preconditionFailure("Invalid built-in Gemini endpoint.")
-    }
-    return endpoint
-  }
-
-  /// Creates a native Gemini endpoint at a caller-supplied service root or proxy prefix.
-  ///
-  /// Supply a service root or proxy prefix. The endpoint always appends the version,
-  /// then `models` or `interactions`, even if the prefix already contains these segments.
-  ///
-  /// - Throws: ``RemoteModelError/invalidConfiguration(message:)`` for an invalid HTTP(S) address.
-  public static func gemini(
-    baseURL: URL,
-    apiVersion: GeminiAPIVersion = .v1beta,
-    authentication: RemoteAuthentication,
-    extraHeaders: [String: String] = [:],
-    transport: any HTTPTransport = HTTPTransports.shared,
-  ) throws -> Self {
-    let prefix = try EndpointURLResolver.requestPrefix(baseURL)
-      .appending(path: apiVersion.rawValue, directoryHint: .notDirectory)
-    let models = prefix.appending(path: "models", directoryHint: .notDirectory)
-    guard var components = URLComponents(url: models, resolvingAgainstBaseURL: true) else {
-      throw RemoteModelError.invalidConfiguration(message: "Invalid Gemini catalog address.")
-    }
-    EndpointURLResolver.setPaginationItem(
-      URLQueryItem(name: "pageSize", value: "1000"), in: &components, removing: ["pageToken"],
-    )
-    guard let catalogURL = components.url else {
-      throw RemoteModelError.invalidConfiguration(message: "Unable to construct the Gemini catalog address.")
-    }
-    return try Self(
-      baseURL: baseURL,
-      payload: .gemini(
-        GeminiInferenceRoutes(
-          apiVersion: apiVersion,
-          interactions: InferenceRoute(prefix: prefix, path: "interactions"),
-        )
-      ),
-      authentication: authentication,
-      authStyle: .googleAPIKey,
-      extraHeaders: extraHeaders,
-      transport: transport,
-      catalog: Catalog(url: catalogURL, pageTokenName: "pageToken", resourcePrefix: "models/"),
-    )
-  }
-}
-
 /// Reusable access settings and model factory for one protocol family or vendor dialect at a single destination.
 ///
 /// Use typed factories such as `RemoteEndpoint.openAI(...)` or `RemoteEndpoint.gemini(...)` to select
@@ -232,7 +128,7 @@ extension RemoteEndpoint where API == GeminiNative {
 public struct RemoteEndpoint<API: Sendable>: Sendable {
   /// The caller-provided, opaque path prefix, including any routing query.
   public let baseURL: URL
-  private let payload: RemoteEndpointPayload
+  private let payload: any Sendable
   private let authentication: RemoteAuthentication
   private let authStyle: ProtocolAuthHeaderStyle
   private let extraHeaders: [String: String]
@@ -240,24 +136,6 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
   private let catalog: Catalog
 
   package typealias Catalog = RemoteEndpointCatalog
-
-  private init(
-    baseURL: URL,
-    payload: RemoteEndpointPayload,
-    authentication: RemoteAuthentication,
-    authStyle: ProtocolAuthHeaderStyle,
-    extraHeaders: [String: String] = [:],
-    transport: any HTTPTransport = HTTPTransports.shared,
-    catalog: Catalog,
-  ) {
-    self.baseURL = baseURL
-    self.payload = payload
-    self.authentication = authentication
-    self.authStyle = authStyle
-    self.extraHeaders = extraHeaders
-    self.transport = transport
-    self.catalog = catalog
-  }
 
   package init<Payload: Sendable>(
     baseURL: URL,
@@ -268,19 +146,17 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
     transport: any HTTPTransport = HTTPTransports.shared,
     catalog: Catalog,
   ) {
-    self.init(
-      baseURL: baseURL,
-      payload: .custom(customPayload),
-      authentication: authentication,
-      authStyle: authStyle,
-      extraHeaders: extraHeaders,
-      transport: transport,
-      catalog: catalog,
-    )
+    self.baseURL = baseURL
+    self.payload = customPayload
+    self.authentication = authentication
+    self.authStyle = authStyle
+    self.extraHeaders = extraHeaders
+    self.transport = transport
+    self.catalog = catalog
   }
 
   package func customPayload<Payload: Sendable>(as _: Payload.Type) -> Payload {
-    guard case .custom(let value) = payload, let typed = value as? Payload else {
+    guard let typed = payload as? Payload else {
       preconditionFailure("Unexpected endpoint payload type for \(API.self).")
     }
     return typed

@@ -15,7 +15,7 @@ All changes must preserve these package-level invariants (enforced automatically
 2. **Testable-seam discipline**: Keep `package` declarations strictly within the two designated seam targets (`RemoteFoundationModelsCore` and `RemoteFoundationModelsOpenAI`), keep all non-public declarations in leaf targets (`RemoteFoundationModelsGemini`, `RemoteFoundationModels`, and `RemoteFoundationModelsOpenAICompatible`) strictly `internal`, and keep tests on the public interface by default; `@testable import RemoteFoundationModelsCore` is restricted to the explicit 3-file deep-module allowlist enforced by `./scripts/check.sh` (see [ADR 0001](docs/adr/0001-retire-directory-wire-isolation-and-guard-testable-seams.md) and [ADR 0011](docs/adr/0011-split-official-core-and-openai-compatible-dialect-extensions.md)).
 3. **Keyless configurations**: Every `Executor.Configuration` must remain an opaque, pure `Hashable & Sendable` value with no secrets or closures.
 4. **Privacy & stateless inference**: Apps decide what to send, retain, and log. Keep library diagnostics separate from sensitive replay data and encode images per turn without keeping an in-memory image cache ([ADR 0007](docs/adr/0007-separate-replay-data-from-diagnostics.md)). Built-in transports don't persist cookies, HTTP caches, or credentials and refuse cross-origin redirects. Responses and Gemini Interactions always request `store: false` ([ADR 0004](docs/adr/0004-separate-endpoint-access-from-inference.md)).
-5. **Zero compiler warnings**: Debug (`swift test`), Release (`swift build -c release`), Apple platform (`xcodebuild build-for-testing` for iOS, tvOS, visionOS, and watchOS), and DocC (`--warnings-as-errors` on both `RemoteFoundationModels` and `RemoteFoundationModelsOpenAICompatible`) builds must succeed with zero warnings.
+5. **Zero compiler warnings**: Debug (`swift test`), Release (`swift build -c release`), Apple platform (`xcodebuild build-for-testing` for iOS, tvOS, visionOS, and watchOS), and DocC (`--warnings-as-errors` on `RemoteFoundationModels`) builds must succeed with zero warnings.
 6. **Focused files**: Keep non-test source files at or below 800 effective lines of code (excluding comments and blank lines).
 
 ## Code Formatting & Linting
@@ -54,7 +54,7 @@ To run only the fast cross-platform static guardrails (including self-tests) and
 
 Individual stages can also be run with `--self-test`, `--test`, `--release`, `--platforms`, or `--docc`.
 
-On pull requests and pushes to `main`, CI skips macOS when changes are limited to root-level Markdown files, Markdown files under `docs/`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/*.yml`, or `.github/instructions/**/*.instructions.md`. If all changes are under `Sources/RemoteFoundationModels/Documentation.docc/` or `Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/` (or both), macOS runs only `./scripts/check.sh --docc`. All other changes, including mixed or unclassified changes, run the full suite.
+On pull requests and pushes to `main`, CI skips macOS when changes are limited to root-level Markdown files, Markdown files under `docs/`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/*.yml`, or `.github/instructions/**/*.instructions.md`. If all changes are under `Sources/RemoteFoundationModels/Documentation.docc/`, macOS runs only `./scripts/check.sh --docc`. All other changes, including mixed or unclassified changes, run the full suite.
 
 Scheduled and manual runs always use the full suite. The PR label check runs independently.
 
