@@ -1,6 +1,6 @@
 import Foundation
 import FoundationModels
-import RemoteFoundationModelsOpenAICompatible
+import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
 import Synchronization
 import Testing
@@ -14,7 +14,7 @@ private enum OpenRouterLiveEnv {
     CompatibleLiveEnv.trimmed("RFM_LIVE_OPENROUTER_API_KEY")
   }
 
-  static func region() throws -> OpenRouterRegion {
+  static func region() throws -> OpenRouter.Region {
     try CompatibleLiveEnv.openRouterRegion("RFM_LIVE_OPENROUTER_REGION")
   }
 
@@ -90,11 +90,11 @@ struct OpenRouterLiveSmokeTests {
   @Test("Live OpenRouter Chat Completions full provider preferences, attribution headers, fallbacks, and metadata")
   func liveChatCompletionsRoutingAndMetadata() async throws {
     let observedUsage = Mutex<[RemoteTokenUsage]>([])
-    let observedMetadata = Mutex<[OpenRouterResponseMetadata]>([])
+    let observedMetadata = Mutex<[OpenRouter.ResponseMetadata]>([])
 
     let providerFilter = OpenRouterLiveEnv.providerSlug.map { [$0] }
-    let routing = OpenRouterOptions(
-      provider: OpenRouterProviderPreferences(
+    let routing = OpenRouter.Options(
+      provider: OpenRouter.ProviderPreferences(
         order: providerFilter,
         allowFallbacks: true,
         requireParameters: false,
@@ -107,7 +107,7 @@ struct OpenRouterLiveSmokeTests {
         sort: .by(.latency, partition: .model),
         preferredMinThroughput: .percentiles(p50: 1.0, p75: 1.0, p90: 1.0, p99: 1.0),
         preferredMaxLatency: .percentiles(p50: 60.0, p75: 60.0, p90: 60.0, p99: 60.0),
-        maxPrice: OpenRouterMaxPrice(prompt: 100.0, completion: 100.0, image: 100.0, audio: 100.0, request: 100.0),
+        maxPrice: OpenRouter.MaxPrice(prompt: 100.0, completion: 100.0, image: 100.0, audio: 100.0, request: 100.0),
       ),
       fallbacks: [OpenRouterLiveEnv.fallbackModelID],
     )
@@ -136,12 +136,12 @@ struct OpenRouterLiveSmokeTests {
 
   @Test("Live OpenRouter Responses stateless smoke with scalar routing thresholds and X-OpenRouter-Metadata")
   func liveResponsesStatelessAndMetadata() async throws {
-    let observedMetadata = Mutex<[OpenRouterResponseMetadata]>([])
+    let observedMetadata = Mutex<[OpenRouter.ResponseMetadata]>([])
     let transport = StatelessCompatibleLiveTransport(
       expectedHeader: (name: "X-OpenRouter-Metadata", value: "enabled")
     )
-    let routing = OpenRouterOptions(
-      provider: OpenRouterProviderPreferences(
+    let routing = OpenRouter.Options(
+      provider: OpenRouter.ProviderPreferences(
         sort: .price,
         preferredMinThroughput: .scalar(1.0),
         preferredMaxLatency: .scalar(60.0),
@@ -174,8 +174,8 @@ struct OpenRouterLiveSmokeTests {
   )
   func liveReasoningMultiTurnToolReplay() async throws {
     let baseModelID = try #require(OpenRouterLiveEnv.reasoningModelID)
-    let variantModelID = OpenRouterRoutingVariant.nitro.applying(to: baseModelID)
-    let observedMetadata = Mutex<[OpenRouterResponseMetadata]>([])
+    let variantModelID = OpenRouter.RoutingVariant.nitro.applying(to: baseModelID)
+    let observedMetadata = Mutex<[OpenRouter.ResponseMetadata]>([])
     let transport = RecordingCompatibleLiveTransport()
     let model = try OpenRouterLiveEnv.endpoint(transport: transport).chatModel(id: variantModelID) {
       $0.execution.retryPolicy = .disabled
@@ -224,7 +224,7 @@ struct OpenRouterLiveSmokeTests {
     let primaryID = try #require(OpenRouterLiveEnv.failoverPrimaryModelID)
     let backupID = OpenRouterLiveEnv.fallbackModelID
     try #require(primaryID != backupID)
-    let observedMetadata = Mutex<[OpenRouterResponseMetadata]>([])
+    let observedMetadata = Mutex<[OpenRouter.ResponseMetadata]>([])
     let transport = RecordingCompatibleLiveTransport()
     let model = try OpenRouterLiveEnv.endpoint(transport: transport).chatModel(id: primaryID) {
       $0.execution.retryPolicy = .disabled

@@ -19,22 +19,13 @@
 
 所有适配器都遵循 `FoundationModels.LanguageModel`，支持流式响应、`@Generable` 结构化输出、工具调用、推理、图像与文件附件。本包无外部依赖，也不导入 `UIKit` 或 `AppKit`。
 
-## 产品架构
-
-本包提供两个 SwiftPM 库产品，共享同一套核心类型与 OpenAI 模型类型（`OpenAIResponsesModel` 和 `OpenAIChatCompletionsModel`）：
-
-| 产品 | 适用场景 |
-| --- | --- |
-| `RemoteFoundationModels` | 官方 OpenAI Responses、OpenAI Chat Completions 和 Google Gemini Interactions（以及 Azure OpenAI v1 `/openai/v1` 等忠实提供官方协议的端点与反向代理）。 |
-| `RemoteFoundationModelsOpenAICompatible` | 第三方与本地 OpenAI 兼容网关——OpenRouter、DeepSeek、Ollama、vLLM、Meta Responses、Gemini 的 OpenAI 兼容入口及自定义网关——不引入 Gemini 依赖。 |
-
 ## 安装
 
 **环境要求**：Swift 6.4+ · Xcode 27.0+（tvOS 需 27.3+）· iOS 27.0+ · macOS 27.0+ · tvOS 27.0+ · visionOS 27.0+ · watchOS 27.0+
 
-**Xcode**：打开 **File → Add Package Dependencies...**，输入 `https://github.com/gaojian1123/RemoteFoundationModels.git`，选择 **Branch**（`main`），按需添加 `RemoteFoundationModels`、`RemoteFoundationModelsOpenAICompatible` 或同时添加两者。
+**Xcode**：打开 **File → Add Package Dependencies...**，输入 `https://github.com/gaojian1123/RemoteFoundationModels.git`，选择 **Branch**（`main`），将 `RemoteFoundationModels` 添加到你的目标。
 
-**Swift Package Manager**：在 `Package.swift` 中添加包依赖，并链接目标所需的产品：
+**Swift Package Manager**：在 `Package.swift` 中添加包依赖并链接 `RemoteFoundationModels`：
 
 ```swift
 dependencies: [
@@ -45,8 +36,6 @@ targets: [
     name: "MyApp",
     dependencies: [
       .product(name: "RemoteFoundationModels", package: "RemoteFoundationModels"),
-      // 可选：接入 OpenRouter、DeepSeek、Ollama、vLLM 或自定义网关时添加。
-      .product(name: "RemoteFoundationModelsOpenAICompatible", package: "RemoteFoundationModels"),
     ]
   ),
 ]
@@ -56,7 +45,7 @@ targets: [
 
 ## 快速开始
 
-### 官方 OpenAI 与 Google Gemini（`RemoteFoundationModels`）
+### 官方 OpenAI 与 Google Gemini
 
 以 OpenAI Responses 为例，`apiKey` 为你的 API 密钥，模型 ID 请换成当前账号可用的值：
 
@@ -94,13 +83,13 @@ let gemini = RemoteEndpoint.gemini(authentication: .apiKey(geminiKey))
 let model = gemini.interactionsModel(id: "gemini-3.5-flash-lite")
 ```
 
-### OpenRouter 与第三方网关（`RemoteFoundationModelsOpenAICompatible`）
+### OpenRouter 与第三方网关
 
-导入 `RemoteFoundationModelsOpenAICompatible` 后，为 OpenRouter、DeepSeek、Ollama、vLLM 或自定义网关构造类型化端点，返回相同的具体 `OpenAIResponsesModel` 和 `OpenAIChatCompletionsModel` 类型：
+同样只需 `import RemoteFoundationModels`，即可为 OpenRouter、DeepSeek、Ollama、vLLM 或自定义网关构造类型化端点，返回相同的具体 `OpenAIResponsesModel` 和 `OpenAIChatCompletionsModel` 类型：
 
 ```swift
 import FoundationModels
-import RemoteFoundationModelsOpenAICompatible
+import RemoteFoundationModels
 
 // OpenRouter：配置上游路由偏好并观察响应费用/供应商/实际服务模型
 let openRouter = RemoteEndpoint.openRouter(
@@ -109,7 +98,7 @@ let openRouter = RemoteEndpoint.openRouter(
   title: "MyApp"
 )
 let routedModel = openRouter.responsesModel(
-  id: OpenRouterRoutingVariant.nitro.applying(to: "openai/gpt-6.2-sol")
+  id: OpenRouter.RoutingVariant.nitro.applying(to: "openai/gpt-6.2-sol")
 ) {
   $0.openRouter.provider = .init(zdr: true, sort: .latency)
   $0.responseMetadataObserver = { metadata in
@@ -130,10 +119,10 @@ let ollama = RemoteEndpoint.ollama().chatModel(id: "qwen3:8b")
 
 **中文指南**
 
-- [官方核心中文进阶指南（`RemoteFoundationModels`）](Sources/RemoteFoundationModels/Documentation.docc/ChineseGuide.md)：从一张订单出发，配置官方端点或后端代理、提取结构化数据、调用工具查询库存，并按需发送 PDF。
-- [OpenRouter 与第三方网关中文指南（`RemoteFoundationModelsOpenAICompatible`）](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/ChineseGatewayGuide.md)：OpenRouter 路由与回退、DeepSeek、Ollama/vLLM 与通用 `compatibleChatModel` / `compatibleResponsesModel` 线缆变体配置。
+- [中文进阶指南](Sources/RemoteFoundationModels/Documentation.docc/ChineseGuide.md)：从一张订单出发，配置官方端点或后端代理、提取结构化数据、调用工具查询库存，并按需发送 PDF。
+- [OpenRouter 与第三方网关中文指南](Sources/RemoteFoundationModels/Documentation.docc/ChineseGatewayGuide.md)：OpenRouter 路由与回退、DeepSeek、Ollama/vLLM 与通用 `compatibleChatModel` / `compatibleResponsesModel` 线缆变体配置。
 
-**英文专题（`RemoteFoundationModels`）**
+**英文专题**
 
 - [协议与端点](Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md)：官方 OpenAI 与 Gemini 适配器、反向代理、模型能力与模型发现。
 - [结构化输出与工具调用](Sources/RemoteFoundationModels/Documentation.docc/StructuredOutputAndTools.md)：`@Guide` 校验、`Tool` 示例、Schema 编码与推理回放。
@@ -141,13 +130,10 @@ let ollama = RemoteEndpoint.ollama().chatModel(id: "qwen3:8b")
 - [图像与文件](Sources/RemoteFoundationModels/Documentation.docc/ImageAndFileAttachments.md)：在 OS 27.2+（Xcode 27.2+）上自定义适配器的文件与音频输入预设，或传入 `support: .default` 禁用非图片文件。
 - [认证与传输](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md)：凭据、隐私、Token 用量与自定义网络栈。
 - [错误处理与重试](Sources/RemoteFoundationModels/Documentation.docc/ErrorHandlingAndRetries.md)：限流、配额耗尽、超时与流式响应中断。
+- [OpenRouter 路由、回退与元数据](Sources/RemoteFoundationModels/Documentation.docc/OpenRouterGuide.md)：区域端点、来源标头、供应商路由偏好、路由变体、跨模型回退、费用/实际服务模型观察与推理回放安全。
+- [第三方网关与预设](Sources/RemoteFoundationModels/Documentation.docc/ThirdPartyGateways.md)：DeepSeek、Ollama、vLLM、Meta Responses、Gemini OpenAI 兼容入口与通用 `compatibleChatModel` / `compatibleResponsesModel` 选项。
 
-**英文专题（`RemoteFoundationModelsOpenAICompatible`）**
-
-- [OpenRouter 路由、回退与元数据](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/OpenRouterGuide.md)：区域端点、来源标头、供应商路由偏好、路由变体、跨模型回退、费用/实际服务模型观察与推理回放安全。
-- [第三方网关与预设](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/ThirdPartyGateways.md)：DeepSeek、Ollama、vLLM、Meta Responses、Gemini OpenAI 兼容入口与通用 `compatibleChatModel` / `compatibleResponsesModel` 选项。
-
-[在 Swift Package Index 查看两个产品的英文 API 参考文档](https://swiftpackageindex.com/gaojian1123/RemoteFoundationModels/documentation)。
+[在 Swift Package Index 查看完整英文 API 参考文档](https://swiftpackageindex.com/gaojian1123/RemoteFoundationModels/documentation)。
 
 ## 参与贡献
 

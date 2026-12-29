@@ -1,6 +1,6 @@
 import Foundation
 import FoundationModels
-import RemoteFoundationModelsOpenAICompatible
+import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
 import Synchronization
 import Testing
@@ -60,16 +60,16 @@ enum CompatibleLiveEnv {
   ///
   /// Returns `.global` when unset or blank, and throws a sanitized error when explicitly set
   /// to an unrecognized value so EU/US routing tests never silently fall back to `.global`.
-  static func parseOpenRouterRegion(_ raw: String?, key: String) throws -> OpenRouterRegion {
+  static func parseOpenRouterRegion(_ raw: String?, key: String) throws -> OpenRouter.Region {
     let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     guard !trimmed.isEmpty else { return .global }
-    guard let region = OpenRouterRegion(rawValue: trimmed) else {
+    guard let region = OpenRouter.Region(rawValue: trimmed) else {
       throw CompatibleLiveEnvError.invalidOpenRouterRegion(key: key)
     }
     return region
   }
 
-  static func openRouterRegion(_ key: String) throws -> OpenRouterRegion {
+  static func openRouterRegion(_ key: String) throws -> OpenRouter.Region {
     try parseOpenRouterRegion(ProcessInfo.processInfo.environment[key], key: key)
   }
 

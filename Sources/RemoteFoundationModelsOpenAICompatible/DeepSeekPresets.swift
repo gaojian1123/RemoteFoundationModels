@@ -2,7 +2,7 @@ public import Foundation
 public import RemoteFoundationModelsCore
 public import RemoteFoundationModelsOpenAI
 
-/// The DeepSeek OpenAI-compatible API tag for ``RemoteEndpoint``.
+/// The DeepSeek OpenAI-compatible API tag for `RemoteEndpoint`.
 public enum DeepSeekAPI: OpenAICompatibleAPI {}
 
 /// A DeepSeek endpoint for model discovery, Chat Completions, and Responses.
@@ -64,9 +64,9 @@ extension RemoteEndpoint where API == DeepSeekAPI {
   /// Creates an `OpenAIChatCompletionsModel` configured with DeepSeek wire variations on this endpoint.
   ///
   /// The `configure` closure receives a ``CompatibleModelConfiguration`` seeded with
-  /// ``OpenAIChatCompletionsModel/Options/deepSeek`` (forwarded via `@dynamicMemberLookup`, using
+  /// `OpenAIChatCompletionsModel.Options.deepSeek` (forwarded via `@dynamicMemberLookup`, using
   /// `json_object` structured output and non-strict function tools) and
-  /// ``OpenAIChatCompletionsModel/CompatibleOptions/deepSeek`` under `compatible` (`max_tokens` and
+  /// `OpenAIChatCompletionsModel.CompatibleOptions.deepSeek` under `compatible` (`max_tokens` and
   /// all-turn `reasoning_content` replay).
   public func chatModel(
     id: String,
@@ -90,9 +90,9 @@ extension RemoteEndpoint where API == DeepSeekAPI {
   /// Creates an `OpenAIResponsesModel` configured with DeepSeek wire variations on this endpoint.
   ///
   /// The `configure` closure receives a ``CompatibleModelConfiguration`` seeded with
-  /// ``OpenAIResponsesModel/Options/deepSeek`` (forwarded via `@dynamicMemberLookup`, using
+  /// `OpenAIResponsesModel.Options.deepSeek` (forwarded via `@dynamicMemberLookup`, using
   /// `.allTurns` reasoning scope and non-strict function tools) and
-  /// ``OpenAIResponsesModel/CompatibleOptions/deepSeek`` under `compatible` (unsigned
+  /// `OpenAIResponsesModel.CompatibleOptions.deepSeek` under `compatible` (unsigned
   /// `reasoning_text` replay across tool loops).
   public func responsesModel(
     id: String,

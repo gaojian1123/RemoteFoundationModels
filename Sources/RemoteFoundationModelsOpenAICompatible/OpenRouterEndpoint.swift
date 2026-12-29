@@ -1,27 +1,32 @@
 public import Foundation
 public import RemoteFoundationModelsCore
 
-/// The OpenRouter API tag for ``RemoteEndpoint``.
+/// Namespace for OpenRouter routing, region, model identifier, configuration, and response metadata types.
+public enum OpenRouter: Sendable {}
+
+/// The OpenRouter API tag for `RemoteEndpoint`.
 public enum OpenRouterAPI: OpenAICompatibleAPI {}
 
 /// An OpenRouter endpoint for model discovery, Chat Completions, and Responses.
 public typealias OpenRouterEndpoint = RemoteEndpoint<OpenRouterAPI>
 
-/// Regional OpenRouter v1 API prefix for global or in-region routing.
-public enum OpenRouterRegion: String, Sendable, Hashable, Codable, CaseIterable {
-  /// Global OpenRouter routing (`https://openrouter.ai/api/v1`).
-  case global
-  /// EU In-Region Routing (`https://eu.openrouter.ai/api/v1`).
-  case eu
-  /// US In-Region Routing (`https://us.openrouter.ai/api/v1`).
-  case us
+extension OpenRouter {
+  /// Regional OpenRouter v1 API prefix for global or in-region routing.
+  public enum Region: String, Sendable, Hashable, Codable, CaseIterable {
+    /// Global OpenRouter routing (`https://openrouter.ai/api/v1`).
+    case global
+    /// EU In-Region Routing (`https://eu.openrouter.ai/api/v1`).
+    case eu
+    /// US In-Region Routing (`https://us.openrouter.ai/api/v1`).
+    case us
 
-  /// Complete OpenRouter v1 API prefix for this region.
-  public var baseURL: URL {
-    switch self {
-    case .global: RemoteEndpoint.openRouterBaseURL
-    case .eu: RemoteEndpoint.openRouterEUBaseURL
-    case .us: RemoteEndpoint.openRouterUSBaseURL
+    /// Complete OpenRouter v1 API prefix for this region.
+    public var baseURL: URL {
+      switch self {
+      case .global: RemoteEndpoint.openRouterBaseURL
+      case .eu: RemoteEndpoint.openRouterEUBaseURL
+      case .us: RemoteEndpoint.openRouterUSBaseURL
+      }
     }
   }
 }
@@ -57,7 +62,7 @@ extension RemoteEndpoint where API == OpenRouterAPI {
   /// `X-OpenRouter-Title` attribution headers. Model discovery (`listModels()`) uses
   /// `GET .../models` without inference-only routing fields.
   public static func openRouter(
-    region: OpenRouterRegion = .global,
+    region: OpenRouter.Region = .global,
     authentication: RemoteAuthentication,
     referer: String? = nil,
     title: String? = nil,

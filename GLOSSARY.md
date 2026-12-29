@@ -21,7 +21,7 @@ The request and streaming response grammar through which an **Inference Turn** i
 _Avoid_: Provider SDK, API wrapper, client
 
 **Wire Variation**:
-A difference in how endpoints using the same **Wire Protocol Dialect** express or accept a feature, such as a token limit, streamed usage reporting, schema **Constraint Encoding**, or vendor reasoning replay. Explicit third-party OpenAI **Wire Variations** live in `RemoteFoundationModelsOpenAICompatible` through a **Dialect Extension** rather than in the official `RemoteFoundationModels` product. A change of address or credentials alone is not a **Wire Variation**.
+A difference in how endpoints using the same **Wire Protocol Dialect** express or accept a feature, such as a token limit, streamed usage reporting, schema **Constraint Encoding**, or vendor reasoning replay. Explicit third-party OpenAI **Wire Variations** live in the internal `RemoteFoundationModelsOpenAICompatible` target through a **Dialect Extension** rather than in `RemoteFoundationModelsOpenAI`'s official protocol options. A change of address or credentials alone is not a **Wire Variation**.
 _Avoid_: Compatibility mode, transport customization
 
 **Dialect Extension**:

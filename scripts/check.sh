@@ -850,41 +850,33 @@ def run_self_tests(root: str):
             os.symlink(beta_27_3, os.path.join(apps_dir, "Xcode_27.3.app"))
             expect_rejected(apps_dir, "reject Xcode < 27.3 and 27.3 beta")
 
-    # Suite 7: .github/workflows/ci.yml change classifier covers both product DocC catalogs
+    # Suite 7: .github/workflows/ci.yml change classifier covers the unified DocC catalog
     changes_ns = extract_ci_changes_classifier(ci_workflow_path)
     verification_mode = changes_ns.get("verification_mode")
     expect(callable(verification_mode), "ci.yml Classify changed files must define verification_mode(paths)")
     if callable(verification_mode):
-        official_docc = "Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md"
-        compat_docc = "Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/OpenRouterGuide.md"
+        protocol_docc = "Sources/RemoteFoundationModels/Documentation.docc/ChoosingAProtocol.md"
+        gateway_docc = "Sources/RemoteFoundationModels/Documentation.docc/OpenRouterGuide.md"
         expect(
-            verification_mode([official_docc]) == "docc",
-            "official DocC-only changes should select docc mode",
+            verification_mode([protocol_docc]) == "docc",
+            "protocol DocC-only changes should select docc mode",
         )
         expect(
-            verification_mode([compat_docc]) == "docc",
-            "OpenAICompatible DocC-only changes should select docc mode",
+            verification_mode([protocol_docc, gateway_docc]) == "docc",
+            "multi-article DocC-only changes should select docc mode",
         )
         expect(
-            verification_mode([official_docc, compat_docc]) == "docc",
-            "combined DocC-only changes across both products should select docc mode",
+            verification_mode([protocol_docc, "Sources/RemoteFoundationModelsOpenAI/OpenAIOptions.swift"]) == "full",
+            "mixed DocC + OpenAI Swift changes should select full mode",
         )
         expect(
-            verification_mode([official_docc, "Sources/RemoteFoundationModelsOpenAI/OpenAIOptions.swift"]) == "full",
-            "mixed official DocC + Swift changes should select full mode",
-        )
-        expect(
-            verification_mode([compat_docc, "Sources/RemoteFoundationModelsOpenAICompatible/OpenRouterEndpoint.swift"])
+            verification_mode([gateway_docc, "Sources/RemoteFoundationModelsOpenAICompatible/OpenRouterEndpoint.swift"])
             == "full",
-            "mixed OpenAICompatible DocC + Swift changes should select full mode",
+            "mixed DocC + OpenAICompatible Swift changes should select full mode",
         )
         expect(
-            verification_mode([official_docc, "README.md"]) == "full",
-            "mixed official DocC + Markdown changes should select full mode",
-        )
-        expect(
-            verification_mode([compat_docc, "README.md"]) == "full",
-            "mixed OpenAICompatible DocC + Markdown changes should select full mode",
+            verification_mode([protocol_docc, "README.md"]) == "full",
+            "mixed DocC + Markdown changes should select full mode",
         )
         expect(
             verification_mode([
@@ -1146,7 +1138,7 @@ run_platform_builds() {
     (
       cd "$REPO_ROOT"
       xcodebuild build-for-testing \
-        -scheme RemoteFoundationModels-Package \
+        -scheme RemoteFoundationModels \
         -destination "generic/platform=$platform" \
         -derivedDataPath "$derived_dir" \
         CODE_SIGNING_ALLOWED=NO \
@@ -1184,31 +1176,25 @@ run_docc() {
   docc_dir="$(mktemp -d -t rfm-docc-XXXXXX)"
   trap 'rm -rf "$docc_dir"' RETURN
 
-  local schemes=(RemoteFoundationModels RemoteFoundationModelsOpenAICompatible)
-  local scheme
-  for scheme in "${schemes[@]}"; do
-    echo "==> [docc/$scheme] Running xcodebuild docbuild with --warnings-as-errors..."
-    set +e
-    (
-      cd "$REPO_ROOT"
-      xcodebuild docbuild \
-        -scheme "$scheme" \
-        -destination 'platform=macOS' \
-        -derivedDataPath "$docc_dir/$scheme" \
-        -quiet \
-        OTHER_DOCC_FLAGS="--warnings-as-errors"
-    )
-    local rc=$?
-    set -e
+  echo "==> [docc] Running xcodebuild docbuild (RemoteFoundationModels) with --warnings-as-errors..."
+  set +e
+  (
+    cd "$REPO_ROOT"
+    xcodebuild docbuild \
+      -scheme RemoteFoundationModels \
+      -destination 'platform=macOS' \
+      -derivedDataPath "$docc_dir" \
+      -quiet \
+      OTHER_DOCC_FLAGS="--warnings-as-errors"
+  )
+  local rc=$?
+  set -e
 
-    if [[ $rc -ne 0 ]]; then
-      echo "FAILED [docc/$scheme] (exit $rc)." >&2
-      return $rc
-    fi
-    echo "==> [docc/$scheme] PASSED with zero warnings."
-  done
-
-  echo "==> [docc] PASSED with zero warnings (${schemes[*]})."
+  if [[ $rc -ne 0 ]]; then
+    echo "FAILED [docc] (exit $rc)." >&2
+    return $rc
+  fi
+  echo "==> [docc] PASSED with zero warnings (RemoteFoundationModels)."
 }
 
 case "$MODE" in

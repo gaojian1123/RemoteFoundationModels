@@ -76,8 +76,8 @@ extension RemoteEndpoint where API == OpenAICompatible {
   /// Creates an `OpenAIResponsesModel` configured with explicit third-party gateway wire variations.
   ///
   /// The `configure` closure receives a ``CompatibleModelConfiguration`` seeded with
-  /// ``OpenAIResponsesModel/Options/default`` (forwarded via `@dynamicMemberLookup`) and
-  /// ``OpenAIResponsesModel/CompatibleOptions/default`` under `compatible`.
+  /// `OpenAIResponsesModel.Options.default` (forwarded via `@dynamicMemberLookup`) and
+  /// `OpenAIResponsesModel.CompatibleOptions.default` under `compatible`.
   public func compatibleResponsesModel(
     id: String,
     support: ModelSupport = .openAIResponses,

@@ -368,6 +368,25 @@ struct PublicAPISurfaceTests {
       $0.tools.schema.strict = false
       $0.tools.parallelToolCalls = false
     }
+    let openRouter = RemoteEndpoint.openRouter(
+      authentication: .apiKey("test"),
+      referer: "https://myapp.example",
+      title: "MyApp",
+    )
+    let routedModel = openRouter.responsesModel(
+      id: OpenRouter.RoutingVariant.nitro.applying(to: "openai/gpt-6.2-sol")
+    ) {
+      $0.openRouter.provider = .init(zdr: true, sort: .latency)
+      $0.responseMetadataObserver = { metadata in
+        _ = (metadata.provider, metadata.billedCost, metadata.servedModelID)
+      }
+    }
+    let deepSeek = RemoteEndpoint.deepSeek(authentication: .apiKey("test")).chatModel(id: "deepseek-flash")
+    let ollama = RemoteEndpoint.ollama().chatModel(id: "qwen3:8b")
+    #expect(routedModel.id == "openai/gpt-6.2-sol:nitro")
+    #expect(routedModel.openRouterOptions?.provider?.zdr == true)
+    #expect(deepSeek.endpointURL.absoluteString == "https://api.deepseek.com/chat/completions")
+    #expect(ollama.endpointURL.absoluteString == "http://localhost:11434/v1/chat/completions")
     #expect(gemini.endpointURL.absoluteString == "https://generativelanguage.googleapis.com/v1beta/interactions")
     #expect(proxy.endpointURL.absoluteString == "https://proxy.example.test/v1/chat/completions")
     #expect(responses.support.fileInputs.contains(.document(.pdf)))

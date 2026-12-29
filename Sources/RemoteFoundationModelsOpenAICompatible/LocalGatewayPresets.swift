@@ -2,13 +2,13 @@ public import Foundation
 public import RemoteFoundationModelsCore
 public import RemoteFoundationModelsOpenAI
 
-/// The Ollama OpenAI-compatible API tag for ``RemoteEndpoint``.
+/// The Ollama OpenAI-compatible API tag for `RemoteEndpoint`.
 public enum OllamaAPI: OpenAICompatibleAPI {}
 
 /// An Ollama endpoint for model discovery, Chat Completions, and Responses.
 public typealias OllamaEndpoint = RemoteEndpoint<OllamaAPI>
 
-/// The vLLM OpenAI-compatible API tag for ``RemoteEndpoint``.
+/// The vLLM OpenAI-compatible API tag for `RemoteEndpoint`.
 public enum VLLMAPI: OpenAICompatibleAPI {}
 
 /// A vLLM endpoint for model discovery, Chat Completions, and Responses.
@@ -66,8 +66,8 @@ extension RemoteEndpoint where API == OllamaAPI {
   /// Creates an `OpenAIChatCompletionsModel` configured with Ollama wire variations on this endpoint.
   ///
   /// The `configure` closure receives a ``CompatibleModelConfiguration`` seeded with
-  /// ``OpenAIChatCompletionsModel/Options/default`` (forwarded via `@dynamicMemberLookup`) and
-  /// ``OpenAIChatCompletionsModel/CompatibleOptions/ollama`` under `compatible`.
+  /// `OpenAIChatCompletionsModel.Options.default` (forwarded via `@dynamicMemberLookup`) and
+  /// `OpenAIChatCompletionsModel.CompatibleOptions.ollama` under `compatible`.
   public func chatModel(
     id: String,
     support: ModelSupport = .openAIChatCompletions,
@@ -88,8 +88,8 @@ extension RemoteEndpoint where API == OllamaAPI {
   /// Creates an `OpenAIResponsesModel` targeting this Ollama Responses endpoint.
   ///
   /// The `configure` closure receives a ``CompatibleModelConfiguration`` seeded with
-  /// ``OpenAIResponsesModel/Options/default`` (forwarded via `@dynamicMemberLookup`) and
-  /// ``OpenAIResponsesModel/CompatibleOptions/default`` under `compatible`.
+  /// `OpenAIResponsesModel.Options.default` (forwarded via `@dynamicMemberLookup`) and
+  /// `OpenAIResponsesModel.CompatibleOptions.default` under `compatible`.
   public func responsesModel(
     id: String,
     support: ModelSupport = .openAIResponses,
@@ -160,8 +160,8 @@ extension RemoteEndpoint where API == VLLMAPI {
   /// Creates an `OpenAIChatCompletionsModel` configured with vLLM wire variations on this endpoint.
   ///
   /// The `configure` closure receives a ``CompatibleModelConfiguration`` seeded with
-  /// ``OpenAIChatCompletionsModel/Options/default`` (forwarded via `@dynamicMemberLookup`) and
-  /// ``OpenAIChatCompletionsModel/CompatibleOptions/vLLM`` under `compatible`.
+  /// `OpenAIChatCompletionsModel.Options.default` (forwarded via `@dynamicMemberLookup`) and
+  /// `OpenAIChatCompletionsModel.CompatibleOptions.vLLM` under `compatible`.
   public func chatModel(
     id: String,
     support: ModelSupport = .openAIChatCompletions,
@@ -182,8 +182,8 @@ extension RemoteEndpoint where API == VLLMAPI {
   /// Creates an `OpenAIResponsesModel` targeting this vLLM Responses endpoint.
   ///
   /// The `configure` closure receives a ``CompatibleModelConfiguration`` seeded with
-  /// ``OpenAIResponsesModel/Options/default`` (forwarded via `@dynamicMemberLookup`) and
-  /// ``OpenAIResponsesModel/CompatibleOptions/default`` under `compatible`.
+  /// `OpenAIResponsesModel.Options.default` (forwarded via `@dynamicMemberLookup`) and
+  /// `OpenAIResponsesModel.CompatibleOptions.default` under `compatible`.
   public func responsesModel(
     id: String,
     support: ModelSupport = .openAIResponses,
