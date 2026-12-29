@@ -46,8 +46,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
 
   /// Model identifier at the remote endpoint.
   public let id: String
-  /// Remote endpoint used for inference.
-  public let endpoint: OpenAIEndpoint
+  let endpoint: OpenAIEndpoint
   /// Features and file inputs, defaulting to `ModelSupport.openAIChatCompletions`.
   public let support: ModelSupport
   /// Chat Completions protocol options.
@@ -61,33 +60,19 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   /// Pure-value executor configuration required by `LanguageModel`.
   public var executorConfiguration: Executor.Configuration {
     Executor.Configuration(
-      executorURL: endpoint.api.chatCompletions.executorURL, id: id,
+      executorURL: endpoint.openAIRoutes.chatCompletions.executorURL, id: id,
       support: support, options: options, wireExtension: wireExtension,
     )
   }
 
-  /// The supplied API prefix with `chat/completions` appended.
-  public var endpointURL: URL {
-    endpoint.api.chatCompletions.url
+  /// The caller-provided, opaque API prefix configured on the originating endpoint.
+  public var baseURL: URL {
+    endpoint.baseURL
   }
 
-  /// Creates a remote OpenAI Chat Completions `LanguageModel`.
-  public init(
-    id: String,
-    endpoint: OpenAIEndpoint,
-    support: ModelSupport = .openAIChatCompletions,
-    options: Options = .default,
-    tokenUsageObserver: TokenUsageObserver? = nil,
-  ) {
-    self.init(
-      id: id,
-      endpoint: endpoint,
-      support: support,
-      options: options,
-      tokenUsageObserver: tokenUsageObserver,
-      wireExtension: nil,
-      responseMetadataObserver: nil,
-    )
+  /// The supplied API prefix with `chat/completions` appended.
+  public var endpointURL: URL {
+    endpoint.openAIRoutes.chatCompletions.url
   }
 
   package init(
@@ -358,5 +343,29 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
         }
       }
     }
+  }
+}
+
+extension RemoteEndpoint where API == OpenAICompatible {
+  /// Creates an official OpenAI Chat Completions `LanguageModel` targeting this endpoint.
+  ///
+  /// The `configure` closure receives a `RemoteModelConfiguration` seeded with
+  /// ``OpenAIChatCompletionsModel/Options/default`` and forwards ``OpenAIChatCompletionsModel/Options``
+  /// properties via `@dynamicMemberLookup`.
+  public func chatModel(
+    id: String,
+    support: ModelSupport = .openAIChatCompletions,
+    configure: (inout RemoteModelConfiguration<OpenAIChatCompletionsModel.Options>) -> Void = { _ in },
+  ) -> OpenAIChatCompletionsModel {
+    var configuration = RemoteModelConfiguration(options: OpenAIChatCompletionsModel.Options.default)
+    configure(&configuration)
+    return OpenAIChatCompletionsModel(
+      id: id,
+      endpoint: self,
+      support: support,
+      options: configuration.options,
+      tokenUsageObserver: configuration.tokenUsageObserver,
+      wireExtension: nil,
+    )
   }
 }

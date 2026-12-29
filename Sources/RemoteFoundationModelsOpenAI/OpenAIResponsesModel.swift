@@ -51,8 +51,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
   /// Model identifier at the remote endpoint.
   public let id: String
-  /// Remote endpoint used for inference.
-  public let endpoint: OpenAIEndpoint
+  let endpoint: OpenAIEndpoint
   /// Features and file inputs, defaulting to `ModelSupport.openAIResponses`.
   public let support: ModelSupport
   /// Server-executed hosted tools authorized for this model.
@@ -69,36 +68,20 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
   /// Pure-value executor configuration required by `LanguageModel`.
   public var executorConfiguration: Executor.Configuration {
     Executor.Configuration(
-      executorURL: endpoint.api.responses.executorURL, id: id,
+      executorURL: endpoint.openAIRoutes.responses.executorURL, id: id,
       support: support, hostedTools: hostedTools, options: options,
       wireExtension: wireExtension,
     )
   }
 
-  /// The supplied API prefix with `responses` appended.
-  public var endpointURL: URL {
-    endpoint.api.responses.url
+  /// The caller-provided, opaque API prefix configured on the originating endpoint.
+  public var baseURL: URL {
+    endpoint.baseURL
   }
 
-  /// Creates a remote OpenAI Responses `LanguageModel`.
-  public init(
-    id: String,
-    endpoint: OpenAIEndpoint,
-    support: ModelSupport = .openAIResponses,
-    hostedTools: [HostedTool] = [],
-    options: Options = .default,
-    tokenUsageObserver: TokenUsageObserver? = nil,
-  ) {
-    self.init(
-      id: id,
-      endpoint: endpoint,
-      support: support,
-      hostedTools: hostedTools,
-      options: options,
-      tokenUsageObserver: tokenUsageObserver,
-      wireExtension: nil,
-      responseMetadataObserver: nil,
-    )
+  /// The supplied API prefix with `responses` appended.
+  public var endpointURL: URL {
+    endpoint.openAIRoutes.responses.url
   }
 
   package init(
@@ -500,5 +483,31 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       }
       return messages
     }
+  }
+}
+
+extension RemoteEndpoint where API == OpenAICompatible {
+  /// Creates an official OpenAI Responses `LanguageModel` targeting this endpoint.
+  ///
+  /// The `configure` closure receives a `RemoteModelConfiguration` seeded with
+  /// ``OpenAIResponsesModel/Options/default`` and forwards ``OpenAIResponsesModel/Options``
+  /// properties via `@dynamicMemberLookup`.
+  public func responsesModel(
+    id: String,
+    support: ModelSupport = .openAIResponses,
+    hostedTools: [OpenAIResponsesModel.HostedTool] = [],
+    configure: (inout RemoteModelConfiguration<OpenAIResponsesModel.Options>) -> Void = { _ in },
+  ) -> OpenAIResponsesModel {
+    var configuration = RemoteModelConfiguration(options: OpenAIResponsesModel.Options.default)
+    configure(&configuration)
+    return OpenAIResponsesModel(
+      id: id,
+      endpoint: self,
+      support: support,
+      hostedTools: hostedTools,
+      options: configuration.options,
+      tokenUsageObserver: configuration.tokenUsageObserver,
+      wireExtension: nil,
+    )
   }
 }

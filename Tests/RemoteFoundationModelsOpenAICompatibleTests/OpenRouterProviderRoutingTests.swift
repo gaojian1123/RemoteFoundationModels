@@ -42,16 +42,12 @@ struct OpenRouterProviderRoutingTests {
     )
     let openRouter = OpenRouterOptions(provider: preferences)
 
-    let chatModel = OpenAIChatCompletionsModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: endpoint,
-      openRouter: openRouter,
-    )
-    let responsesModel = OpenAIResponsesModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: endpoint,
-      openRouter: openRouter,
-    )
+    let chatModel = endpoint.chatModel(id: "anthropic/claude-sonnet-4") {
+      $0.openRouter.provider = preferences
+    }
+    let responsesModel = endpoint.responsesModel(id: "anthropic/claude-sonnet-4") {
+      $0.openRouter.provider = preferences
+    }
     #expect(chatModel.openRouterOptions == openRouter)
     #expect(responsesModel.openRouterOptions == openRouter)
 
@@ -134,11 +130,9 @@ struct OpenRouterProviderRoutingTests {
     ]
 
     for prefs in cases {
-      let model = OpenAIChatCompletionsModel.openRouter(
-        id: "openai/gpt-5.2",
-        endpoint: endpoint,
-        openRouter: .init(provider: prefs),
-      )
+      let model = endpoint.chatModel(id: "openai/gpt-5.2") {
+        $0.openRouter.provider = prefs
+      }
       _ = try await LanguageModelSession(model: model).respond(to: "Test")
     }
 
@@ -190,11 +184,9 @@ struct OpenRouterProviderRoutingTests {
     )
     let image = try makeTestImage()
 
-    let chatModel = OpenAIChatCompletionsModel.openRouter(
-      id: "openai/gpt-5.2",
-      endpoint: endpoint,
-      openRouter: routing,
-    )
+    let chatModel = endpoint.chatModel(id: "openai/gpt-5.2") {
+      $0.openRouter = routing
+    }
     let chatReply = try await LanguageModelSession(model: chatModel).respond(
       to: Prompt {
         "Describe this image"
@@ -203,11 +195,9 @@ struct OpenRouterProviderRoutingTests {
     )
     #expect(chatReply.content == "Saw chat image")
 
-    let responsesModel = OpenAIResponsesModel.openRouter(
-      id: "openai/gpt-5.2",
-      endpoint: endpoint,
-      openRouter: routing,
-    )
+    let responsesModel = endpoint.responsesModel(id: "openai/gpt-5.2") {
+      $0.openRouter = routing
+    }
     let responsesReply = try await LanguageModelSession(model: responsesModel).respond(
       to: Prompt {
         "Describe this image"
@@ -281,11 +271,9 @@ struct OpenRouterProviderRoutingTests {
     ]
 
     for prefs in invalidPreferences {
-      let chatModel = OpenAIChatCompletionsModel.openRouter(
-        id: "openai/gpt-5.2",
-        endpoint: endpoint,
-        openRouter: .init(provider: prefs),
-      )
+      let chatModel = endpoint.chatModel(id: "openai/gpt-5.2") {
+        $0.openRouter.provider = prefs
+      }
       await #expect {
         _ = try await LanguageModelSession(model: chatModel).respond(to: "Fail fast")
       } throws: { error in
@@ -293,11 +281,9 @@ struct OpenRouterProviderRoutingTests {
         return true
       }
 
-      let responsesModel = OpenAIResponsesModel.openRouter(
-        id: "openai/gpt-5.2",
-        endpoint: endpoint,
-        openRouter: .init(provider: prefs),
-      )
+      let responsesModel = endpoint.responsesModel(id: "openai/gpt-5.2") {
+        $0.openRouter.provider = prefs
+      }
       await #expect {
         _ = try await LanguageModelSession(model: responsesModel).respond(to: "Fail fast")
       } throws: { error in

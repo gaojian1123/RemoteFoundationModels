@@ -16,11 +16,11 @@ struct GeminiInteractionsStreamingTests {
       )
     ])
 
-    let model = GeminiInteractionsModel(
-      id: "gemini-4-hydrogen",
-      endpoint: .gemini(authentication: .apiKey("gm-test-secret"), transport: transport),
-      options: .init(functionCallArguments: .streamingPreview),
-    )
+    let model = RemoteEndpoint.gemini(authentication: .apiKey("gm-test-secret"), transport: transport)
+      .interactionsModel(
+        id: "gemini-4-hydrogen",
+        configure: { $0.options = .init(functionCallArguments: .streamingPreview) },
+      )
 
     let initialTranscript = Transcript(entries: [
       .instructions(.init(segments: [.text(.init(content: "First rule."))], toolDefinitions: [])),
@@ -105,7 +105,7 @@ struct GeminiInteractionsStreamingTests {
       #"{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"One","annotations":[\#(citation)]},{"type":"text","text":"Two"}]}]}"#
     let reply: StubHTTPResponse = streaming ? .stream(chunks: [Data(events.utf8)]) : .json(body: unary)
     let transport = StubHTTPTransport([reply, try .sseFixture(named: "gemini-text-streaming.sse")])
-    let model = GeminiInteractionsModel(id: "test", endpoint: .gemini(authentication: .none, transport: transport))
+    let model = RemoteEndpoint.gemini(authentication: .none, transport: transport).interactionsModel(id: "test")
     let session = LanguageModelSession(model: model)
     let answer = try await session.respond(to: "Cite sources")
     #expect(answer.content == (streaming ? "One" : "OneTwo"))
@@ -129,7 +129,7 @@ struct GeminiInteractionsStreamingTests {
       },
       transport: transport,
     )
-    let model = GeminiInteractionsModel(id: "gemini-2.5-flash", endpoint: endpoint)
+    let model = endpoint.interactionsModel(id: "gemini-2.5-flash")
     for options in [
       GenerationOptions(temperature: 0),
       GenerationOptions(samplingMode: .greedy),
@@ -157,11 +157,11 @@ struct GeminiInteractionsStreamingTests {
       try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
     ])
 
-    let model = GeminiInteractionsModel(
-      id: "gemini-4-hydrogen",
-      endpoint: .gemini(apiVersion: .v1, authentication: .apiKey("gm-key"), transport: transport),
-      options: .init(cacheWrites: .off, thinkingSummaries: .none),
-    )
+    let model = RemoteEndpoint.gemini(apiVersion: .v1, authentication: .apiKey("gm-key"), transport: transport)
+      .interactionsModel(
+        id: "gemini-4-hydrogen",
+        configure: { $0.options = .init(cacheWrites: .off, thinkingSummaries: .none) },
+      )
 
     let session = LanguageModelSession(model: model)
     // Omit thinking_level unless the request specifies a reasoning level.
@@ -217,9 +217,8 @@ struct GeminiInteractionsStreamingTests {
     let transport = StubHTTPTransport([
       StubHTTPResponse.json(statusCode: 200, body: unaryBody)
     ])
-    let model = GeminiInteractionsModel(
-      id: "gemini-4-hydrogen",
-      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
+    let model = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport).interactionsModel(
+      id: "gemini-4-hydrogen"
     )
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(to: Prompt("Hello"))
@@ -252,10 +251,9 @@ struct GeminiInteractionsStreamingTests {
         chunks: [Data(prematureSSE.utf8)],
       )
     ])
-    let model = GeminiInteractionsModel(
+    let model = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport).interactionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
-      options: .init(execution: .init(retryPolicy: .disabled)),
+      configure: { $0.options = .init(execution: .init(retryPolicy: .disabled)) },
     )
     let session = LanguageModelSession(model: model)
 

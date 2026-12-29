@@ -15,16 +15,16 @@ let endpoint = try RemoteEndpoint.openAI(
   baseURL: proxyURL,
   authentication: .apiKey { try await tokenStore.currentToken() }
 )
-let model = OpenAIResponsesModel(id: modelID, endpoint: endpoint)
+let model = endpoint.responsesModel(id: modelID)
 let session = LanguageModelSession(model: model)
 ```
 
 如果 `proxyURL` 是 `https://example.com/v1`，模型会请求 `/v1/responses`。不要再把 `/responses` 写进 `baseURL`。
 
-- **官方 OpenAI Chat Completions**：复用同一个 `OpenAIEndpoint`，改为构造 `OpenAIChatCompletionsModel(id: modelID, endpoint: endpoint)`。
-- **官方原生 Gemini Interactions**：使用 `GeminiInteractionsModel` 和 `RemoteEndpoint.gemini`。自定义地址只填服务根地址或代理前缀，版本由 `apiVersion` 指定。
-- **Azure OpenAI v1 与官方协议反向代理**：直接将完整前缀（如 `https://<resource>.openai.azure.com/openai/v1`）传给 `RemoteEndpoint.openAI(baseURL:authentication:)`，使用 `.apiKey(...)` 或 `.headers(...)`（如 Entra ID 令牌或 `api-key` 请求头），无需引入扩展包。
-- **OpenRouter 与第三方/本地兼容网关**：如需接入 OpenRouter、DeepSeek、Ollama、vLLM 或自定义 OpenAI 兼容网关，请引入可选产品 `RemoteFoundationModelsOpenAICompatible`，在相同的 `OpenAIResponsesModel` 和 `OpenAIChatCompletionsModel` 上调用 `.openRouter(...)`、`.deepSeek(...)`、`.ollama(...)`、`.vLLM(...)` 或 `.compatible(...)`。
+- **官方 OpenAI Chat Completions**：复用同一个 `OpenAIEndpoint`，改为调用 `endpoint.chatModel(id: modelID)`。
+- **官方原生 Gemini Interactions**：使用 `RemoteEndpoint.gemini(...)` 并调用 `gemini.interactionsModel(id: modelID)`。自定义地址只填服务根地址或代理前缀，版本由 `apiVersion` 指定。
+- **Azure OpenAI v1 与官方协议反向代理**：直接将完整前缀（如 `https://<resource>.openai.azure.com/openai/v1`）传给 `RemoteEndpoint.openAI(baseURL:authentication:)`，使用 `.apiKey(...)` 或 `.headers(...)`（如 Entra ID 令牌或 `api-key` 请求头），再调用 `chatModel` 或 `responsesModel`，无需引入扩展包。
+- **OpenRouter 与第三方/本地兼容网关**：如需接入 OpenRouter、DeepSeek、Ollama、vLLM 或自定义 OpenAI 兼容网关，请引入可选产品 `RemoteFoundationModelsOpenAICompatible`，在对应的类型化端点（`RemoteEndpoint.openRouter(...)`、`.deepSeek(...)`、`.ollama(...)`、`.vLLM(...)`）上调用 `chatModel` / `responsesModel`，或在通用 `OpenAIEndpoint` 上调用 `compatibleChatModel` / `compatibleResponsesModel`。
 
 不知道模型 ID 时，可用 `try await endpoint.listModels()` 查询，选用结果的 `id` 而非显示名称。查询结果不会自动配置模型。用 ``ModelSupport`` 声明模型支持的能力，下面的示例分别需要 `.guidedGeneration` 和 `.toolCalling`。详见[协议选择与模型发现](doc:ChoosingAProtocol)。
 
@@ -99,10 +99,10 @@ let pdfOrder = try await pdfSession.respond(to: prompt, generating: OrderLine.se
 ```swift
 var support = ModelSupport.openAIChatCompletions
 support.fileInputs.insert(.document(.docx))
-let chat = OpenAIChatCompletionsModel(id: modelID, endpoint: endpoint, support: support)
+let chat = endpoint.chatModel(id: modelID, support: support)
 ```
 
-`supportsDataAttachmentType(_:)` 只根据本地声明和编码能力判断，不探测服务器。图像由 ``ModelSupport/capabilities`` 中的 `.vision` 控制，`options.imageEncoding` 只决定如何编码。
+`supportsDataAttachmentType(_:)` 只根据本地声明和编码能力判断，不探测服务器。图像由 ``ModelSupport/capabilities`` 中的 `.vision` 控制，在 `configure` 闭包中通过 `@dynamicMemberLookup` 转发的 `$0.imageEncoding`（对应 `options.imageEncoding`）只决定如何编码。
 
 工具返回的附件也要符合消息角色的要求。Chat Completions 的工具结果只能包含文本（包括用 `.utf8Text` 声明的文本文件）。Responses 和 Gemini Interactions 还可以接收模型支持的图像及已声明的文档。详见[图像与文件附件](doc:ImageAndFileAttachments)。
 
@@ -114,4 +114,4 @@ let chat = OpenAIChatCompletionsModel(id: modelID, endpoint: endpoint, support: 
 - **收到 HTTP 429**：推理时，临时限流和配额耗尽都可能返回这个状态码。临时限流可以按策略退避重试；遇到 `RemoteModelError.quotaExceeded` 则需要先处理额度问题。
 - **流式响应中断**：一旦调用方收到文本、推理、数据输出或工具调用（或发起有副作用的托管容器执行），适配器就不再自动重试。不要无条件重发整轮请求，以免重复输出或重复执行工具。
 
-如果应用要自行管理重试，构造模型时将 `options.execution.retryPolicy` 设为 `.disabled`。模型发现使用独立的重试策略，可用 `try await endpoint.listModels(retryPolicy: .disabled)` 关闭。详见[错误处理与重试](doc:ErrorHandlingAndRetries)。
+如果应用要自行管理重试，在模型工厂的 `configure` 闭包中设置 `$0.execution.retryPolicy = .disabled`（``RemoteModelConfiguration`` 通过 `@dynamicMemberLookup` 将协议 `options` 的可变属性直接转发到 `$0`，并可在同一闭包中设置 `$0.tokenUsageObserver`）。模型发现使用独立的重试策略，可用 `try await endpoint.listModels(retryPolicy: .disabled)` 关闭。详见[错误处理与重试](doc:ErrorHandlingAndRetries)。

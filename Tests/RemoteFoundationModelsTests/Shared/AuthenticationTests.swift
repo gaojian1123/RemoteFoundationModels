@@ -70,9 +70,9 @@ struct AuthenticationTests {
     await #expect(throws: failure) { try await gemini.listModels() }
 
     let sessions = [
-      LanguageModelSession(model: OpenAIChatCompletionsModel(id: "test", endpoint: openAI)),
-      LanguageModelSession(model: OpenAIResponsesModel(id: "test", endpoint: openAI)),
-      LanguageModelSession(model: GeminiInteractionsModel(id: "test", endpoint: gemini)),
+      LanguageModelSession(model: openAI.chatModel(id: "test")),
+      LanguageModelSession(model: openAI.responsesModel(id: "test")),
+      LanguageModelSession(model: gemini.interactionsModel(id: "test")),
     ]
     for session in sessions {
       do {
@@ -85,7 +85,7 @@ struct AuthenticationTests {
       }
     }
     let cancelled = RemoteEndpoint.openAI(authentication: .apiKey { throw CancellationError() }, transport: transport)
-    let model = OpenAIResponsesModel(id: "test", endpoint: cancelled)
+    let model = cancelled.responsesModel(id: "test")
     await #expect(throws: CancellationError.self) { try await LanguageModelSession(model: model).respond(to: "Hi") }
     #expect(transport.recordedRequests.isEmpty)
   }
@@ -103,7 +103,7 @@ struct AuthenticationTests {
       }
       throw URLError(.cancelled)
     }
-    let model = OpenAIResponsesModel(id: "test", endpoint: .openAI(authentication: auth, transport: transport))
+    let model = RemoteEndpoint.openAI(authentication: auth, transport: transport).responsesModel(id: "test")
     let executor = try OpenAIResponsesModel.Executor(configuration: model.executorConfiguration)
     let request = LanguageModelExecutorGenerationRequest(
       id: UUID(), transcript: Transcript(entries: [.prompt(.init(segments: [.text(.init(content: "Hi"))]))]),
@@ -130,9 +130,9 @@ struct AuthenticationTests {
       extraHeaders: ["X-Tenant": "tenant", "x-token": "stale"], transport: transport,
     )
     let models = try await endpoint.listModels(requestTimeout: .seconds(7))
-    let model = OpenAIResponsesModel(
-      id: try #require(models.first?.id), endpoint: endpoint,
-      options: .init(execution: .init(requestTimeout: .seconds(90))),
+    let model = endpoint.responsesModel(
+      id: try #require(models.first?.id),
+      configure: { $0.options = .init(execution: .init(requestTimeout: .seconds(90))) },
     )
     try await LanguageModelSession(model: model).respond(to: "Hi")
     let requests = transport.recordedRequests
@@ -167,7 +167,7 @@ struct AuthenticationTests {
       extraHeaders: ["x-token": "stale", "X-Tenant": "sample"], transport: transport,
     )
     let models = try await endpoint.listModels()
-    let model = GeminiInteractionsModel(id: try #require(models.first?.id), endpoint: endpoint)
+    let model = endpoint.interactionsModel(id: try #require(models.first?.id))
     let session = LanguageModelSession(model: model)
     try await session.respond(to: "Continue")
     try await session.respond(to: "Hello")
@@ -237,11 +237,12 @@ struct AuthenticationTests {
       baseURL: try #require(URL(string: "https://example.com/executor")), authentication: .none,
       extraHeaders: ["X-Source": "executor"],
     )
-    let chat = OpenAIChatCompletionsModel(id: "chat", endpoint: config)
-    let responses = OpenAIResponsesModel(id: "responses", endpoint: config)
-    let gemini = GeminiInteractionsModel(
-      id: "gemini", endpoint: try .gemini(baseURL: config.baseURL, apiVersion: .v1, authentication: .none),
-    )
+    let chat = config.chatModel(id: "chat")
+    let responses = config.responsesModel(id: "responses")
+    let gemini = try RemoteEndpoint.gemini(baseURL: config.baseURL, apiVersion: .v1, authentication: .none)
+      .interactionsModel(
+        id: "gemini"
+      )
     let geminiAccess = try RemoteEndpoint.gemini(
       baseURL: access.baseURL, authentication: .none, extraHeaders: ["X-Source": "model"], transport: transport,
     )
@@ -249,11 +250,11 @@ struct AuthenticationTests {
     let drain = Task { for try await _ in channel {} }
     defer { drain.cancel() }
     try await OpenAIChatCompletionsModel.Executor(configuration: chat.executorConfiguration)
-      .respond(to: request, model: .init(id: "other", endpoint: access), streamingInto: channel)
+      .respond(to: request, model: access.chatModel(id: "other"), streamingInto: channel)
     try await OpenAIResponsesModel.Executor(configuration: responses.executorConfiguration)
-      .respond(to: request, model: .init(id: "other", endpoint: access), streamingInto: channel)
+      .respond(to: request, model: access.responsesModel(id: "other"), streamingInto: channel)
     try await GeminiInteractionsModel.Executor(configuration: gemini.executorConfiguration)
-      .respond(to: request, model: .init(id: "other", endpoint: geminiAccess), streamingInto: channel)
+      .respond(to: request, model: geminiAccess.interactionsModel(id: "other"), streamingInto: channel)
     let requests = transport.recordedRequests
     #expect(
       requests.map(\.url.path) == [
@@ -296,26 +297,26 @@ struct AuthenticationTests {
     let otherScheme = try RemoteEndpoint.gemini(
       baseURL: #require(URL(string: "http://example.com")), authentication: .none,
     )
-    let chat = OpenAIChatCompletionsModel(id: "chat", endpoint: otherHost)
-    let responses = OpenAIResponsesModel(id: "responses", endpoint: otherPort)
-    let gemini = GeminiInteractionsModel(id: "gemini", endpoint: otherScheme)
+    let chat = otherHost.chatModel(id: "chat")
+    let responses = otherPort.responsesModel(id: "responses")
+    let gemini = otherScheme.interactionsModel(id: "gemini")
     do {
       try await OpenAIChatCompletionsModel.Executor(configuration: chat.executorConfiguration)
-        .respond(to: request, model: .init(id: chat.id, endpoint: endpoint), streamingInto: .init())
+        .respond(to: request, model: endpoint.chatModel(id: chat.id), streamingInto: .init())
       Issue.record("Expected invalidConfiguration for mismatched Chat origin")
     } catch RemoteModelError.invalidConfiguration {
       // expected
     }
     do {
       try await OpenAIResponsesModel.Executor(configuration: responses.executorConfiguration)
-        .respond(to: request, model: .init(id: responses.id, endpoint: endpoint), streamingInto: .init())
+        .respond(to: request, model: endpoint.responsesModel(id: responses.id), streamingInto: .init())
       Issue.record("Expected invalidConfiguration for mismatched Responses origin")
     } catch RemoteModelError.invalidConfiguration {
       // expected
     }
     do {
       try await GeminiInteractionsModel.Executor(configuration: gemini.executorConfiguration)
-        .respond(to: request, model: .init(id: gemini.id, endpoint: native), streamingInto: .init())
+        .respond(to: request, model: native.interactionsModel(id: gemini.id), streamingInto: .init())
       Issue.record("Expected invalidConfiguration for mismatched Gemini origin")
     } catch RemoteModelError.invalidConfiguration {
       // expected
@@ -337,16 +338,16 @@ struct AuthenticationTests {
     let clean = try RemoteEndpoint.openAI(
       baseURL: #require(URL(string: "https://example.com/openai")), authentication: .none,
     )
-    let responses = OpenAIResponsesModel(id: "test", endpoint: withUserInfo)
-    #expect(responses.executorConfiguration == OpenAIResponsesModel(id: "test", endpoint: clean).executorConfiguration)
+    let responses = withUserInfo.responsesModel(id: "test")
+    #expect(responses.executorConfiguration == clean.responsesModel(id: "test").executorConfiguration)
     #expect(
-      OpenAIChatCompletionsModel(id: "test", endpoint: withUserInfo).executorConfiguration
-        == OpenAIChatCompletionsModel(id: "test", endpoint: clean).executorConfiguration)
+      withUserInfo.chatModel(id: "test").executorConfiguration
+        == clean.chatModel(id: "test").executorConfiguration)
     let native = try RemoteEndpoint.gemini(baseURL: withUserInfo.baseURL, authentication: .none)
     let nativeClean = try RemoteEndpoint.gemini(baseURL: clean.baseURL, authentication: .none)
     #expect(
-      GeminiInteractionsModel(id: "test", endpoint: native).executorConfiguration
-        == GeminiInteractionsModel(id: "test", endpoint: nativeClean).executorConfiguration)
+      native.interactionsModel(id: "test").executorConfiguration
+        == nativeClean.interactionsModel(id: "test").executorConfiguration)
     try await LanguageModelSession(model: responses).respond(to: "Hi")
     let sent = try #require(transport.recordedRequests.first)
     #expect(sent.url.query == "api-version=2025-04-01")
@@ -367,7 +368,7 @@ struct AuthenticationTests {
       authentication: .none, transport: transport,
     )
     let executor = try OpenAIResponsesModel.Executor(
-      configuration: OpenAIResponsesModel(id: "model", endpoint: configured).executorConfiguration
+      configuration: configured.responsesModel(id: "model").executorConfiguration
     )
     let request = LanguageModelExecutorGenerationRequest(
       id: UUID(), transcript: Transcript(entries: [.prompt(.init(segments: [.text(.init(content: "Hello"))]))]),
@@ -377,7 +378,7 @@ struct AuthenticationTests {
     let channel = LanguageModelExecutorGenerationChannel()
     let drain = Task { for try await _ in channel {} }
     defer { drain.cancel() }
-    try await executor.respond(to: request, model: .init(id: "model", endpoint: access), streamingInto: channel)
+    try await executor.respond(to: request, model: access.responsesModel(id: "model"), streamingInto: channel)
     let sent = try #require(transport.recordedRequests.first?.url)
     #expect(sent.query == (path == "openai/responses" ? nil : "api-version=2025-04-01"))
     let sentPrefix = path.hasPrefix("acme") ? path : "openai"
@@ -395,7 +396,7 @@ struct AuthenticationTests {
       let endpoint = try RemoteEndpoint.openAI(
         baseURL: try #require(URL(string: address)), authentication: .none, transport: transport,
       )
-      let session = LanguageModelSession(model: OpenAIResponsesModel(id: "sample", endpoint: endpoint))
+      let session = LanguageModelSession(model: endpoint.responsesModel(id: "sample"))
       try await session.respond(to: "Hello")
       let origins = try session.transcript.compactMap { entry -> String? in
         guard case .response(let response) = entry else { return nil }
@@ -412,8 +413,8 @@ struct AuthenticationTests {
   func escapedEndpointPath(_ route: String) async throws {
     let baseURL = try #require(URL(string: "https://example.test/acme%2Feast/\(route)"))
     let transport = StubHTTPTransport([try .sseFixture(named: "openai-responses-basic-stream.sse")])
-    let model = OpenAIResponsesModel(
-      id: "test", endpoint: try .openAI(baseURL: baseURL, authentication: .none, transport: transport),
+    let model = try RemoteEndpoint.openAI(baseURL: baseURL, authentication: .none, transport: transport).responsesModel(
+      id: "test"
     )
     let session = LanguageModelSession(model: model)
     try await session.respond(to: "Hello")
@@ -471,8 +472,9 @@ struct AuthenticationTests {
         if discovery {
           _ = try await endpoint.listModels(retryPolicy: .disabled)
         } else {
-          let model = OpenAIResponsesModel(
-            id: "test", endpoint: endpoint, options: .init(execution: .init(retryPolicy: .disabled)),
+          let model = endpoint.responsesModel(
+            id: "test",
+            configure: { $0.options = .init(execution: .init(retryPolicy: .disabled)) },
           )
           try await LanguageModelSession(model: model).respond(to: "Hi")
         }
@@ -514,9 +516,9 @@ struct AuthenticationTests {
         body: #"{"status":"requires_action","steps":[{"type":"function_call","name":"\#(address)","arguments":[]}]}"#),
     ])
     let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
-    let chat = LanguageModelSession(model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint))
+    let chat = LanguageModelSession(model: endpoint.chatModel(id: "test"))
     let native = RemoteEndpoint.gemini(authentication: .none, transport: transport)
-    let gemini = LanguageModelSession(model: GeminiInteractionsModel(id: "test", endpoint: native))
+    let gemini = LanguageModelSession(model: native.interactionsModel(id: "test"))
     do {
       try await chat.respond(to: "Score", generating: DiagnosticScore.self)
       Issue.record("Expected invalid score")
@@ -545,9 +547,9 @@ struct AuthenticationTests {
     let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
     let native = RemoteEndpoint.gemini(authentication: .none, transport: transport)
     let sessions = [
-      LanguageModelSession(model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint)),
-      LanguageModelSession(model: OpenAIResponsesModel(id: "test", endpoint: endpoint)),
-      LanguageModelSession(model: GeminiInteractionsModel(id: "test", endpoint: native)),
+      LanguageModelSession(model: endpoint.chatModel(id: "test")),
+      LanguageModelSession(model: endpoint.responsesModel(id: "test")),
+      LanguageModelSession(model: native.interactionsModel(id: "test")),
     ]
     for session in sessions {
       do {
@@ -578,11 +580,11 @@ struct AuthenticationTests {
     let execution = ExecutionPolicy(retryPolicy: .disabled)
     let sessions = [
       LanguageModelSession(
-        model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint, options: .init(execution: execution))),
+        model: endpoint.chatModel(id: "test", configure: { $0.options = .init(execution: execution) })),
       LanguageModelSession(
-        model: OpenAIResponsesModel(id: "test", endpoint: endpoint, options: .init(execution: execution))),
+        model: endpoint.responsesModel(id: "test", configure: { $0.options = .init(execution: execution) })),
       LanguageModelSession(
-        model: GeminiInteractionsModel(id: "test", endpoint: native, options: .init(execution: execution))),
+        model: native.interactionsModel(id: "test", configure: { $0.options = .init(execution: execution) })),
     ]
     for session in sessions {
       do {
@@ -610,10 +612,10 @@ struct AuthenticationTests {
     let gemini = RemoteEndpoint.gemini(
       authentication: .apiKey("current"), extraHeaders: headers(stale: "X-Goog-Api-Key"), transport: transport,
     )
-    try await LanguageModelSession(model: OpenAIChatCompletionsModel(id: "chat", endpoint: openAI)).respond(
+    try await LanguageModelSession(model: openAI.chatModel(id: "chat")).respond(
       to: "Hi")
-    try await LanguageModelSession(model: OpenAIResponsesModel(id: "responses", endpoint: openAI)).respond(to: "Hi")
-    try await LanguageModelSession(model: GeminiInteractionsModel(id: "gemini", endpoint: gemini)).respond(to: "Hi")
+    try await LanguageModelSession(model: openAI.responsesModel(id: "responses")).respond(to: "Hi")
+    try await LanguageModelSession(model: gemini.interactionsModel(id: "gemini")).respond(to: "Hi")
     let requests = transport.recordedRequests
     try #require(requests.count == 3)
     for request in requests {

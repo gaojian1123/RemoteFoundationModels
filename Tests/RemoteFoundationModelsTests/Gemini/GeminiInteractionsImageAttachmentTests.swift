@@ -36,13 +36,14 @@ struct GeminiInteractionsImageAttachmentTests {
     let cg = try makeTestImage(width: 240, height: 120)
 
     // 1. Default resolution (.providerDefault) -> omit `resolution`
-    let defaultModel = GeminiInteractionsModel(
+    let defaultModel = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport).interactionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
-      options: .init(
-        imageEncoding: .init(format: .jpeg(quality: 0.78), maxLongEdge: 120),
-        imageResolution: .providerDefault,
-      ),
+      configure: {
+        $0.options = .init(
+          imageEncoding: .init(format: .jpeg(quality: 0.78), maxLongEdge: 120),
+          imageResolution: .providerDefault,
+        )
+      },
     )
     let sessionDefault = LanguageModelSession(model: defaultModel)
     let prompt = Prompt {
@@ -52,13 +53,14 @@ struct GeminiInteractionsImageAttachmentTests {
     try await sessionDefault.respond(to: prompt)
 
     // 2. Explicit resolution (.high) + cacheWrites (.off)
-    let highResModel = GeminiInteractionsModel(
+    let highResModel = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport).interactionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
-      options: .init(
-        imageEncoding: .init(format: .jpeg(quality: 0.78), maxLongEdge: 120),
-        cacheWrites: .off, thinkingSummaries: .none, imageResolution: .high,
-      ),
+      configure: {
+        $0.options = .init(
+          imageEncoding: .init(format: .jpeg(quality: 0.78), maxLongEdge: 120),
+          cacheWrites: .off, thinkingSummaries: .none, imageResolution: .high,
+        )
+      },
     )
     let sessionHighRes = LanguageModelSession(model: highResModel)
     try await sessionHighRes.respond(to: prompt, contextOptions: ContextOptions(reasoningLevel: .light))
@@ -104,10 +106,9 @@ struct GeminiInteractionsImageAttachmentTests {
       try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole)
     ])
     let cg = try makeTestImage(width: 64, height: 32)
-    let model = GeminiInteractionsModel(
+    let model = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport).interactionsModel(
       id: "gemini-4-hydrogen",
-      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
-      options: .init(imageEncoding: .losslessPNG),
+      configure: { $0.options = .init(imageEncoding: .losslessPNG) },
     )
     let session = LanguageModelSession(model: model)
     try await session.respond(
@@ -131,9 +132,8 @@ struct GeminiInteractionsImageAttachmentTests {
       try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole)
     ])
     let cg = try makeTestImage(width: 64, height: 64)
-    let model = GeminiInteractionsModel(
-      id: "gemini-4-hydrogen",
-      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
+    let model = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport).interactionsModel(
+      id: "gemini-4-hydrogen"
     )
     let session = LanguageModelSession(model: model)
     let prompt = Prompt {
@@ -169,9 +169,8 @@ struct GeminiInteractionsImageAttachmentTests {
           toolDefinitions: [],
         ))
     ])
-    let model = GeminiInteractionsModel(
-      id: "gemini-4-hydrogen",
-      endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
+    let model = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport).interactionsModel(
+      id: "gemini-4-hydrogen"
     )
     let session = LanguageModelSession(model: model, transcript: transcript)
 
@@ -200,20 +199,20 @@ struct GeminiInteractionsImageAttachmentTests {
       let transport = StubHTTPTransport([
         try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole)
       ])
-      let visionModel = GeminiInteractionsModel(
-        id: "gemini-4-hydrogen",
-        endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
-        options: .init(imageResolution: .ultraHigh),
-      )
+      let visionModel = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport)
+        .interactionsModel(
+          id: "gemini-4-hydrogen",
+          configure: { $0.options = .init(imageResolution: .ultraHigh) },
+        )
       #expect(try await visionModel.supportsDataAttachmentType(.png) == true)
       #expect(try await visionModel.supportsDataAttachmentType(.jpeg))
       #expect(try await visionModel.supportsDataAttachmentType(.pdf))
 
-      let textOnlyModel = GeminiInteractionsModel(
-        id: "gemini-text-only",
-        endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
-        support: .init(capabilities: [.guidedGeneration, .reasoning]),
-      )
+      let textOnlyModel = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport)
+        .interactionsModel(
+          id: "gemini-text-only",
+          support: .init(capabilities: [.guidedGeneration, .reasoning]),
+        )
       #expect(try await textOnlyModel.supportsDataAttachmentType(.png) == false)
       #expect(try await textOnlyModel.supportsDataAttachmentType(.pdf) == false)
 
@@ -253,16 +252,15 @@ struct GeminiInteractionsImageAttachmentTests {
         try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
         try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse", chunking: .whole),
       ])
-      let model = GeminiInteractionsModel(
+      let endpoint = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport)
+      let model = endpoint.interactionsModel(
         id: "gemini-2.5-flash",
-        endpoint: .gemini(authentication: .apiKey("gm-key"), transport: transport),
-        options: .init(imageEncoding: .losslessPNG, imageResolution: .high),
+        configure: { $0.options = .init(imageEncoding: .losslessPNG, imageResolution: .high) },
       )
       #expect(try await model.supportsDataAttachmentType(.pdf) == true)
 
-      let noVisionModel = GeminiInteractionsModel(
+      let noVisionModel = endpoint.interactionsModel(
         id: "gemini-pdf-only",
-        endpoint: model.endpoint,
         support: .init(capabilities: [.guidedGeneration], fileInputs: [.document(.pdf)]),
       )
       #expect(try await noVisionModel.supportsDataAttachmentType(.pdf) == true)

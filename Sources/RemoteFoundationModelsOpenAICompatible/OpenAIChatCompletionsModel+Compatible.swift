@@ -73,24 +73,62 @@ extension OpenAIChatCompletionsModel {
   public var compatibleOptions: CompatibleOptions? {
     compatibleExtension(as: GenericChatCompatibleExtension.self)?.options
   }
+}
 
-  /// Creates an `OpenAIChatCompletionsModel` configured with explicit third-party gateway wire variations.
-  public static func compatible(
+extension RemoteEndpoint where API: OpenAICompatibleAPI {
+  func makeCompatibleChatModel(
     id: String,
-    endpoint: OpenAIEndpoint,
-    support: ModelSupport = .openAIChatCompletions,
-    options: Options = .default,
-    compatible: CompatibleOptions = .default,
-    tokenUsageObserver: TokenUsageObserver? = nil,
+    support: ModelSupport,
+    defaultOptions: OpenAIChatCompletionsModel.Options = .default,
+    defaultCompatible: OpenAIChatCompletionsModel.CompatibleOptions = .default,
+    interruptedFinishReasons: Set<String> = [],
+    configure: (
+      inout CompatibleModelConfiguration<
+        OpenAIChatCompletionsModel.Options, OpenAIChatCompletionsModel.CompatibleOptions
+      >
+    ) -> Void,
   ) -> OpenAIChatCompletionsModel {
-    OpenAIChatCompletionsModel(
+    var configuration = CompatibleModelConfiguration(
+      options: defaultOptions,
+      compatible: defaultCompatible,
+    )
+    configure(&configuration)
+    return OpenAIChatCompletionsModel(
       id: id,
-      endpoint: endpoint,
+      endpoint: openAIExecutionEndpoint(),
       support: support,
-      options: options,
-      tokenUsageObserver: tokenUsageObserver,
-      wireExtension: AnyOpenAICompatibleExtension(GenericChatCompatibleExtension(options: compatible)),
+      options: configuration.options,
+      tokenUsageObserver: configuration.tokenUsageObserver,
+      wireExtension: AnyOpenAICompatibleExtension(
+        GenericChatCompatibleExtension(
+          options: configuration.compatible,
+          interruptedFinishReasons: interruptedFinishReasons,
+        )
+      ),
       responseMetadataObserver: nil,
+    )
+  }
+}
+
+extension RemoteEndpoint where API == OpenAICompatible {
+  /// Creates an `OpenAIChatCompletionsModel` configured with explicit third-party gateway wire variations.
+  ///
+  /// The `configure` closure receives a ``CompatibleModelConfiguration`` seeded with
+  /// ``OpenAIChatCompletionsModel/Options/default`` (forwarded via `@dynamicMemberLookup`) and
+  /// ``OpenAIChatCompletionsModel/CompatibleOptions/default`` under `compatible`.
+  public func compatibleChatModel(
+    id: String,
+    support: ModelSupport = .openAIChatCompletions,
+    configure: (
+      inout CompatibleModelConfiguration<
+        OpenAIChatCompletionsModel.Options, OpenAIChatCompletionsModel.CompatibleOptions
+      >
+    ) -> Void = { _ in },
+  ) -> OpenAIChatCompletionsModel {
+    makeCompatibleChatModel(
+      id: id,
+      support: support,
+      configure: configure,
     )
   }
 }

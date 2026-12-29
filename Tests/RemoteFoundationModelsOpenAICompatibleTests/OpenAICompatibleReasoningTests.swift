@@ -26,15 +26,14 @@ struct OpenAICompatibleReasoningTests {
     let transport = StubHTTPTransport([
       try .sseFixture(named: "openai-chat-think-split.sse", chunking: .singleByte)
     ])
-    let model = OpenAIChatCompletionsModel.compatible(
-      id: "deepseek-r1-local",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
-        authentication: .none,
-        transport: transport,
-      ),
-      compatible: .init(extractsTaggedReasoning: true),
+    let endpoint = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
+      authentication: .none,
+      transport: transport,
     )
+    let model = endpoint.compatibleChatModel(id: "deepseek-r1-local") {
+      $0.compatible.extractsTaggedReasoning = true
+    }
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(to: "Compute")
     #expect(response.content == "The answer is 7.")
@@ -54,14 +53,12 @@ struct OpenAICompatibleReasoningTests {
     let disabledTransport = StubHTTPTransport([
       try .sseFixture(named: "openai-chat-think-split.sse", chunking: .whole)
     ])
-    let disabledModel = OpenAIChatCompletionsModel.compatible(
-      id: "plain-gateway",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
-        authentication: .none,
-        transport: disabledTransport,
-      ),
+    let disabledEndpoint = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://gateway.example.test/v1")),
+      authentication: .none,
+      transport: disabledTransport,
     )
+    let disabledModel = disabledEndpoint.compatibleChatModel(id: "plain-gateway")
     let disabledReply = try await LanguageModelSession(model: disabledModel).respond(to: "Keep tags")
     #expect(disabledReply.content.contains("<think>Step 1: check math</think>"))
 
@@ -74,15 +71,14 @@ struct OpenAICompatibleReasoningTests {
 
       """
     let structuredTransport = StubHTTPTransport([.stream(chunks: [Data(structuredSSE.utf8)])])
-    let structuredModel = OpenAIChatCompletionsModel.compatible(
-      id: "deepseek-reasoner",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://api.deepseek.com/v1")),
-        authentication: .apiKey("sk-test"),
-        transport: structuredTransport,
-      ),
-      compatible: .init(extractsTaggedReasoning: true),
+    let structuredEndpoint = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://api.deepseek.com/v1")),
+      authentication: .apiKey("sk-test"),
+      transport: structuredTransport,
     )
+    let structuredModel = structuredEndpoint.compatibleChatModel(id: "deepseek-reasoner") {
+      $0.compatible.extractsTaggedReasoning = true
+    }
     let structuredReply = try await LanguageModelSession(model: structuredModel).respond(to: "Explain")
     #expect(structuredReply.content == "<think>literal tag</think> answer")
   }
@@ -113,11 +109,9 @@ struct OpenAICompatibleReasoningTests {
 
       """
     let transport = StubHTTPTransport([.stream(chunks: [Data(events.utf8)])])
-    let model = OpenAIChatCompletionsModel.compatible(
-      id: "test",
-      endpoint: .openAI(authentication: .none, transport: transport),
-      compatible: .init(extractsTaggedReasoning: true),
-    )
+    let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).compatibleChatModel(id: "test") {
+      $0.compatible.extractsTaggedReasoning = true
+    }
     let answer = try await LanguageModelSession(model: model).respond(to: "Keep literal tags")
     #expect(answer.content == prefix + suffix)
   }
@@ -133,11 +127,9 @@ struct OpenAICompatibleReasoningTests {
 
       """
     let transport = StubHTTPTransport([.stream(chunks: [Data(events.utf8)])])
-    let model = OpenAIChatCompletionsModel.compatible(
-      id: "test",
-      endpoint: .openAI(authentication: .none, transport: transport),
-      compatible: .init(extractsTaggedReasoning: true),
-    )
+    let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).compatibleChatModel(id: "test") {
+      $0.compatible.extractsTaggedReasoning = true
+    }
     let session = LanguageModelSession(model: model)
     let answer = try await session.respond(to: "Explain")
     #expect(answer.content == "OK")
@@ -161,11 +153,9 @@ struct OpenAICompatibleReasoningTests {
 
       """
     let transport = StubHTTPTransport([.stream(chunks: [Data(events.utf8)])])
-    let model = OpenAIChatCompletionsModel.compatible(
-      id: "test",
-      endpoint: .openAI(authentication: .none, transport: transport),
-      compatible: .init(extractsTaggedReasoning: true),
-    )
+    let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).compatibleChatModel(id: "test") {
+      $0.compatible.extractsTaggedReasoning = true
+    }
     let answer = try await LanguageModelSession(model: model).respond(to: "Short")
     #expect(answer.content == "<thi")
   }
@@ -207,11 +197,9 @@ struct OpenAICompatibleReasoningTests {
       authentication: .apiKey("sk-ds"),
       transport: transport,
     )
-    let model = OpenAIChatCompletionsModel.compatible(
-      id: "deepseek-reasoner",
-      endpoint: endpoint,
-      compatible: .init(extractsTaggedReasoning: true),
-    )
+    let model = endpoint.compatibleChatModel(id: "deepseek-reasoner") {
+      $0.compatible.extractsTaggedReasoning = true
+    }
     let session = LanguageModelSession(model: model, tools: [CompatiblePriceTool()])
     let turn1 = try await session.respond(to: "How much is a latte?")
     #expect(turn1.content == "Latte is 5.")
@@ -235,15 +223,14 @@ struct OpenAICompatibleReasoningTests {
 
     // Explicit .allTurns + .reasoningContent replays prior turns without <think> prefix.
     let allTurnsTransport = StubHTTPTransport([.stream(chunks: [Data(turn2AnswerSSE.utf8)])])
-    let allTurnsModel = OpenAIChatCompletionsModel.compatible(
-      id: "deepseek-reasoner",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://api.deepseek.com/v1")),
-        authentication: .apiKey("sk-ds"),
-        transport: allTurnsTransport,
-      ),
-      compatible: .init(reasoningReplay: .replay(scope: .allTurns, dialect: .reasoningContent)),
+    let allTurnsEndpoint = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://api.deepseek.com/v1")),
+      authentication: .apiKey("sk-ds"),
+      transport: allTurnsTransport,
     )
+    let allTurnsModel = allTurnsEndpoint.compatibleChatModel(id: "deepseek-reasoner") {
+      $0.compatible.reasoningReplay = .replay(scope: .allTurns, dialect: .reasoningContent)
+    }
     let allTurnsSession = LanguageModelSession(
       model: allTurnsModel,
       tools: [CompatiblePriceTool()],
@@ -262,15 +249,15 @@ struct OpenAICompatibleReasoningTests {
       .stream(chunks: [Data(round1ToolSSE.utf8)]),
       .stream(chunks: [Data(round2AnswerSSE.utf8)]),
     ])
-    let disabledModel = OpenAIChatCompletionsModel.compatible(
-      id: "deepseek-reasoner",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://api.deepseek.com/v1")),
-        authentication: .apiKey("sk-ds"),
-        transport: disabledTransport,
-      ),
-      compatible: .init(extractsTaggedReasoning: true, reasoningReplay: .disabled),
+    let disabledEndpoint = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://api.deepseek.com/v1")),
+      authentication: .apiKey("sk-ds"),
+      transport: disabledTransport,
     )
+    let disabledModel = disabledEndpoint.compatibleChatModel(id: "deepseek-reasoner") {
+      $0.compatible.extractsTaggedReasoning = true
+      $0.compatible.reasoningReplay = .disabled
+    }
     _ = try await LanguageModelSession(model: disabledModel, tools: [CompatiblePriceTool()]).respond(to: "Latte?")
     let disabledReq2 = try TestJSON.parse(try #require(disabledTransport.recordedRequests[1].body))
     let disabledAssistant = try #require(
@@ -286,15 +273,14 @@ struct OpenAICompatibleReasoningTests {
     let secondUnary = #"{"choices":[{"message":{"content":"Next reply"},"finish_reason":"stop"}]}"#
     let transport = StubHTTPTransport([.json(body: firstUnary), .json(body: secondUnary)])
 
-    let model = OpenAIChatCompletionsModel.compatible(
-      id: "qwen3:8b",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "http://localhost:11434/v1")),
-        authentication: .none,
-        transport: transport,
-      ),
-      compatible: .init(reasoningReplay: .replay(scope: .allTurns, dialect: .reasoning)),
+    let endpoint = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "http://localhost:11434/v1")),
+      authentication: .none,
+      transport: transport,
     )
+    let model = endpoint.compatibleChatModel(id: "qwen3:8b") {
+      $0.compatible.reasoningReplay = .replay(scope: .allTurns, dialect: .reasoning)
+    }
     let session = LanguageModelSession(model: model)
     let first = try await session.respond(to: "First")
     #expect(first.content == "Done")
@@ -326,15 +312,14 @@ struct OpenAICompatibleReasoningTests {
       .stream(chunks: [Data(toolRoundSSE.utf8)]),
       .stream(chunks: [Data(finalSSE.utf8)]),
     ])
-    let geminiModel = OpenAIChatCompletionsModel.compatible(
-      id: "gemini-3-pro",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://generativelanguage.googleapis.com/v1beta/openai")),
-        authentication: .apiKey("sk-gem"),
-        transport: transport,
-      ),
-      compatible: .init(reasoningReplay: .replay(dialect: .googleThoughtSignature)),
+    let geminiEndpoint = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://generativelanguage.googleapis.com/v1beta/openai")),
+      authentication: .apiKey("sk-gem"),
+      transport: transport,
     )
+    let geminiModel = geminiEndpoint.compatibleChatModel(id: "gemini-3-pro") {
+      $0.compatible.reasoningReplay = .replay(dialect: .googleThoughtSignature)
+    }
     let session = LanguageModelSession(model: geminiModel, tools: [CompatiblePriceTool()])
     let reply = try await session.respond(to: "Mocha and tea?")
     #expect(reply.content == "Both cost 5.")
@@ -349,15 +334,14 @@ struct OpenAICompatibleReasoningTests {
 
     // Foreign origin with explicit .googleThoughtSignature substitutes skip_thought_signature_validator on first call.
     let foreignTransport = StubHTTPTransport([.stream(chunks: [Data(finalSSE.utf8)])])
-    let foreignModel = OpenAIChatCompletionsModel.compatible(
-      id: "gemini-4-flash",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://generativelanguage.googleapis.com/v1beta/openai")),
-        authentication: .apiKey("sk-gem"),
-        transport: foreignTransport,
-      ),
-      compatible: .init(reasoningReplay: .replay(scope: .allTurns, dialect: .googleThoughtSignature)),
+    let foreignEndpoint = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://generativelanguage.googleapis.com/v1beta/openai")),
+      authentication: .apiKey("sk-gem"),
+      transport: foreignTransport,
     )
+    let foreignModel = foreignEndpoint.compatibleChatModel(id: "gemini-4-flash") {
+      $0.compatible.reasoningReplay = .replay(scope: .allTurns, dialect: .googleThoughtSignature)
+    }
     let foreignSession = LanguageModelSession(
       model: foreignModel,
       tools: [CompatiblePriceTool()],
@@ -374,11 +358,12 @@ struct OpenAICompatibleReasoningTests {
 
     // Foreign origin with .auto strips thought_signature completely.
     let autoTransport = StubHTTPTransport([.stream(chunks: [Data(finalSSE.utf8)])])
-    let autoModel = OpenAIChatCompletionsModel.compatible(
-      id: "gpt-6-luna",
-      endpoint: .openAI(authentication: .apiKey("sk-oa"), transport: autoTransport),
-      compatible: .init(reasoningReplay: .replay(scope: .allTurns, dialect: .auto)),
-    )
+    let autoModel = RemoteEndpoint.openAI(
+      authentication: .apiKey("sk-oa"),
+      transport: autoTransport,
+    ).compatibleChatModel(id: "gpt-6-luna") {
+      $0.compatible.reasoningReplay = .replay(scope: .allTurns, dialect: .auto)
+    }
     let autoSession = LanguageModelSession(
       model: autoModel,
       tools: [CompatiblePriceTool()],
@@ -397,11 +382,11 @@ struct OpenAICompatibleReasoningTests {
       #"{"choices":[{"message":{"content":"Done","reasoning":"Explanation","extra_content":{"google":{"thought_signature":"same-origin"}}},"finish_reason":"stop"}]}"#
     let second = #"{"choices":[{"message":{"content":"Second"},"finish_reason":"stop"}]}"#
     let transport = StubHTTPTransport([.json(body: first), .json(body: second)])
-    let model = OpenAIChatCompletionsModel.compatible(
-      id: "gemini-compat",
-      endpoint: .openAI(authentication: .none, transport: transport),
-      compatible: .init(reasoningReplay: .replay(scope: .allTurns, dialect: .auto)),
-    )
+    let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).compatibleChatModel(
+      id: "gemini-compat"
+    ) {
+      $0.compatible.reasoningReplay = .replay(scope: .allTurns, dialect: .auto)
+    }
     let session = LanguageModelSession(model: model)
     _ = try await session.respond(to: "First")
     _ = try await session.respond(to: "Next")
@@ -421,10 +406,7 @@ struct OpenAICompatibleReasoningTests {
     let body =
       #"{"choices":[{"message":{\#(reasoning)"extra_content":{"google":{"thought_signature":"same-origin"}},"tool_calls":[{"id":"price","function":{"name":"lookup_price","arguments":"{\"item\":\"mocha\"}"}}]},"finish_reason":"tool_calls"}]}"#
     let transport = StubHTTPTransport([.json(body: body), try .sseFixture(named: "openai-chat-basic-stream.sse")])
-    let model = OpenAIChatCompletionsModel.compatible(
-      id: "test",
-      endpoint: .openAI(authentication: .none, transport: transport),
-    )
+    let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).compatibleChatModel(id: "test")
     _ = try await LanguageModelSession(model: model, tools: [CompatiblePriceTool()]).respond(to: "Price?")
     try #require(transport.recordedRequests.count == 2)
     let next = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
@@ -449,11 +431,9 @@ struct OpenAICompatibleReasoningTests {
       #"{"choices":[{"message":{"tool_calls":[{"id":"price","type":"function","function":{"name":"lookup_price","arguments":"{\"item\":\"tea\"}"},"extra_content":{"google":{"thought_signature":"signed"}}}]},"finish_reason":"tool_calls"}]}"#
     let answer = #"{"choices":[{"message":{"content":"Done"},"finish_reason":"stop"}]}"#
     let transport = StubHTTPTransport([.json(body: call), .json(body: answer), .json(body: answer)])
-    let model = OpenAIChatCompletionsModel.compatible(
-      id: "test",
-      endpoint: .openAI(authentication: .none, transport: transport),
-      compatible: .init(reasoningReplay: replay),
-    )
+    let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).compatibleChatModel(id: "test") {
+      $0.compatible.reasoningReplay = replay
+    }
     let session = LanguageModelSession(model: model, tools: [CompatiblePriceTool()])
     _ = try await session.respond(to: "Price of tea?")
     _ = try await session.respond(to: "Thanks")
@@ -493,11 +473,11 @@ struct OpenAICompatibleReasoningTests {
       .stream(chunks: [Data(prefixBufferedSSE.utf8)]),
       .json(body: structuredPlusContentResponse),
     ])
-    let model = OpenAIChatCompletionsModel.compatible(
-      id: "search-think-model",
-      endpoint: .openAI(authentication: .none, transport: transport),
-      compatible: .init(extractsTaggedReasoning: true),
-    )
+    let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).compatibleChatModel(
+      id: "search-think-model"
+    ) {
+      $0.compatible.extractsTaggedReasoning = true
+    }
     let rewrittenSession = LanguageModelSession(model: model)
     let rewrittenReply = try await rewrittenSession.respond(to: "Tell me about Swift")
     #expect(rewrittenReply.content == "Swift 6.4 ships cleanly.")
@@ -586,12 +566,12 @@ struct OpenAICompatibleReasoningTests {
       .stream(chunks: [Data(structuredLengthSSE.utf8)]),
       .stream(chunks: [Data(toolLengthSSE.utf8)]),
     ])
-    let model = OpenAIChatCompletionsModel.compatible(
-      id: "tag-model",
-      endpoint: .openAI(authentication: .none, transport: transport),
-      options: .init(execution: .init(retryPolicy: .disabled)),
-      compatible: .init(extractsTaggedReasoning: true),
-    )
+    let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).compatibleChatModel(
+      id: "tag-model"
+    ) {
+      $0.execution.retryPolicy = .disabled
+      $0.compatible.extractsTaggedReasoning = true
+    }
 
     var yieldedChunks: [String] = []
     do {

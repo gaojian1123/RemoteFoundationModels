@@ -96,8 +96,8 @@ struct OpenAIStaticOptionsTests {
     for (options, field) in unsupported {
       let session =
         chat
-        ? LanguageModelSession(model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint))
-        : LanguageModelSession(model: OpenAIResponsesModel(id: "test", endpoint: endpoint))
+        ? LanguageModelSession(model: endpoint.chatModel(id: "test"))
+        : LanguageModelSession(model: endpoint.responsesModel(id: "test"))
       do {
         try await session.respond(to: "Hi", options: options)
         Issue.record("Expected an unsupported \(field) error")
@@ -117,13 +117,12 @@ struct OpenAIStaticOptionsTests {
     let chatTransport = StubHTTPTransport([
       .json(statusCode: 400, body: #"{"error":{"message":"Unsupported parameter: max_completion_tokens"}}"#)
     ])
-    let chatModel = OpenAIChatCompletionsModel(
-      id: "strict-chat",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://api.example.com/v1")),
-        authentication: .apiKey("sk-strict"),
-        transport: chatTransport,
-      ),
+    let chatModel = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://api.example.com/v1")),
+      authentication: .apiKey("sk-strict"),
+      transport: chatTransport,
+    ).chatModel(
+      id: "strict-chat"
     )
     do {
       try await LanguageModelSession(model: chatModel).respond(
@@ -138,13 +137,12 @@ struct OpenAIStaticOptionsTests {
     let respTransport = StubHTTPTransport([
       .json(statusCode: 400, body: #"{"error":{"message":"Unsupported schema in text.format"}}"#)
     ])
-    let respModel = OpenAIResponsesModel(
-      id: "strict-resp",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://api.example.com/v1")),
-        authentication: .apiKey("sk-strict"),
-        transport: respTransport,
-      ),
+    let respModel = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://api.example.com/v1")),
+      authentication: .apiKey("sk-strict"),
+      transport: respTransport,
+    ).responsesModel(
+      id: "strict-resp"
     )
     do {
       try await LanguageModelSession(model: respModel).respond(to: "Hi", generating: StaticGuidedOutput.self)
@@ -169,14 +167,13 @@ struct OpenAIStaticOptionsTests {
       tools: .init(schema: schema, parallelToolCalls: false),
     )
     options.tools.schema.strict = false
-    let model = OpenAIChatCompletionsModel(
+    let model = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
+      authentication: .apiKey { "sk-lazy-key" },
+      transport: transport,
+    ).chatModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
-        authentication: .apiKey { "sk-lazy-key" },
-        transport: transport,
-      ),
-      options: options,
+      configure: { $0.options = options },
     )
     let session = LanguageModelSession(model: model, tools: [StaticProbeTool()])
     let response = try await session.respond(
@@ -241,14 +238,13 @@ struct OpenAIStaticOptionsTests {
       .stream(chunks: [Data(toolSSE.utf8)]),
       .stream(chunks: [Data(finalSSE.utf8)]),
     ])
-    let model = OpenAIResponsesModel(
+    let model = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
+      authentication: .headers { ["api-key": "azure-style-key"] },
+      transport: transport,
+    ).responsesModel(
       id: "compat-responses",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
-        authentication: .headers { ["api-key": "azure-style-key"] },
-        transport: transport,
-      ),
-      options: .init(tools: .init(schema: .init(strict: false))),
+      configure: { $0.options = .init(tools: .init(schema: .init(strict: false))) },
     )
     let session = LanguageModelSession(model: model, tools: [StaticProbeTool()])
     let result = try await session.respond(
@@ -346,7 +342,7 @@ struct OpenAIStaticOptionsTests {
         let endpoint = RemoteEndpoint.gemini(
           authentication: .none, transport: transport,
         )
-        session = LanguageModelSession(model: GeminiInteractionsModel(id: "test", endpoint: endpoint), tools: [tool])
+        session = LanguageModelSession(model: endpoint.interactionsModel(id: "test"), tools: [tool])
       } else {
         session = try probeSession(chat: index == 0, transport: transport, tool: tool) { _ in }
       }
@@ -644,12 +640,12 @@ struct OpenAIStaticOptionsTests {
     await #expect(throws: CancellationError.self) {
       if gemini {
         let endpoint = try RemoteEndpoint.gemini(baseURL: server.baseURL, authentication: .none, transport: transport)
-        let model = GeminiInteractionsModel(id: "test", endpoint: endpoint, tokenUsageObserver: observer)
+        let model = endpoint.interactionsModel(id: "test", configure: { $0.tokenUsageObserver = observer })
         try await GeminiInteractionsModel.Executor(configuration: model.executorConfiguration)
           .respond(to: request, model: model, streamingInto: channel)
       } else {
         let endpoint = try RemoteEndpoint.openAI(baseURL: server.baseURL, authentication: .none, transport: transport)
-        let model = OpenAIResponsesModel(id: "test", endpoint: endpoint, tokenUsageObserver: observer)
+        let model = endpoint.responsesModel(id: "test", configure: { $0.tokenUsageObserver = observer })
         try await OpenAIResponsesModel.Executor(configuration: model.executorConfiguration)
           .respond(to: request, model: model, streamingInto: channel)
       }
@@ -707,8 +703,8 @@ struct OpenAIStaticOptionsTests {
       let tool = StaticProbeTool()
       let session =
         isChat
-        ? LanguageModelSession(model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint), tools: [tool])
-        : LanguageModelSession(model: OpenAIResponsesModel(id: "test", endpoint: endpoint), tools: [tool])
+        ? LanguageModelSession(model: endpoint.chatModel(id: "test"), tools: [tool])
+        : LanguageModelSession(model: endpoint.responsesModel(id: "test"), tools: [tool])
       try await session.respond(to: "Ping")
       #expect(tool.callCount == 1)
     }
@@ -737,10 +733,10 @@ struct OpenAIStaticOptionsTests {
   ) throws -> LanguageModelSession {
     let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
     if chat {
-      let model = OpenAIChatCompletionsModel(id: "test", endpoint: endpoint, tokenUsageObserver: observer)
+      let model = endpoint.chatModel(id: "test", configure: { $0.tokenUsageObserver = observer })
       return LanguageModelSession(model: model, tools: [tool])
     }
-    let model = OpenAIResponsesModel(id: "test", endpoint: endpoint, tokenUsageObserver: observer)
+    let model = endpoint.responsesModel(id: "test", configure: { $0.tokenUsageObserver = observer })
     return LanguageModelSession(model: model, tools: [tool])
   }
 
@@ -837,8 +833,8 @@ struct OpenAIStaticOptionsTests {
     let transport = StubHTTPTransport([
       .stream(chunks: [Data(sse.utf8)]), try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
-    let model = OpenAIResponsesModel(
-      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
+    let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
+      id: "test"
     )
     let tool = StaticProbeTool()
     try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Ping mars")
@@ -970,13 +966,12 @@ struct OpenAIStaticOptionsTests {
 
       """
     let chatTransport = StubHTTPTransport([.stream(chunks: [Data(corruptedChatSSE.utf8)])])
-    let chatModel = OpenAIChatCompletionsModel(
-      id: "broken-stream-chat",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
-        authentication: .apiKey("sk-test"),
-        transport: chatTransport,
-      ),
+    let chatModel = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
+      authentication: .apiKey("sk-test"),
+      transport: chatTransport,
+    ).chatModel(
+      id: "broken-stream-chat"
     )
     do {
       try await LanguageModelSession(model: chatModel, tools: [StaticProbeTool()]).respond(to: "Ping mars")
@@ -1006,13 +1001,12 @@ struct OpenAIStaticOptionsTests {
 
       """
     let respTransport = StubHTTPTransport([.stream(chunks: [Data(conflictingRespSSE.utf8)])])
-    let respModel = OpenAIResponsesModel(
-      id: "broken-stream-resp",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
-        authentication: .apiKey("sk-test"),
-        transport: respTransport,
-      ),
+    let respModel = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
+      authentication: .apiKey("sk-test"),
+      transport: respTransport,
+    ).responsesModel(
+      id: "broken-stream-resp"
     )
     do {
       try await LanguageModelSession(model: respModel, tools: [StaticProbeTool()]).respond(to: "Ping earth")
@@ -1040,10 +1034,10 @@ struct OpenAIStaticOptionsTests {
       let session =
         chat
         ? LanguageModelSession(
-          model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint), tools: [StaticProbeTool()],
+          model: endpoint.chatModel(id: "test"), tools: [StaticProbeTool()],
         )
         : LanguageModelSession(
-          model: OpenAIResponsesModel(id: "test", endpoint: endpoint), tools: [StaticProbeTool()],
+          model: endpoint.responsesModel(id: "test"), tools: [StaticProbeTool()],
         )
       do {
         try await session.respond(to: "Ping")
@@ -1056,8 +1050,8 @@ struct OpenAIStaticOptionsTests {
       let badEndpoint = RemoteEndpoint.openAI(authentication: .none, transport: badUnaryTransport)
       let badSession =
         chat
-        ? LanguageModelSession(model: OpenAIChatCompletionsModel(id: "test", endpoint: badEndpoint))
-        : LanguageModelSession(model: OpenAIResponsesModel(id: "test", endpoint: badEndpoint))
+        ? LanguageModelSession(model: badEndpoint.chatModel(id: "test"))
+        : LanguageModelSession(model: badEndpoint.responsesModel(id: "test"))
       do {
         try await badSession.respond(to: "Hi")
         Issue.record("Expected incompatibleEndpoint(201)")
@@ -1090,14 +1084,13 @@ struct OpenAIStaticOptionsTests {
       .stream(chunks: [Data(interruptedReasoningSSE.utf8)], trailingError: URLError(.networkConnectionLost)),
       .stream(chunks: [Data(recoverySSE.utf8)]),
     ])
-    let model = OpenAIResponsesModel(
+    let model = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://api.example.com/v1")),
+      authentication: .apiKey("sk-test"),
+      transport: transport,
+    ).responsesModel(
       id: "gpt-5.2",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://api.example.com/v1")),
-        authentication: .apiKey("sk-test"),
-        transport: transport,
-      ),
-      options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
+      configure: { $0.options = .init(execution: .init(retryPolicy: .init(maxRetries: 2))) },
     )
     let session = LanguageModelSession(model: model, tools: [StaticProbeTool()])
     do {
@@ -1127,11 +1120,11 @@ struct OpenAIStaticOptionsTests {
     let session =
       chat
       ? LanguageModelSession(
-        model: OpenAIChatCompletionsModel(id: "test", endpoint: endpoint, options: .init(structuredOutput: output)),
+        model: endpoint.chatModel(id: "test", configure: { $0.options = .init(structuredOutput: output) }),
         tools: [StaticProbeTool()],
       )
       : LanguageModelSession(
-        model: OpenAIResponsesModel(id: "test", endpoint: endpoint, options: .init(structuredOutput: output)),
+        model: endpoint.responsesModel(id: "test", configure: { $0.options = .init(structuredOutput: output) }),
         tools: [StaticProbeTool()],
       )
     let answer = try await session.respond(to: "Ping", generating: StaticProbeTool.Arguments.self)
@@ -1183,14 +1176,16 @@ struct OpenAIStaticOptionsTests {
       let session =
         chat
         ? LanguageModelSession(
-          model: OpenAIChatCompletionsModel(
-            id: "test", endpoint: endpoint, options: .init(structuredOutput: .jsonObject),
+          model: endpoint.chatModel(
+            id: "test",
+            configure: { $0.options = .init(structuredOutput: .jsonObject) },
           ),
           tools: [tool],
         )
         : LanguageModelSession(
-          model: OpenAIResponsesModel(
-            id: "test", endpoint: endpoint, options: .init(structuredOutput: .jsonObject),
+          model: endpoint.responsesModel(
+            id: "test",
+            configure: { $0.options = .init(structuredOutput: .jsonObject) },
           ),
           tools: [tool],
         )
@@ -1234,13 +1229,12 @@ struct OpenAIStaticOptionsTests {
     let transport = StubHTTPTransport([
       .stream(chunks: [Data(badLargeIntSSE.utf8)]), try .sseFixture(named: "openai-chat-basic-stream.sse"),
     ])
-    let model = OpenAIChatCompletionsModel(
-      id: "gpt-5.2",
-      endpoint: try .openAI(
-        baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
-        authentication: .apiKey("sk-test"),
-        transport: transport,
-      ),
+    let model = try RemoteEndpoint.openAI(
+      baseURL: try #require(URL(string: "https://proxy.example.com/v1")),
+      authentication: .apiKey("sk-test"),
+      transport: transport,
+    ).chatModel(
+      id: "gpt-5.2"
     )
     do {
       try await LanguageModelSession(model: model, tools: [tool]).respond(to: "Run tool")
@@ -1262,8 +1256,8 @@ struct OpenAIStaticOptionsTests {
       .json(body: #"{"status":"completed","output":[\#(call)]}"#),
       .json(body: #"{"status":"completed","output_text":"{\"id\":9007199254740994}"}"#),
     ])
-    let model = OpenAIResponsesModel(
-      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
+    let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
+      id: "test"
     )
     let session = LanguageModelSession(model: model, tools: [tool])
     let response = try await session.respond(to: "Get ID", generating: LargeIntTool.Arguments.self)
@@ -1276,8 +1270,8 @@ struct OpenAIStaticOptionsTests {
     let transport = StubHTTPTransport([
       .json(body: #"{"status":"completed","output_text":"{\"id\":9007199254740993}"}"#)
     ])
-    let model = OpenAIResponsesModel(
-      id: "test", endpoint: .openAI(authentication: .none, transport: transport),
+    let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
+      id: "test"
     )
     await #expect(throws: GeneratedContent.ParsingError.self) {
       try await LanguageModelSession(model: model).respond(to: "Get ID", generating: LargeIntTool.Arguments.self)

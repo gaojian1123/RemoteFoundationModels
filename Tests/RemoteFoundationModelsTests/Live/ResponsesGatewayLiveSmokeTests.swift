@@ -51,14 +51,12 @@ struct ResponsesGatewayLiveSmokeTests {
   @Test("Live stateless Responses gateway smoke")
   func liveStatelessResponsesGateway() async throws {
     let baseURL = try #require(ResponsesGatewayLiveSmokeEnvironment.baseURL)
-    let model = OpenAIResponsesModel(
-      id: ResponsesGatewayLiveSmokeEnvironment.modelID,
-      endpoint: try .openAI(
-        baseURL: baseURL,
-        authentication: ResponsesGatewayLiveSmokeEnvironment.authentication,
-        transport: StatelessLiveTransport(),
-      ),
+    let endpoint = try RemoteEndpoint.openAI(
+      baseURL: baseURL,
+      authentication: ResponsesGatewayLiveSmokeEnvironment.authentication,
+      transport: StatelessLiveTransport(),
     )
+    let model = endpoint.responsesModel(id: ResponsesGatewayLiveSmokeEnvironment.modelID)
 
     let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
     let response = try await session.respond(

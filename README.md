@@ -59,7 +59,7 @@ import FoundationModels
 import RemoteFoundationModels
 
 let openAI = RemoteEndpoint.openAI(authentication: .apiKey(apiKey))
-let model = OpenAIResponsesModel(id: "gpt-6.2-sol", endpoint: openAI)
+let model = openAI.responsesModel(id: "gpt-6.2-sol")
 let session = LanguageModelSession(model: model)
 
 let prompt = Prompt("Explain Swift structured concurrency in one paragraph.")
@@ -78,21 +78,19 @@ for try await snapshot in session.streamResponse(to: prompt) {
 For **OpenAI Chat Completions**, reuse `openAI` and replace just the `model` declaration:
 
 ```swift
-let model = OpenAIChatCompletionsModel(id: "gpt-6-luna", endpoint: openAI)
+let model = openAI.chatModel(id: "gpt-6-luna")
 ```
 
 For **Google Gemini Interactions**, replace both the `openAI` and `model` declarations:
 
 ```swift
-let model = GeminiInteractionsModel(
-  id: "gemini-3.5-flash-lite",
-  endpoint: .gemini(authentication: .apiKey(geminiKey))
-)
+let gemini = RemoteEndpoint.gemini(authentication: .apiKey(geminiKey))
+let model = gemini.interactionsModel(id: "gemini-3.5-flash-lite")
 ```
 
 ### OpenRouter & Third-Party Gateways (`RemoteFoundationModelsOpenAICompatible`)
 
-Import `RemoteFoundationModelsOpenAICompatible` to configure OpenRouter, DeepSeek, Ollama, vLLM, or custom gateways using the exact same concrete `OpenAIResponsesModel` and `OpenAIChatCompletionsModel` types:
+Import `RemoteFoundationModelsOpenAICompatible` to construct typed endpoints for OpenRouter, DeepSeek, Ollama, vLLM, or custom gateways—all returning the exact same concrete `OpenAIResponsesModel` and `OpenAIChatCompletionsModel` types:
 
 ```swift
 import FoundationModels
@@ -104,21 +102,19 @@ let openRouter = RemoteEndpoint.openRouter(
   referer: "https://myapp.example",
   title: "MyApp"
 )
-let routedModel = OpenAIResponsesModel.openRouter(
-  id: OpenRouterRoutingVariant.nitro.applying(to: "openai/gpt-6.2-sol"),
-  endpoint: openRouter,
-  openRouter: .init(provider: .init(zdr: true, sort: .latency)),
-  responseMetadataObserver: { metadata in
+let routedModel = openRouter.responsesModel(
+  id: OpenRouterRoutingVariant.nitro.applying(to: "openai/gpt-6.2-sol")
+) {
+  $0.openRouter.provider = .init(zdr: true, sort: .latency)
+  $0.responseMetadataObserver = { metadata in
     print("Provider: \(metadata.provider ?? "-"), cost: \(metadata.billedCost ?? 0)")
   }
-)
+}
 
 // DeepSeek and local Ollama / vLLM presets
-let deepSeek = OpenAIChatCompletionsModel.deepSeek(
-  id: "deepseek-flash",
-  endpoint: .deepSeek(authentication: .apiKey(deepSeekKey))
-)
-let ollama = OpenAIChatCompletionsModel.ollama(id: "qwen3:8b")
+let deepSeek = RemoteEndpoint.deepSeek(authentication: .apiKey(deepSeekKey))
+  .chatModel(id: "deepseek-flash")
+let ollama = RemoteEndpoint.ollama().chatModel(id: "qwen3:8b")
 ```
 
 > [!IMPORTANT]
@@ -138,7 +134,7 @@ let ollama = OpenAIChatCompletionsModel.ollama(id: "qwen3:8b")
 ### `RemoteFoundationModelsOpenAICompatible` (OpenRouter & Third-Party Gateways)
 
 - [OpenRouter routing, fallbacks, and metadata](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/OpenRouterGuide.md): regional endpoints, attribution headers, provider preferences, routing variants, cross-model fallbacks, cost/provider/served-model observation, and reasoning replay safety.
-- [Third-party gateways and presets](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/ThirdPartyGateways.md): DeepSeek, Ollama, vLLM, Meta Responses, Gemini's OpenAI-compatible endpoint, and generic `.compatible(...)` wire and schema variations.
+- [Third-party gateways and presets](Sources/RemoteFoundationModelsOpenAICompatible/Documentation.docc/ThirdPartyGateways.md): DeepSeek, Ollama, vLLM, Meta Responses, Gemini's OpenAI-compatible endpoint, and generic `compatibleChatModel` / `compatibleResponsesModel` wire and schema variations.
 
 [Browse the API reference for both products on Swift Package Index](https://swiftpackageindex.com/gaojian1123/RemoteFoundationModels/documentation).
 

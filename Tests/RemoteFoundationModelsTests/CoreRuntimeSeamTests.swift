@@ -19,7 +19,7 @@ extension RemoteEndpoint where API == CustomProtocolFamily {
     let prefix = try EndpointURLResolver.requestPrefix(baseURL)
     return Self(
       baseURL: baseURL,
-      api: CustomProtocolFamily(infer: try InferenceRoute(prefix: prefix, path: "custom/infer")),
+      customPayload: CustomProtocolFamily(infer: try InferenceRoute(prefix: prefix, path: "custom/infer")),
       authentication: authentication,
       authStyle: .bearer,
       extraHeaders: extraHeaders,
@@ -267,7 +267,7 @@ private struct CustomProtocolModel: LanguageModel, Sendable {
 
   var executorConfiguration: Executor.Configuration {
     Executor.Configuration(
-      executorURL: endpoint.api.infer.executorURL,
+      executorURL: endpoint.customPayload(as: CustomProtocolFamily.self).infer.executorURL,
       id: id,
       support: support,
       execution: execution,
@@ -275,7 +275,7 @@ private struct CustomProtocolModel: LanguageModel, Sendable {
   }
 
   var endpointURL: URL {
-    endpoint.api.infer.url
+    endpoint.customPayload(as: CustomProtocolFamily.self).infer.url
   }
 
   init(

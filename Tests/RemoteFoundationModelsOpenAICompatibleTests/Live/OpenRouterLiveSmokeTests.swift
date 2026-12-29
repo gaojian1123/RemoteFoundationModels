@@ -51,7 +51,7 @@ private enum OpenRouterLiveEnv {
     CompatibleLiveEnv.trimmed("RFM_LIVE_OPENROUTER_TITLE") ?? "RemoteFoundationModelsLiveSmoke"
   }
 
-  static func endpoint(transport: any HTTPTransport = HTTPTransports.shared) throws -> OpenAIEndpoint {
+  static func endpoint(transport: any HTTPTransport = HTTPTransports.shared) throws -> OpenRouterEndpoint {
     let key = try #require(apiKey)
     if let baseURL = try optionalBaseURL() {
       return try RemoteEndpoint.openRouter(
@@ -111,14 +111,12 @@ struct OpenRouterLiveSmokeTests {
       ),
       fallbacks: [OpenRouterLiveEnv.fallbackModelID],
     )
-    let model = OpenAIChatCompletionsModel.openRouter(
-      id: OpenRouterLiveEnv.modelID,
-      endpoint: try OpenRouterLiveEnv.endpoint(),
-      options: .init(execution: .init(retryPolicy: .disabled)),
-      openRouter: routing,
-      tokenUsageObserver: { usage in observedUsage.withLock { $0.append(usage) } },
-      responseMetadataObserver: { metadata in observedMetadata.withLock { $0.append(metadata) } },
-    )
+    let model = try OpenRouterLiveEnv.endpoint().chatModel(id: OpenRouterLiveEnv.modelID) {
+      $0.execution.retryPolicy = .disabled
+      $0.openRouter = routing
+      $0.tokenUsageObserver = { usage in observedUsage.withLock { $0.append(usage) } }
+      $0.responseMetadataObserver = { metadata in observedMetadata.withLock { $0.append(metadata) } }
+    }
 
     let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
     let response = try await session.respond(
@@ -149,13 +147,11 @@ struct OpenRouterLiveSmokeTests {
         preferredMaxLatency: .scalar(60.0),
       )
     )
-    let model = OpenAIResponsesModel.openRouter(
-      id: OpenRouterLiveEnv.modelID,
-      endpoint: try OpenRouterLiveEnv.endpoint(transport: transport),
-      options: .init(execution: .init(retryPolicy: .disabled)),
-      openRouter: routing,
-      responseMetadataObserver: { metadata in observedMetadata.withLock { $0.append(metadata) } },
-    )
+    let model = try OpenRouterLiveEnv.endpoint(transport: transport).responsesModel(id: OpenRouterLiveEnv.modelID) {
+      $0.execution.retryPolicy = .disabled
+      $0.openRouter = routing
+      $0.responseMetadataObserver = { metadata in observedMetadata.withLock { $0.append(metadata) } }
+    }
 
     let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
     let response = try await session.respond(
@@ -181,13 +177,11 @@ struct OpenRouterLiveSmokeTests {
     let variantModelID = OpenRouterRoutingVariant.nitro.applying(to: baseModelID)
     let observedMetadata = Mutex<[OpenRouterResponseMetadata]>([])
     let transport = RecordingCompatibleLiveTransport()
-    let model = OpenAIChatCompletionsModel.openRouter(
-      id: variantModelID,
-      endpoint: try OpenRouterLiveEnv.endpoint(transport: transport),
-      options: .init(execution: .init(retryPolicy: .disabled)),
-      openRouter: OpenRouterOptions(reasoningReplay: .automatic),
-      responseMetadataObserver: { metadata in observedMetadata.withLock { $0.append(metadata) } },
-    )
+    let model = try OpenRouterLiveEnv.endpoint(transport: transport).chatModel(id: variantModelID) {
+      $0.execution.retryPolicy = .disabled
+      $0.openRouter.reasoningReplay = .automatic
+      $0.responseMetadataObserver = { metadata in observedMetadata.withLock { $0.append(metadata) } }
+    }
 
     let session = LanguageModelSession(
       model: model,
@@ -232,13 +226,11 @@ struct OpenRouterLiveSmokeTests {
     try #require(primaryID != backupID)
     let observedMetadata = Mutex<[OpenRouterResponseMetadata]>([])
     let transport = RecordingCompatibleLiveTransport()
-    let model = OpenAIChatCompletionsModel.openRouter(
-      id: primaryID,
-      endpoint: try OpenRouterLiveEnv.endpoint(transport: transport),
-      options: .init(execution: .init(retryPolicy: .disabled)),
-      openRouter: OpenRouterOptions(models: [primaryID, backupID]),
-      responseMetadataObserver: { metadata in observedMetadata.withLock { $0.append(metadata) } },
-    )
+    let model = try OpenRouterLiveEnv.endpoint(transport: transport).chatModel(id: primaryID) {
+      $0.execution.retryPolicy = .disabled
+      $0.openRouter.models = [primaryID, backupID]
+      $0.responseMetadataObserver = { metadata in observedMetadata.withLock { $0.append(metadata) } }
+    }
 
     let reply = try await LanguageModelSession(model: model, instructions: "Answer concisely.").respond(
       to: "Reply with the single word OK.",

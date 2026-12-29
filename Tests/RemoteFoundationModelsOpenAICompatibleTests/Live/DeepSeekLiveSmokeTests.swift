@@ -28,19 +28,7 @@ private enum DeepSeekLiveEnv {
     CompatibleLiveEnv.flag("RFM_LIVE_DEEPSEEK_RUN_RESPONSES")
   }
 
-  static var chatOptions: OpenAIChatCompletionsModel.Options {
-    var options = OpenAIChatCompletionsModel.Options.deepSeek
-    options.execution = .init(retryPolicy: .disabled)
-    return options
-  }
-
-  static var responsesOptions: OpenAIResponsesModel.Options {
-    var options = OpenAIResponsesModel.Options.deepSeek
-    options.execution = .init(retryPolicy: .disabled)
-    return options
-  }
-
-  static func endpoint(transport: any HTTPTransport = HTTPTransports.shared) throws -> OpenAIEndpoint {
+  static func endpoint(transport: any HTTPTransport = HTTPTransports.shared) throws -> DeepSeekEndpoint {
     let key = try #require(apiKey)
     return try RemoteEndpoint.deepSeek(
       baseURL: try baseURL(),
@@ -67,11 +55,9 @@ struct DeepSeekLiveSmokeTests {
 
   @Test("Live DeepSeek Chat Completions smoke")
   func liveChatCompletions() async throws {
-    let model = OpenAIChatCompletionsModel.deepSeek(
-      id: DeepSeekLiveEnv.modelID,
-      endpoint: try DeepSeekLiveEnv.endpoint(),
-      options: DeepSeekLiveEnv.chatOptions,
-    )
+    let model = try DeepSeekLiveEnv.endpoint().chatModel(id: DeepSeekLiveEnv.modelID) {
+      $0.execution.retryPolicy = .disabled
+    }
     let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
     let response = try await session.respond(
       to: "Reply with the single word OK.",
@@ -82,11 +68,9 @@ struct DeepSeekLiveSmokeTests {
 
   @Test("Live DeepSeek thinking-mode Chat Completions tool loop and all-turn reasoning_content replay")
   func liveReasonerChatToolLoopReplay() async throws {
-    let model = OpenAIChatCompletionsModel.deepSeek(
-      id: DeepSeekLiveEnv.reasonerModelID,
-      endpoint: try DeepSeekLiveEnv.endpoint(),
-      options: DeepSeekLiveEnv.chatOptions,
-    )
+    let model = try DeepSeekLiveEnv.endpoint().chatModel(id: DeepSeekLiveEnv.reasonerModelID) {
+      $0.execution.retryPolicy = .disabled
+    }
     let session = LanguageModelSession(
       model: model,
       tools: [CompatibleLivePriceTool()],
@@ -114,11 +98,11 @@ struct DeepSeekLiveSmokeTests {
     ),
   )
   func liveResponsesReasonerToolLoop() async throws {
-    let model = OpenAIResponsesModel.deepSeek(
-      id: DeepSeekLiveEnv.reasonerModelID,
-      endpoint: try DeepSeekLiveEnv.endpoint(transport: StatelessCompatibleLiveTransport()),
-      options: DeepSeekLiveEnv.responsesOptions,
-    )
+    let model = try DeepSeekLiveEnv.endpoint(transport: StatelessCompatibleLiveTransport()).responsesModel(
+      id: DeepSeekLiveEnv.reasonerModelID
+    ) {
+      $0.execution.retryPolicy = .disabled
+    }
     let session = LanguageModelSession(
       model: model,
       tools: [CompatibleLivePriceTool()],

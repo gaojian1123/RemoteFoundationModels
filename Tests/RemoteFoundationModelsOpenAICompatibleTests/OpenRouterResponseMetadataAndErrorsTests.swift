@@ -68,12 +68,13 @@ struct OpenRouterResponseMetadataAndErrorsTests {
     let observedMetadata = Mutex<[OpenRouterResponseMetadata]>([])
     let observedUsage = Mutex<[RemoteTokenUsage]>([])
 
-    let model = OpenAIChatCompletionsModel.openRouter(
-      id: OpenRouterRouter.auto.modelID,
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: transport),
-      tokenUsageObserver: { usage in observedUsage.withLock { $0.append(usage) } },
-      responseMetadataObserver: { metadata in observedMetadata.withLock { $0.append(metadata) } },
-    )
+    let model = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: transport,
+    ).chatModel(id: OpenRouterRouter.auto.modelID) {
+      $0.tokenUsageObserver = { usage in observedUsage.withLock { $0.append(usage) } }
+      $0.responseMetadataObserver = { metadata in observedMetadata.withLock { $0.append(metadata) } }
+    }
 
     let r1 = try await LanguageModelSession(model: model).respond(to: "First")
     #expect(r1.content == "Hello world")
@@ -147,11 +148,12 @@ struct OpenRouterResponseMetadataAndErrorsTests {
     ])
     let observedMetadata = Mutex<[OpenRouterResponseMetadata]>([])
 
-    let model = OpenAIResponsesModel.openRouter(
-      id: OpenRouterRouter.auto.modelID,
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: transport),
-      responseMetadataObserver: { metadata in observedMetadata.withLock { $0.append(metadata) } },
-    )
+    let model = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: transport,
+    ).responsesModel(id: OpenRouterRouter.auto.modelID) {
+      $0.responseMetadataObserver = { metadata in observedMetadata.withLock { $0.append(metadata) } }
+    }
 
     _ = try await LanguageModelSession(model: model).respond(to: "One")
     _ = try await LanguageModelSession(model: model).respond(to: "Two")
@@ -234,18 +236,14 @@ struct OpenRouterResponseMetadataAndErrorsTests {
     let usages = Mutex<[RemoteTokenUsage]>([])
     let metas = Mutex<[OpenRouterResponseMetadata]>([])
 
-    let chatModel = OpenAIChatCompletionsModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: endpoint,
-      tokenUsageObserver: { usage in usages.withLock { $0.append(usage) } },
-      responseMetadataObserver: { meta in metas.withLock { $0.append(meta) } },
-    )
-    let responsesModel = OpenAIResponsesModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: endpoint,
-      tokenUsageObserver: { usage in usages.withLock { $0.append(usage) } },
-      responseMetadataObserver: { meta in metas.withLock { $0.append(meta) } },
-    )
+    let chatModel = endpoint.chatModel(id: "anthropic/claude-sonnet-4") {
+      $0.tokenUsageObserver = { usage in usages.withLock { $0.append(usage) } }
+      $0.responseMetadataObserver = { meta in metas.withLock { $0.append(meta) } }
+    }
+    let responsesModel = endpoint.responsesModel(id: "anthropic/claude-sonnet-4") {
+      $0.tokenUsageObserver = { usage in usages.withLock { $0.append(usage) } }
+      $0.responseMetadataObserver = { meta in metas.withLock { $0.append(meta) } }
+    }
 
     await #expect(throws: GeneratedContent.ParsingError.self) {
       _ = try await LanguageModelSession(model: chatModel).respond(
@@ -312,15 +310,14 @@ struct OpenRouterResponseMetadataAndErrorsTests {
     ])
     let usages = Mutex<[RemoteTokenUsage]>([])
     let metas = Mutex<[OpenRouterResponseMetadata]>([])
-    let model = OpenAIResponsesModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: transport),
-      options: .init(
-        execution: .init(retryPolicy: .init(maxRetries: 1))
-      ),
-      tokenUsageObserver: { usage in usages.withLock { $0.append(usage) } },
-      responseMetadataObserver: { meta in metas.withLock { $0.append(meta) } },
-    )
+    let model = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: transport,
+    ).responsesModel(id: "anthropic/claude-sonnet-4") {
+      $0.execution.retryPolicy = .init(maxRetries: 1)
+      $0.tokenUsageObserver = { usage in usages.withLock { $0.append(usage) } }
+      $0.responseMetadataObserver = { meta in metas.withLock { $0.append(meta) } }
+    }
 
     let recovered = try await LanguageModelSession(model: model).respond(to: "Retry me")
     #expect(recovered.content == "Recovered")
@@ -336,13 +333,14 @@ struct OpenRouterResponseMetadataAndErrorsTests {
 
       """
     let chatFailTransport = StubHTTPTransport([.stream(chunks: [Data(chatFailedSSE.utf8)])])
-    let chatFailModel = OpenAIChatCompletionsModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: chatFailTransport),
-      options: .init(execution: .init(retryPolicy: .disabled)),
-      tokenUsageObserver: { usage in usages.withLock { $0.append(usage) } },
-      responseMetadataObserver: { meta in metas.withLock { $0.append(meta) } },
-    )
+    let chatFailModel = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-test"),
+      transport: chatFailTransport,
+    ).chatModel(id: "anthropic/claude-sonnet-4") {
+      $0.execution.retryPolicy = .disabled
+      $0.tokenUsageObserver = { usage in usages.withLock { $0.append(usage) } }
+      $0.responseMetadataObserver = { meta in metas.withLock { $0.append(meta) } }
+    }
     await #expect(throws: RemoteModelError.self) {
       _ = try await LanguageModelSession(model: chatFailModel).respond(to: "Fail chat")
     }
@@ -374,8 +372,8 @@ struct OpenRouterResponseMetadataAndErrorsTests {
       transport: transport,
     )
 
-    let chatModel = OpenAIChatCompletionsModel.openRouter(id: "anthropic/claude-sonnet-4", endpoint: endpoint)
-    let responsesModel = OpenAIResponsesModel.openRouter(id: "anthropic/claude-sonnet-4", endpoint: endpoint)
+    let chatModel = endpoint.chatModel(id: "anthropic/claude-sonnet-4")
+    let responsesModel = endpoint.responsesModel(id: "anthropic/claude-sonnet-4")
 
     await #expect {
       _ = try await LanguageModelSession(model: chatModel).respond(
@@ -448,8 +446,8 @@ struct OpenRouterResponseMetadataAndErrorsTests {
       .stream(statusCode: 206, chunks: [Data(responsesCorruptedToolSSE.utf8)]),
     ])
     let endpoint = RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-test"), transport: transport)
-    let chatModel = OpenAIChatCompletionsModel.openRouter(id: "anthropic/claude-sonnet-4", endpoint: endpoint)
-    let responsesModel = OpenAIResponsesModel.openRouter(id: "anthropic/claude-sonnet-4", endpoint: endpoint)
+    let chatModel = endpoint.chatModel(id: "anthropic/claude-sonnet-4")
+    let responsesModel = endpoint.responsesModel(id: "anthropic/claude-sonnet-4")
 
     await #expect {
       _ = try await LanguageModelSession(model: chatModel, tools: [OpenRouterBoundedTool()]).respond(to: "HTML 201")
@@ -488,40 +486,32 @@ struct OpenRouterResponseMetadataAndErrorsTests {
   func executorConfigurationExcludesResponseMetadataObserver() {
     let endpoint = RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-keyless"))
 
-    let chatWithObserver = OpenAIChatCompletionsModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: endpoint,
-      openRouter: .init(provider: .init(zdr: true)),
-      tokenUsageObserver: { _ in },
-      responseMetadataObserver: { _ in },
-    )
-    let chatWithoutObserver = OpenAIChatCompletionsModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: endpoint,
-      openRouter: .init(provider: .init(zdr: true)),
-    )
+    let chatWithObserver = endpoint.chatModel(id: "anthropic/claude-sonnet-4") {
+      $0.openRouter.provider = .init(zdr: true)
+      $0.tokenUsageObserver = { _ in }
+      $0.responseMetadataObserver = { _ in }
+    }
+    let chatWithoutObserver = endpoint.chatModel(id: "anthropic/claude-sonnet-4") {
+      $0.openRouter.provider = .init(zdr: true)
+    }
     #expect(chatWithObserver.executorConfiguration == chatWithoutObserver.executorConfiguration)
     #expect(Set([chatWithObserver.executorConfiguration, chatWithoutObserver.executorConfiguration]).count == 1)
 
-    let responsesWithObserver = OpenAIResponsesModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: endpoint,
-      openRouter: .init(provider: .init(zdr: true)),
-      tokenUsageObserver: { _ in },
-      responseMetadataObserver: { _ in },
-    )
-    let responsesWithoutObserver = OpenAIResponsesModel.openRouter(
-      id: "anthropic/claude-sonnet-4",
-      endpoint: endpoint,
-      openRouter: .init(provider: .init(zdr: true)),
-    )
+    let responsesWithObserver = endpoint.responsesModel(id: "anthropic/claude-sonnet-4") {
+      $0.openRouter.provider = .init(zdr: true)
+      $0.tokenUsageObserver = { _ in }
+      $0.responseMetadataObserver = { _ in }
+    }
+    let responsesWithoutObserver = endpoint.responsesModel(id: "anthropic/claude-sonnet-4") {
+      $0.openRouter.provider = .init(zdr: true)
+    }
     #expect(responsesWithObserver.executorConfiguration == responsesWithoutObserver.executorConfiguration)
     #expect(
       Set([responsesWithObserver.executorConfiguration, responsesWithoutObserver.executorConfiguration]).count == 1)
   }
 
   @Test(
-    "OpenRouter Responses requests X-OpenRouter-Metadata: enabled only when observer is attached without affecting listModels"
+    "OpenRouter Responses requests X-OpenRouter-Metadata: enabled based on post-configure observer state without affecting listModels"
   )
   func responsesObserverOptInMetadataHeader() async throws {
     let okSSE = """
@@ -536,48 +526,65 @@ struct OpenRouterResponseMetadataAndErrorsTests {
       .stream(chunks: [Data(okSSE.utf8)]),
       .stream(chunks: [Data(okSSE.utf8)]),
       .stream(chunks: [Data(okSSE.utf8)]),
+      .stream(chunks: [Data(okSSE.utf8)]),
+      .stream(chunks: [Data(okSSE.utf8)]),
     ])
     let baseEndpoint = RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-meta"), transport: transport)
     _ = try await baseEndpoint.listModels(retryPolicy: .disabled)
 
-    let withObserver = OpenAIResponsesModel.openRouter(
-      id: "openai/gpt-5.2",
-      endpoint: baseEndpoint,
-      responseMetadataObserver: { _ in },
-    )
-    // Even `withObserver.endpoint.listModels()` and another model reusing `withObserver.endpoint` stay clean.
-    _ = try await withObserver.endpoint.listModels(retryPolicy: .disabled)
-    let reusedWithoutObserver = OpenAIResponsesModel.openRouter(
-      id: "openai/gpt-5.2",
-      endpoint: withObserver.endpoint,
-    )
-    let withoutObserver = OpenAIResponsesModel.openRouter(
-      id: "openai/gpt-5.2",
-      endpoint: baseEndpoint,
-    )
+    let withObserver = baseEndpoint.responsesModel(id: "openai/gpt-5.2") {
+      $0.responseMetadataObserver = { _ in }
+    }
+    // Subsequent `baseEndpoint.listModels()` and models created without an observer stay clean.
+    _ = try await baseEndpoint.listModels(retryPolicy: .disabled)
+    let reusedWithoutObserver = baseEndpoint.responsesModel(id: "openai/gpt-5.2")
+
+    // Setting and clearing `responseMetadataObserver` inside `configure` omits the header and observer.
+    let clearedObserverCalls = Mutex<Int>(0)
+    let clearedObserver = baseEndpoint.responsesModel(id: "openai/gpt-5.2") {
+      $0.responseMetadataObserver = { _ in clearedObserverCalls.withLock { $0 += 1 } }
+      $0.responseMetadataObserver = nil
+    }
+
+    // Conditionally attaching `responseMetadataObserver` inside `configure` controls the header post-configure.
+    let conditionalCalls = Mutex<Int>(0)
+    func makeConditionalModel(shouldObserve: Bool) -> OpenAIResponsesModel {
+      baseEndpoint.responsesModel(id: "openai/gpt-5.2") {
+        if shouldObserve {
+          $0.responseMetadataObserver = { _ in conditionalCalls.withLock { $0 += 1 } }
+        }
+      }
+    }
+    let conditionallyEnabled = makeConditionalModel(shouldObserve: true)
+    let conditionallyDisabled = makeConditionalModel(shouldObserve: false)
+
     let explicitlyDisabledEndpoint = RemoteEndpoint.openRouter(
       authentication: .apiKey("sk-or-meta"),
       extraHeaders: ["x-openrouter-metadata": "disabled"],
       transport: transport,
     )
-    let overriddenObserver = OpenAIResponsesModel.openRouter(
-      id: "openai/gpt-5.2",
-      endpoint: explicitlyDisabledEndpoint,
-      responseMetadataObserver: { _ in },
-    )
+    let overriddenObserver = explicitlyDisabledEndpoint.responsesModel(id: "openai/gpt-5.2") {
+      $0.responseMetadataObserver = { _ in }
+    }
 
     _ = try await LanguageModelSession(model: withObserver).respond(to: "One")
     _ = try await LanguageModelSession(model: reusedWithoutObserver).respond(to: "Two")
-    _ = try await LanguageModelSession(model: withoutObserver).respond(to: "Three")
-    _ = try await LanguageModelSession(model: overriddenObserver).respond(to: "Four")
+    _ = try await LanguageModelSession(model: clearedObserver).respond(to: "Three")
+    _ = try await LanguageModelSession(model: conditionallyEnabled).respond(to: "Four")
+    _ = try await LanguageModelSession(model: conditionallyDisabled).respond(to: "Five")
+    _ = try await LanguageModelSession(model: overriddenObserver).respond(to: "Six")
 
-    try #require(transport.recordedRequests.count == 6)
+    try #require(transport.recordedRequests.count == 8)
     #expect(transport.recordedRequests[0].headers["X-OpenRouter-Metadata"] == nil)
     #expect(transport.recordedRequests[1].headers["X-OpenRouter-Metadata"] == nil)
     #expect(transport.recordedRequests[2].headers["X-OpenRouter-Metadata"] == "enabled")
     #expect(transport.recordedRequests[3].headers["X-OpenRouter-Metadata"] == nil)
     #expect(transport.recordedRequests[4].headers["X-OpenRouter-Metadata"] == nil)
-    #expect(transport.recordedRequests[5].headers["x-openrouter-metadata"] == "disabled")
-    #expect(transport.recordedRequests[5].headers["X-OpenRouter-Metadata"] == nil)
+    #expect(transport.recordedRequests[5].headers["X-OpenRouter-Metadata"] == "enabled")
+    #expect(transport.recordedRequests[6].headers["X-OpenRouter-Metadata"] == nil)
+    #expect(transport.recordedRequests[7].headers["x-openrouter-metadata"] == "disabled")
+    #expect(transport.recordedRequests[7].headers["X-OpenRouter-Metadata"] == nil)
+    #expect(clearedObserverCalls.withLock { $0 } == 0)
+    #expect(conditionalCalls.withLock { $0 } == 1)
   }
 }

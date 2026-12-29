@@ -67,10 +67,7 @@ enum OpenAILiveSmokeEnvironment {
 struct OpenAILiveSmokeTests {
   @Test("Live Chat Completions smoke")
   func liveChatCompletions() async throws {
-    let model = OpenAIChatCompletionsModel(
-      id: OpenAILiveSmokeEnvironment.modelID,
-      endpoint: try OpenAILiveSmokeEnvironment.endpoint,
-    )
+    let model = try OpenAILiveSmokeEnvironment.endpoint.chatModel(id: OpenAILiveSmokeEnvironment.modelID)
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(
       to: "Reply with the single word OK.",
@@ -81,10 +78,7 @@ struct OpenAILiveSmokeTests {
 
   @Test("Live Responses stateless smoke")
   func liveResponses() async throws {
-    let model = OpenAIResponsesModel(
-      id: OpenAILiveSmokeEnvironment.modelID,
-      endpoint: try OpenAILiveSmokeEnvironment.endpoint,
-    )
+    let model = try OpenAILiveSmokeEnvironment.endpoint.responsesModel(id: OpenAILiveSmokeEnvironment.modelID)
     let session = LanguageModelSession(model: model)
     let response = try await session.respond(
       to: "Reply with the single word OK.",
@@ -101,10 +95,7 @@ struct OpenAILiveSmokeTests {
 
   @Test("Live OpenAI image attachment smoke")
   func liveImageAttachment() async throws {
-    let model = OpenAIResponsesModel(
-      id: OpenAILiveSmokeEnvironment.modelID,
-      endpoint: try OpenAILiveSmokeEnvironment.endpoint,
-    )
+    let model = try OpenAILiveSmokeEnvironment.endpoint.responsesModel(id: OpenAILiveSmokeEnvironment.modelID)
     let image = try OpenAILiveSmokeEnvironment.makeSolidRedImage()
     let session = LanguageModelSession(model: model)
     let prompt = Prompt {

@@ -4,46 +4,52 @@ Use typed presets for DeepSeek, Ollama, and vLLM, or configure custom OpenAI-com
 
 ## Overview
 
-All third-party gateway presets and generic `.compatible(...)` factories in `RemoteFoundationModelsOpenAICompatible` return concrete ``OpenAIChatCompletionsModel`` or ``OpenAIResponsesModel`` values. Every wire difference is declared explicitly up front—no adapter sniffs hostnames, strips parameters after HTTP 400, or relaxes local validation against the original `GenerationSchema`.
+All third-party vendor endpoints (``DeepSeekEndpoint``, ``OllamaEndpoint``, ``VLLMEndpoint``) and generic ``OpenAIEndpoint`` gateway factories (`compatibleChatModel(...)` and `compatibleResponsesModel(...)`) in `RemoteFoundationModelsOpenAICompatible` return concrete ``OpenAIChatCompletionsModel`` or ``OpenAIResponsesModel`` values. Each factory accepts a single preset-preserving `configure` trailing `inout` closure over ``CompatibleModelConfiguration``, letting you override individual fields without replacing vendor defaults: mutable properties on ``CompatibleModelConfiguration/options`` are forwarded directly onto `$0` via `@dynamicMemberLookup`, while gateway wire variations stay under the explicit `$0.compatible` namespace alongside `$0.tokenUsageObserver`. Every wire difference is declared explicitly up front—no adapter sniffs hostnames, strips parameters after HTTP 400, or relaxes local validation against the original `GenerationSchema`.
 
-> Note: Services that already implement the official OpenAI v1 wire contract—such as **Azure OpenAI v1** (`https://<resource>.openai.azure.com/openai/v1`)—work directly with ``RemoteEndpoint/openAI(baseURL:authentication:extraHeaders:transport:)`` and official ``OpenAIResponsesModel`` / ``OpenAIChatCompletionsModel`` (using `.apiKey(_:)` for Bearer keys, or `.headers(...)` for `api-key` or Microsoft Entra ID tokens).
+> Note: Services that already implement the official OpenAI v1 wire contract—such as **Azure OpenAI v1** (`https://<resource>.openai.azure.com/openai/v1`)—work directly with ``RemoteEndpoint/openAI(baseURL:authentication:extraHeaders:transport:)`` and its official `chatModel(...)` / `responsesModel(...)` factories (using `.apiKey(_:)` for Bearer keys, or `.headers(...)` for `api-key` or Microsoft Entra ID tokens).
 
 ### DeepSeek
 
-Use DeepSeek's default endpoint (``RemoteEndpoint/deepSeekBaseURL`` — `https://api.deepseek.com`, or supply a custom `baseURL` such as `https://api.deepseek.com/v1`, `https://api.deepseek.com/beta`, or a proxy) with ``OpenAIChatCompletionsModel/Options/deepSeek`` and ``OpenAIChatCompletionsModel/CompatibleOptions/deepSeek``:
+Construct a ``DeepSeekEndpoint`` using DeepSeek's default prefix (``RemoteEndpoint/deepSeekBaseURL`` — `https://api.deepseek.com`, or supply a custom `baseURL` such as `https://api.deepseek.com/v1`, `https://api.deepseek.com/beta`, or a proxy) and call `chatModel(...)` or `responsesModel(...)`:
 
 ```swift
-let deepSeekEndpoint = RemoteEndpoint.deepSeek(authentication: .apiKey(deepSeekKey))
-let available = try await deepSeekEndpoint.listModels()
-let model = OpenAIChatCompletionsModel.deepSeek(id: "deepseek-flash", endpoint: deepSeekEndpoint)
-let pro = OpenAIResponsesModel.deepSeek(id: "deepseek-v4-pro", endpoint: deepSeekEndpoint)
+let deepSeek = RemoteEndpoint.deepSeek(authentication: .apiKey(deepSeekKey))
+let available = try await deepSeek.listModels()
+let model = deepSeek.chatModel(id: "deepseek-flash")
+let pro = deepSeek.responsesModel(id: "deepseek-v4-pro")
+
+// Override a single option while keeping DeepSeek's presets intact
+let noRetry = deepSeek.chatModel(id: "deepseek-flash") {
+  $0.execution.retryPolicy = .disabled
+}
 ```
 
-`OpenAIChatCompletionsModel.deepSeek(...)` defaults to ``OpenAIChatCompletionsModel/Options/deepSeek`` (`structuredOutput: .jsonObject` and non-strict function tools matching `https://api.deepseek.com`, where strict tool calling is a separate `/beta` feature) and ``OpenAIChatCompletionsModel/CompatibleOptions/deepSeek`` (`usesLegacyMaxTokens: true` and `reasoningReplay: .replay(scope: .allTurns, dialect: .reasoningContent)`), and classifies DeepSeek `insufficient_system_resource` and `aborted` finish reasons as interrupted generations. `OpenAIResponsesModel.deepSeek(...)` defaults to ``OpenAIResponsesModel/Options/deepSeek`` (`.allTurns` reasoning scope and non-strict function tools) and ``OpenAIResponsesModel/CompatibleOptions/deepSeek`` (`replaysUnsignedReasoningText: true`) to replay DeepSeek Responses `reasoning_text` items across tool continuations.
+`DeepSeekEndpoint.chatModel(...)` seeds `options` from ``OpenAIChatCompletionsModel/Options/deepSeek`` (`structuredOutput: .jsonObject` and non-strict function tools matching `https://api.deepseek.com`, where strict tool calling is a separate `/beta` feature) and `compatible` from ``OpenAIChatCompletionsModel/CompatibleOptions/deepSeek`` (`usesLegacyMaxTokens: true` and `reasoningReplay: .replay(scope: .allTurns, dialect: .reasoningContent)`), and classifies DeepSeek `insufficient_system_resource` and `aborted` finish reasons as interrupted generations. `DeepSeekEndpoint.responsesModel(...)` seeds `options` from ``OpenAIResponsesModel/Options/deepSeek`` (`.allTurns` reasoning scope and non-strict function tools) and `compatible` from ``OpenAIResponsesModel/CompatibleOptions/deepSeek`` (`replaysUnsignedReasoningText: true`) to replay DeepSeek Responses `reasoning_text` items across tool continuations.
 
 ### Ollama and vLLM
 
-Local Ollama (``RemoteEndpoint/ollamaBaseURL`` — `http://localhost:11434/v1`) and vLLM (``RemoteEndpoint/vLLMBaseURL`` — `http://localhost:8000/v1`) factories default to `.none` authentication and pre-select `usesLegacyMaxTokens: true` with `.currentTurn` `.reasoning` replay via ``OpenAIChatCompletionsModel/CompatibleOptions/ollama`` and ``OpenAIChatCompletionsModel/CompatibleOptions/vLLM`` on Chat Completions:
+Local ``OllamaEndpoint`` (``RemoteEndpoint/ollamaBaseURL`` — `http://localhost:11434/v1`) and ``VLLMEndpoint`` (``RemoteEndpoint/vLLMBaseURL`` — `http://localhost:8000/v1`) factories default to `.none` authentication and seed Chat Completions `compatible` options from ``OpenAIChatCompletionsModel/CompatibleOptions/ollama`` and ``OpenAIChatCompletionsModel/CompatibleOptions/vLLM`` (`usesLegacyMaxTokens: true` with `.currentTurn` `.reasoning` replay):
 
 ```swift
 // Local defaults (no auth required)
-let ollamaChat = OpenAIChatCompletionsModel.ollama(id: "qwen3:8b")
-let ollamaResponses = OpenAIResponsesModel.ollama(id: "qwen3:8b")
-let vllmChat = OpenAIChatCompletionsModel.vLLM(id: "Qwen/Qwen3-8B")
+let ollama = RemoteEndpoint.ollama()
+let ollamaChat = ollama.chatModel(id: "qwen3:8b")
+let ollamaResponses = ollama.responsesModel(id: "qwen3:8b")
+let vllmChat = RemoteEndpoint.vLLM().chatModel(id: "Qwen/Qwen3-8B")
 
 // Authenticated LAN server, Ollama Cloud (https://ollama.com/v1), or vLLM with --api-key
 let hostedOllama = try RemoteEndpoint.ollama(
   baseURL: ollamaCloudURL,
   authentication: .apiKey(ollamaCloudKey)
 )
-let remoteModel = OpenAIChatCompletionsModel.ollama(id: "qwen3:32b", endpoint: hostedOllama)
+let remoteModel = hostedOllama.chatModel(id: "qwen3:32b")
 ```
 
-Override `compatible` on any preset factory if a specific model needs `<think>` tag extraction or custom schema options (for example, `var opts = OpenAIChatCompletionsModel.CompatibleOptions.ollama; opts.extractsTaggedReasoning = true`).
+Mutate `$0.compatible` in place inside `configure` on any vendor endpoint factory if a specific model needs `<think>` tag extraction or custom schema options without disturbing the preset's other fields (for example, `ollama.chatModel(id: "qwen3:8b") { $0.compatible.extractsTaggedReasoning = true }`).
 
-### Generic Chat Completions Gateways (`.compatible`)
+### Generic Chat Completions Gateways (`compatibleChatModel`)
 
-For custom or legacy Chat Completions gateways—including Groq, LM Studio, or Gemini's OpenAI-compatible route—configure ``OpenAIChatCompletionsModel/CompatibleOptions`` explicitly via `OpenAIChatCompletionsModel.compatible(...)`:
+For custom or legacy Chat Completions gateways—including Groq, LM Studio, or Gemini's OpenAI-compatible route—configure ``OpenAIChatCompletionsModel/CompatibleOptions`` explicitly via ``RemoteEndpoint/compatibleChatModel(id:support:configure:)`` on an ``OpenAIEndpoint``:
 
 ```swift
 let gateway = try RemoteEndpoint.openAI(
@@ -51,21 +57,17 @@ let gateway = try RemoteEndpoint.openAI(
   authentication: .apiKey(gatewayKey)
 )
 
-let chat = OpenAIChatCompletionsModel.compatible(
-  id: "custom-reasoning-model",
-  endpoint: gateway,
-  compatible: .init(
-    usesLegacyMaxTokens: true,
-    includesStreamUsage: false,
-    extractsTaggedReasoning: true,
-    reasoningReplay: .replay(scope: .currentTurn, dialect: .auto),
-    schema: .init(
-      outputConstraintEncoding: .descriptionHints,
-      toolConstraintEncoding: .keywords,
-      wrapsNonObjectRoots: false
-    )
+let chat = gateway.compatibleChatModel(id: "custom-reasoning-model") {
+  $0.compatible.usesLegacyMaxTokens = true
+  $0.compatible.includesStreamUsage = false
+  $0.compatible.extractsTaggedReasoning = true
+  $0.compatible.reasoningReplay = .replay(scope: .currentTurn, dialect: .auto)
+  $0.compatible.schema = .init(
+    outputConstraintEncoding: .descriptionHints,
+    toolConstraintEncoding: .keywords,
+    wrapsNonObjectRoots: false
   )
-)
+}
 ```
 
 | Option | Purpose |
@@ -76,21 +78,19 @@ let chat = OpenAIChatCompletionsModel.compatible(
 | `reasoningReplay` | `.disabled` or `.replay(scope:dialect:)`. ``OpenAIChatCompletionsModel/CompatibleOptions/ReasoningDialect`` supports `.auto` (replays the same-origin dialect captured on earlier turns), `.reasoningContent` (DeepSeek), `.reasoning` (Groq/Ollama/vLLM), and `.googleThoughtSignature` (Gemini OpenAI-compatible `extra_content.google.thought_signature`, substituting `"skip_thought_signature_validator"` on foreign-origin tool calls). |
 | `schema` | ``OpenAICompatibleSchemaOptions`` controlling wire constraint encoding and non-object root wrapping. |
 
-### Generic Responses Gateways and Meta Encrypted Reasoning
+### Generic Responses Gateways (`compatibleResponsesModel`) and Meta Encrypted Reasoning
 
-Use ``OpenAIResponsesModel/CompatibleOptions`` via `OpenAIResponsesModel.compatible(...)` for stateless third-party Responses gateways:
+Use ``OpenAIResponsesModel/CompatibleOptions`` via ``RemoteEndpoint/compatibleResponsesModel(id:support:hostedTools:configure:)`` for stateless third-party Responses gateways:
 
 ```swift
 let metaEndpoint = try RemoteEndpoint.openAI(
   baseURL: metaResponsesPrefix,
   authentication: .apiKey(metaKey)
 )
-let metaModel = OpenAIResponsesModel.compatible(
-  id: "llama-4-maverick",
-  endpoint: metaEndpoint,
-  options: .init(reasoningScope: .allTurns),
-  compatible: .init(requestsEncryptedReasoning: true)
-)
+let metaModel = metaEndpoint.compatibleResponsesModel(id: "llama-4-maverick") {
+  $0.reasoningScope = .allTurns
+  $0.compatible.requestsEncryptedReasoning = true
+}
 ```
 
 `requestsEncryptedReasoning: true` appends `"reasoning.encrypted_content"` to `include` on every Responses request for stateless gateways that do not emit encrypted reasoning by default under `store: false`.
@@ -108,9 +108,9 @@ Because every OpenAI model remains concrete ``OpenAIResponsesModel`` or ``OpenAI
 
 ```swift
 let chatModels: [OpenAIChatCompletionsModel] = [
-  OpenAIChatCompletionsModel(id: "gpt-6-luna", endpoint: openAI),
-  OpenAIChatCompletionsModel.openRouter(id: "openai/gpt-6-luna", endpoint: openRouter),
-  OpenAIChatCompletionsModel.ollama(id: "qwen3:8b"),
+  openAI.chatModel(id: "gpt-6-luna"),
+  openRouter.chatModel(id: "openai/gpt-6-luna"),
+  RemoteEndpoint.ollama().chatModel(id: "qwen3:8b"),
 ]
 
 for model in chatModels {

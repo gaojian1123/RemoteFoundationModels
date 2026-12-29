@@ -20,7 +20,7 @@ private enum OllamaLiveEnv {
     CompatibleLiveEnv.trimmed("RFM_LIVE_OLLAMA_API_KEY").map(RemoteAuthentication.apiKey) ?? .none
   }
 
-  static func endpoint(transport: any HTTPTransport = HTTPTransports.shared) throws -> OpenAIEndpoint {
+  static func endpoint(transport: any HTTPTransport = HTTPTransports.shared) throws -> OllamaEndpoint {
     try RemoteEndpoint.ollama(
       baseURL: try baseURL(),
       authentication: authentication,
@@ -46,7 +46,7 @@ private enum VLLMLiveEnv {
     CompatibleLiveEnv.trimmed("RFM_LIVE_VLLM_API_KEY").map(RemoteAuthentication.apiKey) ?? .none
   }
 
-  static func endpoint(transport: any HTTPTransport = HTTPTransports.shared) throws -> OpenAIEndpoint {
+  static func endpoint(transport: any HTTPTransport = HTTPTransports.shared) throws -> VLLMEndpoint {
     try RemoteEndpoint.vLLM(
       baseURL: try baseURL(),
       authentication: authentication,
@@ -72,11 +72,9 @@ struct OllamaLiveSmokeTests {
 
   @Test("Live Ollama Chat Completions preset smoke")
   func liveChatCompletions() async throws {
-    let model = OpenAIChatCompletionsModel.ollama(
-      id: try #require(OllamaLiveEnv.modelID),
-      endpoint: try OllamaLiveEnv.endpoint(),
-      options: .init(execution: .init(retryPolicy: .disabled)),
-    )
+    let model = try OllamaLiveEnv.endpoint().chatModel(id: try #require(OllamaLiveEnv.modelID)) {
+      $0.execution.retryPolicy = .disabled
+    }
     let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
     let response = try await session.respond(
       to: "Reply with the single word OK.",
@@ -87,11 +85,11 @@ struct OllamaLiveSmokeTests {
 
   @Test("Live Ollama stateless Responses preset smoke")
   func liveResponsesStateless() async throws {
-    let model = OpenAIResponsesModel.ollama(
-      id: try #require(OllamaLiveEnv.modelID),
-      endpoint: try OllamaLiveEnv.endpoint(transport: StatelessCompatibleLiveTransport()),
-      options: .init(execution: .init(retryPolicy: .disabled)),
-    )
+    let model = try OllamaLiveEnv.endpoint(transport: StatelessCompatibleLiveTransport()).responsesModel(
+      id: try #require(OllamaLiveEnv.modelID)
+    ) {
+      $0.execution.retryPolicy = .disabled
+    }
     let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
     let response = try await session.respond(
       to: "Reply with the single word OK.",
@@ -118,11 +116,9 @@ struct VLLMLiveSmokeTests {
 
   @Test("Live vLLM Chat Completions preset smoke")
   func liveChatCompletions() async throws {
-    let model = OpenAIChatCompletionsModel.vLLM(
-      id: try #require(VLLMLiveEnv.modelID),
-      endpoint: try VLLMLiveEnv.endpoint(),
-      options: .init(execution: .init(retryPolicy: .disabled)),
-    )
+    let model = try VLLMLiveEnv.endpoint().chatModel(id: try #require(VLLMLiveEnv.modelID)) {
+      $0.execution.retryPolicy = .disabled
+    }
     let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
     let response = try await session.respond(
       to: "Reply with the single word OK.",
@@ -133,11 +129,11 @@ struct VLLMLiveSmokeTests {
 
   @Test("Live vLLM stateless Responses preset smoke")
   func liveResponsesStateless() async throws {
-    let model = OpenAIResponsesModel.vLLM(
-      id: try #require(VLLMLiveEnv.modelID),
-      endpoint: try VLLMLiveEnv.endpoint(transport: StatelessCompatibleLiveTransport()),
-      options: .init(execution: .init(retryPolicy: .disabled)),
-    )
+    let model = try VLLMLiveEnv.endpoint(transport: StatelessCompatibleLiveTransport()).responsesModel(
+      id: try #require(VLLMLiveEnv.modelID)
+    ) {
+      $0.execution.retryPolicy = .disabled
+    }
     let session = LanguageModelSession(model: model, instructions: "Answer concisely.")
     let response = try await session.respond(
       to: "Reply with the single word OK.",

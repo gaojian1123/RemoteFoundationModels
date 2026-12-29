@@ -58,11 +58,11 @@ The adapter waits for a successful tool round and validates the arguments before
 Use ``OpenAIJSONSchemaOptions`` for both ``OpenAIStructuredOutput/jsonSchema(_:)`` and ``OpenAIToolOptions/schema``. The same value can configure both destinations without coupling them. For example, keep strict structured output while letting function tools omit optional fields:
 
 ```swift
-var options = OpenAIResponsesModel.Options(
-  structuredOutput: .jsonSchema(),
-  tools: .init(parallelToolCalls: false)
-)
-options.tools.schema.strict = false
+let model = openAI.responsesModel(id: "gpt-6.2-sol") {
+  $0.structuredOutput = .jsonSchema()
+  $0.tools.parallelToolCalls = false
+  $0.tools.schema.strict = false
+}
 ```
 
 Both ``OpenAIResponsesModel/Options`` and ``OpenAIChatCompletionsModel/Options`` accept ``OpenAIStructuredOutput`` and ``OpenAIToolOptions``. The output format is used only when the session requests structured output. A plain-text turn is unaffected.
@@ -81,10 +81,10 @@ Only [strict OpenAI schemas](https://developers.openai.com/api/docs/guides/funct
 Both strict and non-strict `json_schema` send a machine-readable schema. The server may reject unsupported keywords even when strict mode is off. In contrast, `.jsonObject` always keeps the constraint keywords in the prompt and takes no strictness arguments. For example, request a JSON object while allowing optional function arguments to be omitted:
 
 ```swift
-let options = OpenAIChatCompletionsModel.Options(
-  structuredOutput: .jsonObject,
-  tools: .init(schema: .init(strict: false))
-)
+let chat = openAI.chatModel(id: "gpt-6-luna") {
+  $0.structuredOutput = .jsonObject
+  $0.tools.schema.strict = false
+}
 ```
 
 #### Scalar and array answers

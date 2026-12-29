@@ -88,13 +88,12 @@ struct OpenAIHostedToolsAndMediaTests {
         .stream(chunks: [Data(pureImageSSE.utf8)]),
         .stream(chunks: [Data(editSSE.utf8)]),
       ])
-      let model = OpenAIResponsesModel(
+      let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
         id: "gpt-5.4",
-        endpoint: .openAI(authentication: .none, transport: transport),
         hostedTools: [
           .imageGeneration(.init(quality: .high, background: .transparent, outputFormat: .png, partialImages: 1))
         ],
-        options: .init(imageEncoding: .losslessPNG),
+        configure: { $0.options = .init(imageEncoding: .losslessPNG) },
       )
 
       let session = LanguageModelSession(model: model)
@@ -206,9 +205,8 @@ struct OpenAIHostedToolsAndMediaTests {
         """
 
       let transport = StubHTTPTransport([.json(statusCode: 200, body: responseJSON)])
-      let model = OpenAIResponsesModel(
+      let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
         id: "gpt-5.4",
-        endpoint: .openAI(authentication: .none, transport: transport),
         hostedTools: [
           .webSearch(.init(allowedDomains: ["swift.org"])),
           .codeInterpreter(.init(container: .auto(memoryLimit: .fourGB))),
@@ -272,9 +270,8 @@ struct OpenAIHostedToolsAndMediaTests {
         Issue.record("Must fail before authentication")
         throw CancellationError()
       }
-      let model = OpenAIResponsesModel(
+      let model = RemoteEndpoint.openAI(authentication: failAuth, transport: StubHTTPTransport()).responsesModel(
         id: "gpt-5.4",
-        endpoint: .openAI(authentication: failAuth, transport: StubHTTPTransport()),
         hostedTools: [.webSearch()],
       )
       let session = LanguageModelSession(model: model)
@@ -315,11 +312,10 @@ struct OpenAIHostedToolsAndMediaTests {
         .stream(chunks: [Data(failedSSE.utf8)]),
         .stream(chunks: [Data(failedSSE.utf8)]),
       ])
-      let retryModel = OpenAIResponsesModel(
+      let retryModel = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
         id: "gpt-5.4",
-        endpoint: .openAI(authentication: .none, transport: transport),
         hostedTools: [.imageGeneration(.init(partialImages: 1))],
-        options: .init(execution: .init(retryPolicy: .init(maxRetries: 2))),
+        configure: { $0.options = .init(execution: .init(retryPolicy: .init(maxRetries: 2))) },
       )
       await #expect(throws: (any Error).self) {
         try await LanguageModelSession(model: retryModel).respond(to: "Draw")
@@ -331,9 +327,8 @@ struct OpenAIHostedToolsAndMediaTests {
         {"id":"r_s","status":"completed","output":[{"id":"ig_s","type":"image_generation_call","status":"completed","output_format":"png","result":"\(Self.tinyPNGData().base64EncodedString())"}]}
         """
       let structTransport = StubHTTPTransport([.json(statusCode: 200, body: pureImgJSON)])
-      let structModel = OpenAIResponsesModel(
+      let structModel = RemoteEndpoint.openAI(authentication: .none, transport: structTransport).responsesModel(
         id: "gpt-5.4",
-        endpoint: .openAI(authentication: .none, transport: structTransport),
         hostedTools: [.imageGeneration()],
       )
       await #expect(throws: GeneratedContent.ParsingError.self) {
@@ -342,9 +337,8 @@ struct OpenAIHostedToolsAndMediaTests {
 
       // Undeclared DataOutput in ModelSupport causes FoundationModels to reject the emitted DataEntry.
       let rejectTransport = StubHTTPTransport([.json(statusCode: 200, body: pureImgJSON)])
-      let noOutputModel = OpenAIResponsesModel(
+      let noOutputModel = RemoteEndpoint.openAI(authentication: .none, transport: rejectTransport).responsesModel(
         id: "gpt-5.4",
-        endpoint: .openAI(authentication: .none, transport: rejectTransport),
         support: .default,
         hostedTools: [.imageGeneration()],
       )
@@ -354,9 +348,8 @@ struct OpenAIHostedToolsAndMediaTests {
 
       // DynamicProfile sessions receive finalized DataEntry outputs from the adapter on OS 27.2+.
       let profileTransport = StubHTTPTransport([.json(statusCode: 200, body: pureImgJSON)])
-      let profileModel = OpenAIResponsesModel(
+      let profileModel = RemoteEndpoint.openAI(authentication: .none, transport: profileTransport).responsesModel(
         id: "gpt-5.4",
-        endpoint: .openAI(authentication: .none, transport: profileTransport),
         hostedTools: [.imageGeneration()],
       )
       let profile = LanguageModelSession.Profile {}
@@ -423,10 +416,9 @@ struct OpenAIHostedToolsAndMediaTests {
 
       // 1. Default `.transcriptOnly` replays spoken text statelessly; `.wav` uses unary JSON (`stream: false`).
       let transportDefault = StubHTTPTransport([.json(statusCode: 200, body: unaryWavJSON), turn2SSE])
-      let modelDefault = OpenAIChatCompletionsModel(
+      let modelDefault = RemoteEndpoint.openAI(authentication: .none, transport: transportDefault).chatModel(
         id: "gpt-audio-1.5",
-        endpoint: .openAI(authentication: .none, transport: transportDefault),
-        options: .init(audio: .init(voice: "alloy", format: .wav)),
+        configure: { $0.options = .init(audio: .init(voice: "alloy", format: .wav)) },
       )
       let sessionDefault = LanguageModelSession(model: modelDefault)
       let r1 = try await sessionDefault.respond(to: "Say hello")
@@ -464,10 +456,9 @@ struct OpenAIHostedToolsAndMediaTests {
 
       // 1b. `.pcm16` audio streams (`stream: true` + `stream_options`).
       let pcmTransport = StubHTTPTransport([.stream(chunks: [Data(audioSSE.utf8)])])
-      let pcmModel = OpenAIChatCompletionsModel(
+      let pcmModel = RemoteEndpoint.openAI(authentication: .none, transport: pcmTransport).chatModel(
         id: "gpt-audio-1.5",
-        endpoint: .openAI(authentication: .none, transport: pcmTransport),
-        options: .init(audio: .init(voice: "alloy", format: .pcm16)),
+        configure: { $0.options = .init(audio: .init(voice: "alloy", format: .pcm16)) },
       )
       let pcmResp = try await LanguageModelSession(model: pcmModel).respond(to: "Stream PCM")
       #expect(pcmResp.content == "Hello world!")
@@ -477,10 +468,11 @@ struct OpenAIHostedToolsAndMediaTests {
 
       // 2. `.serverIDWhenUnexpired` replays `audio: { id: "audio_abc" }` while unexpired.
       let transportID = StubHTTPTransport([.json(statusCode: 200, body: unaryWavJSON), turn2SSE])
-      let modelID = OpenAIChatCompletionsModel(
+      let modelID = RemoteEndpoint.openAI(authentication: .none, transport: transportID).chatModel(
         id: "gpt-audio-1.5",
-        endpoint: .openAI(authentication: .none, transport: transportID),
-        options: .init(audio: .init(voice: "alloy", format: .wav), audioReplay: .serverIDWhenUnexpired),
+        configure: {
+          $0.options = .init(audio: .init(voice: "alloy", format: .wav), audioReplay: .serverIDWhenUnexpired)
+        },
       )
       let sessionID = LanguageModelSession(model: modelID)
       try await sessionID.respond(to: "Say hello")
@@ -517,12 +509,13 @@ struct OpenAIHostedToolsAndMediaTests {
         }
         """
       let transport = StubHTTPTransport([.json(statusCode: 200, body: unaryJSON)])
-      let model = OpenAIChatCompletionsModel(
+      let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).chatModel(
         id: "gpt-5-search-api",
-        endpoint: .openAI(authentication: .none, transport: transport),
-        options: .init(
-          webSearch: .init(searchContextSize: .medium, userLocation: .init(country: "JP"))
-        ),
+        configure: {
+          $0.options = .init(
+            webSearch: .init(searchContextSize: .medium, userLocation: .init(country: "JP"))
+          )
+        },
       )
       let resp = try await LanguageModelSession(model: model).respond(to: "Apple link")
       let body = try TestJSON.parse(try #require(transport.recordedRequests.first?.body))
@@ -557,9 +550,10 @@ struct OpenAIHostedToolsAndMediaTests {
           ]
         }
         """
-      let refusalModel = OpenAIResponsesModel(
+      let refusalModel = RemoteEndpoint.openAI(
+        authentication: .none, transport: StubHTTPTransport([.json(body: refusalAfterSearchJSON)]),
+      ).responsesModel(
         id: "gpt-5.4",
-        endpoint: .openAI(authentication: .none, transport: StubHTTPTransport([.json(body: refusalAfterSearchJSON)])),
         hostedTools: [.webSearch()],
       )
       await #expect(throws: LanguageModelError.self) {
@@ -575,12 +569,11 @@ struct OpenAIHostedToolsAndMediaTests {
         data: {"type":"response.incomplete","response":{"id":"resp_inc","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"id":"ig_inc","type":"image_generation_call","status":"generating"}]}}
 
         """
-      let incompleteModel = OpenAIResponsesModel(
+      let incompleteModel = RemoteEndpoint.openAI(
+        authentication: .none,
+        transport: StubHTTPTransport([.stream(chunks: [Data(incompletePartialSSE.utf8)])]),
+      ).responsesModel(
         id: "gpt-5.4",
-        endpoint: .openAI(
-          authentication: .none,
-          transport: StubHTTPTransport([.stream(chunks: [Data(incompletePartialSSE.utf8)])]),
-        ),
         hostedTools: [.imageGeneration(.init(partialImages: 1))],
       )
       await #expect(throws: RemoteModelError.self) {
@@ -599,12 +592,11 @@ struct OpenAIHostedToolsAndMediaTests {
         data: {"type":"response.completed","response":{"id":"resp_half","status":"completed","output":[{"id":"msg_pre","type":"message","role":"assistant","content":[{"type":"output_text","text":"Drawing your cat..."}]}]}}
 
         """
-      let halfImageModel = OpenAIResponsesModel(
+      let halfImageModel = RemoteEndpoint.openAI(
+        authentication: .none,
+        transport: StubHTTPTransport([.stream(chunks: [Data(textPlusUnfinishedImageSSE.utf8)])]),
+      ).responsesModel(
         id: "gpt-5.4",
-        endpoint: .openAI(
-          authentication: .none,
-          transport: StubHTTPTransport([.stream(chunks: [Data(textPlusUnfinishedImageSSE.utf8)])]),
-        ),
         hostedTools: [.imageGeneration(.init(partialImages: 1))],
       )
       await #expect(throws: RemoteModelError.self) {
@@ -630,12 +622,11 @@ struct OpenAIHostedToolsAndMediaTests {
         data: {"type":"response.completed","response":{"id":"resp_mp","status":"completed"}}
 
         """
-      let mpModel = OpenAIResponsesModel(
+      let mpModel = RemoteEndpoint.openAI(
+        authentication: .none,
+        transport: StubHTTPTransport([.stream(chunks: [Data(codeAndMultiPartSSE.utf8)])]),
+      ).responsesModel(
         id: "gpt-5.4",
-        endpoint: .openAI(
-          authentication: .none,
-          transport: StubHTTPTransport([.stream(chunks: [Data(codeAndMultiPartSSE.utf8)])]),
-        ),
         hostedTools: [.codeInterpreter()],
       )
       let mpResp = try await LanguageModelSession(model: mpModel).respond(to: "Run")
@@ -675,9 +666,10 @@ struct OpenAIHostedToolsAndMediaTests {
           }]
         }
         """
-      let respEnvModel = OpenAIResponsesModel(
+      let respEnvModel = RemoteEndpoint.openAI(
+        authentication: .none, transport: StubHTTPTransport([.json(body: respEnvelopedJSON)]),
+      ).responsesModel(
         id: "gpt-5.4",
-        endpoint: .openAI(authentication: .none, transport: StubHTTPTransport([.json(body: respEnvelopedJSON)])),
         hostedTools: [.webSearch()],
       )
       let respEnv = try await LanguageModelSession(model: respEnvModel).respond(to: "List", generating: [String].self)
@@ -706,9 +698,10 @@ struct OpenAIHostedToolsAndMediaTests {
           }]
         }
         """
-      let chatEnvModel = OpenAIChatCompletionsModel(
-        id: "gpt-5-search-api",
-        endpoint: .openAI(authentication: .none, transport: StubHTTPTransport([.json(body: chatEnvelopedJSON)])),
+      let chatEnvModel = RemoteEndpoint.openAI(
+        authentication: .none, transport: StubHTTPTransport([.json(body: chatEnvelopedJSON)]),
+      ).chatModel(
+        id: "gpt-5-search-api"
       )
       let chatEnv = try await LanguageModelSession(model: chatEnvModel).respond(to: "List", generating: [String].self)
       #expect(chatEnv.content == ["Apple"])
@@ -748,10 +741,11 @@ struct OpenAIHostedToolsAndMediaTests {
       let turn2SSE = try StubHTTPResponse.sseFixture(named: "openai-chat-basic-stream.sse")
       let transport = StubHTTPTransport([.stream(chunks: [Data(splitSSE.utf8)]), turn2SSE, turn2SSE])
       let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
-      let model = OpenAIChatCompletionsModel(
+      let model = endpoint.chatModel(
         id: "gpt-audio-1.5",
-        endpoint: endpoint,
-        options: .init(audio: .init(voice: "alloy", format: .wav), audioReplay: .serverIDWhenUnexpired),
+        configure: {
+          $0.options = .init(audio: .init(voice: "alloy", format: .wav), audioReplay: .serverIDWhenUnexpired)
+        },
       )
       let session = LanguageModelSession(model: model)
       let r1 = try await session.respond(to: "Speak")
@@ -770,10 +764,9 @@ struct OpenAIHostedToolsAndMediaTests {
       #expect(req2["messages"]?[1]?["content"] == .string("Expired"))
 
       // Cross-origin transcript must also never replay `audio: { id }` even if unexpired.
-      let otherModel = OpenAIChatCompletionsModel(
+      let otherModel = endpoint.chatModel(
         id: "gpt-audio-other",
-        endpoint: endpoint,
-        options: .init(audioReplay: .serverIDWhenUnexpired),
+        configure: { $0.options = .init(audioReplay: .serverIDWhenUnexpired) },
       )
       try await LanguageModelSession(model: otherModel, transcript: session.transcript).respond(to: "Next")
       let req3 = try TestJSON.parse(try #require(transport.recordedRequests[2].body))
@@ -788,9 +781,8 @@ struct OpenAIHostedToolsAndMediaTests {
       throw CancellationError()
     }
     // Responses: disabling all authorized hosted tools contradicts explicit `.required`.
-    let respModel = OpenAIResponsesModel(
+    let respModel = RemoteEndpoint.openAI(authentication: failAuth, transport: StubHTTPTransport()).responsesModel(
       id: "gpt-5.4",
-      endpoint: .openAI(authentication: failAuth, transport: StubHTTPTransport()),
       hostedTools: [.webSearch()],
     )
     do {
@@ -809,9 +801,8 @@ struct OpenAIHostedToolsAndMediaTests {
       try .sseFixture(named: "openai-chat-basic-stream.sse"),
       try .sseFixture(named: "openai-chat-basic-stream.sse"),
     ])
-    let chatModel = OpenAIChatCompletionsModel(
-      id: "gpt-4.1",
-      endpoint: .openAI(authentication: .none, transport: chatTransport),
+    let chatModel = RemoteEndpoint.openAI(authentication: .none, transport: chatTransport).chatModel(
+      id: "gpt-4.1"
     )
     let chatSession = LanguageModelSession(model: chatModel, tools: [WeatherLookupTool()])
     try await chatSession.respond(
@@ -830,9 +821,8 @@ struct OpenAIHostedToolsAndMediaTests {
     #expect(req2["tool_choice"]?["type"] == .string("allowed_tools"))
     #expect(req2["tool_choice"]?["allowed_tools"]?["mode"] == .string("auto"))
 
-    let chatFail = OpenAIChatCompletionsModel(
-      id: "gpt-4.1",
-      endpoint: .openAI(authentication: failAuth, transport: StubHTTPTransport()),
+    let chatFail = RemoteEndpoint.openAI(authentication: failAuth, transport: StubHTTPTransport()).chatModel(
+      id: "gpt-4.1"
     )
     do {
       try await LanguageModelSession(model: chatFail, tools: [WeatherLookupTool()]).respond(
@@ -866,9 +856,10 @@ struct OpenAIHostedToolsAndMediaTests {
     let forbiddenResponsesJSON = """
       {"id":"r_forbid","status":"completed","output":[{"id":"fc_1","type":"function_call","call_id":"call_1","name":"get_weather","arguments":"{\\"city\\":\\"Tokyo\\"}"}]}
       """
-    let forbidRespModel = OpenAIResponsesModel(
+    let forbidRespModel = RemoteEndpoint.openAI(
+      authentication: .none, transport: StubHTTPTransport([.json(body: forbiddenResponsesJSON)]),
+    ).responsesModel(
       id: "gpt-5.4",
-      endpoint: .openAI(authentication: .none, transport: StubHTTPTransport([.json(body: forbiddenResponsesJSON)])),
       hostedTools: [.webSearch()],
     )
     await #expect(throws: GeneratedContent.ParsingError.self) {
@@ -881,9 +872,10 @@ struct OpenAIHostedToolsAndMediaTests {
     let forbiddenChatJSON = """
       {"id":"c_forbid","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\\"city\\":\\"Tokyo\\"}"}}]}}]}
       """
-    let forbidChatModel = OpenAIChatCompletionsModel(
-      id: "gpt-4.1",
-      endpoint: .openAI(authentication: .none, transport: StubHTTPTransport([.json(body: forbiddenChatJSON)])),
+    let forbidChatModel = RemoteEndpoint.openAI(
+      authentication: .none, transport: StubHTTPTransport([.json(body: forbiddenChatJSON)]),
+    ).chatModel(
+      id: "gpt-4.1"
     )
     await #expect(throws: GeneratedContent.ParsingError.self) {
       try await LanguageModelSession(model: forbidChatModel, tools: [WeatherLookupTool()]).respond(
@@ -1002,9 +994,8 @@ struct OpenAIHostedToolsAndMediaTests {
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
 
-    let autoModel = OpenAIResponsesModel(
+    let autoModel = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
       id: "gpt-6.3-astra",
-      endpoint: .openAI(authentication: .none, transport: transport),
       hostedTools: [
         .shell(
           .init(
@@ -1020,7 +1011,7 @@ struct OpenAIHostedToolsAndMediaTests {
           )
         )
       ],
-      options: .init(maxToolCalls: 4),
+      configure: { $0.options = .init(maxToolCalls: 4) },
     )
 
     let first = try await LanguageModelSession(model: autoModel).respond(
@@ -1089,9 +1080,8 @@ struct OpenAIHostedToolsAndMediaTests {
     #endif
 
     // Reuse existing container via container_reference and stream shell events.
-    let reuseModel = OpenAIResponsesModel(
+    let reuseModel = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
       id: "gpt-6.3-astra",
-      endpoint: .openAI(authentication: .none, transport: transport),
       hostedTools: [.shell(.init(environment: .existing("cntr_auto_42")))],
     )
     let second = try await LanguageModelSession(model: reuseModel).respond(
@@ -1244,9 +1234,8 @@ struct OpenAIHostedToolsAndMediaTests {
       ]),
     ])
 
-    let model = OpenAIResponsesModel(
+    let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
       id: "gpt-6.3-astra",
-      endpoint: .openAI(authentication: .none, transport: transport),
       hostedTools: [
         .webSearch(
           .init(
@@ -1386,18 +1375,16 @@ struct OpenAIHostedToolsAndMediaTests {
     #endif
 
     // Verify explicit includesResults overrides: `false` suppresses on image search, `true` enables on text search.
-    let suppressModel = OpenAIResponsesModel(
+    let suppressModel = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
       id: "gpt-6.3-astra",
-      endpoint: .openAI(authentication: .none, transport: transport),
       hostedTools: [.webSearch(.init(searchContentTypes: [.image], includesResults: false))],
     )
     try await LanguageModelSession(model: suppressModel).respond(to: "No raw results")
     let suppressBody = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     #expect(suppressBody["include"] == .array([.string("web_search_call.action.sources")]))
 
-    let forceResultsModel = OpenAIResponsesModel(
+    let forceResultsModel = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
       id: "gpt-6.3-astra",
-      endpoint: .openAI(authentication: .none, transport: transport),
       hostedTools: [.webSearch(.init(includesSources: false, includesResults: true))],
     )
     try await LanguageModelSession(model: forceResultsModel).respond(to: "Raw text results")
@@ -1405,9 +1392,8 @@ struct OpenAIHostedToolsAndMediaTests {
     #expect(forceBody["include"] == .array([.string("web_search_call.results")]))
 
     // Empty ImageSettings() emits no image_settings field and does not auto-add web_search_call.results.
-    let emptyImageSettingsModel = OpenAIResponsesModel(
+    let emptyImageSettingsModel = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
       id: "gpt-6.3-astra",
-      endpoint: .openAI(authentication: .none, transport: transport),
       hostedTools: [.webSearch(.init(imageSettings: .init()))],
     )
     try await LanguageModelSession(model: emptyImageSettingsModel).respond(to: "Plain text search")
@@ -1439,77 +1425,77 @@ struct OpenAIHostedToolsAndMediaTests {
 
     let invalidModels: [OpenAIResponsesModel] = [
       // Empty / whitespace allowlist domains on shell & code_interpreter
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
         hostedTools: [.shell(.init(environment: .auto(networkPolicy: .allowlist(allowedDomains: []))))],
       ),
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
         hostedTools: [.codeInterpreter(.init(container: .auto(networkPolicy: .allowlist(allowedDomains: ["  "]))))],
       ),
       // Blank existing container IDs and blank container fileIDs
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
         hostedTools: [.shell(.init(environment: .existing(" ")))],
       ),
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
         hostedTools: [.codeInterpreter(.init(container: .existing("")))],
       ),
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
         hostedTools: [.shell(.init(environment: .auto(fileIDs: [" "])))],
       ),
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
         hostedTools: [.codeInterpreter(.init(container: .auto(fileIDs: [""])))],
       ),
       // Blank skill ID or blank skill version
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
         hostedTools: [.shell(.init(environment: .auto(skills: [.reference(skillID: "")])))],
       ),
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
         hostedTools: [.shell(.init(environment: .auto(skills: [.reference(skillID: "s1", version: "  ")])))],
       ),
       // Empty vectorStoreIDs & invalid file_search filters / hybridSearch
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
         hostedTools: [.fileSearch(.init(vectorStoreIDs: []))],
       ),
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
         hostedTools: [
           .fileSearch(.init(vectorStoreIDs: ["vs_1"], filters: .equals(key: " ", value: .string("a"))))
         ],
       ),
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
         hostedTools: [.fileSearch(.init(vectorStoreIDs: ["vs_1"], filters: .and([])))],
       ),
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
         hostedTools: [.fileSearch(.init(vectorStoreIDs: ["vs_1"], filters: .in(key: "k", values: [])))],
       ),
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
         hostedTools: [.fileSearch(.init(vectorStoreIDs: ["vs_1"], filters: .in(key: "k", values: [.bool(true)])))],
       ),
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
         hostedTools: [
           .fileSearch(.init(vectorStoreIDs: ["vs_1"], filters: .greaterThan(key: "k", value: .bool(false))))
         ],
       ),
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
         hostedTools: [
           .fileSearch(.init(vectorStoreIDs: ["vs_1"], filters: .equals(key: "k", value: .double(.nan))))
         ],
       ),
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
         hostedTools: [
           .fileSearch(
             .init(
@@ -1518,8 +1504,8 @@ struct OpenAIHostedToolsAndMediaTests {
             ))
         ],
       ),
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
         hostedTools: [
           .fileSearch(
             .init(
@@ -1529,14 +1515,14 @@ struct OpenAIHostedToolsAndMediaTests {
         ],
       ),
       // Invalid web_search imageSettings.maxResults
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
         hostedTools: [.webSearch(.init(imageSettings: .init(maxResults: 0)))],
       ),
       // Invalid top-level maxToolCalls
-      OpenAIResponsesModel(
-        id: "gpt-6.3-astra", endpoint: endpoint,
-        options: .init(maxToolCalls: 0),
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
+        configure: { $0.options = .init(maxToolCalls: 0) },
       ),
     ]
 
@@ -1550,7 +1536,7 @@ struct OpenAIHostedToolsAndMediaTests {
     }
 
     // Unauthorized `.shell` in TurnControls also fails before auth.
-    let noShellModel = OpenAIResponsesModel(id: "gpt-6.3-astra", endpoint: endpoint, hostedTools: [.webSearch()])
+    let noShellModel = endpoint.responsesModel(id: "gpt-6.3-astra", hostedTools: [.webSearch()])
     do {
       try await LanguageModelSession(model: noShellModel).respond(
         to: "Run shell",
@@ -1583,11 +1569,10 @@ struct OpenAIHostedToolsAndMediaTests {
       .stream(chunks: [Data(droppedAfterShellStdoutSSE.utf8)], trailingError: URLError(.networkConnectionLost)),
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
-    let autoShellModel = OpenAIResponsesModel(
+    let autoShellModel = RemoteEndpoint.openAI(authentication: .none, transport: shellDropTransport).responsesModel(
       id: "gpt-6.3-astra",
-      endpoint: .openAI(authentication: .none, transport: shellDropTransport),
       hostedTools: [.shell()],
-      options: .init(execution: .init(retryPolicy: retryPolicy)),
+      configure: { $0.options = .init(execution: .init(retryPolicy: retryPolicy)) },
     )
     await #expect(throws: RemoteModelError.self) {
       try await LanguageModelSession(model: autoShellModel).respond(to: "Run command")
@@ -1605,13 +1590,12 @@ struct OpenAIHostedToolsAndMediaTests {
       .stream(chunks: [Data(droppedAfterCreatedSSE.utf8)], trailingError: URLError(.networkConnectionLost)),
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
-    let netShellModel = OpenAIResponsesModel(
+    let netShellModel = RemoteEndpoint.openAI(authentication: .none, transport: netDropTransport).responsesModel(
       id: "gpt-6.3-astra",
-      endpoint: .openAI(authentication: .none, transport: netDropTransport),
       hostedTools: [
         .shell(.init(environment: .auto(networkPolicy: .allowlist(allowedDomains: ["api.example"]))))
       ],
-      options: .init(execution: .init(retryPolicy: retryPolicy)),
+      configure: { $0.options = .init(execution: .init(retryPolicy: retryPolicy)) },
     )
     await #expect(throws: RemoteModelError.self) {
       try await LanguageModelSession(model: netShellModel).respond(to: "POST payload")
@@ -1622,13 +1606,12 @@ struct OpenAIHostedToolsAndMediaTests {
       .json(statusCode: 503, body: #"{"error":{"message":"unavailable"}}"#),
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
-    let netCodeModel = OpenAIResponsesModel(
+    let netCodeModel = RemoteEndpoint.openAI(authentication: .none, transport: preAcceptRetryTransport).responsesModel(
       id: "gpt-6.3-astra",
-      endpoint: .openAI(authentication: .none, transport: preAcceptRetryTransport),
       hostedTools: [
         .codeInterpreter(.init(container: .auto(networkPolicy: .allowlist(allowedDomains: ["pypi.org"]))))
       ],
-      options: .init(execution: .init(retryPolicy: retryPolicy)),
+      configure: { $0.options = .init(execution: .init(retryPolicy: retryPolicy)) },
     )
     let recovered = try await LanguageModelSession(model: netCodeModel).respond(to: "Run script")
     #expect(!recovered.content.isEmpty)
@@ -1640,14 +1623,13 @@ struct OpenAIHostedToolsAndMediaTests {
       .stream(chunks: [Data(droppedAfterCreatedSSE.utf8)], trailingError: URLError(.networkConnectionLost)),
       try .sseFixture(named: "openai-responses-basic-stream.sse"),
     ])
-    let mixedModel = OpenAIResponsesModel(
+    let mixedModel = RemoteEndpoint.openAI(authentication: .none, transport: restrictedRetryTransport).responsesModel(
       id: "gpt-6.3-astra",
-      endpoint: .openAI(authentication: .none, transport: restrictedRetryTransport),
       hostedTools: [
         .webSearch(),
         .shell(.init(environment: .auto(networkPolicy: .allowlist(allowedDomains: ["api.example"])))),
       ],
-      options: .init(execution: .init(retryPolicy: retryPolicy)),
+      configure: { $0.options = .init(execution: .init(retryPolicy: retryPolicy)) },
     )
     let searchReply = try await LanguageModelSession(model: mixedModel).respond(
       to: "Search only",
@@ -1725,9 +1707,8 @@ struct OpenAIHostedToolsAndMediaTests {
       .json(statusCode: 200, body: turn2JSON),
     ])
     let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
-    let model = OpenAIResponsesModel(
+    let model = endpoint.responsesModel(
       id: "gpt-6.3-astra",
-      endpoint: endpoint,
       hostedTools: [.shell()],
     )
     let session = LanguageModelSession(model: model, tools: [WeatherLookupTool()])
@@ -1753,7 +1734,7 @@ struct OpenAIHostedToolsAndMediaTests {
     #expect(sameOriginTypes.contains("shell_call"))
     #expect(sameOriginTypes.contains("shell_call_output"))
 
-    let foreignModel = OpenAIResponsesModel(id: "gpt-6.2-sol", endpoint: endpoint, hostedTools: [.shell()])
+    let foreignModel = endpoint.responsesModel(id: "gpt-6.2-sol", hostedTools: [.shell()])
     _ = try await LanguageModelSession(model: foreignModel, transcript: session.transcript).respond(to: "Foreign")
     let foreignBody = try TestJSON.parse(try #require(transport.recordedRequests[3].body))
     let foreignTypes = try #require(foreignBody["input"]?.arrayValue).compactMap { $0["type"]?.stringValue }

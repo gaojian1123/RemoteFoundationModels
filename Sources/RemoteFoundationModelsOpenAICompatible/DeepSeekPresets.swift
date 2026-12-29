@@ -2,7 +2,20 @@ public import Foundation
 public import RemoteFoundationModelsCore
 public import RemoteFoundationModelsOpenAI
 
-extension RemoteEndpoint where API == OpenAICompatible {
+/// The DeepSeek OpenAI-compatible API tag for ``RemoteEndpoint``.
+public enum DeepSeek: OpenAICompatibleAPI {}
+
+/// A DeepSeek endpoint for model discovery, Chat Completions, and Responses.
+public typealias DeepSeekEndpoint = RemoteEndpoint<DeepSeek>
+
+extension RemoteEndpoint where API == DeepSeek {
+  /// DeepSeek Chat Completions `finish_reason` values indicating an interrupted generation
+  /// rather than a normal completion.
+  private static let deepSeekInterruptedFinishReasons: Set<String> = [
+    "insufficient_system_resource",
+    "aborted",
+  ]
+
   /// The canonical DeepSeek OpenAI-compatible API prefix (`https://api.deepseek.com`).
   public static let deepSeekBaseURL: URL = {
     guard let url = URL(string: "https://api.deepseek.com") else {
@@ -40,11 +53,64 @@ extension RemoteEndpoint where API == OpenAICompatible {
     extraHeaders: [String: String] = [:],
     transport: any HTTPTransport = HTTPTransports.shared,
   ) throws -> Self {
-    try openAI(
+    try makeOpenAICompatible(
       baseURL: baseURL,
       authentication: authentication,
       extraHeaders: extraHeaders,
       transport: transport,
+    )
+  }
+
+  /// Creates an `OpenAIChatCompletionsModel` configured with DeepSeek wire variations on this endpoint.
+  ///
+  /// The `configure` closure receives a ``CompatibleModelConfiguration`` seeded with
+  /// ``OpenAIChatCompletionsModel/Options/deepSeek`` (forwarded via `@dynamicMemberLookup`, using
+  /// `json_object` structured output and non-strict function tools) and
+  /// ``OpenAIChatCompletionsModel/CompatibleOptions/deepSeek`` under `compatible` (`max_tokens` and
+  /// all-turn `reasoning_content` replay).
+  public func chatModel(
+    id: String,
+    support: ModelSupport = .openAIChatCompletions,
+    configure: (
+      inout CompatibleModelConfiguration<
+        OpenAIChatCompletionsModel.Options, OpenAIChatCompletionsModel.CompatibleOptions
+      >
+    ) -> Void = { _ in },
+  ) -> OpenAIChatCompletionsModel {
+    makeCompatibleChatModel(
+      id: id,
+      support: support,
+      defaultOptions: .deepSeek,
+      defaultCompatible: .deepSeek,
+      interruptedFinishReasons: Self.deepSeekInterruptedFinishReasons,
+      configure: configure,
+    )
+  }
+
+  /// Creates an `OpenAIResponsesModel` configured with DeepSeek wire variations on this endpoint.
+  ///
+  /// The `configure` closure receives a ``CompatibleModelConfiguration`` seeded with
+  /// ``OpenAIResponsesModel/Options/deepSeek`` (forwarded via `@dynamicMemberLookup`, using
+  /// `.allTurns` reasoning scope and non-strict function tools) and
+  /// ``OpenAIResponsesModel/CompatibleOptions/deepSeek`` under `compatible` (unsigned
+  /// `reasoning_text` replay across tool loops).
+  public func responsesModel(
+    id: String,
+    support: ModelSupport = .openAIResponses,
+    hostedTools: [OpenAIResponsesModel.HostedTool] = [],
+    configure: (
+      inout CompatibleModelConfiguration<
+        OpenAIResponsesModel.Options, OpenAIResponsesModel.CompatibleOptions
+      >
+    ) -> Void = { _ in },
+  ) -> OpenAIResponsesModel {
+    makeCompatibleResponsesModel(
+      id: id,
+      support: support,
+      hostedTools: hostedTools,
+      defaultOptions: .deepSeek,
+      defaultCompatible: .deepSeek,
+      configure: configure,
     )
   }
 }
@@ -74,43 +140,6 @@ extension OpenAIChatCompletionsModel.CompatibleOptions {
   )
 }
 
-extension OpenAIChatCompletionsModel {
-  /// DeepSeek Chat Completions `finish_reason` values indicating an interrupted generation
-  /// rather than a normal completion.
-  private static let deepSeekInterruptedFinishReasons: Set<String> = [
-    "insufficient_system_resource",
-    "aborted",
-  ]
-
-  /// Creates an `OpenAIChatCompletionsModel` configured with DeepSeek wire variations on an existing endpoint.
-  ///
-  /// Defaults to ``Options/deepSeek`` (`json_object` structured output and non-strict function tools)
-  /// and ``CompatibleOptions/deepSeek`` (`max_tokens` and all-turn `reasoning_content` replay).
-  public static func deepSeek(
-    id: String,
-    endpoint: OpenAIEndpoint,
-    support: ModelSupport = .openAIChatCompletions,
-    options: Options = .deepSeek,
-    compatible: CompatibleOptions = .deepSeek,
-    tokenUsageObserver: TokenUsageObserver? = nil,
-  ) -> OpenAIChatCompletionsModel {
-    OpenAIChatCompletionsModel(
-      id: id,
-      endpoint: endpoint,
-      support: support,
-      options: options,
-      tokenUsageObserver: tokenUsageObserver,
-      wireExtension: AnyOpenAICompatibleExtension(
-        GenericChatCompatibleExtension(
-          options: compatible,
-          interruptedFinishReasons: deepSeekInterruptedFinishReasons,
-        )
-      ),
-      responseMetadataObserver: nil,
-    )
-  }
-}
-
 extension OpenAIResponsesModel.Options {
   /// Default request options for DeepSeek Responses (`allTurns` reasoning replay scope
   /// and non-strict function tools matching `https://api.deepseek.com/responses`).
@@ -124,31 +153,4 @@ extension OpenAIResponsesModel.CompatibleOptions {
   /// Default wire variations for DeepSeek Responses thinking mode, replaying same-origin
   /// unsigned `reasoning_text` items across turns.
   public static let deepSeek = Self(replaysUnsignedReasoningText: true)
-}
-
-extension OpenAIResponsesModel {
-  /// Creates an `OpenAIResponsesModel` targeting a DeepSeek-compatible endpoint.
-  ///
-  /// Defaults to ``Options/deepSeek`` (`.allTurns` reasoning scope and non-strict function tools)
-  /// and ``CompatibleOptions/deepSeek`` so unsigned `reasoning_text` items replay across DeepSeek
-  /// thinking-mode tool loops.
-  public static func deepSeek(
-    id: String,
-    endpoint: OpenAIEndpoint,
-    support: ModelSupport = .openAIResponses,
-    hostedTools: [HostedTool] = [],
-    options: Options = .deepSeek,
-    compatible: CompatibleOptions = .deepSeek,
-    tokenUsageObserver: TokenUsageObserver? = nil,
-  ) -> OpenAIResponsesModel {
-    .compatible(
-      id: id,
-      endpoint: endpoint,
-      support: support,
-      hostedTools: hostedTools,
-      options: options,
-      compatible: compatible,
-      tokenUsageObserver: tokenUsageObserver,
-    )
-  }
 }
