@@ -224,11 +224,7 @@ extension OpenAIResponsesModel {
       }
 
       func validate() throws {
-        if let quality, quality.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-          throw RemoteModelError.invalidConfiguration(
-            message: "ImageGeneration.quality must not be empty."
-          )
-        }
+        try quality?.requireNonBlankRawValue(message: "ImageGeneration.quality must not be empty.")
       }
 
       func encodeWire(mask: TurnControls.ImageMask?) -> JSONObject {
@@ -237,7 +233,7 @@ extension OpenAIResponsesModel {
         if let model, !model.isEmpty { obj["model"] = .string(model) }
         if let action { obj["action"] = .string(action.rawValue) }
         if let size, !size.isEmpty { obj["size"] = .string(size) }
-        if let quality { obj["quality"] = .string(quality.rawValue.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        if let quality { obj["quality"] = .string(quality.trimmedRawValue) }
         if let background { obj["background"] = .string(background.rawValue) }
         if let outputFormat { obj["output_format"] = .string(outputFormat.rawValue) }
         if let outputCompression { obj["output_compression"] = .integer(Int64(outputCompression)) }
@@ -399,16 +395,12 @@ extension OpenAIResponsesModel {
       }
 
       func validate() throws {
-        guard !wireType.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-          throw RemoteModelError.invalidConfiguration(
-            message: "WebSearch.wireType must not be empty."
-          )
-        }
+        try wireType.requireNonBlankRawValue(message: "WebSearch.wireType must not be empty.")
         try imageSettings?.validate()
       }
 
       func encodeWire() -> JSONObject {
-        var obj = JSONObject([("type", .string(wireType.rawValue.trimmingCharacters(in: .whitespacesAndNewlines)))])
+        var obj = JSONObject([("type", .string(wireType.trimmedRawValue))])
         if let externalWebAccess { obj["external_web_access"] = .bool(externalWebAccess) }
         var filters = JSONObject()
         if let allowedDomains, !allowedDomains.isEmpty {
@@ -624,7 +616,7 @@ extension OpenAIResponsesModel {
     var forcedWireType: String {
       switch self {
       case .imageGeneration: "image_generation"
-      case .webSearch(let config): config.wireType.rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+      case .webSearch(let config): config.wireType.trimmedRawValue
       case .codeInterpreter: "code_interpreter"
       case .fileSearch: "file_search"
       case .shell: "shell"
@@ -711,11 +703,7 @@ extension OpenAIResponsesModel {
           message: "\(toolLabel) container fileIDs must not contain empty values."
         )
       }
-      if let memoryLimit, memoryLimit.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        throw RemoteModelError.invalidConfiguration(
-          message: "\(toolLabel) container memoryLimit must not be empty."
-        )
-      }
+      try memoryLimit?.requireNonBlankRawValue(message: "\(toolLabel) container memoryLimit must not be empty.")
       try networkPolicy?.validate()
     }
 
@@ -738,7 +726,7 @@ extension OpenAIResponsesModel {
         obj["file_ids"] = .array(fileIDs.map(JSONValue.string))
       }
       if let memoryLimit {
-        obj["memory_limit"] = .string(memoryLimit.rawValue.trimmingCharacters(in: .whitespacesAndNewlines))
+        obj["memory_limit"] = .string(memoryLimit.trimmedRawValue)
       }
       if let networkPolicy {
         obj["network_policy"] = .object(networkPolicy.encodeWire())

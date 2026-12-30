@@ -217,18 +217,14 @@ extension OpenAIResponsesModel.HostedTool {
       }
 
       func validate() throws {
-        if let ranker, ranker.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-          throw RemoteModelError.invalidConfiguration(
-            message: "FileSearch rankingOptions.ranker must not be empty."
-          )
-        }
+        try ranker?.requireNonBlankRawValue(message: "FileSearch rankingOptions.ranker must not be empty.")
         try hybridSearch?.validate()
       }
 
       func encodeWire() -> JSONObject? {
         var obj = JSONObject()
         if let ranker {
-          obj["ranker"] = .string(ranker.rawValue.trimmingCharacters(in: .whitespacesAndNewlines))
+          obj["ranker"] = .string(ranker.trimmedRawValue)
         }
         if let scoreThreshold { obj["score_threshold"] = .double(scoreThreshold) }
         if let hybridSearch { obj["hybrid_search"] = .object(hybridSearch.encodeWire()) }

@@ -348,11 +348,7 @@ extension OpenRouter {
       func validate() throws {
         switch representation {
         case .strategy(let strategy), .byStrategy(let strategy), .partitioned(by: let strategy, _):
-          guard !strategy.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw RemoteModelError.invalidConfiguration(
-              message: "OpenRouter provider.sort strategy must not be empty."
-            )
-          }
+          try strategy.requireNonBlankRawValue(message: "OpenRouter provider.sort strategy must not be empty.")
         case .partitionOnly:
           break
         }
@@ -361,12 +357,12 @@ extension OpenRouter {
       func encodedJSONValue() -> JSONValue {
         switch representation {
         case .strategy(let strategy):
-          return .string(strategy.rawValue.trimmingCharacters(in: .whitespacesAndNewlines))
+          return .string(strategy.trimmedRawValue)
         case .byStrategy(let strategy):
-          return .object(["by": .string(strategy.rawValue.trimmingCharacters(in: .whitespacesAndNewlines))])
+          return .object(["by": .string(strategy.trimmedRawValue)])
         case .partitioned(let strategy, let partition):
           return .object([
-            "by": .string(strategy.rawValue.trimmingCharacters(in: .whitespacesAndNewlines)),
+            "by": .string(strategy.trimmedRawValue),
             "partition": .string(partition.rawValue),
           ])
         case .partitionOnly(let partition):

@@ -226,7 +226,7 @@ extension GeminiInteractionsModel {
         var obj = JSONObject([("type", .string("image"))])
         if let aspectRatio, !aspectRatio.isEmpty { obj["aspect_ratio"] = .string(aspectRatio) }
         if let imageSize {
-          obj["image_size"] = .string(imageSize.rawValue.trimmingCharacters(in: .whitespacesAndNewlines))
+          obj["image_size"] = .string(imageSize.trimmedRawValue)
         }
         if let mimeType, !mimeType.isEmpty { obj["mime_type"] = .string(mimeType) }
         return obj
@@ -256,7 +256,7 @@ extension GeminiInteractionsModel {
     func validateImageSize(asRequestError: Bool = false) throws {
       if case .image(let config) = self,
         let imageSize = config.imageSize,
-        imageSize.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        imageSize.trimmedRawValue.isEmpty
       {
         let message = "Gemini ResponseFormat.ImageConfig.imageSize must not be empty."
         throw asRequestError

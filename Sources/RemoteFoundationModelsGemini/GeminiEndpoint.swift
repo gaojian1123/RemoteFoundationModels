@@ -106,11 +106,11 @@ extension RemoteEndpoint where API == GeminiAPI {
     transport: any HTTPTransport,
     throwOnBlankVersion: Bool,
   ) throws -> Self {
-    let trimmedVersion = apiVersion.rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedVersion = apiVersion.trimmedRawValue
     let versionError: String?
     if trimmedVersion.isEmpty {
       if throwOnBlankVersion {
-        throw RemoteModelError.invalidConfiguration(message: "Gemini API version must not be empty.")
+        try apiVersion.requireNonBlankRawValue(message: "Gemini API version must not be empty.")
       }
       versionError = "Gemini API version must not be empty."
     } else {

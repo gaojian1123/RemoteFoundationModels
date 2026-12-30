@@ -639,7 +639,7 @@ enum GeminiTranscriptEncoder {
           ("mime_type", .string(encodedImage.mimeType)),
         ])
         if let resolution = imageResolution {
-          imageBlock["resolution"] = .string(resolution.rawValue.trimmingCharacters(in: .whitespacesAndNewlines))
+          imageBlock["resolution"] = .string(resolution.trimmedRawValue)
         }
         return .object(imageBlock)
       },

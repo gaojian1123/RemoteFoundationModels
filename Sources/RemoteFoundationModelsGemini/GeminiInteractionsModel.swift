@@ -35,10 +35,9 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
     ///   value, or `hostedTools` contains duplicate kinds or invalid tool parameters.
     public init(configuration: Configuration) throws {
       try EndpointURLResolver.validate(modelID: configuration.id)
-      let trimmedVersion = configuration.apiVersion.rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !trimmedVersion.isEmpty else {
-        throw RemoteModelError.invalidConfiguration(message: "Gemini API version must not be empty.")
-      }
+      let trimmedVersion = try configuration.apiVersion.requireNonBlankRawValue(
+        message: "Gemini API version must not be empty."
+      )
       if configuration.options.functionCallArguments == .streaming,
         trimmedVersion != GeminiAPIVersion.v1beta.rawValue
       {
@@ -46,13 +45,9 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
           message: "Gemini function argument streaming requires a v1beta Gemini endpoint."
         )
       }
-      if let resolution = configuration.options.imageResolution,
-        resolution.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      {
-        throw RemoteModelError.invalidConfiguration(
-          message: "GeminiInteractionsModel.Options.imageResolution must not be empty."
-        )
-      }
+      try configuration.options.imageResolution?.requireNonBlankRawValue(
+        message: "GeminiInteractionsModel.Options.imageResolution must not be empty."
+      )
       for format in configuration.options.responseFormats {
         try format.validateImageSize()
       }
