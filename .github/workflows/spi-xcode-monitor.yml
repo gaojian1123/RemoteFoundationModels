@@ -54,10 +54,13 @@ jobs:
           SWIFT_HEADING_RE = re.compile(r"^Swift\s+(\d+)\.(\d+)(?:\.\d+)?$")
           BUILD_PATH_RE = re.compile(r"^/builds/[A-Za-z0-9-]+$")
           DEVELOPER_DIR_RE = re.compile(r"""DEVELOPER_DIR=(?:"([^"]+)"|'([^']+)'|(\S+))""")
-          XCODE_BUNDLE_RE = re.compile(r"\bXcode[-_ ]?(\d+(?:\.\d+)*)(?:[^/\s]*)?\.app\b", re.IGNORECASE)
-          BETA_RE = re.compile(r"(?<![a-z])beta(?![a-z])", re.IGNORECASE)
+          XCODE_BUNDLE_RE = re.compile(r"\bXcode[-_ ]?(\d+(?:\.\d+)*)(?:[^/]*)?\.app\b", re.IGNORECASE)
+          PRERELEASE_RE = re.compile(r"(?<![a-z])(?:beta|rc|release[_ -]?candidate)(?![a-z])", re.IGNORECASE)
           SUMMARY_SWIFT_RE = re.compile(r"\bwith\s+Swift\s+(\d+(?:\.\d+)+)\b")
-          SUMMARY_XCODE_RE = re.compile(r"\busing\s+Xcode\s+(\d+(?:\.\d+)*)(?:\s+(beta\b[^.]*))?", re.IGNORECASE)
+          SUMMARY_XCODE_RE = re.compile(
+              r"\busing\s+Xcode\s+(\d+(?:\.\d+)*)(?:\s+((?:beta|rc|release[_ -]?candidate)\b[^.]*))?",
+              re.IGNORECASE,
+          )
           SUMMARY_DATE_RE = re.compile(r"\bon\s+(\d{1,2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+UTC)\b")
           NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 
@@ -577,7 +580,7 @@ jobs:
               developer_dir = None
               bundle_name = None
               dev_dir_version = None
-              dev_dir_is_beta = False
+              dev_dir_is_prerelease = False
               dev_match = DEVELOPER_DIR_RE.search(parser.command_text)
               if dev_match:
                   developer_dir = dev_match.group(1) or dev_match.group(2) or dev_match.group(3)
@@ -585,7 +588,7 @@ jobs:
                   if bundle_match:
                       bundle_name = bundle_match.group(0)
                       dev_dir_version = parse_version(bundle_match.group(1))
-                      dev_dir_is_beta = bool(BETA_RE.search(bundle_name))
+                      dev_dir_is_prerelease = bool(PRERELEASE_RE.search(bundle_name))
 
               summary_swift = None
               swift_match = SUMMARY_SWIFT_RE.search(parser.summary_text)
@@ -593,11 +596,11 @@ jobs:
                   summary_swift = parse_version(swift_match.group(1))
 
               summary_xcode = None
-              summary_is_beta = False
+              summary_is_prerelease = False
               xcode_match = SUMMARY_XCODE_RE.search(parser.summary_text)
               if xcode_match:
                   summary_xcode = parse_version(xcode_match.group(1))
-                  summary_is_beta = bool(xcode_match.group(2))
+                  summary_is_prerelease = bool(xcode_match.group(2))
 
               built_at = None
               date_match = SUMMARY_DATE_RE.search(parser.summary_text)
@@ -609,11 +612,11 @@ jobs:
               if dev_dir_version is not None:
                   xcode_version = dev_dir_version
                   xcode_source = "developer_dir"
-                  is_beta = dev_dir_is_beta
+                  is_prerelease = dev_dir_is_prerelease
               else:
                   xcode_version = None
                   xcode_source = None
-                  is_beta = False
+                  is_prerelease = False
 
               return {
                   "xcode_version": xcode_version,
@@ -621,10 +624,10 @@ jobs:
                   "developer_dir": developer_dir,
                   "bundle_name": bundle_name,
                   "summary_xcode": summary_xcode,
-                  "summary_is_beta": summary_is_beta,
+                  "summary_is_prerelease": summary_is_prerelease,
                   "swift_version": summary_swift,
                   "built_at": built_at,
-                  "is_beta": is_beta,
+                  "is_prerelease": is_prerelease,
               }
 
 
@@ -730,7 +733,7 @@ jobs:
                       min_sample, min_origin = sample, sample_origin
               return {
                   "xcode_version": min_sample["xcode_version"],
-                  "is_beta": any(s["is_beta"] for s, _ in effective),
+                  "is_prerelease": any(s["is_prerelease"] for s, _ in effective),
                   "origin": min_origin,
                   "sample": min_sample,
                   "samples": [s for s, _ in effective],
@@ -779,9 +782,9 @@ jobs:
                       continue
 
                   ver = obs["xcode_version"]
-                  is_beta = obs["is_beta"]
-                  meets_target = (not is_beta) and compare_versions(ver, target_xcode) >= 0
-                  meets_tvos = (not is_beta) and compare_versions(ver, tvos_xcode) >= 0
+                  is_prerelease = obs["is_prerelease"]
+                  meets_target = (not is_prerelease) and compare_versions(ver, target_xcode) >= 0
+                  meets_tvos = (not is_prerelease) and compare_versions(ver, tvos_xcode) >= 0
                   if not meets_target:
                       all_meet_target = False
                   if not meets_tvos:
@@ -1138,9 +1141,9 @@ jobs:
                       line = f"- Swift {sv_str}: unresolved (SPI-Server label: {decl})"
                   else:
                       sample = obs["sample"]
-                      beta_tag = " [beta]" if obs["is_beta"] else ""
+                      prerelease_tag = " [prerelease]" if obs["is_prerelease"] else ""
                       line = (
-                          f"- Swift {sv_str}: Xcode {format_version(obs['xcode_version'])}{beta_tag} "
+                          f"- Swift {sv_str}: Xcode {format_version(obs['xcode_version'])}{prerelease_tag} "
                           f"via {obs['origin']} ({sample['platform']}, {sample.get('built_at') or 'unknown date'}, "
                           f"{sample['url']}; SPI-Server label: {decl})"
                       )

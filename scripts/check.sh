@@ -1021,7 +1021,7 @@ def run_self_tests(root: str):
     expect(
         detail_dev_dir["xcode_version"] == (27, 2, 0)
         and detail_dev_dir["xcode_source"] == "developer_dir"
-        and detail_dev_dir["is_beta"] is False
+        and detail_dev_dir["is_prerelease"] is False
         and detail_dev_dir["swift_version"] == (6, 4, 1)
         and detail_dev_dir["built_at"] == "30 Dec 2026 03:12:39 UTC",
         f"parse_build_detail_html should prefer Build Command DEVELOPER_DIR and stop at Build Log: {detail_dev_dir!r}",
@@ -1066,21 +1066,35 @@ def run_self_tests(root: str):
         f"probe_candidates must reject summary-only builds and accept Swift 6.4.1 for (6, 4): {probed!r}",
     )
 
-    detail_beta = spi_ns["parse_build_detail_html"](
-        "<h2>Build Information</h2>"
-        "<p>Successful build with <strong>Swift 6.4</strong> on <strong>30 Dec 2026 03:12:39 UTC</strong>.</p>"
-        "<h3>Build Command</h3><pre><code>env DEVELOPER_DIR=/Applications/Xcode-27.3.0-Beta.1.app xcrun swift build</code></pre>"
-    )
-    expect(
-        detail_beta["xcode_version"] == (27, 3, 0) and detail_beta["is_beta"] is True,
-        f"parse_build_detail_html must flag beta Xcode bundles: {detail_beta!r}",
-    )
+    for prerelease_bundle, expected_ver in (
+        ("Xcode-27.3.0-Beta.1.app", (27, 3, 0)),
+        ("Xcode-27.2.0-RC.1.app", (27, 2, 0)),
+        ("Xcode_27.2_Release_Candidate.app", (27, 2)),
+    ):
+        detail_pre = spi_ns["parse_build_detail_html"](
+            "<h2>Build Information</h2>"
+            "<p>Successful build with <strong>Swift 6.4</strong> on <strong>30 Dec 2026 03:12:39 UTC</strong>.</p>"
+            f"<h3>Build Command</h3><pre><code>env DEVELOPER_DIR=/Applications/{prerelease_bundle} xcrun swift build</code></pre>"
+        )
+        expect(
+            detail_pre["xcode_version"] == expected_ver and detail_pre["is_prerelease"] is True,
+            f"parse_build_detail_html must flag prerelease Xcode bundle {prerelease_bundle}: {detail_pre!r}",
+        )
+        pre_obs = spi_ns["select_authoritative_observation"](
+            [{**detail_pre, "url": "https://swiftpackageindex.com/builds/PRE", "platform": "iOS", "status": "Successful"}],
+            [],
+        )
+        eval_pre = spi_ns["evaluate_spi_readiness"]([(6, 4)], {(6, 4): pre_obs}, {})
+        expect(
+            eval_pre["ready"] is False,
+            f"prerelease bundle {prerelease_bundle} must not mark SPI ready: {eval_pre!r}",
+        )
 
     # Rolling-upgrade safety: mixed 27.2 + 27.0 live samples must pick 27.0 (not ready),
-    # even when a newer package build succeeded on 27.2 or live samples include a beta build
+    # even when a newer package build succeeded on 27.2 or live samples include a prerelease build
     sample_27_0 = {
         "xcode_version": (27, 0, 0),
-        "is_beta": False,
+        "is_prerelease": False,
         "bundle_name": "Xcode-27.0.0.app",
         "built_at": "30 Dec 2026 03:10:00 UTC",
         "url": "https://swiftpackageindex.com/builds/OLD",
@@ -1089,7 +1103,7 @@ def run_self_tests(root: str):
     }
     sample_27_2 = {
         "xcode_version": (27, 2, 0),
-        "is_beta": False,
+        "is_prerelease": False,
         "bundle_name": "Xcode-27.2.0.app",
         "built_at": "30 Dec 2026 03:12:00 UTC",
         "url": "https://swiftpackageindex.com/builds/NEW",
@@ -1098,7 +1112,7 @@ def run_self_tests(root: str):
     }
     sample_27_2_newer_pkg = {
         "xcode_version": (27, 2, 0),
-        "is_beta": False,
+        "is_prerelease": False,
         "bundle_name": "Xcode-27.2.0.app",
         "built_at": "30 Dec 2026 03:15:00 UTC",
         "url": "https://swiftpackageindex.com/builds/PKG-NEW",
@@ -1107,7 +1121,7 @@ def run_self_tests(root: str):
     }
     sample_27_3 = {
         "xcode_version": (27, 3, 0),
-        "is_beta": False,
+        "is_prerelease": False,
         "bundle_name": "Xcode-27.3.0.app",
         "built_at": "30 Dec 2026 03:15:00 UTC",
         "url": "https://swiftpackageindex.com/builds/NEW273",
@@ -1129,14 +1143,14 @@ def run_self_tests(root: str):
         and len(mixed_with_newer_pkg["samples"]) == 3,
         f"newer package build must retain live samples in min-version check: {mixed_with_newer_pkg!r}",
     )
-    sample_live_beta = {**sample_27_2, "is_beta": True, "bundle_name": "Xcode-27.2.0-Beta.1.app"}
-    newer_pkg_with_live_beta = spi_ns["select_authoritative_observation"](
-        [sample_live_beta],
+    sample_live_prerelease = {**sample_27_2, "is_prerelease": True, "bundle_name": "Xcode-27.2.0-RC.1.app"}
+    newer_pkg_with_live_prerelease = spi_ns["select_authoritative_observation"](
+        [sample_live_prerelease],
         [sample_27_2_newer_pkg],
     )
     expect(
-        newer_pkg_with_live_beta is not None and newer_pkg_with_live_beta["is_beta"] is True,
-        f"newer stable package build must retain live beta flag: {newer_pkg_with_live_beta!r}",
+        newer_pkg_with_live_prerelease is not None and newer_pkg_with_live_prerelease["is_prerelease"] is True,
+        f"newer stable package build must retain live prerelease flag: {newer_pkg_with_live_prerelease!r}",
     )
 
     # Multi-Swift gating: Swift 6.4 on 27.0 + Swift 6.5 on 27.3 must NOT trigger
@@ -1167,14 +1181,14 @@ def run_self_tests(root: str):
         f"unconfirmed active toolchain list must keep diagnostic observations but block readiness: {eval_unconfirmed!r}",
     )
 
-    # Beta Xcode >= 27.2 must NOT trigger
-    sample_beta = {**sample_27_3, "is_beta": True, "bundle_name": "Xcode-27.3.0-Beta.1.app"}
-    eval_beta = spi_ns["evaluate_spi_readiness"](
+    # Prerelease Xcode >= 27.2 must NOT trigger
+    sample_prerelease = {**sample_27_3, "is_prerelease": True, "bundle_name": "Xcode-27.3.0-Beta.1.app"}
+    eval_prerelease = spi_ns["evaluate_spi_readiness"](
         [(6, 4)],
-        {(6, 4): spi_ns["select_authoritative_observation"]([sample_beta], [])},
+        {(6, 4): spi_ns["select_authoritative_observation"]([sample_prerelease], [])},
         {},
     )
-    expect(eval_beta["ready"] is False, f"beta Xcode must not mark SPI ready: {eval_beta!r}")
+    expect(eval_prerelease["ready"] is False, f"prerelease Xcode must not mark SPI ready: {eval_prerelease!r}")
 
     # Ready at 27.2 (tvos_ready=False) and ready at 27.3 (tvos_ready=True) + issue rendering
     obs_27_2 = spi_ns["select_authoritative_observation"]([sample_27_2], [sample_27_0])
