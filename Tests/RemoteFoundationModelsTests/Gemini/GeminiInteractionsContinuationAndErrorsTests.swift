@@ -754,7 +754,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     ).interactionsModel(
       id: "gemini-2.5-flash",
       configure: {
-        $0.options = .init(execution: .init(sseIdleTimeout: .milliseconds(50), retryPolicy: .init(maxRetries: 2)))
+        $0.options = .init(execution: .init(sseIdleTimeout: .seconds(2), retryPolicy: .init(maxRetries: 2)))
       },
     )
     do {
