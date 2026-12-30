@@ -1066,6 +1066,59 @@ def run_self_tests(root: str):
         f"probe_candidates must reject summary-only builds and accept Swift 6.4.1 for (6, 4): {probed!r}",
     )
 
+    # Mixed-status feed order: a newest Failed 27.0 build followed by two older Successful 27.2 builds
+    # must be probed within the 2-sample limit and block readiness.
+    mixed_status_monitor_html = (
+        '<div class="build-monitor">'
+        '<a href="/builds/FAIL-270"><div class="row">'
+        '<div class="package-name"><h3>NewestFail<span> by A</span></h3></div>'
+        '<div class="status failed"><span>Failed</span><small>1 minute ago</small></div>'
+        '<div>Swift 6.4</div><div>iOS</div></div></a>'
+        '<a href="/builds/OK-272-A"><div class="row">'
+        '<div class="package-name"><h3>OlderOkA<span> by B</span></h3></div>'
+        '<div class="status ok"><span>Successful</span><small>2 minutes ago</small></div>'
+        '<div>Swift 6.4</div><div>macOS (Xcode)</div></div></a>'
+        '<a href="/builds/OK-272-B"><div class="row">'
+        '<div class="package-name"><h3>OlderOkB<span> by C</span></h3></div>'
+        '<div class="status ok"><span>Successful</span><small>3 minutes ago</small></div>'
+        '<div>Swift 6.4</div><div>iOS</div></div></a>'
+        '</div>'
+    )
+    mixed_status_parsed = spi_ns["parse_build_monitor_html"](mixed_status_monitor_html)
+    mixed_status_pages = {
+        "https://swiftpackageindex.com/builds/FAIL-270": (
+            "<h2>Build Information</h2>"
+            "<p><strong>Failed</strong> to build NewestFail, with <strong>Swift 6.4</strong> for "
+            "<strong>iOS</strong> using <strong>Xcode 27.0</strong> on <strong>30 Dec 2026 03:20:00 UTC</strong>.</p>"
+            "<h3>Build Command</h3><pre><code>env DEVELOPER_DIR=/Applications/Xcode-27.0.0.app xcrun xcodebuild</code></pre>"
+        ),
+        "https://swiftpackageindex.com/builds/OK-272-A": (
+            "<h2>Build Information</h2>"
+            "<p><strong>Successful</strong> build of OlderOkA, with <strong>Swift 6.4</strong> for "
+            "<strong>macOS (Xcode)</strong> using <strong>Xcode 27.2</strong> on <strong>30 Dec 2026 03:19:00 UTC</strong>.</p>"
+            "<h3>Build Command</h3><pre><code>env DEVELOPER_DIR=/Applications/Xcode-27.2.0.app xcrun xcodebuild</code></pre>"
+        ),
+        "https://swiftpackageindex.com/builds/OK-272-B": (
+            "<h2>Build Information</h2>"
+            "<p><strong>Successful</strong> build of OlderOkB, with <strong>Swift 6.4</strong> for "
+            "<strong>iOS</strong> using <strong>Xcode 27.2</strong> on <strong>30 Dec 2026 03:18:00 UTC</strong>.</p>"
+            "<h3>Build Command</h3><pre><code>env DEVELOPER_DIR=/Applications/Xcode-27.2.0.app xcrun xcodebuild</code></pre>"
+        ),
+    }
+    mixed_status_obs = spi_ns["collect_observations"](
+        [(6, 4)],
+        mixed_status_parsed,
+        {},
+        lambda url, _max_bytes: mixed_status_pages[url],
+    )
+    mixed_status_eval = spi_ns["evaluate_spi_readiness"]([(6, 4)], mixed_status_obs, {})
+    expect(
+        mixed_status_obs[(6, 4)] is not None
+        and mixed_status_obs[(6, 4)]["xcode_version"] == (27, 0, 0)
+        and mixed_status_eval["ready"] is False,
+        f"newest Failed 27.0 build must not be skipped behind older Successful 27.2 builds: {mixed_status_obs!r}",
+    )
+
     for prerelease_bundle, expected_ver in (
         ("Xcode-27.3.0-Beta.1.app", (27, 3, 0)),
         ("Xcode-27.2.0-RC.1.app", (27, 2, 0)),

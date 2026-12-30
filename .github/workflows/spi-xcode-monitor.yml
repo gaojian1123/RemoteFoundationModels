@@ -741,6 +741,42 @@ jobs:
               }
 
 
+          def collect_observations(
+              active_swift_versions: list[tuple[int, int]],
+              monitor_builds: dict[tuple[int, int], list[dict]],
+              package_builds: dict[tuple[int, int], list[dict]],
+              fetcher,
+          ) -> dict[tuple[int, int], dict | None]:
+              observations: dict[tuple[int, int], dict | None] = {}
+              for sv in active_swift_versions:
+                  # Preserve SPI's newest-first /build-monitor feed order regardless of build outcome
+                  # so recent completed failures on older builders are never pushed behind older successes.
+                  mon_candidates = list(monitor_builds.get(sv, []))
+                  pkg_candidates = sorted(
+                      package_builds.get(sv, []),
+                      key=lambda item: (
+                          0 if item["status"].casefold() in ("successful", "succeeded") else 1,
+                          APPLE_PLATFORM_RANK.get(item["platform"], 99),
+                      ),
+                  )
+                  mon_samples = probe_candidates(
+                      sv,
+                      mon_candidates,
+                      MAX_MONITOR_SAMPLES_PER_SWIFT,
+                      MAX_MONITOR_CANDIDATES_TO_PROBE,
+                      fetcher,
+                  )
+                  pkg_samples = probe_candidates(
+                      sv,
+                      pkg_candidates,
+                      1,
+                      MAX_PACKAGE_CANDIDATES_TO_PROBE,
+                      fetcher,
+                  )
+                  observations[sv] = select_authoritative_observation(mon_samples, pkg_samples)
+              return observations
+
+
           def evaluate_spi_readiness(
               active_swift_versions: list[tuple[int, int]],
               observations: dict[tuple[int, int], dict | None],
@@ -1089,34 +1125,12 @@ jobs:
                   )
                   return 1
 
-              observations: dict[tuple[int, int], dict | None] = {}
-              for sv in active_swift_versions:
-                  mon_candidates = sorted(
-                      monitor_builds.get(sv, []),
-                      key=lambda item: (0 if item["status"].casefold() in ("successful", "succeeded") else 1),
-                  )
-                  pkg_candidates = sorted(
-                      package_builds.get(sv, []),
-                      key=lambda item: (
-                          0 if item["status"].casefold() in ("successful", "succeeded") else 1,
-                          APPLE_PLATFORM_RANK.get(item["platform"], 99),
-                      ),
-                  )
-                  mon_samples = probe_candidates(
-                      sv,
-                      mon_candidates,
-                      MAX_MONITOR_SAMPLES_PER_SWIFT,
-                      MAX_MONITOR_CANDIDATES_TO_PROBE,
-                      fetch_text,
-                  )
-                  pkg_samples = probe_candidates(
-                      sv,
-                      pkg_candidates,
-                      1,
-                      MAX_PACKAGE_CANDIDATES_TO_PROBE,
-                      fetch_text,
-                  )
-                  observations[sv] = select_authoritative_observation(mon_samples, pkg_samples)
+              observations = collect_observations(
+                  active_swift_versions,
+                  monitor_builds,
+                  package_builds,
+                  fetch_text,
+              )
 
               evaluation = evaluate_spi_readiness(
                   active_swift_versions,
