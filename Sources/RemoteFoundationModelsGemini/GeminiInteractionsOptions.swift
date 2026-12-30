@@ -73,7 +73,7 @@ extension GeminiInteractionsModel {
   }
 
   /// Pure-value protocol options for `GeminiInteractionsModel` (zero credentials or closures).
-  public struct Options: Sendable, Hashable {
+  public struct Options: RemoteModelOptions {
     /// Inference timeouts and retries.
     public var execution: ExecutionPolicy
     /// Local image encoding, independent of the server's ``imageResolution`` setting.

@@ -402,10 +402,6 @@ struct OpenAICompatiblePublicSurfaceTests {
       config.tokenUsageObserver = observer
     }
 
-    func attachObserver<C: RemoteModelConfigurable>(_ config: inout C) {
-      config.tokenUsageObserver = observer
-    }
-
     let openAI: RemoteEndpoint<OpenAIAPI> = .openAI(authentication: .none)
     let gemini: RemoteEndpoint<GeminiAPI> = .gemini(authentication: .none)
     let openRouter = RemoteEndpoint.openRouter(authentication: .none)
@@ -443,12 +439,73 @@ struct OpenAICompatiblePublicSurfaceTests {
     #expect(chatModels[2].options.structuredOutput == .jsonObject)
     #expect(chatModels[3].compatibleOptions?.usesLegacyMaxTokens == true)
 
-    // Cross-dialect observer attachment across OpenAI, OpenRouter, DeepSeek, and Gemini.
-    let geminiModel = gemini.interactionsModel(id: "gemini-3.5-flash-lite", configure: attachObserver)
-    let openAIChat = openAI.chatModel(id: "gpt-6-luna", configure: attachObserver)
-    let openRouterResp = openRouter.responsesModel(id: "openai/gpt-6.2-sol", configure: attachObserver)
+    // Cross-dialect RemoteModelOptions helper across OpenAI Chat, OpenAI Responses, OpenRouter,
+    // DeepSeek, Ollama, vLLM, and Gemini Interactions.
+    func applyUniversal<C: RemoteModelConfigurable>(_ config: inout C) {
+      config.execution.retryPolicy = .disabled
+      config.imageEncoding = .losslessPNG
+      config.tokenUsageObserver = observer
+    }
+
+    let geminiModel = gemini.interactionsModel(id: "gemini-3.5-flash-lite", configure: applyUniversal)
+    let openAIChat = openAI.chatModel(id: "gpt-6-luna", configure: applyUniversal)
+    let openRouterResp = openRouter.responsesModel(id: "openai/gpt-6.2-sol", configure: applyUniversal)
     #expect(geminiModel.apiVersion == .v1beta)
-    #expect(openAIChat.options == .default)
+    #expect(geminiModel.options.execution.retryPolicy == .disabled)
+    #expect(geminiModel.options.imageEncoding == .losslessPNG)
+    #expect(openAIChat.options.execution.retryPolicy == .disabled)
+    #expect(openAIChat.options.imageEncoding == .losslessPNG)
+    #expect(openRouterResp.options.execution.retryPolicy == .disabled)
+    #expect(openRouterResp.options.imageEncoding == .losslessPNG)
     #expect(openRouterResp.openRouterOptions == .default)
+
+    // Unified OpenAIModelOptions helper covering both Chat Completions and Responses across all OpenAI endpoints.
+    func applySharedOpenAI<C: RemoteModelConfigurable>(
+      _ config: inout C
+    ) where C.Options: OpenAIModelOptions {
+      config.execution.requestTimeout = .seconds(75)
+      config.execution.retryPolicy = .disabled
+      config.imageEncoding = .losslessPNG
+      config.structuredOutput = .jsonSchema(.init(strict: false))
+      config.tools = .init(schema: .init(strict: false), parallelToolCalls: false)
+      config.tokenUsageObserver = observer
+    }
+
+    let unifiedChatModels: [OpenAIChatCompletionsModel] = [
+      openAI.chatModel(id: "gpt-6-luna", configure: applySharedOpenAI),
+      openAI.compatibleChatModel(id: "gw", configure: applySharedOpenAI),
+      openRouter.chatModel(id: "anthropic/claude-sonnet-4", configure: applySharedOpenAI),
+      deepSeek.chatModel(id: "deepseek-flash", configure: applySharedOpenAI),
+      ollama.chatModel(id: "qwen3:8b", configure: applySharedOpenAI),
+      vLLM.chatModel(id: "Qwen/Qwen3-8B", configure: applySharedOpenAI),
+    ]
+    let unifiedResponsesModels: [OpenAIResponsesModel] = [
+      openAI.responsesModel(id: "gpt-6.2-sol", configure: applySharedOpenAI),
+      openAI.compatibleResponsesModel(id: "gw", configure: applySharedOpenAI),
+      openRouter.responsesModel(id: "openai/gpt-6.2-sol", configure: applySharedOpenAI),
+      deepSeek.responsesModel(id: "deepseek-flash", configure: applySharedOpenAI),
+      ollama.responsesModel(id: "qwen3:8b", configure: applySharedOpenAI),
+      vLLM.responsesModel(id: "Qwen/Qwen3-8B", configure: applySharedOpenAI),
+    ]
+
+    func assertSharedOpenAI<O: OpenAIModelOptions>(_ options: O) {
+      #expect(options.execution.requestTimeout == .seconds(75))
+      #expect(options.execution.retryPolicy == .disabled)
+      #expect(options.imageEncoding == .losslessPNG)
+      #expect(options.structuredOutput == .jsonSchema(.init(strict: false)))
+      #expect(options.tools == .init(schema: .init(strict: false), parallelToolCalls: false))
+    }
+
+    for model in unifiedChatModels {
+      assertSharedOpenAI(model.options)
+    }
+    for model in unifiedResponsesModels {
+      assertSharedOpenAI(model.options)
+    }
+    // Dialect-specific and gateway presets remain intact alongside the shared OpenAIModelOptions helper.
+    #expect(unifiedChatModels[3].compatibleOptions == .deepSeek)
+    #expect(unifiedChatModels[4].compatibleOptions == .ollama)
+    #expect(unifiedResponsesModels[3].options.reasoningScope == .allTurns)
+    #expect(unifiedResponsesModels[3].compatibleOptions == .deepSeek)
   }
 }

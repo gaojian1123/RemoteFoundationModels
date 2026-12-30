@@ -818,8 +818,8 @@ struct RemoteHTTPClientTests {
       }
     }
 
-    // 2. Explicit 500 transient codes
-    for code in ["internal", "internal_error", "api_error", "server_error"] {
+    // 2. Explicit 500 transient codes (ambiguous "api_error" is intentionally excluded)
+    for code in ["internal", "internal_error", "server_error"] {
       let payload = try JSONObject.parse(#"{"error":{"code":"\#(code)","message":"Transient failure"}}"#)
       let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload, now: fixedNow)
       if case .remote(.serverError(let status, let providerCode, _, _)) = failure.classification {
@@ -829,6 +829,39 @@ struct RemoteHTTPClientTests {
       } else {
         Issue.record("Expected serverError(500) for \(code), got \(failure.classification)")
       }
+    }
+
+    // 2b. Real HTTP 500 or explicit numeric 500 with "api_error" remains retryable serverError(500)
+    let http500APIErrorTransport = StubHTTPTransport([
+      .json(statusCode: 500, body: #"{"type":"api_error","message":"Upstream internal failure"}"#)
+    ])
+    do {
+      _ = try await RemoteHTTPClient(transport: http500APIErrorTransport, retryPolicy: .disabled).data(
+        for: makeRequest()
+      )
+      Issue.record("Expected HTTP 500 serverError for real HTTP 500 api_error")
+    } catch let failure as RemoteHTTPFailure {
+      if case .remote(.serverError(let status, let providerCode, _, let msg)) = failure.classification {
+        #expect(status == 500)
+        #expect(providerCode == "api_error")
+        #expect(msg == "Upstream internal failure")
+        #expect(failure.classification.isRetryable == true)
+      } else {
+        Issue.record("Expected serverError(500), got \(failure.classification)")
+      }
+    }
+
+    let numeric500APIError = try JSONObject.parse(
+      #"{"type":"api_error","status":500,"message":"Embedded 500 api_error"}"#
+    )
+    let fNumeric500APIError = RemoteHTTPClient.decodeEmbeddedError(from: numeric500APIError, now: fixedNow)
+    if case .remote(.serverError(let status, let providerCode, _, let msg)) = fNumeric500APIError.classification {
+      #expect(status == 500)
+      #expect(providerCode == "api_error")
+      #expect(msg == "Embedded 500 api_error")
+      #expect(fNumeric500APIError.classification.isRetryable == true)
+    } else {
+      Issue.record("Expected serverError(500) for numeric 500 api_error, got \(fNumeric500APIError.classification)")
     }
 
     // 3. Explicit rate-limit and timeout codes
@@ -881,20 +914,51 @@ struct RemoteHTTPClientTests {
       Issue.record("Expected httpError(422), got \(f422.classification)")
     }
 
-    // 6. Statusless unknown/client errors MUST map to .responseInterrupted (NEVER fabricate 500!) and preserve providerCode
-    let statuslessCases: [(raw: String, expectedCode: String?)] = [
-      (#"{"error":{"code":"invalid_request","message":"Unsupported parameter"}}"#, "invalid_request"),
-      (#"{"error":{"code":"mystery_failure","message":"Unknown mid-stream failure"}}"#, "mystery_failure"),
-      (#"{"message":"Bare mid-stream failure"}"#, nil),
+    // 6. Statusless unknown/client errors (including ambiguous "api_error") MUST map to .responseInterrupted
+    //    (NEVER fabricate 500!) and preserve providerCode as a structured field without mutating message.
+    let statuslessCases: [(raw: String, expectedCode: String?, expectedMessage: String)] = [
+      (
+        #"{"type":"api_error","message":"Unsupported parameter: reasoning"}"#,
+        "api_error",
+        "Unsupported parameter: reasoning",
+      ),
+      (
+        #"{"error":{"type":"api_error","message":"Unsupported parameter: stream_options"}}"#,
+        "api_error",
+        "Unsupported parameter: stream_options",
+      ),
+      (
+        #"{"error":{"code":"invalid_request","message":"Unsupported parameter"}}"#,
+        "invalid_request",
+        "Unsupported parameter",
+      ),
+      (
+        #"{"error":{"code":"mystery_failure","message":"Unknown mid-stream failure"}}"#,
+        "mystery_failure",
+        "Unknown mid-stream failure",
+      ),
+      (
+        #"{"error":{"code":"   ","message":"Blank code failure"}}"#,
+        nil,
+        "Blank code failure",
+      ),
+      (
+        #"{"message":"Bare mid-stream failure"}"#,
+        nil,
+        "Bare mid-stream failure",
+      ),
     ]
-    for (raw, expectedCode) in statuslessCases {
+    for (raw, expectedCode, expectedMessage) in statuslessCases {
       let payload = try JSONObject.parse(raw)
       let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload, now: fixedNow)
-      if case .remote(.responseInterrupted(let message)) = failure.classification {
-        #expect(!message.isEmpty)
-        if let expectedCode {
-          #expect(message.contains("[\(expectedCode)]"))
-        }
+      if case .remote(let remote) = failure.classification,
+        case .responseInterrupted(let code, let message) = remote
+      {
+        #expect(code == expectedCode)
+        #expect(remote.providerCode == expectedCode)
+        #expect(message == expectedMessage)
+        #expect(remote.message == expectedMessage)
+        #expect(remote.statusCode == nil)
         #expect(failure.statusCode == nil)
         #expect(failure.rawBody == nil)
         #expect(failure.classification.isRetryable == false)
@@ -945,7 +1009,9 @@ struct RemoteHTTPClientTests {
       }
       Issue.record("Expected responseInterrupted failure")
     } catch let failure as RemoteHTTPFailure {
-      #expect(failure.classification == .remote(.responseInterrupted(message: "[invalid_request] Bad arg")))
+      #expect(
+        failure.classification
+          == .remote(.responseInterrupted(providerCode: "invalid_request", message: "Bad arg")))
       #expect(failure.statusCode == nil)
       #expect(failure.rawBody == nil)
       #expect(failure.hadCommittedOutput == false)
@@ -1822,6 +1888,18 @@ struct RemoteHTTPClientTests {
       #expect(!detail.contains("k=1"))
       #expect(detail.contains("https://example.test/v1"))
     }
+
+    let codedInterrupted = RemoteModelError.responseInterrupted(
+      providerCode: "api_error https://u:p@example.test/v1?k=1",
+      message: "secret https://u:p@example.test/v1?k=1",
+    )
+    #expect(codedInterrupted.statusCode == nil)
+    #expect(codedInterrupted.providerCode == "api_error https://u:p@example.test/v1?k=1")
+    #expect(!codedInterrupted.isRetryable)
+    #expect(codedInterrupted.description == "Response interrupted")
+    let redactedCoded = codedInterrupted.redactingDetails(EndpointURLResolver.redactingURLs(in:))
+    #expect(redactedCoded.providerCode == "api_error https://example.test/v1")
+    #expect(redactedCoded.message == "secret https://example.test/v1")
   }
 
   @Test("Detached watchdog triggers cleanly when stream is initiated from @MainActor")
@@ -2207,7 +2285,9 @@ struct RemoteHTTPClientTests {
     } catch let failure as RemoteHTTPFailure {
       #expect(failure.statusCode == nil)
       #expect(failure.shouldRetryHeader == true)
-      #expect(failure.classification == .remote(.responseInterrupted(message: "[invalid_request] Bad input")))
+      #expect(
+        failure.classification
+          == .remote(.responseInterrupted(providerCode: "invalid_request", message: "Bad input")))
     }
     #expect(t200ShouldRetry.recordedRequests.count == 1)
     #expect(virtualClock.retrySleeps.isEmpty)
@@ -2417,8 +2497,10 @@ struct RemoteHTTPClientTests {
       _ = try await endpoint.listModels(retryPolicy: .disabled)
       Issue.record("Expected a root-level Pydantic error during discovery")
     } catch let error as RemoteModelError {
-      guard case .responseInterrupted(let detail) = error else { throw error }
-      #expect(detail.contains("Invalid input"))
+      guard case .responseInterrupted(let code, let detail) = error else { throw error }
+      #expect(code == "value_error")
+      #expect(error.providerCode == "value_error")
+      #expect(detail == "Invalid input")
       #expect(!error.localizedDescription.contains("Invalid input"))
     }
   }

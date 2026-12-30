@@ -524,7 +524,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       _ = try await sseTask.value
       Issue.record("Expected RemoteModelError.responseInterrupted")
     } catch let error as RemoteModelError {
-      if case .responseInterrupted(let message) = error {
+      if case .responseInterrupted(_, let message) = error {
         #expect(error.statusCode == nil)
         #expect(message.contains("Stream aborted without HTTP status"))
       } else {
@@ -566,9 +566,11 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       try await failedSession.respond(to: Prompt("Trigger failed interaction"))
       Issue.record("Expected RemoteModelError.responseInterrupted")
     } catch let error as RemoteModelError {
-      if case .responseInterrupted(let message) = error {
+      if case .responseInterrupted(let code, let message) = error {
         #expect(error.statusCode == nil)
-        #expect(message.contains("Interaction failed without HTTP status"))
+        #expect(code == "custom_failure")
+        #expect(error.providerCode == "custom_failure")
+        #expect(message == "Interaction failed without HTTP status")
       } else {
         Issue.record("Expected responseInterrupted, got \(error)")
       }
@@ -845,7 +847,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     #expect(retryCleanTransport.recordedRequests.count == 2)
 
     // 7. Outer top-level `error` alongside an `interaction` object (both non-failed and failed)
-    //    preserves the outer classification and Retry-After instead of falling back to synthetic api_error.
+    //    preserves the outer classification and Retry-After instead of falling back to synthetic server_error.
     let outerWithInteractionTransport = StubHTTPTransport([
       .json(
         statusCode: 200,
@@ -890,7 +892,7 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     #expect(outerWithInteractionTransport.recordedRequests.count == 2)
 
     // 8. Flat failure with `status: "error"` preserves `code: 429` and `message` as rateLimited
-    //    (both unary JSON and `interaction.completed` SSE) instead of synthesizing `api_error`.
+    //    (both unary JSON and `interaction.completed` SSE) instead of synthesizing `server_error`.
     let flatStatusErrorSSE =
       "event: interaction.completed\n"
       + #"data: {"event_type":"interaction.completed","interaction":{"id":"int_flat_sse","status":"error","code":429,"message":"Flat SSE rate limit"}}"#

@@ -37,7 +37,7 @@ let proxy = try RemoteEndpoint.openRouter(
 
 ``OpenRouter/Region`` provides ``OpenRouter/Region/global`` (`https://openrouter.ai/api/v1`), ``OpenRouter/Region/eu`` (`https://eu.openrouter.ai/api/v1`), and ``OpenRouter/Region/us`` (`https://us.openrouter.ai/api/v1`). Non-blank `referer` and `title` values are attached as `HTTP-Referer` and `X-OpenRouter-Title` headers. Supplying a conflicting value in `extraHeaders` fails before dispatch with ``RemoteModelError/invalidConfiguration(message:)``.
 
-Call ``RemoteEndpoint/listModels(requestTimeout:retryPolicy:maxPages:)`` on the same ``OpenRouterEndpoint`` for model discovery. Catalog `GET .../models` requests carry your authentication and attribution headers without injecting inference-only routing fields.
+Call ``RemoteEndpoint/listModels(requestTimeout:retryPolicy:maxPages:)`` on the same ``OpenRouterEndpoint`` for full catalog discovery (`GET .../models`), or ``RemoteEndpoint/listUserModels(requestTimeout:retryPolicy:maxPages:)`` to list models filtered by the authenticated user's OpenRouter provider preferences (`GET .../models/user`). Both discovery methods carry your authentication and attribution headers without injecting inference-only routing fields.
 
 ### Upstream Provider Routing Preferences
 

@@ -119,6 +119,28 @@ extension RemoteEndpoint where API == OpenRouterAPI {
       transport: transport,
     )
   }
+
+  /// Lists models filtered by the authenticated user's OpenRouter provider preferences
+  /// (`GET .../models/user`).
+  ///
+  /// Uses the same authentication, attribution headers, pagination, timeout, retry, and error
+  /// contracts as `listModels(requestTimeout:retryPolicy:maxPages:)`, targeting OpenRouter's
+  /// user-filtered catalog endpoint.
+  ///
+  /// - Throws: The original error from a credential provider, `RemoteModelError`,
+  ///   underlying transport errors (such as `URLError`), or `CancellationError`.
+  public func listUserModels(
+    requestTimeout: Duration = .seconds(30),
+    retryPolicy: RetryPolicy = .default,
+    maxPages: Int = 20,
+  ) async throws -> [DiscoveredModel] {
+    try await listCatalogModels(
+      appendingPath: "models/user",
+      requestTimeout: requestTimeout,
+      retryPolicy: retryPolicy,
+      maxPages: maxPages,
+    )
+  }
 }
 
 private func mergeOpenRouterAttributionHeaders(

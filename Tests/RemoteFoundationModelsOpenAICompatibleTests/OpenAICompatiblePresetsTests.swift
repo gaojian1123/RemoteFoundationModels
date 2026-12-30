@@ -709,7 +709,7 @@ struct OpenAICompatiblePresetsTests {
           _ = try await session.respond(to: prompt)
           Issue.record("Expected responseInterrupted for DeepSeek finish_reason=\(reason) on \(prompt)")
         } catch let error as RemoteModelError {
-          guard case .responseInterrupted(let message) = error else {
+          guard case .responseInterrupted(_, let message) = error else {
             Issue.record("Expected responseInterrupted for \(reason) on \(prompt), got \(error)")
             continue
           }

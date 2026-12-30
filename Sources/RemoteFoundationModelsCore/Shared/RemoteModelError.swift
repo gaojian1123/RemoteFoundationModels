@@ -39,7 +39,7 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
   ///
   /// Structured-output truncation throws `GeneratedContent.ParsingError`, while length-limited
   /// free-text responses with emitted content complete with their accumulated text.
-  case responseInterrupted(message: String)
+  case responseInterrupted(providerCode: String? = nil, message: String)
   /// An HTTP redirect was refused by the transport's redirect policy.
   case redirectRefused(originalURL: URL, redirectedURL: URL, statusCode: Int)
   /// A transport authentication challenge (such as TLS server trust, client certificate,
@@ -88,6 +88,7 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
       .forbidden(_, let code, _),
       .quotaExceeded(_, let code, _),
       .incompatibleEndpoint(_, let code, _),
+      .responseInterrupted(let code, _),
       .serverError(_, let code, _, _),
       .httpError(_, let code, _, _):
       return code
@@ -95,7 +96,6 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
       .invalidRequest,
       .unsupportedEnvironment,
       .missingCredentials,
-      .responseInterrupted,
       .redirectRefused,
       .authenticationChallengeCancelled,
       .networkUnavailable,
@@ -120,7 +120,7 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
       .forbidden(_, _, let message),
       .quotaExceeded(_, _, let message),
       .incompatibleEndpoint(_, _, let message),
-      .responseInterrupted(let message),
+      .responseInterrupted(_, let message),
       .networkUnavailable(let message),
       .transportFailure(let message),
       .serverError(_, _, _, let message),
@@ -221,8 +221,8 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
       .quotaExceeded(statusCode: status, providerCode: code.map(redact), message: redact(message))
     case .incompatibleEndpoint(let status, let code, let message):
       .incompatibleEndpoint(statusCode: status, providerCode: code.map(redact), message: redact(message))
-    case .responseInterrupted(let message):
-      .responseInterrupted(message: redact(message))
+    case .responseInterrupted(let code, let message):
+      .responseInterrupted(providerCode: code.map(redact), message: redact(message))
     case .redirectRefused(let source, let target, let status):
       .redactedRedirect(from: source, to: target, statusCode: status)
     case .authenticationChallengeCancelled(let method, let host):
