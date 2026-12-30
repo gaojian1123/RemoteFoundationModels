@@ -4,13 +4,14 @@ set -euo pipefail
 # Canonical verification & guardrail script for RemoteFoundationModels.
 #
 # Usage:
-#   ./scripts/check.sh [--self-test] [--lint] [--test] [--release] [--platforms] [--docc] [--all] [--scratch-path <dir>]
+#   ./scripts/check.sh [--self-test] [--lint] [--test] [--release] [--platforms] [--docc] [--all] [--clean] [--scratch-path <dir>]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 MODE="all"
 SCRATCH_PATH=""
+CLEAN_DERIVED_DATA=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -40,6 +41,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --all)
       MODE="all"
+      shift
+      ;;
+    --clean)
+      CLEAN_DERIVED_DATA=1
       shift
       ;;
     --scratch-path)
@@ -444,6 +449,65 @@ def check_package_visibility(
 
 def effective_loc(raw: str) -> int:
     return sum(1 for _, code in strip_comments(raw) if code.strip())
+
+
+TOP_LEVEL_PUBLIC_TYPE_RE = re.compile(
+    r'^(?:@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?\s+)*public\s+(?:final\s+)?'
+    r'(?:struct|class|enum|protocol|actor|typealias)\s+([A-Za-z_][A-Za-z0-9_]*)',
+    re.MULTILINE,
+)
+PUBLIC_METHOD_RE = re.compile(
+    r'^\s+public\s+func\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(',
+    re.MULTILINE,
+)
+LOCAL_DECL_RE = re.compile(
+    r'^\s*(?:(?:public|internal|package|fileprivate|private|final|static|class|override|mutating|nonmutating)\s+)*'
+    r'(?:struct|class|enum|protocol|actor|typealias|func)\s+([A-Za-z_][A-Za-z0-9_]*)',
+    re.MULTILINE,
+)
+DOC_LINE_RE = re.compile(r'^\s*///(.*)$')
+DOCC_SYMBOL_LINK_RE = re.compile(r'``([^`\s]+)``')
+
+
+def extract_top_level_public_symbols(raw: str):
+    code = "\n".join(line for _, line in strip_comments(raw, redact_strings=True))
+    return set(TOP_LEVEL_PUBLIC_TYPE_RE.findall(code))
+
+
+def extract_public_methods(raw: str):
+    code = "\n".join(line for _, line in strip_comments(raw, redact_strings=True))
+    return set(PUBLIC_METHOD_RE.findall(code))
+
+
+def extract_local_declared_symbols(raw: str):
+    code = "\n".join(line for _, line in strip_comments(raw, redact_strings=True))
+    return set(LOCAL_DECL_RE.findall(code))
+
+
+def check_cross_target_docc_links(raw: str, rel_path: str, foreign_symbols, local_symbols):
+    violations = []
+    in_fence = False
+    for lineno, line in enumerate(raw.splitlines(), 1):
+        match = DOC_LINE_RE.match(line)
+        if not match:
+            in_fence = False
+            continue
+        doc = match.group(1)
+        if doc.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        for sym_match in DOCC_SYMBOL_LINK_RE.finditer(doc):
+            symbol = sym_match.group(1)
+            root = re.split(r'[/(\.]', symbol, maxsplit=1)[0]
+            if root in foreign_symbols and root not in local_symbols:
+                violations.append(
+                    f"[docc-cross-target-link] {rel_path}:{lineno}: double-backtick DocC link '``{symbol}``' "
+                    f"references a symbol from an upstream internal target; use single backticks '`{symbol}`' "
+                    f"or a target-qualified link"
+                )
+    return violations
 
 
 def extract_pr_label_check_namespace(workflow_path: str):
@@ -911,6 +975,37 @@ def run_self_tests(root: str):
             "empty change list should fall back to full mode",
         )
 
+    # Suite 8: [docc-cross-target-link] catches upstream double-backtick links in non-Core Swift doc comments
+    docc_foreign = {"RemoteModelOptions", "RemoteModelError", "OpenAIModelOptions", "listModels"}
+    docc_local = {"OpenAIChatCompletionsModel", "LocalShadow"}
+    docc_sample = "\n".join([
+        "/// Extends ``RemoteModelOptions`` with shared settings.",
+        "/// Throws ``RemoteModelError/invalidConfiguration(message:)`` on failure.",
+        "/// Same contract as ``listModels(requestTimeout:retryPolicy:maxPages:)``.",
+        "/// Extends ``OpenAIModelOptions`` directly.",
+        "/// Uses `RemoteModelOptions`, `RemoteModelError`, and `listModels(requestTimeout:retryPolicy:maxPages:)`.",
+        "/// Qualified link ``RemoteFoundationModelsCore/RemoteModelOptions`` is allowed.",
+        "/// Same-target link ``OpenAIChatCompletionsModel`` and local ``LocalShadow`` are allowed.",
+        "/// ```swift",
+        "/// // ``RemoteModelOptions`` inside a fenced code block is ignored",
+        "/// ```",
+        "// Regular comment ``RemoteModelOptions`` is ignored",
+    ])
+    docc_hits = check_cross_target_docc_links(
+        docc_sample,
+        "Sources/RemoteFoundationModelsOpenAICompatible/Sample.swift",
+        docc_foreign,
+        docc_local,
+    )
+    expect(
+        len(docc_hits) == 4
+        and any("Sample.swift:1:" in h for h in docc_hits)
+        and any("Sample.swift:2:" in h for h in docc_hits)
+        and any("Sample.swift:3:" in h for h in docc_hits)
+        and any("Sample.swift:4:" in h for h in docc_hits),
+        f"docc-cross-target-link mismatch: {docc_hits}",
+    )
+
     return failures
 
 
@@ -943,7 +1038,7 @@ if self_test_errors:
     sys.exit(1)
 
 if run_mode == "self-test":
-    print(f"Static guardrail self-tests PASSED (7 suites, {self_test_ms:.1f}ms).")
+    print(f"Static guardrail self-tests PASSED (8 suites, {self_test_ms:.1f}ms).")
     sys.exit(0)
 
 errors = []
@@ -1006,7 +1101,35 @@ if os.path.exists(git_dir):
         if base in (".env", ".env.local", "byok.env", "byok-matrix.env") or base.endswith(".env.local"):
             errors.append(f"[tracked-secret-file] {p}: secret env file must never be committed to git")
 
-# 5. Shell script syntax check
+# 5. Cross-target DocC double-backtick symbol links in non-Core Swift doc comments
+core_docc_symbols = set()
+for path in swift_files(["Sources/RemoteFoundationModelsCore"]):
+    raw = open(path, encoding="utf-8").read()
+    core_docc_symbols |= extract_top_level_public_symbols(raw)
+    if os.path.basename(path) == "RemoteEndpoint.swift":
+        core_docc_symbols |= extract_public_methods(raw)
+
+openai_docc_symbols = set()
+for path in swift_files(["Sources/RemoteFoundationModelsOpenAI"]):
+    openai_docc_symbols |= extract_top_level_public_symbols(open(path, encoding="utf-8").read())
+
+cross_target_foreign_symbols = {
+    "RemoteFoundationModelsOpenAI": core_docc_symbols,
+    "RemoteFoundationModelsGemini": core_docc_symbols,
+    "RemoteFoundationModelsOpenAICompatible": core_docc_symbols | openai_docc_symbols,
+}
+for target_name, foreign_syms in cross_target_foreign_symbols.items():
+    target_files = swift_files([f"Sources/{target_name}"])
+    local_syms = set()
+    target_contents = {}
+    for path in target_files:
+        raw = open(path, encoding="utf-8").read()
+        target_contents[path] = raw
+        local_syms |= extract_local_declared_symbols(raw)
+    for path, raw in target_contents.items():
+        errors.extend(check_cross_target_docc_links(raw, rel(path), foreign_syms, local_syms))
+
+# 6. Shell script syntax check
 for sh_path in sorted(glob.glob(os.path.join(repo_root, "scripts", "**", "*.sh"), recursive=True)):
     res = subprocess.run(["bash", "-n", sh_path], capture_output=True, text=True)
     if res.returncode != 0:
@@ -1029,7 +1152,7 @@ run_self_test() {
 }
 
 run_static_lint() {
-  echo "==> [lint] Running self-tests and checking platform isolation, testable-seam allowlist, file-size ceilings, secret files, and script syntax..."
+  echo "==> [lint] Running self-tests and checking platform isolation, testable-seam allowlist, DocC links, file-size ceilings, secret files, and script syntax..."
   run_static_python "lint"
 }
 
@@ -1123,15 +1246,21 @@ run_platform_builds() {
     return 1
   fi
 
-  local platforms_dir
-  platforms_dir="$(mktemp -d -t rfm-platforms-XXXXXX)"
-  trap 'rm -rf "$platforms_dir"' RETURN
+  local cache_dir="${SCRATCH_PATH:-$REPO_ROOT/.build}/xcode-check/platforms"
+  if [[ "$CLEAN_DERIVED_DATA" -eq 1 ]]; then
+    rm -rf "$cache_dir"
+  fi
+  mkdir -p "$cache_dir"
+
+  local logs_dir
+  logs_dir="$(mktemp -d -t rfm-platforms-logs-XXXXXX)"
+  trap 'rm -rf "$logs_dir"' RETURN
 
   local platforms=(iOS tvOS visionOS watchOS)
   local platform
   for platform in "${platforms[@]}"; do
-    local log_file="$platforms_dir/$platform.log"
-    local derived_dir="$platforms_dir/$platform"
+    local log_file="$logs_dir/$platform.log"
+    local derived_dir="$cache_dir/$platform"
 
     echo "==> [platforms/$platform] xcodebuild build-for-testing (generic/platform=$platform)..."
     set +e
@@ -1172,9 +1301,15 @@ run_docc() {
     return 1
   fi
 
-  local docc_dir
-  docc_dir="$(mktemp -d -t rfm-docc-XXXXXX)"
-  trap 'rm -rf "$docc_dir"' RETURN
+  local docc_dir="${SCRATCH_PATH:-$REPO_ROOT/.build}/xcode-check/docc"
+  if [[ "$CLEAN_DERIVED_DATA" -eq 1 ]]; then
+    rm -rf "$docc_dir"
+  fi
+  mkdir -p "$docc_dir"
+
+  local log_file
+  log_file="$(mktemp -t rfm-docc-XXXXXX.log)"
+  trap 'rm -f "$log_file"' RETURN
 
   echo "==> [docc] Running xcodebuild docbuild (RemoteFoundationModels) with --warnings-as-errors..."
   set +e
@@ -1186,14 +1321,19 @@ run_docc() {
       -derivedDataPath "$docc_dir" \
       -quiet \
       OTHER_DOCC_FLAGS="--warnings-as-errors"
-  )
+  ) >"$log_file" 2>&1
   local rc=$?
   set -e
 
   if [[ $rc -ne 0 ]]; then
-    echo "FAILED [docc] (exit $rc)." >&2
+    echo "FAILED [docc] (exit $rc). Relevant log:" >&2
+    grep -E '(error:|warning:|BUILD DOCUMENTATION FAILED|Unable to find a destination)' "$log_file" | tail -n 60 >&2 || true
+    echo "--- last 30 lines ---" >&2
+    tail -n 30 "$log_file" >&2
     return $rc
   fi
+
+  check_warnings "docc" "$log_file"
   echo "==> [docc] PASSED with zero warnings (RemoteFoundationModels)."
 }
 
@@ -1228,7 +1368,7 @@ case "$MODE" in
     run_format_lint
     run_tests
     run_release_build
-    run_platform_builds
     run_docc
+    run_platform_builds
     ;;
 esac

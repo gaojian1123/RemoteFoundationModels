@@ -40,7 +40,7 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 
 By default, `swift test` uses stubs and a local loopback HTTP server. It needs no API keys and doesn't contact external services.
 
-Run the full check suite locally before opening a pull request (static guardrails + self-tests, strict `swift format lint`, offline tests, Release build, Apple platform test builds for iOS/tvOS/visionOS/watchOS, and DocC `--warnings-as-errors`):
+Run the full check suite locally before opening a pull request (static guardrails + self-tests, strict `swift format lint`, offline tests, Release build, DocC `--warnings-as-errors`, and Apple platform test builds for iOS/tvOS/visionOS/watchOS):
 
 ```bash
 ./scripts/check.sh
@@ -52,7 +52,7 @@ To run only the fast cross-platform static guardrails (including self-tests) and
 ./scripts/check.sh --lint
 ```
 
-Individual stages can also be run with `--self-test`, `--test`, `--release`, `--platforms`, or `--docc`.
+Individual stages can also be run with `--self-test`, `--test`, `--release`, `--docc`, or `--platforms` (pass `--clean` to clear cached Xcode derived data under `.build/xcode-check`).
 
 On pull requests and pushes to `main`, CI skips macOS when changes are limited to root-level Markdown files, Markdown files under `docs/`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/*.yml`, or `.github/instructions/**/*.instructions.md`. If all changes are under `Sources/RemoteFoundationModels/Documentation.docc/`, macOS runs only `./scripts/check.sh --docc`. All other changes, including mixed or unclassified changes, run the full suite.
 

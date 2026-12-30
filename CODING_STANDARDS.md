@@ -27,3 +27,12 @@ Judgment-based review standards for `RemoteFoundationModels` covering defects me
 
 - Keep `normalizeNode` and client-side `validate*` checks aligned whenever retaining or adding structural keywords (such as object-valued `additionalProperties` or root `$ref` sibling `$defs`). Exercise strict objects, declaration-preserving schemas, and Gemini independently.
 - Cover every new or preserved schema shape with `assertSchemaInvariants` in `PreparedGenerationSchemaTests`.
+
+## 6. External Provider Claims & Read-Only Probing
+
+- Verify live behavior before implementing a provider-quirk workaround or acting on review feedback citing generated SDK/OpenAPI examples (shared response schemas routinely copy sibling endpoint paths). When credentials are present in the environment, probe zero-cost read-only endpoints (such as `GET /models` or `GET /models/user`) directly rather than inferring server behavior from schema examples.
+- Verify DocC and doc-comment claims about third-party endpoint defaults (such as default catalog filters, output modalities, or pagination contracts) against primary provider documentation or a live read-only response so docs state only confirmed defaults.
+
+## 7. Minimal `package` Seams
+
+- Restrict `package` declarations in `RemoteFoundationModelsCore` and `RemoteFoundationModelsOpenAI` to entry points with callers in another target. Keep single-file or same-target helpers and overloads `private` or `internal`, and omit unused default parameter values on internal or `package` helpers.
