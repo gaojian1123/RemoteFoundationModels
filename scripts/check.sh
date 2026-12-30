@@ -446,7 +446,7 @@ def effective_loc(raw: str) -> int:
     return sum(1 for _, code in strip_comments(raw) if code.strip())
 
 
-def extract_pr_label_check_namespace(workflow_path: str):
+def extract_embedded_python_namespace(workflow_path: str, module_name: str):
     content = open(workflow_path, encoding="utf-8").read()
     match = re.search(
         r"^(?P<indent>[ \t]*)python3 - <<'PY'\n(?P<body>.*?)\n(?P=indent)PY[ \t]*$",
@@ -467,9 +467,13 @@ def extract_pr_label_check_namespace(workflow_path: str):
             and call.func.attr == "exit"
         ):
             tree.body.pop()
-    namespace = {"__name__": "pr_label_check_self_test"}
+    namespace = {"__name__": module_name}
     exec(compile(tree, workflow_path, "exec"), namespace)
     return namespace
+
+
+def extract_pr_label_check_namespace(workflow_path: str):
+    return extract_embedded_python_namespace(workflow_path, "pr_label_check_self_test")
 
 
 def extract_ci_changes_classifier(workflow_path: str):
@@ -911,6 +915,264 @@ def run_self_tests(root: str):
             "empty change list should fall back to full mode",
         )
 
+    # Suite 8: .github/workflows/spi-xcode-monitor.yml embedded Python monitor
+    spi_workflow_path = os.path.join(root, ".github", "workflows", "spi-xcode-monitor.yml")
+    spi_ns = extract_embedded_python_namespace(spi_workflow_path, "spi_xcode_monitor_self_test")
+
+    expect(
+        spi_ns["compare_versions"]((27, 2, 0), (27, 2)) == 0
+        and spi_ns["compare_versions"]((27, 1, 9), (27, 2)) < 0
+        and spi_ns["compare_versions"]((27, 2, 1), (27, 2)) > 0
+        and spi_ns["compare_versions"]((28, 0), (27, 3)) > 0,
+        "SPI monitor version comparison must zero-pad tuples accurately",
+    )
+    expect(
+        spi_ns["format_version"]((27, 2, 0)) == "27.2"
+        and spi_ns["format_version"]((27, 0, 0)) == "27.0"
+        and spi_ns["format_version"]((27, 2, 1)) == "27.2.1",
+        "SPI monitor format_version should trim only trailing patch zero",
+    )
+    expect(
+        spi_ns["parse_swift_tools_version"]("// swift-tools-version: 6.4\nimport PackageDescription\n") == (6, 4),
+        "parse_swift_tools_version must extract major.minor from Package.swift",
+    )
+
+    sample_spi_swift = textwrap.dedent("""
+        extension SwiftVersion {
+            // static let v6_5: Self = .init(6, 5, 0)
+            static let v6_2: Self = .init(6, 2, 0)
+            static let v6_3: Self = .init(6, 3, 0)
+            static let v6_4: Self = .init(6, 4, 0)
+            static var allActive: [Self] {
+                [.v6_2, .v6_3, .v6_4] // .v6_5
+            }
+            var xcodeVersion: String? {
+                switch self {
+                    case .v6_2: return "Xcode 26.3"
+                    case .v6_3: return "Xcode 26.4"
+                    case .v6_4: return "Xcode 27.0"
+                    default: return nil
+                }
+            }
+        }
+    """)
+    parsed_active, parsed_decl = spi_ns["parse_spi_swift_version_config"](sample_spi_swift)
+    expect(
+        parsed_active == [(6, 2), (6, 3), (6, 4)] and parsed_decl.get((6, 4)) == (27, 0),
+        f"parse_spi_swift_version_config mismatch: active={parsed_active!r} decl={parsed_decl!r}",
+    )
+
+    sample_pkg_html = (
+        '<h3>Swift 6.4</h3><ul class="build-results">'
+        '<li class="row"><div class="row-labels"><strong>macOS (Xcode)</strong></div>'
+        '<div class="results"><div class="succeeded"><a href="/builds/AAA-111">Succeeded</a></div></div></li>'
+        '<li class="row"><div class="row-labels"><strong>Linux</strong></div>'
+        '<div class="results"><div class="failed"><a href="/builds/BBB-222">Failed</a></div></div></li>'
+        '</ul><h3>Footer</h3><li class="row"><div class="row-labels"><strong>iOS</strong></div>'
+        '<div class="results"><a href="/builds/CCC-333">Succeeded</a></div></li>'
+    )
+    parsed_pkg = spi_ns["parse_package_builds_html"](sample_pkg_html)
+    expect(
+        len(parsed_pkg.get((6, 4), [])) == 1
+        and parsed_pkg[(6, 4)][0]["path"] == "/builds/AAA-111"
+        and parsed_pkg[(6, 4)][0]["platform"] == "macOS (Xcode)",
+        f"parse_package_builds_html must keep only Apple builds in Swift sections: {parsed_pkg!r}",
+    )
+
+    sample_monitor_html = (
+        '<div class="build-monitor">'
+        '<a href="/builds/TRIG-1"><div class="row">'
+        '<div class="package-name"><h3>iOS<span> by Author</span></h3></div>'
+        '<div class="status other"><span>Triggered</span><small>1 minute ago</small></div>'
+        '<div class="reference"><span class="stable">1.0.0</span></div>'
+        '<div>Swift 6.4</div><div>iOS</div></div></a>'
+        '<a href="/builds/OK-2"><div class="row">'
+        '<div class="package-name"><h3>Swift 6.4<span> by Author</span></h3></div>'
+        '<div class="status ok"><span>Successful</span><small>5 minutes ago</small></div>'
+        '<div class="reference"><span class="beta">1.0.0</span></div>'
+        '<div>Swift 6.4</div><div>macOS (Xcode)</div></div></a>'
+        '<a href="/builds/LIN-3"><div class="row">'
+        '<div class="package-name"><h3>Pkg<span> by Author</span></h3></div>'
+        '<div class="status ok"><span>Successful</span><small>6 minutes ago</small></div>'
+        '<div>Swift 6.4</div><div>Linux</div></div></a>'
+        '</div>'
+    )
+    parsed_mon = spi_ns["parse_build_monitor_html"](sample_monitor_html)
+    expect(
+        len(parsed_mon.get((6, 4), [])) == 1
+        and parsed_mon[(6, 4)][0]["path"] == "/builds/OK-2"
+        and parsed_mon[(6, 4)][0]["platform"] == "macOS (Xcode)",
+        f"parse_build_monitor_html must skip Triggered/Linux and ignore package-name collisions: {parsed_mon!r}",
+    )
+
+    # Build detail: prefer DEVELOPER_DIR over summary label and ignore Build Log text
+    detail_dev_dir = spi_ns["parse_build_detail_html"](
+        "<h2>Build Information</h2>"
+        "<p><strong>Successful</strong> build of Pkg, with <strong>Swift 6.4</strong> for "
+        "<strong>macOS (Xcode)</strong> using <strong>Xcode 27.0</strong> on <strong>30 Dec 2026 03:12:39 UTC</strong>.</p>"
+        "<h3>Build Command</h3><pre><code>env DEVELOPER_DIR=/Applications/Xcode-27.2.0.app xcrun xcodebuild</code></pre>"
+        '<h3>Build Log</h3><pre id="build-log"><code>DEVELOPER_DIR=/Applications/Xcode-99.0.0.app</code></pre>'
+    )
+    expect(
+        detail_dev_dir["xcode_version"] == (27, 2, 0)
+        and detail_dev_dir["xcode_source"] == "developer_dir"
+        and detail_dev_dir["is_beta"] is False
+        and detail_dev_dir["swift_version"] == (6, 4)
+        and detail_dev_dir["built_at"] == "30 Dec 2026 03:12:39 UTC",
+        f"parse_build_detail_html should prefer Build Command DEVELOPER_DIR and stop at Build Log: {detail_dev_dir!r}",
+    )
+
+    detail_beta = spi_ns["parse_build_detail_html"](
+        "<h2>Build Information</h2>"
+        "<p>Successful build with <strong>Swift 6.4</strong> on <strong>30 Dec 2026 03:12:39 UTC</strong>.</p>"
+        "<h3>Build Command</h3><pre><code>env DEVELOPER_DIR=/Applications/Xcode-27.3.0-Beta.1.app xcrun swift build</code></pre>"
+    )
+    expect(
+        detail_beta["xcode_version"] == (27, 3, 0) and detail_beta["is_beta"] is True,
+        f"parse_build_detail_html must flag beta Xcode bundles: {detail_beta!r}",
+    )
+
+    # Rolling-upgrade safety: mixed 27.2 + 27.0 live samples must pick 27.0 (not ready)
+    sample_27_0 = {
+        "xcode_version": (27, 0, 0),
+        "is_beta": False,
+        "bundle_name": "Xcode-27.0.0.app",
+        "built_at": "30 Dec 2026 03:10:00 UTC",
+        "url": "https://swiftpackageindex.com/builds/OLD",
+        "platform": "iOS",
+        "status": "Successful",
+    }
+    sample_27_2 = {
+        "xcode_version": (27, 2, 0),
+        "is_beta": False,
+        "bundle_name": "Xcode-27.2.0.app",
+        "built_at": "30 Dec 2026 03:12:00 UTC",
+        "url": "https://swiftpackageindex.com/builds/NEW",
+        "platform": "macOS (Xcode)",
+        "status": "Successful",
+    }
+    sample_27_3 = {
+        "xcode_version": (27, 3, 0),
+        "is_beta": False,
+        "bundle_name": "Xcode-27.3.0.app",
+        "built_at": "30 Dec 2026 03:15:00 UTC",
+        "url": "https://swiftpackageindex.com/builds/NEW273",
+        "platform": "macOS (Xcode)",
+        "status": "Successful",
+    }
+    mixed_obs = spi_ns["select_authoritative_observation"]([sample_27_2, sample_27_0], [])
+    expect(
+        mixed_obs is not None and mixed_obs["xcode_version"] == (27, 0, 0),
+        f"mixed live samples must select minimum Xcode version: {mixed_obs!r}",
+    )
+
+    # Multi-Swift gating: Swift 6.4 on 27.0 + Swift 6.5 on 27.3 must NOT trigger
+    obs_64_old = spi_ns["select_authoritative_observation"]([sample_27_0], [])
+    obs_65_new = spi_ns["select_authoritative_observation"]([sample_27_3], [])
+    eval_multi_blocked = spi_ns["evaluate_spi_readiness"](
+        [(6, 4), (6, 5)],
+        {(6, 4): obs_64_old, (6, 5): obs_65_new},
+        {(6, 4): (27, 0), (6, 5): (27, 3)},
+    )
+    expect(
+        eval_multi_blocked["ready"] is False,
+        f"Swift 6.4 < 27.2 must block readiness even when Swift 6.5 >= 27.2: {eval_multi_blocked!r}",
+    )
+
+    # Beta Xcode >= 27.2 must NOT trigger
+    sample_beta = {**sample_27_3, "is_beta": True, "bundle_name": "Xcode-27.3.0-Beta.1.app"}
+    eval_beta = spi_ns["evaluate_spi_readiness"](
+        [(6, 4)],
+        {(6, 4): spi_ns["select_authoritative_observation"]([sample_beta], [])},
+        {},
+    )
+    expect(eval_beta["ready"] is False, f"beta Xcode must not mark SPI ready: {eval_beta!r}")
+
+    # Ready at 27.2 (tvos_ready=False) and ready at 27.3 (tvos_ready=True) + issue rendering
+    obs_27_2 = spi_ns["select_authoritative_observation"]([sample_27_2], [sample_27_0])
+    eval_27_2 = spi_ns["evaluate_spi_readiness"]([(6, 4)], {(6, 4): obs_27_2}, {(6, 4): (27, 0)})
+    expect(
+        eval_27_2["ready"] is True and eval_27_2["tvos_ready"] is False,
+        f"Xcode 27.2 must be ready with tvos_ready=False: {eval_27_2!r}",
+    )
+    issue_title, issue_body = spi_ns["render_issue_content"](
+        "gaojian1123/RemoteFoundationModels",
+        (6, 4),
+        eval_27_2,
+        [("Sources/RemoteFoundationModelsCore/Bridge/PromptFile.swift", 1)],
+    )
+    expect(
+        "Xcode 27.2" in issue_title
+        and spi_ns["ISSUE_MARKER"] in issue_body
+        and "still below **27.3**" in issue_body
+        and "PromptFile.swift" in issue_body
+        and "last recorded SPI build" in issue_body,
+        f"rendered 27.2 issue missing expected fields: title={issue_title!r}",
+    )
+
+    obs_27_3 = spi_ns["select_authoritative_observation"]([sample_27_3], [sample_27_3])
+    eval_27_3 = spi_ns["evaluate_spi_readiness"]([(6, 4)], {(6, 4): obs_27_3}, {(6, 4): (27, 3)})
+    expect(
+        eval_27_3["ready"] is True and eval_27_3["tvos_ready"] is True,
+        f"Xcode 27.3 must be ready with tvos_ready=True: {eval_27_3!r}",
+    )
+    _, issue_body_273 = spi_ns["render_issue_content"](
+        "gaojian1123/RemoteFoundationModels",
+        (6, 4),
+        eval_27_3,
+        [("Sources/RemoteFoundationModelsCore/Bridge/PromptFile.swift", 1)],
+    )
+    expect(
+        "tvOS compatibility build should now succeed too" in issue_body_273,
+        "rendered 27.3 issue should note tvOS readiness",
+    )
+
+    # Live repo guard scan sanity check (skips gracefully when guards are eventually removed)
+    with tempfile.TemporaryDirectory(prefix="rfm-spi-guard-selftest-") as tmp_repo:
+        os.makedirs(os.path.join(tmp_repo, "Sources", "A"))
+        with open(os.path.join(tmp_repo, "Sources", "A", "One.swift"), "w", encoding="utf-8") as fh:
+            fh.write("// #if canImport(FoundationModels, _version: 2.1.14)\n#if canImport(FoundationModels, _version: 2.1.14)\n#endif\n")
+        found_guards = spi_ns["find_guard_occurrences"](tmp_repo)
+        expect(
+            found_guards == [("Sources/A/One.swift", 1)],
+            f"find_guard_occurrences must ignore commented directives and count active ones: {found_guards!r}",
+        )
+
+    # Deduplication: skip PR entries even if body contains marker, follow Link rel="next", match closed issues
+    orig_gh_req = spi_ns["github_request_json"]
+    try:
+        page1_url = "https://api.github.com/repos/gaojian1123/RemoteFoundationModels/issues?state=all&per_page=100"
+        page2_url = "https://api.github.com/repos/gaojian1123/RemoteFoundationModels/issues?state=all&per_page=100&page=2"
+
+        def fake_gh_req(url, token, method="GET", payload=None):
+            if url == page1_url:
+                return (
+                    [
+                        {"number": 70, "state": "open", "pull_request": {}, "body": spi_ns["ISSUE_MARKER"]},
+                        {"number": 69, "state": "open", "body": "Unrelated issue"},
+                    ],
+                    {"link": f'<{page1_url}>; rel="prev", <{page2_url}>; rel="next"'},
+                )
+            if url == page2_url:
+                return (
+                    [{"number": 68, "state": "closed", "body": f"{spi_ns['ISSUE_MARKER']}\nTracked"}],
+                    {},
+                )
+            raise AssertionError(f"Unexpected GitHub API URL: {url}")
+
+        spi_ns["github_request_json"] = fake_gh_req
+        matched_issue = spi_ns["find_existing_monitor_issue"](
+            "gaojian1123/RemoteFoundationModels",
+            "dummy-token",
+            "https://api.github.com",
+        )
+        expect(
+            matched_issue is not None and matched_issue["number"] == 68 and matched_issue["state"] == "closed",
+            f"find_existing_monitor_issue must skip PRs, paginate Link headers, and match closed issues: {matched_issue!r}",
+        )
+    finally:
+        spi_ns["github_request_json"] = orig_gh_req
+
     return failures
 
 
@@ -943,7 +1205,7 @@ if self_test_errors:
     sys.exit(1)
 
 if run_mode == "self-test":
-    print(f"Static guardrail self-tests PASSED (7 suites, {self_test_ms:.1f}ms).")
+    print(f"Static guardrail self-tests PASSED (8 suites, {self_test_ms:.1f}ms).")
     sys.exit(0)
 
 errors = []
