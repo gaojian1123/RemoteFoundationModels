@@ -261,8 +261,21 @@
       )
       let decodedImageWithInternal = try GeneratedImage(rawImageWithInternal)
       let plainImage = GeneratedImage(id: "img-eq", contentType: .png, data: pngBytes, revisedPrompt: "Cat")
+      let differentTailImage = GeneratedImage(
+        id: "img-eq",
+        contentType: .png,
+        data: Data(repeating: 0xAA, count: 128) + Data([0x01]),
+        revisedPrompt: "Cat",
+      )
+      let differentTailImage2 = GeneratedImage(
+        id: "img-eq",
+        contentType: .png,
+        data: Data(repeating: 0xAA, count: 128) + Data([0x02]),
+        revisedPrompt: "Cat",
+      )
       #expect(decodedImageWithInternal == plainImage)
       #expect(Set([decodedImageWithInternal, plainImage]).count == 1)
+      #expect(Set([differentTailImage, differentTailImage2]).count == 2)
 
       let rawAudioWithInternal = Transcript.DataEntry(
         id: "aud-eq",

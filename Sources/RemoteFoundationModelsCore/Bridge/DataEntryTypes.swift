@@ -255,11 +255,12 @@ public struct GeneratedImage: Sendable, Hashable {
       && lhs.source == rhs.source
   }
 
-  /// Hashes public image fields, ignoring hidden internal replay metadata.
+  /// Hashes public image fields in constant time, ignoring hidden internal replay metadata.
   public func hash(into hasher: inout Hasher) {
     hasher.combine(id)
     hasher.combine(contentType)
-    hasher.combine(data)
+    hasher.combine(data.count)
+    hasher.combine(data.prefix(64))
     hasher.combine(revisedPrompt)
     hasher.combine(isPartial)
     hasher.combine(partialIndex)
@@ -393,11 +394,12 @@ public struct GeneratedAudio: Sendable, Hashable {
       && lhs.voice == rhs.voice
   }
 
-  /// Hashes public audio fields, ignoring hidden internal replay metadata.
+  /// Hashes public audio fields in constant time, ignoring hidden internal replay metadata.
   public func hash(into hasher: inout Hasher) {
     hasher.combine(id)
     hasher.combine(contentType)
-    hasher.combine(data)
+    hasher.combine(data.count)
+    hasher.combine(data.prefix(64))
     hasher.combine(transcript)
     hasher.combine(sampleRate)
     hasher.combine(channels)

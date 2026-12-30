@@ -35,9 +35,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
     ///   value, or `hostedTools` contains duplicate kinds or invalid tool parameters.
     public init(configuration: Configuration) throws {
       try EndpointURLResolver.validate(modelID: configuration.id)
-      let trimmedVersion = try configuration.apiVersion.requireNonBlankRawValue(
-        message: "Gemini API version must not be empty."
-      )
+      let trimmedVersion = try configuration.apiVersion.validatedPathSegment()
       if configuration.options.functionCallArguments == .streaming,
         trimmedVersion != GeminiAPIVersion.v1beta.rawValue
       {

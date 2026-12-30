@@ -23,6 +23,25 @@ public struct GeminiAPIVersion: RawRepresentable, ExpressibleByStringLiteral, Se
 
   /// Default API version segment (`.v1beta`).
   public static let `default`: Self = .v1beta
+
+  /// Validates that this API version is a single non-empty URL path segment without separators or traversal.
+  func validatedPathSegment() throws -> String {
+    let trimmed = trimmedRawValue
+    guard !trimmed.isEmpty,
+      trimmed != ".",
+      trimmed != "..",
+      !trimmed.contains("/"),
+      !trimmed.contains("\\"),
+      !trimmed.contains("?"),
+      !trimmed.contains("#"),
+      !trimmed.contains(where: \.isWhitespace)
+    else {
+      throw RemoteModelError.invalidConfiguration(
+        message: "Gemini API version must be a single non-empty path segment."
+      )
+    }
+    return trimmed
+  }
 }
 
 /// The native Gemini protocol family tag, serving Interactions and versioned model discovery.
@@ -66,7 +85,7 @@ extension RemoteEndpoint where API == GeminiAPI {
         authentication: authentication,
         extraHeaders: extraHeaders,
         transport: transport,
-        throwOnBlankVersion: false,
+        throwOnInvalidVersion: false,
       )
     else {
       preconditionFailure("Invalid built-in Gemini endpoint.")
@@ -80,7 +99,7 @@ extension RemoteEndpoint where API == GeminiAPI {
   /// then `models` or `interactions`, even if the prefix already contains these segments.
   ///
   /// - Throws: `RemoteModelError.invalidConfiguration(message:)` for an invalid HTTP(S) address
-  ///   or blank `apiVersion`.
+  ///   or invalid `apiVersion`.
   public static func gemini(
     baseURL: URL,
     apiVersion: GeminiAPIVersion = .v1beta,
@@ -94,7 +113,7 @@ extension RemoteEndpoint where API == GeminiAPI {
       authentication: authentication,
       extraHeaders: extraHeaders,
       transport: transport,
-      throwOnBlankVersion: true,
+      throwOnInvalidVersion: true,
     )
   }
 
@@ -104,19 +123,21 @@ extension RemoteEndpoint where API == GeminiAPI {
     authentication: RemoteAuthentication,
     extraHeaders: [String: String],
     transport: any HTTPTransport,
-    throwOnBlankVersion: Bool,
+    throwOnInvalidVersion: Bool,
   ) throws -> Self {
-    let trimmedVersion = apiVersion.trimmedRawValue
+    let versionSegment: String
+    let storedVersion: GeminiAPIVersion
     let versionError: String?
-    if trimmedVersion.isEmpty {
-      if throwOnBlankVersion {
-        try apiVersion.requireNonBlankRawValue(message: "Gemini API version must not be empty.")
-      }
-      versionError = "Gemini API version must not be empty."
-    } else {
+    do {
+      versionSegment = try apiVersion.validatedPathSegment()
+      storedVersion = GeminiAPIVersion(rawValue: versionSegment)
       versionError = nil
+    } catch let error as RemoteModelError {
+      if throwOnInvalidVersion { throw error }
+      versionSegment = apiVersion.rawValue
+      storedVersion = apiVersion
+      versionError = error.message ?? error.description
     }
-    let versionSegment = trimmedVersion.isEmpty ? apiVersion.rawValue : trimmedVersion
     let prefix = try EndpointURLResolver.requestPrefix(baseURL)
       .appending(path: versionSegment, directoryHint: .notDirectory)
     let models = prefix.appending(path: "models", directoryHint: .notDirectory)
@@ -132,7 +153,7 @@ extension RemoteEndpoint where API == GeminiAPI {
     return try Self(
       baseURL: baseURL,
       customPayload: GeminiInferenceRoutes(
-        apiVersion: apiVersion,
+        apiVersion: storedVersion,
         interactions: InferenceRoute(prefix: prefix, path: "interactions"),
       ),
       authentication: authentication,

@@ -30,7 +30,6 @@ extension RemoteModelConfigurable {
 /// ``RemoteModelConfigurable``, allowing direct mutations such as
 /// `$0.execution.retryPolicy = .disabled` alongside whole-value assignment to ``options`` and
 /// optional ``tokenUsageObserver`` registration.
-@dynamicMemberLookup
 public struct RemoteModelConfiguration<Options: Sendable>: RemoteModelConfigurable {
   /// Protocol options seeded with the endpoint's defaults.
   public var options: Options

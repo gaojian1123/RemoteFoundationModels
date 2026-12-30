@@ -85,7 +85,7 @@ struct GeminiInteractionsConfigurationTests {
 
   @Test("Open Gemini wire structs, FileSearch, and duplicate hosted tools validate eagerly in endpoint/Executor.init")
   func openWireStructsAndEagerExecutorValidation() async throws {
-    // 1. Custom GeminiAPIVersion string literal works and blank is rejected cleanly.
+    // 1. Custom GeminiAPIVersion string literal works, whitespace normalizes consistently, and invalid segments are rejected.
     let customProxy = try #require(URL(string: "https://proxy.example.test"))
     let customVersionEndpoint: RemoteEndpoint<GeminiAPI> = try RemoteEndpoint.gemini(
       baseURL: customProxy,
@@ -97,36 +97,47 @@ struct GeminiInteractionsConfigurationTests {
       customVersionEndpoint.interactionsModel(id: "m").endpointURL.absoluteString
         == "https://proxy.example.test/v1alpha/interactions")
 
-    for blank in ["", "   \n"] {
+    let paddedEndpoint = RemoteEndpoint.gemini(apiVersion: " v1beta ", authentication: .none)
+    let canonicalEndpoint = RemoteEndpoint.gemini(apiVersion: .v1beta, authentication: .none)
+    #expect(paddedEndpoint.apiVersion == .v1beta)
+    #expect(paddedEndpoint.interactionsModel(id: "m").apiVersion == .v1beta)
+    #expect(
+      paddedEndpoint.interactionsModel(id: "m").executorConfiguration
+        == canonicalEndpoint.interactionsModel(id: "m").executorConfiguration)
+
+    let invalidVersions = [
+      "", "   \n", ".", "..", "../../tenant-b/v1", "v1beta/models", "v1\\evil", "v1?a=1", "v1#frag", "v1 beta",
+    ]
+    for badVersion in invalidVersions {
       do {
         _ = try RemoteEndpoint.gemini(
           baseURL: customProxy,
-          apiVersion: GeminiAPIVersion(rawValue: blank),
+          apiVersion: GeminiAPIVersion(rawValue: badVersion),
           authentication: .none,
         )
-        Issue.record("Expected invalidConfiguration for blank GeminiAPIVersion with baseURL")
+        Issue.record("Expected invalidConfiguration for GeminiAPIVersion '\(badVersion)' with baseURL")
       } catch RemoteModelError.invalidConfiguration {
         // expected
       }
 
       // Non-throwing built-in overload never crashes and fails cleanly on listModels and Executor.init.
       let transport = StubHTTPTransport()
-      let builtInBlank = RemoteEndpoint.gemini(
-        apiVersion: GeminiAPIVersion(rawValue: blank),
+      let builtInInvalid = RemoteEndpoint.gemini(
+        apiVersion: GeminiAPIVersion(rawValue: badVersion),
         authentication: .none,
         transport: transport,
       )
       do {
-        _ = try await builtInBlank.listModels()
-        Issue.record("Expected invalidConfiguration on listModels for blank GeminiAPIVersion")
+        _ = try await builtInInvalid.listModels()
+        Issue.record("Expected invalidConfiguration on listModels for GeminiAPIVersion '\(badVersion)'")
       } catch RemoteModelError.invalidConfiguration {
         // expected
       }
       do {
         _ = try GeminiInteractionsModel.Executor(
-          configuration: builtInBlank.interactionsModel(id: "m").executorConfiguration
+          configuration: builtInInvalid.interactionsModel(id: "m").executorConfiguration
         )
-        Issue.record("Expected invalidConfiguration on Executor.init for blank GeminiAPIVersion")
+        Issue.record("Expected invalidConfiguration on Executor.init for GeminiAPIVersion '\(badVersion)'")
       } catch RemoteModelError.invalidConfiguration {
         // expected
       }

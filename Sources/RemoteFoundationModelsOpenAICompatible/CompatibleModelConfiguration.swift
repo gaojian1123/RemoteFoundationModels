@@ -5,7 +5,6 @@ public import RemoteFoundationModelsCore
 ///
 /// Protocol option properties on ``options`` are forwarded via `@dynamicMemberLookup`, while
 /// gateway wire variations live under ``compatible``.
-@dynamicMemberLookup
 public struct CompatibleModelConfiguration<Options: Sendable, CompatibleOptions: Sendable>: RemoteModelConfigurable {
   /// Protocol options seeded with the endpoint preset's defaults.
   public var options: Options
@@ -30,7 +29,6 @@ extension OpenRouter {
   ///
   /// Protocol option properties on ``options`` are forwarded via `@dynamicMemberLookup`, while
   /// OpenRouter routing, fallback, and reasoning-replay preferences live under ``openRouter``.
-  @dynamicMemberLookup
   public struct ModelConfiguration<Options: Sendable>: RemoteModelConfigurable {
     /// Protocol options seeded with the dialect's defaults.
     public var options: Options

@@ -1239,6 +1239,7 @@ struct OpenAIHostedToolsAndMediaTests {
       hostedTools: [
         .webSearch(
           .init(
+            userLocation: .init(city: "Tokyo", country: "JP", region: "Tokyo", timezone: "Asia/Tokyo"),
             searchContentTypes: [.image, .text],
             imageSettings: .init(maxResults: 3, caption: true),
             returnTokenBudget: .unlimited,
@@ -1282,8 +1283,14 @@ struct OpenAIHostedToolsAndMediaTests {
           "code_interpreter_call.outputs",
         ])
 
-    // Verify web_search wire fields.
+    // Verify web_search wire fields (including flat Responses user_location shape).
     let wsTool = try #require(body["tools"]?[0])
+    #expect(wsTool["user_location"]?["type"] == .string("approximate"))
+    #expect(wsTool["user_location"]?["city"] == .string("Tokyo"))
+    #expect(wsTool["user_location"]?["country"] == .string("JP"))
+    #expect(wsTool["user_location"]?["region"] == .string("Tokyo"))
+    #expect(wsTool["user_location"]?["timezone"] == .string("Asia/Tokyo"))
+    #expect(wsTool["user_location"]?["approximate"] == nil)
     #expect(wsTool["search_content_types"] == .array([.string("image"), .string("text")]))
     #expect(wsTool["image_settings"]?["max_results"] == .integer(3))
     #expect(wsTool["image_settings"]?["caption"] == .bool(true))
