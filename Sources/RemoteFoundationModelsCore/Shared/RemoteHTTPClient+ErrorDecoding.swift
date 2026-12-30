@@ -419,7 +419,7 @@ extension RemoteHTTPClient {
             message: message,
           ))
       }
-      if !loweredCodes.isDisjoint(with: ["internal", "internal_error", "api_error", "server_error"]) {
+      if !loweredCodes.isDisjoint(with: ["internal", "internal_error", "server_error"]) {
         return .remote(
           .serverError(
             statusCode: 500,
@@ -441,11 +441,10 @@ extension RemoteHTTPClient {
         ))
     }
 
-    // 11. Statusless unknown/client mid-stream errors never fabricate HTTP 500; preserve providerCode in message.
-    if let code = effectiveCode, !code.isEmpty, !message.contains("[\(code)]") {
-      return .remote(.responseInterrupted(message: "[\(code)] \(message)"))
-    }
-    return .remote(.responseInterrupted(message: message))
+    // 11. Statusless unknown/client mid-stream errors never fabricate HTTP 500; preserve providerCode directly.
+    let trimmedCode = effectiveCode?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let normalizedCode = trimmedCode?.isEmpty == false ? trimmedCode : nil
+    return .remote(.responseInterrupted(providerCode: normalizedCode, message: message))
   }
 
   // MARK: - Payload Extraction (OpenAI, Google Interactions, Google RPC, SSE)

@@ -104,19 +104,24 @@ let metaModel = metaEndpoint.compatibleResponsesModel(id: "llama-4-maverick") {
 
 ### Mixing Official and Gateway Models
 
-Because every OpenAI model remains concrete ``OpenAIResponsesModel`` or ``OpenAIChatCompletionsModel`` and all three configuration containers conform to ``RemoteModelConfigurable``, official and gateway instances share generic configuration helpers, collections, sessions, and read-back inspection:
+Because every OpenAI model remains concrete ``OpenAIResponsesModel`` or ``OpenAIChatCompletionsModel``, all three configuration containers conform to ``RemoteModelConfigurable``, and both OpenAI options types conform to ``OpenAIModelOptions`` (extending ``RemoteModelOptions``), official and gateway instances share generic configuration helpers across both Chat Completions and Responses alongside collections, sessions, and read-back inspection:
 
 ```swift
-func applyCommon<C: RemoteModelConfigurable<OpenAIChatCompletionsModel.Options>>(_ config: inout C) {
+func applyCommonOpenAI<C: RemoteModelConfigurable>(
+  _ config: inout C
+) where C.Options: OpenAIModelOptions {
   config.execution.retryPolicy = .disabled
+  config.structuredOutput = .jsonSchema(.init(strict: false))
+  config.tools.schema.strict = false
   config.tokenUsageObserver = usageObserver
 }
 
 let chatModels: [OpenAIChatCompletionsModel] = [
-  openAI.chatModel(id: "gpt-6-luna", configure: applyCommon),
-  openRouter.chatModel(id: "openai/gpt-6-luna", configure: applyCommon),
-  RemoteEndpoint.ollama().chatModel(id: "qwen3:8b", configure: applyCommon),
+  openAI.chatModel(id: "gpt-6-luna", configure: applyCommonOpenAI),
+  openRouter.chatModel(id: "openai/gpt-6-luna", configure: applyCommonOpenAI),
+  RemoteEndpoint.ollama().chatModel(id: "qwen3:8b", configure: applyCommonOpenAI),
 ]
+let responsesModel = openRouter.responsesModel(id: "openai/gpt-6.2-sol", configure: applyCommonOpenAI)
 
 for model in chatModels {
   if let compat = model.compatibleOptions {

@@ -117,6 +117,7 @@ let routed = openRouter.responsesModel(
 - ``GeminiInteractionsModel``
 - ``GeminiInteractionsModel/Executor``
 - ``ModelSupport``
+- ``RemoteModelOptions``
 - ``RemoteModelConfigurable``
 - ``RemoteModelConfiguration``
 
@@ -127,6 +128,7 @@ let routed = openRouter.responsesModel(
 
 ### OpenAI Options
 
+- ``OpenAIModelOptions``
 - ``OpenAIChatCompletionsModel/Options``
 - ``OpenAIChatCompletionsModel/AudioOutput``
 - ``OpenAIChatCompletionsModel/AudioReplay``

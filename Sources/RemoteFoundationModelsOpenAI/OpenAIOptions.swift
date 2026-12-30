@@ -148,9 +148,21 @@ public struct OpenAIToolOptions: Sendable, Hashable {
   }
 }
 
+/// Shared protocol adopted by OpenAI Chat Completions and OpenAI Responses options types.
+///
+/// Extends `RemoteModelOptions` with structured-output and function-tool settings shared by
+/// both OpenAI wire dialects, allowing a single generic helper to configure Chat Completions
+/// and Responses models across official and gateway endpoints.
+public protocol OpenAIModelOptions: RemoteModelOptions {
+  /// Format and schema constraints for structured answers.
+  var structuredOutput: OpenAIStructuredOutput { get set }
+  /// Function parameters, strictness, and parallelism.
+  var tools: OpenAIToolOptions { get set }
+}
+
 extension OpenAIChatCompletionsModel {
   /// Pure-value options for `OpenAIChatCompletionsModel`.
-  public struct Options: Sendable, Hashable {
+  public struct Options: OpenAIModelOptions {
     /// Inference timeouts and retries.
     public var execution: ExecutionPolicy
     /// Local encoding for images when the model supports vision.
@@ -192,7 +204,7 @@ extension OpenAIChatCompletionsModel {
 
 extension OpenAIResponsesModel {
   /// Pure-value options for `OpenAIResponsesModel`.
-  public struct Options: Sendable, Hashable {
+  public struct Options: OpenAIModelOptions {
     /// Inference timeouts and retries.
     public var execution: ExecutionPolicy
     /// Local encoding for images when the model supports vision.

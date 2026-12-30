@@ -731,7 +731,7 @@ final class GeminiStreamTranslator {
         })
       {
         throw attempt.decodeEmbeddedError(from: [
-          "error": ["code": "api_error", "message": "Gemini interaction failed."]
+          "error": ["code": "server_error", "message": "Gemini interaction failed."]
         ])
       }
       throw attempt.decodeEmbeddedError(from: root)

@@ -77,6 +77,22 @@ extension RemoteEndpoint where API: OpenAICompatibleAPI {
       catalog: catalog,
     )
   }
+
+  package func listCatalogModels(
+    appendingPath path: String,
+    requestTimeout: Duration,
+    retryPolicy: RetryPolicy,
+    maxPages: Int,
+  ) async throws -> [DiscoveredModel] {
+    let prefix = try EndpointURLResolver.requestPrefix(baseURL)
+    let url = prefix.appending(path: path, directoryHint: .notDirectory)
+    return try await listModels(
+      startingAt: url,
+      requestTimeout: requestTimeout,
+      retryPolicy: retryPolicy,
+      maxPages: maxPages,
+    )
+  }
 }
 
 extension RemoteEndpoint where API == OpenAIAPI {
@@ -211,6 +227,20 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
     retryPolicy: RetryPolicy = .default,
     maxPages: Int = 20,
   ) async throws -> [DiscoveredModel] {
+    try await listModels(
+      startingAt: catalog.url,
+      requestTimeout: requestTimeout,
+      retryPolicy: retryPolicy,
+      maxPages: maxPages,
+    )
+  }
+
+  private func listModels(
+    startingAt initialURL: URL,
+    requestTimeout: Duration,
+    retryPolicy: RetryPolicy,
+    maxPages: Int,
+  ) async throws -> [DiscoveredModel] {
     try Task.checkCancellation()
     if let configurationError = catalog.configurationError {
       throw RemoteModelError.invalidConfiguration(message: configurationError)
@@ -221,7 +251,7 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
     var collected: [DiscoveredModel] = []
     var seenModelIDs: Set<String> = []
     var seenPageURLs: Set<String> = []
-    var currentURL: URL? = catalog.url
+    var currentURL: URL? = initialURL
 
     for _ in 0..<max(1, maxPages) {
       try Task.checkCancellation()

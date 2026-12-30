@@ -264,4 +264,102 @@ struct OpenRouterEndpointTests {
     #expect(authCalls.withLock { $0 } == 0)
     #expect(transport.recordedRequests.isEmpty)
   }
+
+  @Test("listUserModels targets GET .../models/user across regions, proxies, pagination, and pre-auth conflicts")
+  func listUserModelsDiscovery() async throws {
+    let page1 =
+      #"{"data":[{"id":"anthropic/claude-sonnet-4","name":"Claude Sonnet 4","context_length":200000,"supported_parameters":["tools","reasoning"]}],"links":{"next":"user?page=2"}}"#
+    let page2 =
+      #"{"data":[{"id":"anthropic/claude-sonnet-4"},{"id":"openai/gpt-5.2","supported_parameters":["structured_outputs"]}]}"#
+    let euBody = #"{"data":[{"id":"mistralai/mistral-large"}]}"#
+    let usBody = #"{"data":[{"id":"meta-llama/llama-4-maverick"}]}"#
+    let proxyBody = #"{"data":[{"id":"google/gemini-2.5-flash"}]}"#
+    let transport = StubHTTPTransport([
+      .json(body: page1),
+      .json(body: page2),
+      .json(body: euBody),
+      .json(body: usBody),
+      .json(body: proxyBody),
+      .json(statusCode: 401, body: #"{"error":{"code":"invalid_api_key","message":"Bad key"}}"#),
+    ])
+
+    let globalEndpoint = RemoteEndpoint.openRouter(
+      authentication: .apiKey("sk-or-user"),
+      referer: "https://myapp.example.test",
+      title: "My App",
+      transport: transport,
+    )
+    let euEndpoint = RemoteEndpoint.openRouter(
+      region: .eu,
+      authentication: .apiKey("sk-or-eu"),
+      transport: transport,
+    )
+    let usEndpoint = RemoteEndpoint.openRouter(
+      region: .us,
+      authentication: .apiKey("sk-or-us"),
+      transport: transport,
+    )
+    let proxyURL = try #require(URL(string: "https://proxy.example.test/openrouter/v1?tenant=A%2BB#frag"))
+    let proxyEndpoint = try RemoteEndpoint.openRouter(
+      baseURL: proxyURL,
+      authentication: .apiKey("sk-or-proxy"),
+      transport: transport,
+    )
+
+    let globalUserModels = try await globalEndpoint.listUserModels(retryPolicy: .disabled)
+    #expect(globalUserModels.map(\.id) == ["anthropic/claude-sonnet-4", "openai/gpt-5.2"])
+    #expect(globalUserModels[0].contextWindow == 200_000)
+    #expect(globalUserModels[0].supportsToolCalling == true)
+    #expect(globalUserModels[0].supportsReasoning == true)
+    #expect(globalUserModels[1].supportsStructuredOutput == true)
+
+    let euUserModels = try await euEndpoint.listUserModels(retryPolicy: .disabled)
+    #expect(euUserModels.map(\.id) == ["mistralai/mistral-large"])
+
+    let usUserModels = try await usEndpoint.listUserModels(retryPolicy: .disabled)
+    #expect(usUserModels.map(\.id) == ["meta-llama/llama-4-maverick"])
+
+    let proxyUserModels = try await proxyEndpoint.listUserModels(retryPolicy: .disabled)
+    #expect(proxyUserModels.map(\.id) == ["google/gemini-2.5-flash"])
+
+    await #expect {
+      _ = try await globalEndpoint.listUserModels(retryPolicy: .disabled)
+    } throws: { error in
+      guard case RemoteModelError.unauthorized(let status, let code, _) = error else { return false }
+      return status == 401 && code == "invalid_api_key"
+    }
+
+    let requests = transport.recordedRequests
+    #expect(requests.count == 6)
+    #expect(requests[0].method == "GET")
+    #expect(requests[0].url.absoluteString == "https://openrouter.ai/api/v1/models/user")
+    #expect(requests[0].body == nil)
+    #expect(requests[0].headers["Authorization"] == "Bearer sk-or-user")
+    #expect(requests[0].headers["HTTP-Referer"] == "https://myapp.example.test")
+    #expect(requests[0].headers["X-OpenRouter-Title"] == "My App")
+    #expect(requests[1].url.absoluteString == "https://openrouter.ai/api/v1/models/user?page=2")
+    #expect(requests[2].url.absoluteString == "https://eu.openrouter.ai/api/v1/models/user")
+    #expect(requests[3].url.absoluteString == "https://us.openrouter.ai/api/v1/models/user")
+    #expect(requests[4].url.absoluteString == "https://proxy.example.test/openrouter/v1/models/user?tenant=A%2BB")
+
+    // Conflicting attribution headers fail before credential resolution on listUserModels().
+    let authCalls = Mutex<Int>(0)
+    let conflictEndpoint = RemoteEndpoint.openRouter(
+      authentication: .apiKey {
+        authCalls.withLock { $0 += 1 }
+        return "unused"
+      },
+      referer: "https://myapp.example.test",
+      extraHeaders: ["HTTP-Referer": "https://other.example.test"],
+      transport: transport,
+    )
+    await #expect {
+      _ = try await conflictEndpoint.listUserModels(retryPolicy: .disabled)
+    } throws: { error in
+      guard case RemoteModelError.invalidConfiguration = error else { return false }
+      return true
+    }
+    #expect(authCalls.withLock { $0 } == 0)
+    #expect(transport.recordedRequests.count == 6)
+  }
 }

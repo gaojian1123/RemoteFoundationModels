@@ -202,7 +202,7 @@ struct OpenAIResponsesTests {
       try await LanguageModelSession(model: model).respond(to: "Continue")
       Issue.record("Expected an incomplete response")
     } catch let error as RemoteModelError {
-      guard case .responseInterrupted(let detail) = error else { throw error }
+      guard case .responseInterrupted(_, let detail) = error else { throw error }
       #expect(detail.contains("max_output_tokens"))
       #expect(!detail.contains("sample-key"))
       #expect(!detail.contains("private"))
@@ -1845,13 +1845,43 @@ struct OpenAIResponsesTests {
       try await LanguageModelSession(model: guardModel).respond(to: "Go")
       Issue.record("Expected RemoteModelError.responseInterrupted without retry")
     } catch let error as RemoteModelError {
-      if case .responseInterrupted(let message) = error {
-        #expect(message.contains("[invalid_request]"))
+      if case .responseInterrupted(let code, let message) = error {
+        #expect(code == "invalid_request")
+        #expect(error.providerCode == "invalid_request")
+        #expect(!message.isEmpty)
       } else {
         Issue.record("Expected responseInterrupted, got \(error)")
       }
     }
     #expect(guardTransport.recordedRequests.count == 1)
+
+    // 3b. HTTP 200 flat `type: "api_error"` parameter rejection does not fabricate HTTP 500 or retry.
+    let apiErrorJSON = #"{"type":"api_error","message":"Unsupported parameter: reasoning"}"#
+    let apiErrorTransport = StubHTTPTransport([
+      .json(statusCode: 200, body: apiErrorJSON),
+      .json(statusCode: 200, body: okJSON),
+    ])
+    let apiErrorModel = try RemoteEndpoint.openAI(
+      baseURL: baseURL, authentication: .apiKey("sk-resp"), transport: apiErrorTransport,
+    ).responsesModel(
+      id: "gpt-5.2",
+      configure: { $0.execution.retryPolicy = .init(maxRetries: 2) },
+    )
+    do {
+      try await LanguageModelSession(model: apiErrorModel).respond(to: "Go")
+      Issue.record("Expected RemoteModelError.responseInterrupted without retry for HTTP 200 api_error")
+    } catch let error as RemoteModelError {
+      if case .responseInterrupted(let code, let message) = error {
+        #expect(code == "api_error")
+        #expect(error.providerCode == "api_error")
+        #expect(error.statusCode == nil)
+        #expect(!error.isRetryable)
+        #expect(message == "Unsupported parameter: reasoning")
+      } else {
+        Issue.record("Expected responseInterrupted, got \(error)")
+      }
+    }
+    #expect(apiErrorTransport.recordedRequests.count == 1)
 
     // 4. Retryable embedded error stops once maxRetries is exhausted (1 initial + 1 retry = 2 requests).
     let maxRetriesTransport = StubHTTPTransport([
@@ -1980,7 +2010,7 @@ struct OpenAIResponsesTests {
       try await LanguageModelSession(model: plainTextSSEModel).respond(to: "Go")
       Issue.record("Expected RemoteModelError.responseInterrupted for plain-text error SSE")
     } catch let error as RemoteModelError {
-      if case .responseInterrupted(let message) = error {
+      if case .responseInterrupted(_, let message) = error {
         #expect(message.contains("Upstream gateway fault"))
       } else {
         Issue.record("Expected responseInterrupted, got \(error)")

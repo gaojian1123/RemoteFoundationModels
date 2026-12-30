@@ -604,13 +604,43 @@ struct OpenAIChatCompletionsTests {
       try await LanguageModelSession(model: guardModel).respond(to: "Hello")
       Issue.record("Expected RemoteModelError.responseInterrupted without retry")
     } catch let error as RemoteModelError {
-      if case .responseInterrupted(let message) = error {
-        #expect(message.contains("[invalid_request]"))
+      if case .responseInterrupted(let code, let message) = error {
+        #expect(code == "invalid_request")
+        #expect(error.providerCode == "invalid_request")
+        #expect(!message.isEmpty)
       } else {
         Issue.record("Expected responseInterrupted, got \(error)")
       }
     }
     #expect(guardTransport.recordedRequests.count == 1)
+
+    // 3b. HTTP 200 flat `type: "api_error"` parameter rejection does not fabricate HTTP 500 or retry.
+    let apiErrorJSON = #"{"type":"api_error","message":"Unsupported parameter: stream_options"}"#
+    let apiErrorTransport = StubHTTPTransport([
+      .json(statusCode: 200, body: apiErrorJSON),
+      .json(statusCode: 200, body: okJSON),
+    ])
+    let apiErrorModel = try RemoteEndpoint.openAI(
+      baseURL: baseURL, authentication: .apiKey("sk-test"), transport: apiErrorTransport,
+    ).chatModel(
+      id: "gpt-5.2",
+      configure: { $0.execution.retryPolicy = .init(maxRetries: 2) },
+    )
+    do {
+      try await LanguageModelSession(model: apiErrorModel).respond(to: "Hello")
+      Issue.record("Expected RemoteModelError.responseInterrupted without retry for HTTP 200 api_error")
+    } catch let error as RemoteModelError {
+      if case .responseInterrupted(let code, let message) = error {
+        #expect(code == "api_error")
+        #expect(error.providerCode == "api_error")
+        #expect(error.statusCode == nil)
+        #expect(!error.isRetryable)
+        #expect(message == "Unsupported parameter: stream_options")
+      } else {
+        Issue.record("Expected responseInterrupted, got \(error)")
+      }
+    }
+    #expect(apiErrorTransport.recordedRequests.count == 1)
 
     // 4. Retryable embedded error stops once maxRetries is exhausted (1 initial + 1 retry = 2 requests).
     let maxRetriesTransport = StubHTTPTransport([
