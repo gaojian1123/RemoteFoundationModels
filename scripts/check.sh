@@ -116,7 +116,7 @@ if run_mode == "check-warnings":
             print(warning_line)
     sys.exit(0)
 
-def strip_comments(source: str, redact_strings: bool = False):
+def strip_comments(source: str, redact_strings: bool = False, doc_comments=None):
     """Yields (1-based lineno, code_without_comments) respecting Swift strings, interpolation, regex literals, and nested /* */."""
     n = len(source)
     i = 0
@@ -253,6 +253,17 @@ def strip_comments(source: str, redact_strings: bool = False):
             continue
 
         if source.startswith("//", i):
+            if (
+                doc_comments is not None
+                and not stack
+                and not "".join(out).strip()
+                and source.startswith("///", i)
+                and not source.startswith("////", i)
+            ):
+                eol = source.find("\n", i)
+                if eol == -1:
+                    eol = n
+                doc_comments.append((lineno, source[i + 3 : eol]))
             in_line_comment = True
             i += 2
             continue
@@ -465,7 +476,6 @@ LOCAL_DECL_RE = re.compile(
     r'(?:struct|class|enum|protocol|actor|typealias|func)\s+([A-Za-z_][A-Za-z0-9_]*)',
     re.MULTILINE,
 )
-DOC_LINE_RE = re.compile(r'^\s*///(.*)$')
 DOCC_SYMBOL_LINK_RE = re.compile(r'``([^`\s]+)``')
 
 
@@ -486,13 +496,15 @@ def extract_local_declared_symbols(raw: str):
 
 def check_cross_target_docc_links(raw: str, rel_path: str, foreign_symbols, local_symbols):
     violations = []
+    doc_lines = []
+    for _ in strip_comments(raw, doc_comments=doc_lines):
+        pass
     in_fence = False
-    for lineno, line in enumerate(raw.splitlines(), 1):
-        match = DOC_LINE_RE.match(line)
-        if not match:
+    prev_lineno = None
+    for lineno, doc in doc_lines:
+        if prev_lineno is not None and lineno != prev_lineno + 1:
             in_fence = False
-            continue
-        doc = match.group(1)
+        prev_lineno = lineno
         if doc.strip().startswith("```"):
             in_fence = not in_fence
             continue
@@ -990,6 +1002,19 @@ def run_self_tests(root: str):
         "/// // ``RemoteModelOptions`` inside a fenced code block is ignored",
         "/// ```",
         "// Regular comment ``RemoteModelOptions`` is ignored",
+        "//// Four-slash regular comment ``RemoteModelOptions`` is ignored",
+        'let multiline = """',
+        "/// See ``RemoteModelError`` inside a multiline string literal.",
+        '"""',
+        'let rawMultiline = #"""',
+        "/// See ``RemoteModelOptions`` inside a raw multiline string literal.",
+        '"""#',
+        "/*",
+        "/// See ``RemoteModelError`` inside a block comment.",
+        "/* nested",
+        "/// See ``OpenAIModelOptions`` inside a nested block comment.",
+        "*/",
+        "*/",
     ])
     docc_hits = check_cross_target_docc_links(
         docc_sample,
