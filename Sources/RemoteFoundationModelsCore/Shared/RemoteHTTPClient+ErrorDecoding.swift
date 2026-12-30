@@ -197,7 +197,6 @@ extension RemoteHTTPClient {
         .callIsActive,
         .dataNotAllowed,
         .resourceUnavailable,
-        .cannotLoadFromNetwork,
         .backgroundSessionWasDisconnected:
         return RemoteHTTPFailure(
           classification: .remote(.networkUnavailable(message: urlError.localizedDescription)),

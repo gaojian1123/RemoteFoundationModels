@@ -2440,6 +2440,7 @@ struct RemoteHTTPClientTests {
       .appTransportSecurityRequiresSecureConnection,
       .badURL,
       .unsupportedURL,
+      .cannotLoadFromNetwork,
     ]
     for code in deterministicCodes {
       let transport = StubHTTPTransport([.error(URLError(code)), .json(body: #"{"ok":true}"#)])

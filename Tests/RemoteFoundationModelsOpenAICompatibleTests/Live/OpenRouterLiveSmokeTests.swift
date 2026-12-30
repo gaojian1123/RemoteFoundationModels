@@ -244,13 +244,8 @@ struct OpenRouterLiveSmokeTests {
     let metadata = try #require(observedMetadata.withLock { $0.last })
     let servedModelID = try #require(metadata.servedModelID)
     #expect(!servedModelID.isEmpty)
-    let primaryBase =
-      primaryID
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-      .lowercased()
-      .split(separator: ":", maxSplits: 1)
-      .first
-      .map(String.init)
+    let normalizedPrimary = Self.strippingRoutingVariants(primaryID)
+    let normalizedServed = Self.strippingRoutingVariants(servedModelID)
     let backupBase =
       backupID
       .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -259,11 +254,19 @@ struct OpenRouterLiveSmokeTests {
       .first
       .map(String.init)
     if OpenRouter.Router.allCases.contains(where: { $0.rawValue == backupBase }) {
-      #expect(servedModelID != primaryID)
-      #expect(servedModelID.lowercased() != primaryBase)
+      #expect(normalizedServed != normalizedPrimary)
     } else {
       #expect(servedModelID == backupID)
     }
     #expect(metadata.provider?.isEmpty == false)
+  }
+
+  private static func strippingRoutingVariants(_ modelID: String) -> String {
+    let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let components = trimmed.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+    guard let base = components.first, !base.isEmpty else { return trimmed }
+    let variantNames = Set(OpenRouter.RoutingVariant.allCases.map(\.rawValue))
+    let kept = components.dropFirst().filter { !$0.isEmpty && !variantNames.contains($0) }
+    return ([base] + kept).joined(separator: ":")
   }
 }
