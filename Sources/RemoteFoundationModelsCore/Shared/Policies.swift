@@ -1,7 +1,7 @@
 import Foundation
 
 /// Request, event and pre-commit retry budgets for remote inference.
-public struct ExecutionPolicy: Sendable, Hashable {
+public struct ExecutionPolicy: Sendable, Hashable, Codable {
   /// Timeout passed to the transport for each HTTP request, clamped to zero or greater.
   public var requestTimeout: Duration {
     didSet { requestTimeout = max(.zero, requestTimeout) }
@@ -25,6 +25,16 @@ public struct ExecutionPolicy: Sendable, Hashable {
     self.requestTimeout = max(.zero, requestTimeout)
     self.sseIdleTimeout = Duration.normalizedPositiveTimeout(sseIdleTimeout)
     self.retryPolicy = retryPolicy
+  }
+
+  /// Decodes execution budgets, clamping decoded timeout bounds.
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      requestTimeout: try container.decode(Duration.self, forKey: .requestTimeout),
+      sseIdleTimeout: try container.decodeIfPresent(Duration.self, forKey: .sseIdleTimeout),
+      retryPolicy: try container.decode(RetryPolicy.self, forKey: .retryPolicy),
+    )
   }
 }
 

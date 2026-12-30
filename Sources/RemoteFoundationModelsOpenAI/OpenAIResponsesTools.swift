@@ -4,6 +4,7 @@ public import RemoteFoundationModelsCore
 
 extension OpenAIResponsesModel {
   /// Identifier of a server-executed hosted tool category supported by OpenAI Responses.
+  @nonexhaustive
   public enum HostedToolKind: String, Sendable, Hashable, Codable, CaseIterable {
     /// Hosted image generation tool (`image_generation`).
     case imageGeneration = "image_generation"
@@ -22,22 +23,37 @@ extension OpenAIResponsesModel {
   /// Hosted tools are configured in ``OpenAIResponsesModel/hostedTools`` rather than
   /// `LanguageModelSession(tools:)`, keeping `Transcript.Instructions.toolDefinitions` reserved
   /// for local Swift `Tool` implementations.
+  @nonexhaustive
   public enum HostedTool: Sendable, Hashable {
-    /// Memory tier for an auto-provisioned hosted container (`code_interpreter` or `shell`).
-    public enum ContainerMemoryLimit: String, Sendable, Hashable, Codable {
-      /// 1 GiB container memory.
-      case oneGB = "1g"
-      /// 4 GiB container memory.
-      case fourGB = "4g"
-      /// 16 GiB container memory.
-      case sixteenGB = "16g"
-      /// 64 GiB container memory.
-      case sixtyFourGB = "64g"
+    /// Extensible memory tier identifier for an auto-provisioned hosted container (`code_interpreter` or `shell`).
+    public struct ContainerMemoryLimit: RawRepresentable, ExpressibleByStringLiteral, Sendable, Hashable, Codable {
+      /// Wire container memory tier string (for example `"4g"`).
+      public let rawValue: String
+
+      /// Creates a container memory limit from its wire string.
+      public init(rawValue: String) {
+        self.rawValue = rawValue
+      }
+
+      /// Creates a container memory limit from a string literal.
+      public init(stringLiteral value: String) {
+        self.rawValue = value
+      }
+
+      /// 1 GiB container memory (`"1g"`).
+      public static let oneGB = Self(rawValue: "1g")
+      /// 4 GiB container memory (`"4g"`).
+      public static let fourGB = Self(rawValue: "4g")
+      /// 16 GiB container memory (`"16g"`).
+      public static let sixteenGB = Self(rawValue: "16g")
+      /// 64 GiB container memory (`"64g"`).
+      public static let sixtyFourGB = Self(rawValue: "64g")
     }
 
     /// Keyless outbound network policy for an auto-provisioned hosted container (`code_interpreter` or `shell`).
     ///
     /// Secret-bearing `domain_secrets` are intentionally excluded to preserve keyless `Executor.Configuration`.
+    @nonexhaustive
     public enum ContainerNetworkPolicy: Sendable, Hashable {
       /// Explicitly disable outbound network access (`{"type": "disabled"}`).
       case disabled
@@ -80,20 +96,33 @@ extension OpenAIResponsesModel {
         case edit
       }
 
-      /// Image rendering quality tier.
-      public enum Quality: String, Sendable, Hashable, Codable {
-        /// Server-selected quality.
-        case auto
-        /// Low quality.
-        case low
-        /// Medium quality.
-        case medium
-        /// High quality.
-        case high
-        /// Extra-high quality.
-        case xhigh
-        /// Maximum quality.
-        case max
+      /// Extensible image rendering quality tier identifier.
+      public struct Quality: RawRepresentable, ExpressibleByStringLiteral, Sendable, Hashable, Codable {
+        /// Wire quality string (for example `"high"` or `"auto"`).
+        public let rawValue: String
+
+        /// Creates an image quality tier from its wire string.
+        public init(rawValue: String) {
+          self.rawValue = rawValue
+        }
+
+        /// Creates an image quality tier from a string literal.
+        public init(stringLiteral value: String) {
+          self.rawValue = value
+        }
+
+        /// Server-selected quality (`"auto"`).
+        public static let auto = Self(rawValue: "auto")
+        /// Low quality (`"low"`).
+        public static let low = Self(rawValue: "low")
+        /// Medium quality (`"medium"`).
+        public static let medium = Self(rawValue: "medium")
+        /// High quality (`"high"`).
+        public static let high = Self(rawValue: "high")
+        /// Extra-high quality (`"xhigh"`).
+        public static let xhigh = Self(rawValue: "xhigh")
+        /// Maximum quality (`"max"`).
+        public static let max = Self(rawValue: "max")
       }
 
       /// Background transparency policy.
@@ -194,13 +223,21 @@ extension OpenAIResponsesModel {
         self.frameDurationMs = frameDurationMs
       }
 
+      func validate() throws {
+        if let quality, quality.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          throw RemoteModelError.invalidConfiguration(
+            message: "ImageGeneration.quality must not be empty."
+          )
+        }
+      }
+
       func encodeWire(mask: TurnControls.ImageMask?) -> JSONObject {
         var obj = JSONObject()
         obj["type"] = .string("image_generation")
         if let model, !model.isEmpty { obj["model"] = .string(model) }
         if let action { obj["action"] = .string(action.rawValue) }
         if let size, !size.isEmpty { obj["size"] = .string(size) }
-        if let quality { obj["quality"] = .string(quality.rawValue) }
+        if let quality { obj["quality"] = .string(quality.rawValue.trimmingCharacters(in: .whitespacesAndNewlines)) }
         if let background { obj["background"] = .string(background.rawValue) }
         if let outputFormat { obj["output_format"] = .string(outputFormat.rawValue) }
         if let outputCompression { obj["output_compression"] = .integer(Int64(outputCompression)) }
@@ -224,18 +261,25 @@ extension OpenAIResponsesModel {
       }
     }
 
-    /// Hosted web search (`type: "web_search"` or preview variant).
+    /// Hosted web search (`type: "web_search"` or custom wire type).
     public struct WebSearch: Sendable, Hashable {
-      /// Wire tool type string sent in `tools[]`.
-      public enum WireType: String, Sendable, Hashable, Codable {
+      /// Extensible wire tool type string sent in `tools[]`.
+      public struct WireType: RawRepresentable, ExpressibleByStringLiteral, Sendable, Hashable, Codable {
+        /// Wire tool type string (for example `"web_search"`).
+        public let rawValue: String
+
+        /// Creates a web search wire type from its wire string.
+        public init(rawValue: String) {
+          self.rawValue = rawValue
+        }
+
+        /// Creates a web search wire type from a string literal.
+        public init(stringLiteral value: String) {
+          self.rawValue = value
+        }
+
         /// Current GA web search tool (`"web_search"`).
-        case webSearch = "web_search"
-        /// Dated web search snapshot (`"web_search_2025_08_26"`).
-        case webSearch20250826 = "web_search_2025_08_26"
-        /// Preview web search tool (`"web_search_preview"`).
-        case webSearchPreview = "web_search_preview"
-        /// Dated preview web search snapshot (`"web_search_preview_2025_03_11"`).
-        case webSearchPreview20250311 = "web_search_preview_2025_03_11"
+        public static let webSearch = Self(rawValue: "web_search")
       }
 
       /// Search context size hint.
@@ -265,7 +309,7 @@ extension OpenAIResponsesModel {
       }
 
       /// Image-specific search settings (`image_settings`).
-      public struct ImageSettings: Sendable, Hashable, Codable {
+      public struct ImageSettings: Sendable, Hashable {
         /// Maximum number of image results to return (must be at least `1`).
         public var maxResults: Int?
         /// Whether to request short image captions when available.
@@ -294,38 +338,7 @@ extension OpenAIResponsesModel {
       }
 
       /// Approximate user location hint for localized search results.
-      public struct UserLocation: Sendable, Hashable, Codable {
-        /// City name (for example `"Tokyo"`).
-        public var city: String?
-        /// Two-letter ISO country code (for example `"JP"`).
-        public var country: String?
-        /// Region or state name.
-        public var region: String?
-        /// IANA timezone identifier (for example `"Asia/Tokyo"`).
-        public var timezone: String?
-
-        /// Creates an approximate user location hint.
-        public init(
-          city: String? = nil,
-          country: String? = nil,
-          region: String? = nil,
-          timezone: String? = nil,
-        ) {
-          self.city = city
-          self.country = country
-          self.region = region
-          self.timezone = timezone
-        }
-
-        var wireObject: JSONObject {
-          var obj = JSONObject([("type", .string("approximate"))])
-          if let city, !city.isEmpty { obj["city"] = .string(city) }
-          if let country, !country.isEmpty { obj["country"] = .string(country) }
-          if let region, !region.isEmpty { obj["region"] = .string(region) }
-          if let timezone, !timezone.isEmpty { obj["timezone"] = .string(timezone) }
-          return obj
-        }
-      }
+      public typealias UserLocation = RemoteFoundationModelsOpenAI.UserLocation
 
       /// Wire type identifier sent to the Responses endpoint (default `.webSearch`).
       public var wireType: WireType
@@ -386,11 +399,16 @@ extension OpenAIResponsesModel {
       }
 
       func validate() throws {
+        guard !wireType.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+          throw RemoteModelError.invalidConfiguration(
+            message: "WebSearch.wireType must not be empty."
+          )
+        }
         try imageSettings?.validate()
       }
 
       func encodeWire() -> JSONObject {
-        var obj = JSONObject([("type", .string(wireType.rawValue))])
+        var obj = JSONObject([("type", .string(wireType.rawValue.trimmingCharacters(in: .whitespacesAndNewlines)))])
         if let externalWebAccess { obj["external_web_access"] = .bool(externalWebAccess) }
         var filters = JSONObject()
         if let allowedDomains, !allowedDomains.isEmpty {
@@ -401,7 +419,7 @@ extension OpenAIResponsesModel {
         }
         if !filters.isEmpty { obj["filters"] = .object(filters) }
         if let searchContextSize { obj["search_context_size"] = .string(searchContextSize.rawValue) }
-        if let userLocation { obj["user_location"] = .object(userLocation.wireObject) }
+        if let userLocation { obj["user_location"] = .object(userLocation.responsesWireObject) }
         if let searchContentTypes, !searchContentTypes.isEmpty {
           obj["search_content_types"] = .array(searchContentTypes.map { .string($0.rawValue) })
         }
@@ -418,6 +436,7 @@ extension OpenAIResponsesModel {
     /// Hosted code interpreter (`type: "code_interpreter"`).
     public struct CodeInterpreter: Sendable, Hashable {
       /// Container selection for code execution.
+      @nonexhaustive
       public enum Container: Sendable, Hashable {
         /// Provision an automatic container with optional preloaded files, memory tier, and network policy.
         case auto(
@@ -442,9 +461,10 @@ extension OpenAIResponsesModel {
 
       func validate() throws {
         switch container {
-        case .auto(let fileIDs, _, let networkPolicy):
+        case .auto(let fileIDs, let memoryLimit, let networkPolicy):
           try OpenAIResponsesModel.HostedTool.validateAutoContainer(
             fileIDs: fileIDs,
+            memoryLimit: memoryLimit,
             networkPolicy: networkPolicy,
             toolLabel: "CodeInterpreter",
           )
@@ -477,6 +497,7 @@ extension OpenAIResponsesModel {
     /// Client-executed local shell loops (`environment: { type: "local" }`) are not hosted tools.
     public struct Shell: Sendable, Hashable {
       /// Skill bundle mounted in an auto-provisioned hosted shell container.
+      @nonexhaustive
       public enum Skill: Sendable, Hashable {
         /// Reference a versioned skill created via `/v1/skills` (`type: "skill_reference"`).
         case reference(skillID: String, version: String? = nil)
@@ -513,6 +534,7 @@ extension OpenAIResponsesModel {
       }
 
       /// Hosted container environment for shell execution.
+      @nonexhaustive
       public enum Environment: Sendable, Hashable {
         /// Provision an automatic container (`type: "container_auto"`).
         case auto(
@@ -535,9 +557,10 @@ extension OpenAIResponsesModel {
 
       func validate() throws {
         switch environment {
-        case .auto(let fileIDs, _, let networkPolicy, let skills):
+        case .auto(let fileIDs, let memoryLimit, let networkPolicy, let skills):
           try OpenAIResponsesModel.HostedTool.validateAutoContainer(
             fileIDs: fileIDs,
+            memoryLimit: memoryLimit,
             networkPolicy: networkPolicy,
             toolLabel: "Shell",
           )
@@ -601,7 +624,7 @@ extension OpenAIResponsesModel {
     var forcedWireType: String {
       switch self {
       case .imageGeneration: "image_generation"
-      case .webSearch(let config): config.wireType.rawValue
+      case .webSearch(let config): config.wireType.rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
       case .codeInterpreter: "code_interpreter"
       case .fileSearch: "file_search"
       case .shell: "shell"
@@ -649,8 +672,8 @@ extension OpenAIResponsesModel {
 
     func validate() throws {
       switch self {
-      case .imageGeneration:
-        break
+      case .imageGeneration(let config):
+        try config.validate()
       case .webSearch(let config):
         try config.validate()
       case .codeInterpreter(let config):
@@ -679,12 +702,18 @@ extension OpenAIResponsesModel {
 
     static func validateAutoContainer(
       fileIDs: [String],
+      memoryLimit: ContainerMemoryLimit?,
       networkPolicy: ContainerNetworkPolicy?,
       toolLabel: String,
     ) throws {
       guard fileIDs.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
         throw RemoteModelError.invalidConfiguration(
           message: "\(toolLabel) container fileIDs must not contain empty values."
+        )
+      }
+      if let memoryLimit, memoryLimit.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        throw RemoteModelError.invalidConfiguration(
+          message: "\(toolLabel) container memoryLimit must not be empty."
         )
       }
       try networkPolicy?.validate()
@@ -709,7 +738,7 @@ extension OpenAIResponsesModel {
         obj["file_ids"] = .array(fileIDs.map(JSONValue.string))
       }
       if let memoryLimit {
-        obj["memory_limit"] = .string(memoryLimit.rawValue)
+        obj["memory_limit"] = .string(memoryLimit.rawValue.trimmingCharacters(in: .whitespacesAndNewlines))
       }
       if let networkPolicy {
         obj["network_policy"] = .object(networkPolicy.encodeWire())
@@ -738,6 +767,7 @@ extension OpenAIResponsesModel {
     }
 
     /// Reference to an enabled local function or authorized hosted tool.
+    @nonexhaustive
     public enum ToolReference: Sendable, Hashable, Codable {
       /// Local Swift `Tool` identified by its `name`.
       case function(String)
@@ -746,6 +776,7 @@ extension OpenAIResponsesModel {
     }
 
     /// Per-turn `tool_choice` override for OpenAI Responses.
+    @nonexhaustive
     public enum ToolChoice: Sendable, Hashable, Codable {
       /// Allow the model to call any active tool or respond directly (`"auto"`).
       case auto
@@ -762,6 +793,7 @@ extension OpenAIResponsesModel {
     }
 
     /// Per-turn mask for hosted `image_generation` editing (`input_image_mask`).
+    @nonexhaustive
     public enum ImageMask: Sendable, Hashable, Codable {
       /// Uploaded OpenAI file identifier.
       case fileID(String)

@@ -3,7 +3,8 @@ import UniformTypeIdentifiers
 
 extension ModelSupport {
   /// A document format the adapter can send without converting the file to text.
-  public enum DocumentFormat: String, Sendable, Hashable {
+  @nonexhaustive
+  public enum DocumentFormat: String, Sendable, Hashable, Codable, CaseIterable {
     /// Portable Document Format.
     case pdf
     /// Word document.

@@ -131,7 +131,7 @@ private struct CustomProtocolModel: LanguageModel, Sendable {
               }
             }
             guard sawDone else {
-              throw RemoteModelError.streamInterrupted(message: "Custom SSE stream ended without done event.")
+              throw RemoteModelError.responseInterrupted(message: "Custom SSE stream ended without done event.")
             }
           case .buffered(let response):
             let root: JSONObject
@@ -524,8 +524,8 @@ struct CoreRuntimeSeamTests {
     )
     do {
       _ = try await LanguageModelSession(model: prematureEOFModel).respond(to: "EOF mid-stream")
-      Issue.record("Expected streamInterrupted on premature SSE EOF")
-    } catch RemoteModelError.streamInterrupted {
+      Issue.record("Expected responseInterrupted on premature SSE EOF")
+    } catch RemoteModelError.responseInterrupted {
       // Expected premature stream EOF error without retry.
     }
     #expect(prematureEOFTransport.recordedRequests.count == 1)

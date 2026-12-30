@@ -4,6 +4,7 @@ import RemoteFoundationModelsCore
 
 extension GeminiInteractionsModel {
   /// Identifier of a server-executed hosted tool category supported by Gemini Interactions.
+  @nonexhaustive
   public enum HostedToolKind: String, Sendable, Hashable, Codable, CaseIterable {
     /// Hosted Google Search grounding (`google_search`).
     case googleSearch = "google_search"
@@ -22,6 +23,7 @@ extension GeminiInteractionsModel {
   /// Hosted tools are configured in ``GeminiInteractionsModel/hostedTools`` rather than
   /// `LanguageModelSession(tools:)`, keeping `Transcript.Instructions.toolDefinitions` reserved
   /// for local Swift `Tool` implementations.
+  @nonexhaustive
   public enum HostedTool: Sendable, Hashable {
     /// Hosted Google Search grounding (`type: "google_search"`).
     public struct GoogleSearch: Sendable, Hashable {
@@ -68,6 +70,21 @@ extension GeminiInteractionsModel {
         self.fileSearchStoreNames = fileSearchStoreNames
         self.topK = topK
         self.metadataFilter = metadataFilter
+      }
+
+      func validate() throws {
+        guard !fileSearchStoreNames.isEmpty,
+          fileSearchStoreNames.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        else {
+          throw RemoteModelError.invalidConfiguration(
+            message: "Gemini FileSearch requires at least one non-empty fileSearchStoreName."
+          )
+        }
+        if let topK, topK < 1 {
+          throw RemoteModelError.invalidConfiguration(
+            message: "Gemini FileSearch topK must be at least 1."
+          )
+        }
       }
 
       func encodeWire() -> JSONObject {
@@ -130,6 +147,15 @@ extension GeminiInteractionsModel {
       }
     }
 
+    func validate() throws {
+      switch self {
+      case .fileSearch(let config):
+        try config.validate()
+      case .googleSearch, .urlContext, .codeExecution, .googleMaps:
+        break
+      }
+    }
+
     func encodeWire() -> JSONObject {
       switch self {
       case .googleSearch(let config):
@@ -147,26 +173,40 @@ extension GeminiInteractionsModel {
   }
 
   /// Native output modality requested via top-level `response_format` in Gemini Interactions.
+  @nonexhaustive
   public enum ResponseFormat: Sendable, Hashable, Codable {
-    /// Target image output resolution tier (case-sensitive on the wire).
-    public enum ImageSize: String, Sendable, Hashable, Codable {
+    /// Extensible target image output resolution tier identifier (case-sensitive on the wire).
+    public struct ImageSize: RawRepresentable, ExpressibleByStringLiteral, Sendable, Hashable, Codable {
+      /// Wire image size string (for example `"1K"` or `"4K"`).
+      public let rawValue: String
+
+      /// Creates an image size tier from its wire string.
+      public init(rawValue: String) {
+        self.rawValue = rawValue
+      }
+
+      /// Creates an image size tier from a string literal.
+      public init(stringLiteral value: String) {
+        self.rawValue = value
+      }
+
       /// 512 px image tier (`"512"`).
-      case size512 = "512"
+      public static let size512 = Self(rawValue: "512")
       /// 1K image tier (`"1K"`).
-      case size1K = "1K"
+      public static let size1K = Self(rawValue: "1K")
       /// 2K image tier (`"2K"`).
-      case size2K = "2K"
+      public static let size2K = Self(rawValue: "2K")
       /// 4K image tier (`"4K"`).
-      case size4K = "4K"
+      public static let size4K = Self(rawValue: "4K")
       /// 8K image tier (`"8K"`).
-      case size8K = "8K"
+      public static let size8K = Self(rawValue: "8K")
     }
 
     /// Image output configuration inside `response_format: { "type": "image", ... }`.
     public struct ImageConfig: Sendable, Hashable, Codable {
       /// Requested aspect ratio (for example `"16:9"`, `"1:1"`, `"3:4"`).
       public var aspectRatio: String?
-      /// Requested resolution tier (`512`, `1K`, `2K`, `4K`, or `8K`).
+      /// Requested resolution tier (`512`, `1K`, `2K`, `4K`, `8K`, or custom wire tier).
       public var imageSize: ImageSize?
       /// Requested image MIME type (for example `"image/png"` or `"image/jpeg"`).
       public var mimeType: String?
@@ -185,7 +225,9 @@ extension GeminiInteractionsModel {
       func encodeWire() -> JSONObject {
         var obj = JSONObject([("type", .string("image"))])
         if let aspectRatio, !aspectRatio.isEmpty { obj["aspect_ratio"] = .string(aspectRatio) }
-        if let imageSize { obj["image_size"] = .string(imageSize.rawValue) }
+        if let imageSize {
+          obj["image_size"] = .string(imageSize.rawValue.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
         if let mimeType, !mimeType.isEmpty { obj["mime_type"] = .string(mimeType) }
         return obj
       }
@@ -211,6 +253,18 @@ extension GeminiInteractionsModel {
       }
     }
 
+    func validateImageSize(asRequestError: Bool = false) throws {
+      if case .image(let config) = self,
+        let imageSize = config.imageSize,
+        imageSize.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      {
+        let message = "Gemini ResponseFormat.ImageConfig.imageSize must not be empty."
+        throw asRequestError
+          ? RemoteModelError.invalidRequest(message: message)
+          : RemoteModelError.invalidConfiguration(message: message)
+      }
+    }
+
     func encodeWire() -> JSONObject {
       switch self {
       case .text:
@@ -224,9 +278,10 @@ extension GeminiInteractionsModel {
   }
 
   /// Speech synthesis configuration serialized into `generation_config.speech_config`.
-  public enum SpeechConfig: Sendable, Hashable, Codable {
+  @nonexhaustive
+  public enum SpeechConfig: Sendable, Hashable {
     /// Single voice entry (`{"voice": "...", "language": "..."}`).
-    public struct Voice: Sendable, Hashable, Codable {
+    public struct Voice: Sendable, Hashable {
       /// Gemini TTS voice name (for example `"Kore"` or `"Puck"`).
       public var voice: String
       /// Optional BCP-47 language code (for example `"en-US"`).
@@ -240,7 +295,7 @@ extension GeminiInteractionsModel {
     }
 
     /// Named speaker-to-voice mapping for multi-speaker synthesis.
-    public struct Speaker: Sendable, Hashable, Codable {
+    public struct Speaker: Sendable, Hashable {
       /// Speaker label used in the prompt (for example `"Joe"`).
       public var speaker: String
       /// Gemini TTS voice name assigned to ``speaker``.
@@ -319,6 +374,7 @@ extension GeminiInteractionsModel {
     }
 
     /// Per-turn `generation_config.tool_choice` override for Gemini Interactions.
+    @nonexhaustive
     public enum ToolChoice: Sendable, Hashable, Codable {
       /// Automatic (`"auto"`).
       case auto

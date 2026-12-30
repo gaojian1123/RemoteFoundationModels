@@ -4,6 +4,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 /// Errors thrown while decoding, normalizing, or encoding an image attachment.
+@nonexhaustive
 public enum ImageEncodingError: Error, LocalizedError, CustomStringConvertible, Sendable, Hashable {
   /// The supplied image bytes, file, or `CGImage` could not be decoded.
   case unreadableImageData
@@ -72,6 +73,51 @@ public struct ImageEncoding: Sendable, Hashable, Codable {
     case jpeg(quality: Double = 0.85)
     /// Lossless alpha-preserving sRGB PNG.
     case png
+
+    private enum CodingKeys: String, CodingKey {
+      case jpeg
+      case png
+    }
+
+    private enum JPEGCodingKeys: String, CodingKey {
+      case quality
+    }
+
+    private enum EmptyCodingKeys: CodingKey {}
+
+    /// Decodes an image output format while clamping JPEG quality to `0.0...1.0`.
+    public init(from decoder: any Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      guard container.allKeys.count == 1, let key = container.allKeys.first else {
+        throw DecodingError.dataCorrupted(
+          .init(
+            codingPath: decoder.codingPath,
+            debugDescription: "Expected exactly one ImageEncoding.Format case key ('jpeg' or 'png').",
+          )
+        )
+      }
+      switch key {
+      case .jpeg:
+        let nested = try container.nestedContainer(keyedBy: JPEGCodingKeys.self, forKey: .jpeg)
+        let quality = try nested.decodeIfPresent(Double.self, forKey: .quality) ?? 0.85
+        self = .jpeg(quality: quality).normalized
+      case .png:
+        _ = try container.nestedContainer(keyedBy: EmptyCodingKeys.self, forKey: .png)
+        self = .png
+      }
+    }
+
+    /// Encodes an image output format, clamping JPEG quality to `0.0...1.0`.
+    public func encode(to encoder: any Encoder) throws {
+      var container = encoder.container(keyedBy: CodingKeys.self)
+      switch self {
+      case .jpeg(let quality):
+        var nested = container.nestedContainer(keyedBy: JPEGCodingKeys.self, forKey: .jpeg)
+        try nested.encode(quality.clampedUnitInterval(default: 0.85), forKey: .quality)
+      case .png:
+        _ = container.nestedContainer(keyedBy: EmptyCodingKeys.self, forKey: .png)
+      }
+    }
 
     /// MIME type emitted for this output format.
     public var mimeType: String {

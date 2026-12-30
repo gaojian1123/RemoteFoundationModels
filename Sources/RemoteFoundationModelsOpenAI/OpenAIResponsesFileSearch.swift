@@ -1,42 +1,35 @@
 import Foundation
-import RemoteFoundationModelsCore
+public import RemoteFoundationModelsCore
+
+extension FileSearchAttributeValue {
+  var isBool: Bool {
+    if case .bool = self { return true }
+    return false
+  }
+
+  func validate() throws {
+    if case .double(let value) = self, !value.isFinite {
+      throw RemoteModelError.invalidConfiguration(
+        message: "FileSearch filter numeric value must be finite."
+      )
+    }
+  }
+
+  func encodeWire() -> JSONValue {
+    switch self {
+    case .string(let value): .string(value)
+    case .integer(let value): .integer(value)
+    case .double(let value): .double(value)
+    case .bool(let value): .bool(value)
+    }
+  }
+}
 
 extension OpenAIResponsesModel.HostedTool {
   /// Hosted vector-store file search (`type: "file_search"`).
   public struct FileSearch: Sendable, Hashable {
     /// Typed attribute value used in file-search comparison filters.
-    public enum AttributeValue: Sendable, Hashable, Codable {
-      /// String attribute value.
-      case string(String)
-      /// Exact 64-bit integer attribute value (for example a Unix timestamp).
-      case integer(Int64)
-      /// Floating-point numeric attribute value.
-      case double(Double)
-      /// Boolean attribute value.
-      case bool(Bool)
-
-      var isBool: Bool {
-        if case .bool = self { return true }
-        return false
-      }
-
-      func validate() throws {
-        if case .double(let value) = self, !value.isFinite {
-          throw RemoteModelError.invalidConfiguration(
-            message: "FileSearch filter numeric value must be finite."
-          )
-        }
-      }
-
-      func encodeWire() -> JSONValue {
-        switch self {
-        case .string(let value): .string(value)
-        case .integer(let value): .integer(value)
-        case .double(let value): .double(value)
-        case .bool(let value): .bool(value)
-        }
-      }
-    }
+    public typealias AttributeValue = FileSearchAttributeValue
 
     /// Attribute comparison or recursive compound filter applied to vector-store files.
     public indirect enum Filter: Sendable, Hashable {
@@ -150,16 +143,27 @@ extension OpenAIResponsesModel.HostedTool {
       }
     }
 
-    /// Ranker algorithm used for file search result scoring.
-    public enum Ranker: String, Sendable, Hashable, Codable {
+    /// Extensible ranker algorithm identifier used for file search result scoring.
+    public struct Ranker: RawRepresentable, ExpressibleByStringLiteral, Sendable, Hashable, Codable {
+      /// Wire ranker string (for example `"auto"`).
+      public let rawValue: String
+
+      /// Creates a ranker identifier from its wire string.
+      public init(rawValue: String) {
+        self.rawValue = rawValue
+      }
+
+      /// Creates a ranker identifier from a string literal.
+      public init(stringLiteral value: String) {
+        self.rawValue = value
+      }
+
       /// Automatic server-selected ranker (`"auto"`).
-      case auto
-      /// Dated default ranker (`"default-2024-11-15"`).
-      case default20241115 = "default-2024-11-15"
+      public static let auto = Self(rawValue: "auto")
     }
 
     /// Reciprocal rank fusion weights balancing semantic embeddings and sparse keyword search.
-    public struct HybridSearch: Sendable, Hashable, Codable {
+    public struct HybridSearch: Sendable, Hashable {
       /// Nonnegative weight for semantic embedding matches (`embedding_weight`).
       public var embeddingWeight: Double
       /// Nonnegative weight for sparse keyword matches (`text_weight`).
@@ -191,7 +195,7 @@ extension OpenAIResponsesModel.HostedTool {
     }
 
     /// Ranking options applied to file-search candidate passages (`ranking_options`).
-    public struct RankingOptions: Sendable, Hashable, Codable {
+    public struct RankingOptions: Sendable, Hashable {
       /// Ranker algorithm (`ranker`), if specified.
       public var ranker: Ranker?
       /// Minimum ranking score threshold (`0.0...1.0`), if specified.
@@ -212,27 +216,20 @@ extension OpenAIResponsesModel.HostedTool {
         self.hybridSearch = hybridSearch
       }
 
-      private enum CodingKeys: String, CodingKey {
-        case ranker, scoreThreshold, hybridSearch
-      }
-
-      /// Decodes ranking options while enforcing the `0.0...1.0` clamp on ``scoreThreshold``.
-      public init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-          ranker: try container.decodeIfPresent(Ranker.self, forKey: .ranker),
-          scoreThreshold: try container.decodeIfPresent(Double.self, forKey: .scoreThreshold),
-          hybridSearch: try container.decodeIfPresent(HybridSearch.self, forKey: .hybridSearch),
-        )
-      }
-
       func validate() throws {
+        if let ranker, ranker.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          throw RemoteModelError.invalidConfiguration(
+            message: "FileSearch rankingOptions.ranker must not be empty."
+          )
+        }
         try hybridSearch?.validate()
       }
 
       func encodeWire() -> JSONObject? {
         var obj = JSONObject()
-        if let ranker { obj["ranker"] = .string(ranker.rawValue) }
+        if let ranker {
+          obj["ranker"] = .string(ranker.rawValue.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
         if let scoreThreshold { obj["score_threshold"] = .double(scoreThreshold) }
         if let hybridSearch { obj["hybrid_search"] = .object(hybridSearch.encodeWire()) }
         return obj.isEmpty ? nil : obj

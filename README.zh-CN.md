@@ -129,7 +129,7 @@ let ollama = RemoteEndpoint.ollama().chatModel(id: "qwen3:8b")
 - [Data Entry、托管工具与多模态输出](Sources/RemoteFoundationModels/Documentation.docc/DataEntriesAndHostedTools.md)：OS 27.2+（Xcode 27.2+）图片/音频生成、引用来源、远端内置工具授权与每轮 `TurnControls`。
 - [图像与文件](Sources/RemoteFoundationModels/Documentation.docc/ImageAndFileAttachments.md)：在 OS 27.2+（Xcode 27.2+）上自定义适配器的文件与音频输入预设，或传入 `support: .default` 禁用非图片文件。
 - [认证与传输](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md)：凭据、隐私、Token 用量与自定义网络栈。
-- [错误处理与重试](Sources/RemoteFoundationModels/Documentation.docc/ErrorHandlingAndRetries.md)：限流、配额耗尽、超时与流式响应中断。
+- [错误处理与重试](Sources/RemoteFoundationModels/Documentation.docc/ErrorHandlingAndRetries.md)：限流、配额耗尽、超时、传输失败与响应中断。
 - [OpenRouter 路由、回退与元数据](Sources/RemoteFoundationModels/Documentation.docc/OpenRouterGuide.md)：区域端点、来源标头、供应商路由偏好、路由变体、跨模型回退、费用/实际服务模型观察与推理回放安全。
 - [第三方网关与预设](Sources/RemoteFoundationModels/Documentation.docc/ThirdPartyGateways.md)：DeepSeek、Ollama、vLLM、Meta Responses、Gemini OpenAI 兼容入口与通用 `compatibleChatModel` / `compatibleResponsesModel` 选项。
 

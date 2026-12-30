@@ -33,11 +33,6 @@ enum GeminiTranscriptEncoder {
     var authorizedHosted: [GeminiInteractionsModel.HostedToolKind: GeminiInteractionsModel.HostedTool] = [:]
     var orderedAuthorizedKinds: [GeminiInteractionsModel.HostedToolKind] = []
     for tool in configuration.hostedTools {
-      guard authorizedHosted[tool.kind] == nil else {
-        throw RemoteModelError.invalidConfiguration(
-          message: "Duplicate hosted tool kind '\(tool.kind.rawValue)' in Gemini Interactions hostedTools."
-        )
-      }
       authorizedHosted[tool.kind] = tool
       orderedAuthorizedKinds.append(tool.kind)
     }
@@ -55,8 +50,9 @@ enum GeminiTranscriptEncoder {
           )
         }
         let authorizedModalities = Set(options.responseFormats.map(\.modalityTag))
-        for format in requestedFormats where !format.isText {
-          guard authorizedModalities.contains(format.modalityTag) else {
+        for format in requestedFormats {
+          try format.validateImageSize(asRequestError: true)
+          if !format.isText, !authorizedModalities.contains(format.modalityTag) {
             throw RemoteModelError.invalidRequest(
               message: "TurnControls.responseFormats requested unauthorized modality '\(format.modalityTag)'."
             )
@@ -76,9 +72,9 @@ enum GeminiTranscriptEncoder {
       }
     }
 
-    if options.functionCallArguments == .streamingPreview, !activeHostedTools.isEmpty {
+    if options.functionCallArguments == .streaming, !activeHostedTools.isEmpty {
       throw RemoteModelError.invalidRequest(
-        message: "Gemini function argument streaming preview cannot be combined with hosted tools."
+        message: "Gemini function argument streaming cannot be combined with hosted tools."
       )
     }
 
@@ -624,7 +620,7 @@ enum GeminiTranscriptEncoder {
 
   private static func contentBlocks(
     from content: BridgedGenerationRequest.Content,
-    imageResolution: GeminiInteractionsModel.ImageResolution,
+    imageResolution: GeminiInteractionsModel.ImageResolution?,
     emptyTextFallback: Bool,
   ) -> [JSONValue] {
     content.mapParts(
@@ -642,8 +638,8 @@ enum GeminiTranscriptEncoder {
           ("data", .string(encodedImage.base64String)),
           ("mime_type", .string(encodedImage.mimeType)),
         ])
-        if let resolution = imageResolution.wireValue {
-          imageBlock["resolution"] = .string(resolution)
+        if let resolution = imageResolution {
+          imageBlock["resolution"] = .string(resolution.rawValue.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         return .object(imageBlock)
       },
@@ -727,7 +723,7 @@ enum GeminiTranscriptEncoder {
       }
     }
 
-    if hasFunctions && !hasActiveHostedTools && options.functionCallArguments == .streamingPreview {
+    if hasFunctions && !hasActiveHostedTools && options.functionCallArguments == .streaming {
       config["stream_function_call_arguments"] = .bool(true)
     }
 

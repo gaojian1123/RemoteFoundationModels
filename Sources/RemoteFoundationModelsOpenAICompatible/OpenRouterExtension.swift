@@ -38,7 +38,7 @@ extension RemoteEndpoint where API == OpenRouterAPI {
       wireExtension: AnyOpenAICompatibleExtension(
         OpenRouterExtension(
           options: configuration.openRouter,
-          isDynamicRouter: OpenRouter.ModelID.isDynamicRouter(id),
+          isDynamicRouter: OpenRouter.Router.isDynamicRouter(id),
         )
       ),
       responseMetadataObserver: wrapOpenRouterMetadataObserver(configuration.responseMetadataObserver),
@@ -71,7 +71,7 @@ extension RemoteEndpoint where API == OpenRouterAPI {
       wireExtension: AnyOpenAICompatibleExtension(
         OpenRouterExtension(
           options: configuration.openRouter,
-          isDynamicRouter: OpenRouter.ModelID.isDynamicRouter(id),
+          isDynamicRouter: OpenRouter.Router.isDynamicRouter(id),
         )
       ),
       responseMetadataObserver: wrapOpenRouterMetadataObserver(configuration.responseMetadataObserver),
@@ -112,7 +112,7 @@ struct OpenRouterExtension: OpenAICompatibleExtension {
   }
 
   func canonicalOriginModelID(for modelID: String) -> String {
-    OpenRouter.ModelID.canonicalOriginModelID(for: modelID)
+    OpenRouter.RoutingVariant.canonicalOriginModelID(for: modelID)
   }
 
   func effectiveReasoningScope(base: ReasoningReplayScope?) -> ReasoningReplayScope? {

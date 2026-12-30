@@ -332,7 +332,7 @@ struct GeminiInteractionsToolsAndReasoningTests {
     ])
     let model = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport).interactionsModel(
       id: "gemini-4-hydrogen",
-      configure: { $0.options = .init(functionCallArguments: .streamingPreview) },
+      configure: { $0.options = .init(functionCallArguments: .streaming) },
     )
     let session = LanguageModelSession(model: model, tools: [GetWeatherTool()])
 

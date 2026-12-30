@@ -105,6 +105,7 @@ struct OpenRouterProviderRoutingTests {
       .json(body: ok),
       .json(body: ok),
       .json(body: ok),
+      .json(body: ok),
     ])
     let endpoint = RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-1"), transport: transport)
 
@@ -118,6 +119,7 @@ struct OpenRouterProviderRoutingTests {
       OpenRouter.ProviderPreferences(sort: .exacto),
       OpenRouter.ProviderPreferences(sort: .by(.latency)),
       OpenRouter.ProviderPreferences(sort: .partition(.none)),
+      OpenRouter.ProviderPreferences(sort: .by("custom_metric")),
       OpenRouter.ProviderPreferences(
         order: [],
         only: [],
@@ -154,7 +156,16 @@ struct OpenRouterProviderRoutingTests {
     #expect(req3["provider"]?["sort"]?["partition"] == .string("none"))
 
     let req4 = try TestJSON.parse(try #require(transport.recordedRequests[4].body))
-    #expect(req4["provider"] == nil)
+    #expect(req4["provider"]?["sort"]?["by"] == .string("custom_metric"))
+
+    let req5 = try TestJSON.parse(try #require(transport.recordedRequests[5].body))
+    #expect(req5["provider"] == nil)
+
+    // Sort.Strategy supports single-string Codable round-trip.
+    let strategy: OpenRouter.ProviderPreferences.Sort.Strategy = "custom_metric"
+    let encodedStrategy = try JSONEncoder().encode(strategy)
+    #expect(
+      try JSONDecoder().decode(OpenRouter.ProviderPreferences.Sort.Strategy.self, from: encodedStrategy) == strategy)
   }
 
   @Test(
@@ -254,6 +265,8 @@ struct OpenRouterProviderRoutingTests {
       .init(only: [""]),
       .init(ignore: ["\n"]),
       .init(quantizations: [.init(rawValue: "  ")]),
+      .init(sort: .by("  ")),
+      .init(sort: .by("", partition: .model)),
       .init(preferredMinThroughput: .scalar(-1)),
       .init(preferredMinThroughput: .scalar(.nan)),
       .init(preferredMinThroughput: .scalar(.infinity)),

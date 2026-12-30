@@ -30,6 +30,7 @@ extension UTType {
 
 /// Errors thrown when decoding a `Transcript.DataEntry` or converting generated media.
 @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
+@nonexhaustive
 public enum DataEntryDecodingError: Error, LocalizedError, CustomStringConvertible, Sendable, Hashable {
   /// The entry's `UTType` didn't match the expected type family.
   case unexpectedContentType(expected: String, actual: String)
@@ -174,8 +175,9 @@ package struct CapturedDataEntry: Sendable, Equatable {
 /// Stores verbatim image bytes under a standard image `UTType` (`.png`, `.jpeg`, `.webP`, `.gif`,
 /// or `.svg`) so consumers can decode `data` directly or inspect typed generation metadata.
 @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
-public struct GeneratedImage: Sendable, Equatable {
+public struct GeneratedImage: Sendable, Hashable {
   /// Where the image originated during the inference turn.
+  @nonexhaustive
   public enum Source: String, Sendable, Hashable, Codable {
     /// Produced by an image-generation hosted tool (for example OpenAI Responses `image_generation`).
     case imageGeneration = "image_generation"
@@ -252,6 +254,21 @@ public struct GeneratedImage: Sendable, Equatable {
       && lhs.action == rhs.action
       && lhs.source == rhs.source
   }
+
+  /// Hashes public image fields, ignoring hidden internal replay metadata.
+  public func hash(into hasher: inout Hasher) {
+    hasher.combine(id)
+    hasher.combine(contentType)
+    hasher.combine(data)
+    hasher.combine(revisedPrompt)
+    hasher.combine(isPartial)
+    hasher.combine(partialIndex)
+    hasher.combine(size)
+    hasher.combine(quality)
+    hasher.combine(background)
+    hasher.combine(action)
+    hasher.combine(source)
+  }
 }
 
 #if canImport(FoundationModels, _version: 2.1.14)
@@ -309,7 +326,7 @@ public struct GeneratedImage: Sendable, Equatable {
 /// Stores verbatim audio bytes under a standard audio `UTType` (`.wav`, `.mp3`, FLAC, Ogg/Opus,
 /// `.mpeg4Audio`, or `.aac`), or ``linearPCMContentType`` for uncontainerized linear PCM.
 @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
-public struct GeneratedAudio: Sendable, Equatable {
+public struct GeneratedAudio: Sendable, Hashable {
   /// Dedicated `UTType` used for uncontainerized linear PCM audio entries.
   public static let linearPCMContentType: UTType = .remoteLinearPCM
 
@@ -374,6 +391,20 @@ public struct GeneratedAudio: Sendable, Equatable {
       && lhs.audioID == rhs.audioID
       && lhs.expiresAt == rhs.expiresAt
       && lhs.voice == rhs.voice
+  }
+
+  /// Hashes public audio fields, ignoring hidden internal replay metadata.
+  public func hash(into hasher: inout Hasher) {
+    hasher.combine(id)
+    hasher.combine(contentType)
+    hasher.combine(data)
+    hasher.combine(transcript)
+    hasher.combine(sampleRate)
+    hasher.combine(channels)
+    hasher.combine(bitsPerSample)
+    hasher.combine(audioID)
+    hasher.combine(expiresAt)
+    hasher.combine(voice)
   }
 
   /// Returns WAV-containerized bytes for playback without modifying ``data``.
@@ -503,13 +534,14 @@ public struct GeneratedAudio: Sendable, Equatable {
 /// Citations and annotations associated with a remote model response, aggregated into one
 /// `Transcript.DataEntry`.
 @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
-public struct ResponseCitations: Sendable, Equatable {
+public struct ResponseCitations: Sendable, Hashable {
   /// Dedicated `UTType` identifying serialized ``ResponseCitations`` entries.
   public static let contentType: UTType = .remoteResponseCitations
 
   /// A single citation or source annotation anchored to a response text span or offset.
   public struct Citation: Sendable, Hashable, Codable {
     /// Source category carried by a citation.
+    @nonexhaustive
     public enum Kind: Sendable, Hashable, Codable {
       /// A web URL citation.
       case url(url: String, title: String? = nil, imageURL: String? = nil)

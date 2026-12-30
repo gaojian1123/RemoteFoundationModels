@@ -161,8 +161,9 @@ struct OpenAIResponsesTests {
     #expect(controller.isCancelled)
   }
 
-  @Test("Throws streamInterrupted when Responses stream emits [DONE] without response.completed or response.incomplete")
-  func prematureEOFThrowsStreamInterrupted() async throws {
+  @Test(
+    "Throws responseInterrupted when Responses stream emits [DONE] without response.completed or response.incomplete")
+  func prematureEOFThrowsResponseInterrupted() async throws {
     let incompleteSSE = """
       event: response.output_text.delta
       data: {"type":"response.output_text.delta","output_index":0,"item_id":"msg_1","delta":"Cut off"}
@@ -178,12 +179,12 @@ struct OpenAIResponsesTests {
     let session = LanguageModelSession(model: model)
     do {
       try await session.respond(to: "Go")
-      Issue.record("Expected RemoteModelError.streamInterrupted")
+      Issue.record("Expected RemoteModelError.responseInterrupted")
     } catch let error as RemoteModelError {
-      if case .streamInterrupted = error {
+      if case .responseInterrupted = error {
         // expected
       } else {
-        Issue.record("Expected streamInterrupted, got \(error)")
+        Issue.record("Expected responseInterrupted, got \(error)")
       }
     }
   }
@@ -201,7 +202,7 @@ struct OpenAIResponsesTests {
       try await LanguageModelSession(model: model).respond(to: "Continue")
       Issue.record("Expected an incomplete response")
     } catch let error as RemoteModelError {
-      guard case .streamInterrupted(let detail) = error else { throw error }
+      guard case .responseInterrupted(let detail) = error else { throw error }
       #expect(detail.contains("max_output_tokens"))
       #expect(!detail.contains("sample-key"))
       #expect(!detail.contains("private"))
@@ -1842,12 +1843,12 @@ struct OpenAIResponsesTests {
     )
     do {
       try await LanguageModelSession(model: guardModel).respond(to: "Go")
-      Issue.record("Expected RemoteModelError.streamInterrupted without retry")
+      Issue.record("Expected RemoteModelError.responseInterrupted without retry")
     } catch let error as RemoteModelError {
-      if case .streamInterrupted(let message) = error {
+      if case .responseInterrupted(let message) = error {
         #expect(message.contains("[invalid_request]"))
       } else {
-        Issue.record("Expected streamInterrupted, got \(error)")
+        Issue.record("Expected responseInterrupted, got \(error)")
       }
     }
     #expect(guardTransport.recordedRequests.count == 1)
@@ -1977,12 +1978,12 @@ struct OpenAIResponsesTests {
     )
     do {
       try await LanguageModelSession(model: plainTextSSEModel).respond(to: "Go")
-      Issue.record("Expected RemoteModelError.streamInterrupted for plain-text error SSE")
+      Issue.record("Expected RemoteModelError.responseInterrupted for plain-text error SSE")
     } catch let error as RemoteModelError {
-      if case .streamInterrupted(let message) = error {
+      if case .responseInterrupted(let message) = error {
         #expect(message.contains("Upstream gateway fault"))
       } else {
-        Issue.record("Expected streamInterrupted, got \(error)")
+        Issue.record("Expected responseInterrupted, got \(error)")
       }
     }
     #expect(plainTextSSETransport.recordedRequests.count == 1)

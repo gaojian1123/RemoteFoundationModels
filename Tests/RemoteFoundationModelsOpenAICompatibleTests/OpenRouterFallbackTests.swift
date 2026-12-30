@@ -8,8 +8,8 @@ import UniformTypeIdentifiers
 
 @Suite("OpenRouter cross-model fallbacks, pre-flight validation, and configuration identity")
 struct OpenRouterFallbackTests {
-  @Test("Serializes models array (including >3 entries) alongside provider preferences on Chat and Responses")
-  func modelsArraySerialization() async throws {
+  @Test("Serializes fallbackModels (including >3 entries) onto OpenRouter's models array on Chat and Responses")
+  func fallbackModelsSerialization() async throws {
     let chatResponse = #"{"choices":[{"message":{"content":"Models chat"},"finish_reason":"stop"}]}"#
     let responsesSSE = """
       event: response.completed
@@ -32,7 +32,7 @@ struct OpenRouterFallbackTests {
     ]
     let openRouter = OpenRouter.Options(
       provider: .init(sort: .by(.latency, partition: .none)),
-      models: candidates,
+      fallbackModels: candidates,
     )
 
     let chatModel = endpoint.chatModel(id: "anthropic/claude-sonnet-4") {
@@ -67,58 +67,7 @@ struct OpenRouterFallbackTests {
     }
   }
 
-  @Test("Serializes fallbacks onto OpenRouter's models failover array up to the 3-entry ceiling on Chat and Responses")
-  func fallbacksListSerialization() async throws {
-    #expect(OpenRouter.Options.maxFallbacksCount == 3)
-
-    let chatResponse = #"{"choices":[{"message":{"content":"Fallbacks chat"},"finish_reason":"stop"}]}"#
-    let responsesSSE = """
-      event: response.completed
-      data: {"type":"response.completed","response":{"id":"resp_fb","status":"completed","output":[{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"Fallbacks responses"}]}],"usage":{"input_tokens":7,"output_tokens":3,"total_tokens":10}}}
-
-      """
-    let transport = StubHTTPTransport([
-      .json(body: chatResponse),
-      .stream(chunks: [Data(responsesSSE.utf8)]),
-    ])
-    let endpoint = RemoteEndpoint.openRouter(
-      authentication: .apiKey("sk-or-fb"),
-      transport: transport,
-    )
-    let openRouter = OpenRouter.Options(
-      fallbacks: [
-        " openai/gpt-5.2 ",
-        "google/gemini-2.5-pro",
-        "deepseek/deepseek-v3",
-      ]
-    )
-
-    let chatModel = endpoint.chatModel(id: "anthropic/claude-sonnet-4") {
-      $0.openRouter = openRouter
-    }
-    let responsesModel = endpoint.responsesModel(id: "anthropic/claude-sonnet-4") {
-      $0.openRouter = openRouter
-    }
-
-    let chatReply = try await LanguageModelSession(model: chatModel).respond(to: "Fallback list")
-    #expect(chatReply.content == "Fallbacks chat")
-    let responsesReply = try await LanguageModelSession(model: responsesModel).respond(to: "Fallback list")
-    #expect(responsesReply.content == "Fallbacks responses")
-
-    let expectedFailover: TestJSON = .array([
-      .string("openai/gpt-5.2"),
-      .string("google/gemini-2.5-pro"),
-      .string("deepseek/deepseek-v3"),
-    ])
-    for index in [0, 1] {
-      let body = try TestJSON.parse(try #require(transport.recordedRequests[index].body))
-      #expect(body["model"] == .string("anthropic/claude-sonnet-4"))
-      #expect(body["models"] == expectedFailover)
-      #expect(body["fallbacks"] == nil)
-    }
-  }
-
-  @Test("Pre-flight validation rejects mutually exclusive, empty, blank, and >3 fallback setups before auth or HTTP")
+  @Test("Pre-flight validation rejects empty and blank fallbackModels and blank model IDs before auth or HTTP")
   func preFlightFallbackValidationBeforeAuthAndHTTP() async throws {
     let authCalls = Mutex<Int>(0)
     let transport = StubHTTPTransport([])
@@ -133,38 +82,22 @@ struct OpenRouterFallbackTests {
     let invalidConfigs: [(id: String, options: OpenRouter.Options)] = [
       (
         "anthropic/claude-sonnet-4",
-        .init(models: ["openai/gpt-5.2"], fallbacks: ["google/gemini-2.5-pro"]),
+        .init(fallbackModels: []),
       ),
       (
         "anthropic/claude-sonnet-4",
-        .init(models: [], fallbacks: ["google/gemini-2.5-pro"]),
+        .init(fallbackModels: ["openai/gpt-5.2", "   "]),
       ),
       (
         "anthropic/claude-sonnet-4",
-        .init(models: []),
+        .init(fallbackModels: [""]),
       ),
       (
         "anthropic/claude-sonnet-4",
-        .init(models: ["openai/gpt-5.2", "   "]),
+        .init(fallbackModels: ["openai/gpt-5.2", "\t\n"]),
       ),
       (
-        "anthropic/claude-sonnet-4",
-        .init(models: [""]),
-      ),
-      (
-        "anthropic/claude-sonnet-4",
-        .init(fallbacks: []),
-      ),
-      (
-        "anthropic/claude-sonnet-4",
-        .init(fallbacks: ["openai/gpt-5.2", "\t\n"]),
-      ),
-      (
-        "anthropic/claude-sonnet-4",
-        .init(fallbacks: ["m1", "m2", "m3", "m4"]),
-      ),
-      (
-        OpenRouter.ModelID.applying(.nitro, to: "   "),
+        OpenRouter.RoutingVariant.nitro.applying(to: "   "),
         .default,
       ),
     ]
@@ -230,7 +163,7 @@ struct OpenRouterFallbackTests {
       let endpoint = RemoteEndpoint.openRouter(authentication: .apiKey("sk-or-pdf"), transport: transport)
       let routing = OpenRouter.Options(
         provider: .init(requireParameters: true, zdr: true),
-        models: ["anthropic/claude-sonnet-4", "openai/gpt-5.2"],
+        fallbackModels: ["anthropic/claude-sonnet-4", "openai/gpt-5.2"],
       )
 
       var chatSupport = ModelSupport.openAIChatCompletions
@@ -325,8 +258,8 @@ struct OpenRouterFallbackTests {
       .init(provider: .init(preferredMaxLatency: .scalar(1.0))),
       .init(provider: .init(preferredMaxLatency: .percentiles(p90: 1.0))),
       .init(provider: .init(maxPrice: .init(prompt: 1.0))),
-      .init(models: ["openai/gpt-5.2"]),
-      .init(fallbacks: ["openai/gpt-5.2"]),
+      .init(fallbackModels: ["openai/gpt-5.2"]),
+      .init(fallbackModels: ["openai/gpt-5.2", "google/gemini-2.5-pro"]),
       .init(reasoningReplay: .disabled),
       .init(reasoningReplay: .replay(scope: .currentTurn)),
       .init(reasoningReplay: .replay(scope: .allTurns)),

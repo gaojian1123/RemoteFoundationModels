@@ -598,7 +598,10 @@ struct RemoteEndpointTests {
       _ = try await endpoint.listModels()
       Issue.record("Expected RemoteModelError.quotaExceeded")
     } catch let error as RemoteModelError {
-      #expect(error.isQuotaExhausted == true)
+      guard case .quotaExceeded = error else {
+        Issue.record("Expected quotaExceeded, got \(error)")
+        return
+      }
       #expect(error.isRetryable == false)
     }
     #expect(transport.recordedRequests.count == 3)

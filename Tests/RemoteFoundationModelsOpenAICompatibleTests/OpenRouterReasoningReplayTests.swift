@@ -278,10 +278,14 @@ struct OpenRouterReasoningReplayTests {
     "Chat Completions disables opaque reasoning replay by default for fallbacks and dynamic routers while preserving text, tools, and media",
     arguments: [
       (
-        "anthropic/claude-sonnet-4", OpenRouter.Options(models: ["anthropic/claude-sonnet-4", "openai/gpt-5.2"]),
+        "anthropic/claude-sonnet-4",
+        OpenRouter.Options(fallbackModels: ["anthropic/claude-sonnet-4", "openai/gpt-5.2"]),
         "anthropic/claude-sonnet-4",
       ),
-      ("anthropic/claude-sonnet-4", OpenRouter.Options(fallbacks: ["openai/gpt-5.2"]), "anthropic/claude-sonnet-4"),
+      (
+        "anthropic/claude-sonnet-4", OpenRouter.Options(fallbackModels: ["openai/gpt-5.2"]),
+        "anthropic/claude-sonnet-4",
+      ),
       (OpenRouter.Router.auto.modelID, OpenRouter.Options.default, "anthropic/claude-sonnet-4"),
       (OpenRouter.Router.auto.modelID, OpenRouter.Options.default, OpenRouter.Router.auto.modelID),
       (OpenRouter.Router.free.with(.nitro), OpenRouter.Options.default, "meta-llama/llama-3.3-70b-instruct:free"),
@@ -365,10 +369,14 @@ struct OpenRouterReasoningReplayTests {
     "Responses disables opaque reasoning replay by default for fallbacks and dynamic routers while preserving text, tools, and media",
     arguments: [
       (
-        "anthropic/claude-sonnet-4", OpenRouter.Options(models: ["anthropic/claude-sonnet-4", "openai/gpt-5.2"]),
+        "anthropic/claude-sonnet-4",
+        OpenRouter.Options(fallbackModels: ["anthropic/claude-sonnet-4", "openai/gpt-5.2"]),
         "anthropic/claude-sonnet-4",
       ),
-      ("anthropic/claude-sonnet-4", OpenRouter.Options(fallbacks: ["openai/gpt-5.2"]), "anthropic/claude-sonnet-4"),
+      (
+        "anthropic/claude-sonnet-4", OpenRouter.Options(fallbackModels: ["openai/gpt-5.2"]),
+        "anthropic/claude-sonnet-4",
+      ),
       (OpenRouter.Router.auto.with(.exacto), OpenRouter.Options.default, "anthropic/claude-sonnet-4"),
       (OpenRouter.Router.free.modelID, OpenRouter.Options.default, "meta-llama/llama-3.3-70b-instruct:free"),
     ],
@@ -561,7 +569,7 @@ struct OpenRouterReasoningReplayTests {
     let chatModel = RemoteEndpoint.openRouter(
       authentication: .apiKey("sk-or-test"),
       transport: chatTransport,
-    ).chatModel(id: OpenRouter.ModelID.applying(.exacto, to: "anthropic/claude-sonnet-4"))
+    ).chatModel(id: OpenRouter.RoutingVariant.exacto.applying(to: "anthropic/claude-sonnet-4"))
     let chatReply = try await LanguageModelSession(model: chatModel, tools: [OpenRouterPriceTool()])
       .respond(to: "Espresso?")
     #expect(chatReply.content == "Espresso is 5.")
@@ -594,7 +602,7 @@ struct OpenRouterReasoningReplayTests {
     let respModel = RemoteEndpoint.openRouter(
       authentication: .apiKey("sk-or-test"),
       transport: respTransport,
-    ).responsesModel(id: OpenRouter.ModelID.applying([.floor, .nitro], to: "anthropic/claude-sonnet-4"))
+    ).responsesModel(id: OpenRouter.RoutingVariant.applying([.floor, .nitro], to: "anthropic/claude-sonnet-4"))
     let respReply = try await LanguageModelSession(model: respModel, tools: [OpenRouterPriceTool()])
       .respond(to: "Latte?")
     #expect(respReply.content == "Latte is 5.")

@@ -4,7 +4,7 @@ public import Foundation
 public protocol OpenAICompatibleAPI: Sendable {}
 
 /// The official OpenAI protocol family tag, serving Chat Completions and Responses.
-public enum OpenAICompatible: OpenAICompatibleAPI {}
+public enum OpenAIAPI: OpenAICompatibleAPI {}
 
 package struct OpenAIInferenceRoutes: Sendable {
   package let chatCompletions: InferenceRoute
@@ -20,17 +20,24 @@ package struct RemoteEndpointCatalog: Sendable {
   package let url: URL
   package let pageTokenName: String
   package let resourcePrefix: String?
+  package let configurationError: String?
 
-  package init(url: URL, pageTokenName: String = "page_token", resourcePrefix: String? = nil) {
+  package init(
+    url: URL,
+    pageTokenName: String = "page_token",
+    resourcePrefix: String? = nil,
+    configurationError: String? = nil,
+  ) {
     self.url = url
     self.pageTokenName = pageTokenName
     self.resourcePrefix = resourcePrefix
+    self.configurationError = configurationError
   }
 }
 
 /// An endpoint for official OpenAI (and generic OpenAI-compatible gateway) model discovery,
 /// Chat Completions, and Responses.
-public typealias OpenAIEndpoint = RemoteEndpoint<OpenAICompatible>
+public typealias OpenAIEndpoint = RemoteEndpoint<OpenAIAPI>
 
 extension RemoteEndpoint where API: OpenAICompatibleAPI {
   package var openAIRoutes: OpenAIInferenceRoutes {
@@ -72,7 +79,7 @@ extension RemoteEndpoint where API: OpenAICompatibleAPI {
   }
 }
 
-extension RemoteEndpoint where API == OpenAICompatible {
+extension RemoteEndpoint where API == OpenAIAPI {
   /// The complete official OpenAI API prefix, including `/v1`.
   public static let openAIBaseURL: URL = {
     guard let url = URL(string: "https://api.openai.com/v1") else {
@@ -205,6 +212,9 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
     maxPages: Int = 20,
   ) async throws -> [DiscoveredModel] {
     try Task.checkCancellation()
+    if let configurationError = catalog.configurationError {
+      throw RemoteModelError.invalidConfiguration(message: configurationError)
+    }
     let headers = try await prepareHeaders(for: .modelDiscovery)
     let httpClient = RemoteHTTPClient(transport: transport, retryPolicy: retryPolicy)
 

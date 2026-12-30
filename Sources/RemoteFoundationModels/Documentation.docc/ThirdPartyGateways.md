@@ -104,13 +104,18 @@ let metaModel = metaEndpoint.compatibleResponsesModel(id: "llama-4-maverick") {
 
 ### Mixing Official and Gateway Models
 
-Because every OpenAI model remains concrete ``OpenAIResponsesModel`` or ``OpenAIChatCompletionsModel``, official and gateway instances compose directly in collections, shared sessions, and read-back inspection:
+Because every OpenAI model remains concrete ``OpenAIResponsesModel`` or ``OpenAIChatCompletionsModel`` and all three configuration containers conform to ``RemoteModelConfigurable``, official and gateway instances share generic configuration helpers, collections, sessions, and read-back inspection:
 
 ```swift
+func applyCommon<C: RemoteModelConfigurable<OpenAIChatCompletionsModel.Options>>(_ config: inout C) {
+  config.execution.retryPolicy = .disabled
+  config.tokenUsageObserver = usageObserver
+}
+
 let chatModels: [OpenAIChatCompletionsModel] = [
-  openAI.chatModel(id: "gpt-6-luna"),
-  openRouter.chatModel(id: "openai/gpt-6-luna"),
-  RemoteEndpoint.ollama().chatModel(id: "qwen3:8b"),
+  openAI.chatModel(id: "gpt-6-luna", configure: applyCommon),
+  openRouter.chatModel(id: "openai/gpt-6-luna", configure: applyCommon),
+  RemoteEndpoint.ollama().chatModel(id: "qwen3:8b", configure: applyCommon),
 ]
 
 for model in chatModels {

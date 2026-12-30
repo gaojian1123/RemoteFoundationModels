@@ -109,7 +109,7 @@ struct OpenRouterLiveSmokeTests {
         preferredMaxLatency: .percentiles(p50: 60.0, p75: 60.0, p90: 60.0, p99: 60.0),
         maxPrice: OpenRouter.MaxPrice(prompt: 100.0, completion: 100.0, image: 100.0, audio: 100.0, request: 100.0),
       ),
-      fallbacks: [OpenRouterLiveEnv.fallbackModelID],
+      fallbackModels: [OpenRouterLiveEnv.fallbackModelID],
     )
     let model = try OpenRouterLiveEnv.endpoint().chatModel(id: OpenRouterLiveEnv.modelID) {
       $0.execution.retryPolicy = .disabled
@@ -228,7 +228,7 @@ struct OpenRouterLiveSmokeTests {
     let transport = RecordingCompatibleLiveTransport()
     let model = try OpenRouterLiveEnv.endpoint(transport: transport).chatModel(id: primaryID) {
       $0.execution.retryPolicy = .disabled
-      $0.openRouter.models = [primaryID, backupID]
+      $0.openRouter.fallbackModels = [primaryID, backupID]
       $0.responseMetadataObserver = { metadata in observedMetadata.withLock { $0.append(metadata) } }
     }
 

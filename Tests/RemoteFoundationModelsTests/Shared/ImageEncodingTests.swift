@@ -562,6 +562,17 @@ struct ImageEncodingTests {
     let rawLowJSON = Data(#"{"format":{"jpeg":{"quality":-1.0}},"maxLongEdge":-9}"#.utf8)
     let decodedLow = try decoder.decode(ImageEncoding.self, from: rawLowJSON)
     #expect(decodedLow == ImageEncoding(format: .jpeg(quality: 0.0), maxLongEdge: 1))
+
+    // Direct decoding of ImageEncoding.Format also clamps JPEG quality into 0.0...1.0.
+    let directHigh = try decoder.decode(ImageEncoding.Format.self, from: Data(#"{"jpeg":{"quality":2.5}}"#.utf8))
+    #expect(directHigh == .jpeg(quality: 1.0))
+    let directLow = try decoder.decode(ImageEncoding.Format.self, from: Data(#"{"jpeg":{"quality":-0.25}}"#.utf8))
+    #expect(directLow == .jpeg(quality: 0.0))
+    let directPNG = try decoder.decode(ImageEncoding.Format.self, from: Data(#"{"png":{}}"#.utf8))
+    #expect(directPNG == .png)
+    #expect(throws: DecodingError.self) {
+      _ = try decoder.decode(ImageEncoding.Format.self, from: Data(#"{"jpeg":{"quality":0.5},"png":{}}"#.utf8))
+    }
   }
 
   @Test("ImageEncodingError provides descriptions and surfaces unreadable image attachments before network dispatch")

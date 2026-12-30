@@ -7,6 +7,7 @@ package import UniformTypeIdentifiers
 /// endpoints. Passing a value replaces the entire preset. Model discovery never changes it.
 public struct ModelSupport: Sendable, Hashable {
   /// How a non-image file is presented to the model on OS 27.2 or later.
+  @nonexhaustive
   public enum FileInput: Sendable, Hashable {
     /// Decode a supported UTF-8 file into text parts.
     case utf8Text
@@ -17,7 +18,8 @@ public struct ModelSupport: Sendable, Hashable {
   }
 
   /// Image format a model may emit as a `Transcript.DataEntry` on OS 27.2 or later.
-  public enum ImageOutputFormat: String, Sendable, Hashable, CaseIterable {
+  @nonexhaustive
+  public enum ImageOutputFormat: String, Sendable, Hashable, Codable, CaseIterable {
     /// Portable Network Graphics (`image/png`).
     case png
     /// JPEG image (`image/jpeg`).
@@ -66,7 +68,8 @@ public struct ModelSupport: Sendable, Hashable {
   }
 
   /// Audio format a model may emit as a `Transcript.DataEntry` on OS 27.2 or later.
-  public enum AudioOutputFormat: String, Sendable, Hashable, CaseIterable {
+  @nonexhaustive
+  public enum AudioOutputFormat: String, Sendable, Hashable, Codable, CaseIterable {
     /// RIFF WAVE audio (`audio/wav`).
     case wav
     /// MPEG Layer-3 audio (`audio/mpeg`).
@@ -132,6 +135,7 @@ public struct ModelSupport: Sendable, Hashable {
   }
 
   /// A non-text model output delivered through `Transcript.DataEntry` on OS 27.2 or later.
+  @nonexhaustive
   public enum DataOutput: Sendable, Hashable {
     /// Model-generated image bytes in the specified format.
     case image(ImageOutputFormat)

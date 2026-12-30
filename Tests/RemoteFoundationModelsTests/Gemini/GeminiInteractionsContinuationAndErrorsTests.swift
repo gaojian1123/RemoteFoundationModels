@@ -151,7 +151,11 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       Issue.record("Expected the provider error")
     } catch let error as RemoteModelError {
       #expect(error.statusCode == (withStatus ? 402 : nil))
-      #expect(error.isQuotaExhausted == withStatus)
+      if case .quotaExceeded = error {
+        #expect(withStatus)
+      } else {
+        #expect(!withStatus)
+      }
       #expect(!error.isRetryable)
     }
   }
@@ -286,7 +290,10 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       try await session.respond(to: Prompt("Hello"))
       Issue.record("Expected RemoteModelError.quotaExceeded")
     } catch let error as RemoteModelError {
-      #expect(error.isQuotaExhausted == true)
+      guard case .quotaExceeded = error else {
+        Issue.record("Expected RemoteModelError.quotaExceeded, got \(error)")
+        return
+      }
       #expect(error.isRetryable == false)
       #expect(error.statusCode == 402)
     } catch {
@@ -515,16 +522,16 @@ struct GeminiInteractionsContinuationAndErrorsTests {
 
     do {
       _ = try await sseTask.value
-      Issue.record("Expected RemoteModelError.streamInterrupted")
+      Issue.record("Expected RemoteModelError.responseInterrupted")
     } catch let error as RemoteModelError {
-      if case .streamInterrupted(let message) = error {
+      if case .responseInterrupted(let message) = error {
         #expect(error.statusCode == nil)
         #expect(message.contains("Stream aborted without HTTP status"))
       } else {
-        Issue.record("Expected streamInterrupted, got \(error)")
+        Issue.record("Expected responseInterrupted, got \(error)")
       }
     } catch {
-      Issue.record("Expected RemoteModelError.streamInterrupted, got \(error)")
+      Issue.record("Expected RemoteModelError.responseInterrupted, got \(error)")
     }
     #expect(sseTransport.recordedRequests.count == 1)
     #expect(sseTransport.streamCancelCount == 1)
@@ -557,16 +564,16 @@ struct GeminiInteractionsContinuationAndErrorsTests {
 
     do {
       try await failedSession.respond(to: Prompt("Trigger failed interaction"))
-      Issue.record("Expected RemoteModelError.streamInterrupted")
+      Issue.record("Expected RemoteModelError.responseInterrupted")
     } catch let error as RemoteModelError {
-      if case .streamInterrupted(let message) = error {
+      if case .responseInterrupted(let message) = error {
         #expect(error.statusCode == nil)
         #expect(message.contains("Interaction failed without HTTP status"))
       } else {
-        Issue.record("Expected streamInterrupted, got \(error)")
+        Issue.record("Expected responseInterrupted, got \(error)")
       }
     } catch {
-      Issue.record("Expected RemoteModelError.streamInterrupted, got \(error)")
+      Issue.record("Expected RemoteModelError.responseInterrupted, got \(error)")
     }
     #expect(failedTransport.recordedRequests.count == 1)
     #expect(failedTransport.streamCancelCount == 1)

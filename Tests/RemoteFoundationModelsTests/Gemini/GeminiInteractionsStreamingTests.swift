@@ -19,7 +19,7 @@ struct GeminiInteractionsStreamingTests {
     let model = RemoteEndpoint.gemini(authentication: .apiKey("gm-test-secret"), transport: transport)
       .interactionsModel(
         id: "gemini-4-hydrogen",
-        configure: { $0.options = .init(functionCallArguments: .streamingPreview) },
+        configure: { $0.options = .init(functionCallArguments: .streaming) },
       )
 
     let initialTranscript = Transcript(entries: [
@@ -229,8 +229,8 @@ struct GeminiInteractionsStreamingTests {
     #expect(response.usage.output.reasoningTokenCount == 8)
   }
 
-  @Test("Throws RemoteModelError.streamInterrupted when stream ends before interaction.completed")
-  func throwsStreamInterruptedOnPrematureEOF() async throws {
+  @Test("Throws RemoteModelError.responseInterrupted when stream ends before interaction.completed")
+  func throwsResponseInterruptedOnPrematureEOF() async throws {
     let prematureSSE = """
       event: interaction.created
       data: {"event_type":"interaction.created","interaction":{"id":"int_cut","status":"in_progress"}}
@@ -259,15 +259,15 @@ struct GeminiInteractionsStreamingTests {
 
     do {
       try await session.respond(to: Prompt("Hi"))
-      Issue.record("Expected RemoteModelError.streamInterrupted")
+      Issue.record("Expected RemoteModelError.responseInterrupted")
     } catch let error as RemoteModelError {
-      if case .streamInterrupted = error {
+      if case .responseInterrupted = error {
         // expected
       } else {
-        Issue.record("Expected streamInterrupted, got \(error)")
+        Issue.record("Expected responseInterrupted, got \(error)")
       }
     } catch {
-      Issue.record("Expected RemoteModelError.streamInterrupted, got \(error)")
+      Issue.record("Expected RemoteModelError.responseInterrupted, got \(error)")
     }
   }
 }

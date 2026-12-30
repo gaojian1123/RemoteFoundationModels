@@ -5,9 +5,21 @@ public import UniformTypeIdentifiers
   public import FoundationModels
 #endif
 
+/// Typed attribute value used in vector-store file-search filters and returned file-search results.
+public enum FileSearchAttributeValue: Sendable, Hashable, Codable {
+  /// String attribute value.
+  case string(String)
+  /// Exact 64-bit integer attribute value (for example a Unix timestamp).
+  case integer(Int64)
+  /// Floating-point numeric attribute value.
+  case double(Double)
+  /// Boolean attribute value.
+  case bool(Bool)
+}
+
 /// Activity and results from a server-executed hosted tool delivered through `Transcript.DataEntry`.
 @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
-public struct HostedToolOutput: Sendable, Equatable {
+public struct HostedToolOutput: Sendable, Hashable {
   /// Dedicated `UTType` identifying serialized ``HostedToolOutput`` entries.
   public static let contentType: UTType = .remoteHostedToolOutput
 
@@ -91,6 +103,7 @@ public struct HostedToolOutput: Sendable, Equatable {
     }
 
     /// A raw text or image result returned when `"web_search_call.results"` is included.
+    @nonexhaustive
     public enum Result: Sendable, Hashable, Codable {
       /// Webpage text search result (`type: "text_result"`).
       case text(TextResult)
@@ -212,16 +225,7 @@ public struct HostedToolOutput: Sendable, Equatable {
   /// Hosted vector-store / file-search queries and matched passages.
   public struct FileSearch: Sendable, Hashable, Codable {
     /// Typed attribute value attached to a vector-store file result.
-    public enum AttributeValue: Sendable, Hashable, Codable {
-      /// String attribute value.
-      case string(String)
-      /// Exact 64-bit integer attribute value.
-      case integer(Int64)
-      /// Floating-point attribute value.
-      case double(Double)
-      /// Boolean attribute value.
-      case bool(Bool)
-    }
+    public typealias AttributeValue = FileSearchAttributeValue
 
     /// A single matched document passage from file search.
     public struct Result: Sendable, Hashable, Codable {
@@ -281,6 +285,7 @@ public struct HostedToolOutput: Sendable, Equatable {
   /// Hosted container shell commands and captured execution outputs.
   public struct Shell: Sendable, Hashable, Codable {
     /// Termination outcome reported for a shell command output chunk.
+    @nonexhaustive
     public enum Outcome: Sendable, Hashable, Codable {
       /// Command process exited with the given status code.
       case exit(Int)
@@ -367,6 +372,7 @@ public struct HostedToolOutput: Sendable, Equatable {
   }
 
   /// Discriminated payload describing the hosted tool category.
+  @nonexhaustive
   public enum Kind: Sendable, Hashable, Codable {
     /// Hosted web search (OpenAI `web_search` or Gemini `google_search`).
     case webSearch(WebSearch)
@@ -436,6 +442,15 @@ public struct HostedToolOutput: Sendable, Equatable {
       && lhs.status == rhs.status
       && lhs.isError == rhs.isError
       && lhs.kind == rhs.kind
+  }
+
+  /// Hashes public hosted-tool output fields, ignoring hidden internal replay metadata.
+  public func hash(into hasher: inout Hasher) {
+    hasher.combine(id)
+    hasher.combine(callID)
+    hasher.combine(status)
+    hasher.combine(isError)
+    hasher.combine(kind)
   }
 
   package var capturedDataEntry: CapturedDataEntry {

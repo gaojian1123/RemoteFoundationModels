@@ -4,7 +4,7 @@ import RemoteFoundationModelsCore
 
 extension OpenAIChatCompletionsModel {
   /// Native audio output configuration for OpenAI Chat Completions (`modalities: ["text", "audio"]`).
-  public struct AudioOutput: Sendable, Hashable, Codable {
+  public struct AudioOutput: Sendable, Hashable {
     /// Wire audio format requested in `audio.format`.
     public enum Format: String, Sendable, Hashable, Codable, CaseIterable {
       /// RIFF WAVE container (`"wav"`).
@@ -69,41 +69,7 @@ extension OpenAIChatCompletionsModel {
     }
 
     /// Approximate user location hint nested under `user_location.approximate`.
-    public struct UserLocation: Sendable, Hashable, Codable {
-      /// City name.
-      public var city: String?
-      /// Two-letter ISO country code.
-      public var country: String?
-      /// Region or state name.
-      public var region: String?
-      /// IANA timezone identifier.
-      public var timezone: String?
-
-      /// Creates an approximate user location hint.
-      public init(
-        city: String? = nil,
-        country: String? = nil,
-        region: String? = nil,
-        timezone: String? = nil,
-      ) {
-        self.city = city
-        self.country = country
-        self.region = region
-        self.timezone = timezone
-      }
-
-      var wireObject: JSONObject {
-        var approximate = JSONObject()
-        if let city, !city.isEmpty { approximate["city"] = .string(city) }
-        if let country, !country.isEmpty { approximate["country"] = .string(country) }
-        if let region, !region.isEmpty { approximate["region"] = .string(region) }
-        if let timezone, !timezone.isEmpty { approximate["timezone"] = .string(timezone) }
-        return JSONObject([
-          ("type", .string("approximate")),
-          ("approximate", .object(approximate)),
-        ])
-      }
-    }
+    public typealias UserLocation = RemoteFoundationModelsOpenAI.UserLocation
 
     /// Optional search context size hint.
     public var searchContextSize: SearchContextSize?
@@ -119,7 +85,7 @@ extension OpenAIChatCompletionsModel {
     func encodeWire() -> JSONObject {
       var obj = JSONObject()
       if let searchContextSize { obj["search_context_size"] = .string(searchContextSize.rawValue) }
-      if let userLocation { obj["user_location"] = .object(userLocation.wireObject) }
+      if let userLocation { obj["user_location"] = .object(userLocation.chatWireObject) }
       return obj
     }
   }
@@ -139,6 +105,7 @@ extension OpenAIChatCompletionsModel {
     }
 
     /// Per-turn `tool_choice` override for local function tools in Chat Completions.
+    @nonexhaustive
     public enum ToolChoice: Sendable, Hashable, Codable {
       /// Allow the model to call any enabled function or answer directly (`"auto"`).
       case auto

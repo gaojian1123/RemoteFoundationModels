@@ -1032,8 +1032,8 @@ struct OpenAICompatibleExtensionSeamTests {
       where !snapshot.content.isEmpty {
         eofChunks.append(snapshot.content)
       }
-      Issue.record("Expected streamInterrupted")
-    } catch RemoteModelError.streamInterrupted {}
+      Issue.record("Expected responseInterrupted")
+    } catch RemoteModelError.responseInterrupted {}
     #expect(eofChunks.isEmpty)
 
     // 2. content_filter withholds buffered text.
@@ -1087,7 +1087,7 @@ struct OpenAICompatibleExtensionSeamTests {
     } catch {}
     #expect(strippedSnapChunks.isEmpty)
 
-    // 7. Incomplete turn with pending function_call withholds buffered text before streamInterrupted.
+    // 7. Incomplete turn with pending function_call withholds buffered text before responseInterrupted.
     var incompleteToolChunks: [String] = []
     do {
       for try await snapshot in LanguageModelSession(model: model, tools: [SeamEchoTool()])
@@ -1095,19 +1095,19 @@ struct OpenAICompatibleExtensionSeamTests {
       where !snapshot.content.isEmpty {
         incompleteToolChunks.append(snapshot.content)
       }
-      Issue.record("Expected streamInterrupted for incomplete tool turn")
-    } catch RemoteModelError.streamInterrupted {}
+      Issue.record("Expected responseInterrupted for incomplete tool turn")
+    } catch RemoteModelError.responseInterrupted {}
     #expect(incompleteToolChunks.isEmpty)
 
-    // 8. Completed response with unfinished image_generation_call withholds buffered text before streamInterrupted.
+    // 8. Completed response with unfinished image_generation_call withholds buffered text before responseInterrupted.
     var unfinishedImageChunks: [String] = []
     do {
       for try await snapshot in LanguageModelSession(model: model).streamResponse(to: "Unfinished image")
       where !snapshot.content.isEmpty {
         unfinishedImageChunks.append(snapshot.content)
       }
-      Issue.record("Expected streamInterrupted for unfinished image generation")
-    } catch RemoteModelError.streamInterrupted {}
+      Issue.record("Expected responseInterrupted for unfinished image generation")
+    } catch RemoteModelError.responseInterrupted {}
     #expect(unfinishedImageChunks.isEmpty)
 
     // 9. Chat extension injecting extra .text with handledMessageContent: false omits stale citation offsets.

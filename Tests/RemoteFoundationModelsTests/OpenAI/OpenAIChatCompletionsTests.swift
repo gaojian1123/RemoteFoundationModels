@@ -169,8 +169,8 @@ struct OpenAIChatCompletionsTests {
     #expect(response.usage.output.totalTokenCount == 15)
   }
 
-  @Test("Throws RemoteModelError.streamInterrupted on premature EOF without [DONE] or finish_reason")
-  func prematureEOFThrowsStreamInterrupted() async throws {
+  @Test("Throws RemoteModelError.responseInterrupted on premature EOF without [DONE] or finish_reason")
+  func prematureEOFThrowsResponseInterrupted() async throws {
     let truncated = """
       data: {"choices":[{"index":0,"delta":{"content":"Partial"},"finish_reason":null}]}
 
@@ -185,12 +185,12 @@ struct OpenAIChatCompletionsTests {
     let session = LanguageModelSession(model: model)
     do {
       try await session.respond(to: "Hello")
-      Issue.record("Expected RemoteModelError.streamInterrupted")
+      Issue.record("Expected RemoteModelError.responseInterrupted")
     } catch let error as RemoteModelError {
-      if case .streamInterrupted = error {
+      if case .responseInterrupted = error {
         // expected
       } else {
-        Issue.record("Expected streamInterrupted, got \(error)")
+        Issue.record("Expected responseInterrupted, got \(error)")
       }
     }
   }
@@ -602,12 +602,12 @@ struct OpenAIChatCompletionsTests {
     )
     do {
       try await LanguageModelSession(model: guardModel).respond(to: "Hello")
-      Issue.record("Expected RemoteModelError.streamInterrupted without retry")
+      Issue.record("Expected RemoteModelError.responseInterrupted without retry")
     } catch let error as RemoteModelError {
-      if case .streamInterrupted(let message) = error {
+      if case .responseInterrupted(let message) = error {
         #expect(message.contains("[invalid_request]"))
       } else {
-        Issue.record("Expected streamInterrupted, got \(error)")
+        Issue.record("Expected responseInterrupted, got \(error)")
       }
     }
     #expect(guardTransport.recordedRequests.count == 1)

@@ -6,6 +6,7 @@ extension OpenAIChatCompletionsModel {
   /// Explicit wire variations for third-party OpenAI-compatible Chat Completions gateways.
   public struct CompatibleOptions: Sendable, Hashable {
     /// Reasoning replay dialect for third-party Chat Completions gateways.
+    @nonexhaustive
     public enum ReasoningDialect: String, Sendable, Hashable, Codable {
       /// Automatically replay using the dialect captured from same-origin responses.
       case auto
@@ -22,6 +23,7 @@ extension OpenAIChatCompletionsModel {
     }
 
     /// Selects which historical reasoning turns to replay and which dialect to emit.
+    @nonexhaustive
     public enum ReasoningReplay: Sendable, Hashable {
       /// Never send reasoning fields or thought signatures with prior assistant messages.
       case disabled
@@ -110,7 +112,7 @@ extension RemoteEndpoint where API: OpenAICompatibleAPI {
   }
 }
 
-extension RemoteEndpoint where API == OpenAICompatible {
+extension RemoteEndpoint where API == OpenAIAPI {
   /// Creates an `OpenAIChatCompletionsModel` configured with explicit third-party gateway wire variations.
   ///
   /// The `configure` closure receives a ``CompatibleModelConfiguration`` seeded with

@@ -35,13 +35,13 @@ struct GeminiInteractionsImageAttachmentTests {
 
     let cg = try makeTestImage(width: 240, height: 120)
 
-    // 1. Default resolution (.providerDefault) -> omit `resolution`
+    // 1. Default resolution (nil) -> omit `resolution`
     let defaultModel = RemoteEndpoint.gemini(authentication: .apiKey("gm-key"), transport: transport).interactionsModel(
       id: "gemini-4-hydrogen",
       configure: {
         $0.options = .init(
           imageEncoding: .init(format: .jpeg(quality: 0.78), maxLongEdge: 120),
-          imageResolution: .providerDefault,
+          imageResolution: nil,
         )
       },
     )

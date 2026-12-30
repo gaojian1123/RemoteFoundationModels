@@ -1,29 +1,42 @@
 public import Foundation
 public import RemoteFoundationModelsCore
 
-/// REST path version selected once for a native Gemini endpoint.
-public enum GeminiAPIVersion: String, Sendable, Hashable, Codable {
-  /// Default Gemini REST version, including preview features.
-  case v1beta
-  /// Stable Gemini REST API segment (`v1`).
-  case v1
+/// Extensible REST path version selected once for a native Gemini endpoint.
+public struct GeminiAPIVersion: RawRepresentable, ExpressibleByStringLiteral, Sendable, Hashable, Codable {
+  /// Wire REST version path segment (for example `"v1beta"` or `"v1"`).
+  public let rawValue: String
+
+  /// Creates a Gemini API version from its wire path segment.
+  public init(rawValue: String) {
+    self.rawValue = rawValue
+  }
+
+  /// Creates a Gemini API version from a string literal.
+  public init(stringLiteral value: String) {
+    self.rawValue = value
+  }
+
+  /// Default Gemini REST version, including preview features (`"v1beta"`).
+  public static let v1beta = Self(rawValue: "v1beta")
+  /// Stable Gemini REST API segment (`"v1"`).
+  public static let v1 = Self(rawValue: "v1")
 
   /// Default API version segment (`.v1beta`).
-  public static let `default`: GeminiAPIVersion = .v1beta
+  public static let `default`: Self = .v1beta
 }
 
 /// The native Gemini protocol family tag, serving Interactions and versioned model discovery.
-public enum GeminiNative: Sendable {}
+public enum GeminiAPI: Sendable {}
 
 /// An endpoint for native Gemini model discovery and Interactions.
-public typealias GeminiEndpoint = RemoteEndpoint<GeminiNative>
+public typealias GeminiEndpoint = RemoteEndpoint<GeminiAPI>
 
 struct GeminiInferenceRoutes: Sendable {
   let apiVersion: GeminiAPIVersion
   let interactions: InferenceRoute
 }
 
-extension RemoteEndpoint where API == GeminiNative {
+extension RemoteEndpoint where API == GeminiAPI {
   /// The official Gemini service root, without a version or operation suffix.
   public static let geminiBaseURL: URL = {
     guard let url = URL(string: "https://generativelanguage.googleapis.com") else {
@@ -47,9 +60,13 @@ extension RemoteEndpoint where API == GeminiNative {
     transport: any HTTPTransport = HTTPTransports.shared,
   ) -> Self {
     guard
-      let endpoint = try? gemini(
-        baseURL: geminiBaseURL, apiVersion: apiVersion, authentication: authentication,
-        extraHeaders: extraHeaders, transport: transport,
+      let endpoint = try? makeGemini(
+        baseURL: geminiBaseURL,
+        apiVersion: apiVersion,
+        authentication: authentication,
+        extraHeaders: extraHeaders,
+        transport: transport,
+        throwOnBlankVersion: false,
       )
     else {
       preconditionFailure("Invalid built-in Gemini endpoint.")
@@ -62,7 +79,8 @@ extension RemoteEndpoint where API == GeminiNative {
   /// Supply a service root or proxy prefix. The endpoint always appends the version,
   /// then `models` or `interactions`, even if the prefix already contains these segments.
   ///
-  /// - Throws: `RemoteModelError.invalidConfiguration(message:)` for an invalid HTTP(S) address.
+  /// - Throws: `RemoteModelError.invalidConfiguration(message:)` for an invalid HTTP(S) address
+  ///   or blank `apiVersion`.
   public static func gemini(
     baseURL: URL,
     apiVersion: GeminiAPIVersion = .v1beta,
@@ -70,8 +88,37 @@ extension RemoteEndpoint where API == GeminiNative {
     extraHeaders: [String: String] = [:],
     transport: any HTTPTransport = HTTPTransports.shared,
   ) throws -> Self {
+    try makeGemini(
+      baseURL: baseURL,
+      apiVersion: apiVersion,
+      authentication: authentication,
+      extraHeaders: extraHeaders,
+      transport: transport,
+      throwOnBlankVersion: true,
+    )
+  }
+
+  private static func makeGemini(
+    baseURL: URL,
+    apiVersion: GeminiAPIVersion,
+    authentication: RemoteAuthentication,
+    extraHeaders: [String: String],
+    transport: any HTTPTransport,
+    throwOnBlankVersion: Bool,
+  ) throws -> Self {
+    let trimmedVersion = apiVersion.rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    let versionError: String?
+    if trimmedVersion.isEmpty {
+      if throwOnBlankVersion {
+        throw RemoteModelError.invalidConfiguration(message: "Gemini API version must not be empty.")
+      }
+      versionError = "Gemini API version must not be empty."
+    } else {
+      versionError = nil
+    }
+    let versionSegment = trimmedVersion.isEmpty ? apiVersion.rawValue : trimmedVersion
     let prefix = try EndpointURLResolver.requestPrefix(baseURL)
-      .appending(path: apiVersion.rawValue, directoryHint: .notDirectory)
+      .appending(path: versionSegment, directoryHint: .notDirectory)
     let models = prefix.appending(path: "models", directoryHint: .notDirectory)
     guard var components = URLComponents(url: models, resolvingAgainstBaseURL: true) else {
       throw RemoteModelError.invalidConfiguration(message: "Invalid Gemini catalog address.")
@@ -92,7 +139,12 @@ extension RemoteEndpoint where API == GeminiNative {
       authStyle: .googleAPIKey,
       extraHeaders: extraHeaders,
       transport: transport,
-      catalog: Catalog(url: catalogURL, pageTokenName: "pageToken", resourcePrefix: "models/"),
+      catalog: Catalog(
+        url: catalogURL,
+        pageTokenName: "pageToken",
+        resourcePrefix: "models/",
+        configurationError: versionError,
+      ),
     )
   }
 }

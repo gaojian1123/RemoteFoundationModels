@@ -388,7 +388,7 @@ struct OpenAIStaticOptionsTests {
       Issue.record("Expected an incomplete or blocked result")
     } catch LanguageModelError.guardrailViolation where !chat {
       #expect(!chat)
-    } catch RemoteModelError.streamInterrupted where chat {
+    } catch RemoteModelError.responseInterrupted where chat {
       #expect(chat)
     }
     #expect(tool.calls.withLock { $0 } == 0)

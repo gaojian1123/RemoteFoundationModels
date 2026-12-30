@@ -13,21 +13,9 @@ extension OpenAIResponsesModel {
     let bridged = context.bridged
     let turnControls = try TurnControls.decode(from: bridged.requestMetadata)
 
-    if let maxToolCalls = options.maxToolCalls, maxToolCalls < 1 {
-      throw RemoteModelError.invalidConfiguration(
-        message: "OpenAIResponsesModel.Options.maxToolCalls must be at least 1."
-      )
-    }
-
     var authorizedHosted: [HostedToolKind: HostedTool] = [:]
     var orderedAuthorizedKinds: [HostedToolKind] = []
     for tool in configuration.hostedTools {
-      guard authorizedHosted[tool.kind] == nil else {
-        throw RemoteModelError.invalidConfiguration(
-          message: "Duplicate hosted tool kind '\(tool.kind.rawValue)' in OpenAI Responses hostedTools."
-        )
-      }
-      try tool.validate()
       authorizedHosted[tool.kind] = tool
       orderedAuthorizedKinds.append(tool.kind)
     }

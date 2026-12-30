@@ -14,6 +14,7 @@ internal import FoundationModels
 /// stays independent of `FoundationModels` and throws `RemoteModelError`, transport errors (such as
 /// `URLError`), or `CancellationError` directly. Model discovery also propagates credential
 /// provider errors, which inference maps to `missingCredentials` unless cancelled.
+@nonexhaustive
 public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Sendable, Hashable {
   /// Local endpoint, model, executor, or hosted-tool configuration is invalid.
   case invalidConfiguration(message: String)
@@ -31,15 +32,21 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
   case quotaExceeded(statusCode: Int, providerCode: String? = nil, message: String)
   /// The remote endpoint does not support the expected protocol or returned an incompatible payload.
   case incompatibleEndpoint(statusCode: Int? = nil, providerCode: String? = nil, message: String)
-  /// An active streaming response terminated unexpectedly before completion.
-  case streamInterrupted(message: String)
+  /// A streaming or unary response terminated before completing (such as premature SSE EOF,
+  /// length/aborted/resource-limited truncation, unfinished media generation, or a statusless
+  /// mid-stream provider error).
+  case responseInterrupted(message: String)
   /// An HTTP redirect was refused by the transport's redirect policy.
   case redirectRefused(originalURL: URL, redirectedURL: URL, statusCode: Int)
   /// A transport authentication challenge (such as TLS server trust, client certificate,
   /// or HTTP/proxy authentication) was cancelled.
   case authenticationChallengeCancelled(authenticationMethod: String? = nil, host: String? = nil)
-  /// The network or remote host could not be reached.
+  /// A transient connectivity failure prevented reaching the network or remote host.
   case networkUnavailable(message: String)
+  /// A non-transient HTTP transport failure occurred (such as TLS/certificate validation,
+  /// App Transport Security policy, an invalid URL, a non-HTTP response, or an unclassified
+  /// custom `HTTPTransport` error).
+  case transportFailure(message: String)
   /// The remote server returned a 5xx transient server failure.
   case serverError(statusCode: Int, providerCode: String? = nil, retryAfter: Duration? = nil, message: String)
   /// The remote server returned an unclassified HTTP error status.
@@ -52,9 +59,10 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
       .invalidRequest,
       .unsupportedEnvironment,
       .missingCredentials,
-      .streamInterrupted,
+      .responseInterrupted,
       .authenticationChallengeCancelled,
-      .networkUnavailable:
+      .networkUnavailable,
+      .transportFailure:
       return nil
     case .unauthorized(let status, _, _),
       .forbidden(let status, _, _),
@@ -83,10 +91,39 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
       .invalidRequest,
       .unsupportedEnvironment,
       .missingCredentials,
-      .streamInterrupted,
+      .responseInterrupted,
       .redirectRefused,
       .authenticationChallengeCancelled,
-      .networkUnavailable:
+      .networkUnavailable,
+      .transportFailure:
+      return nil
+    }
+  }
+
+  /// Associated error message, or `nil` for cases that do not carry a message
+  /// (``redirectRefused(originalURL:redirectedURL:statusCode:)`` and
+  /// ``authenticationChallengeCancelled(authenticationMethod:host:)``).
+  ///
+  /// - Important: Not log-safe. Associated messages may contain provider error text. Continue
+  ///   using ``description`` or ``errorDescription`` for content-free diagnostics.
+  public var message: String? {
+    switch self {
+    case .invalidConfiguration(let message),
+      .invalidRequest(let message),
+      .unsupportedEnvironment(let message),
+      .missingCredentials(let message),
+      .unauthorized(_, _, let message),
+      .forbidden(_, _, let message),
+      .quotaExceeded(_, _, let message),
+      .incompatibleEndpoint(_, _, let message),
+      .responseInterrupted(let message),
+      .networkUnavailable(let message),
+      .transportFailure(let message),
+      .serverError(_, _, _, let message),
+      .httpError(_, _, _, let message):
+      return message
+    case .redirectRefused,
+      .authenticationChallengeCancelled:
       return nil
     }
   }
@@ -118,19 +155,12 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
       .forbidden,
       .quotaExceeded,
       .incompatibleEndpoint,
-      .streamInterrupted,
+      .responseInterrupted,
       .redirectRefused,
-      .authenticationChallengeCancelled:
+      .authenticationChallengeCancelled,
+      .transportFailure:
       return false
     }
-  }
-
-  /// Whether this error indicates exhausted account quota or billing balance.
-  public var isQuotaExhausted: Bool {
-    if case .quotaExceeded = self {
-      return true
-    }
-    return false
   }
 
   /// Localized English diagnostic summary describing the remote failure.
@@ -148,10 +178,11 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
       case .forbidden: "Forbidden"
       case .quotaExceeded: "Quota exceeded"
       case .incompatibleEndpoint: "Incompatible endpoint"
-      case .streamInterrupted: "Stream interrupted"
+      case .responseInterrupted: "Response interrupted"
       case .redirectRefused: "Refused HTTP redirect"
       case .authenticationChallengeCancelled: "Authentication challenge cancelled"
       case .networkUnavailable: "Network unavailable"
+      case .transportFailure: "HTTP transport failure"
       case .serverError: "Remote server error"
       case .httpError: "HTTP error"
       }
@@ -186,14 +217,16 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
       .quotaExceeded(statusCode: status, providerCode: code.map(redact), message: redact(message))
     case .incompatibleEndpoint(let status, let code, let message):
       .incompatibleEndpoint(statusCode: status, providerCode: code.map(redact), message: redact(message))
-    case .streamInterrupted(let message):
-      .streamInterrupted(message: redact(message))
+    case .responseInterrupted(let message):
+      .responseInterrupted(message: redact(message))
     case .redirectRefused(let source, let target, let status):
       .redactedRedirect(from: source, to: target, statusCode: status)
     case .authenticationChallengeCancelled(let method, let host):
       .authenticationChallengeCancelled(authenticationMethod: method.map(redact), host: host.map(redact))
     case .networkUnavailable(let message):
       .networkUnavailable(message: redact(message))
+    case .transportFailure(let message):
+      .transportFailure(message: redact(message))
     case .serverError(let status, let code, let delay, let message):
       .serverError(statusCode: status, providerCode: code.map(redact), retryAfter: delay, message: redact(message))
     case .httpError(let status, let code, let delay, let message):
