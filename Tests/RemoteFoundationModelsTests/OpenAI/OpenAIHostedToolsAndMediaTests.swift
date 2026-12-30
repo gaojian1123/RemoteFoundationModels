@@ -560,7 +560,7 @@ struct OpenAIHostedToolsAndMediaTests {
         try await LanguageModelSession(model: refusalModel).respond(to: "Restricted")
       }
 
-      // 2. Partial image followed by response.incomplete must throw streamInterrupted.
+      // 2. Partial image followed by response.incomplete must throw responseInterrupted.
       let incompletePartialSSE = """
         event: response.image_generation_call.partial_image
         data: {"type":"response.image_generation_call.partial_image","output_index":0,"item_id":"ig_inc","partial_image_index":0,"partial_image_b64":"\(Data([1,2,3]).base64EncodedString())","output_format":"png"}
@@ -580,7 +580,7 @@ struct OpenAIHostedToolsAndMediaTests {
         try await LanguageModelSession(model: incompleteModel).respond(to: "Draw")
       }
 
-      // 2b. Unfinished partial image accompanied by preamble text must STILL throw streamInterrupted.
+      // 2b. Unfinished partial image accompanied by preamble text must STILL throw responseInterrupted.
       let textPlusUnfinishedImageSSE = """
         event: response.output_text.delta
         data: {"type":"response.output_text.delta","output_index":0,"item_id":"msg_pre","delta":"Drawing your cat..."}
@@ -1239,6 +1239,7 @@ struct OpenAIHostedToolsAndMediaTests {
       hostedTools: [
         .webSearch(
           .init(
+            userLocation: .init(city: "Tokyo", country: "JP", region: "Tokyo", timezone: "Asia/Tokyo"),
             searchContentTypes: [.image, .text],
             imageSettings: .init(maxResults: 3, caption: true),
             returnTokenBudget: .unlimited,
@@ -1250,7 +1251,7 @@ struct OpenAIHostedToolsAndMediaTests {
             maxNumResults: 5,
             filters: filter,
             rankingOptions: .init(
-              ranker: .default20241115,
+              ranker: "default-2024-11-15",
               scoreThreshold: 0.45,
               hybridSearch: .init(embeddingWeight: 0.7, textWeight: 0.3),
             ),
@@ -1282,8 +1283,14 @@ struct OpenAIHostedToolsAndMediaTests {
           "code_interpreter_call.outputs",
         ])
 
-    // Verify web_search wire fields.
+    // Verify web_search wire fields (including flat Responses user_location shape).
     let wsTool = try #require(body["tools"]?[0])
+    #expect(wsTool["user_location"]?["type"] == .string("approximate"))
+    #expect(wsTool["user_location"]?["city"] == .string("Tokyo"))
+    #expect(wsTool["user_location"]?["country"] == .string("JP"))
+    #expect(wsTool["user_location"]?["region"] == .string("Tokyo"))
+    #expect(wsTool["user_location"]?["timezone"] == .string("Asia/Tokyo"))
+    #expect(wsTool["user_location"]?["approximate"] == nil)
     #expect(wsTool["search_content_types"] == .array([.string("image"), .string("text")]))
     #expect(wsTool["image_settings"]?["max_results"] == .integer(3))
     #expect(wsTool["image_settings"]?["caption"] == .bool(true))
@@ -1401,17 +1408,49 @@ struct OpenAIHostedToolsAndMediaTests {
     #expect(emptyImageBody["include"] == .array([.string("web_search_call.action.sources")]))
     #expect(emptyImageBody["tools"]?[0]?["image_settings"] == nil)
 
-    // Codable decoding of RankingOptions enforces the documented 0.0...1.0 clamp on scoreThreshold.
-    let decodedHigh = try JSONDecoder().decode(
-      OpenAIResponsesModel.HostedTool.FileSearch.RankingOptions.self,
-      from: Data(#"{"ranker":"auto","scoreThreshold":1.5}"#.utf8),
+    // RankingOptions enforces the documented 0.0...1.0 clamp on scoreThreshold at init and mutation.
+    var clampedRanking = OpenAIResponsesModel.HostedTool.FileSearch.RankingOptions(
+      ranker: .auto, scoreThreshold: 1.5,
     )
-    #expect(decodedHigh.scoreThreshold == 1.0)
-    let decodedLow = try JSONDecoder().decode(
-      OpenAIResponsesModel.HostedTool.FileSearch.RankingOptions.self,
-      from: Data(#"{"scoreThreshold":-0.5}"#.utf8),
-    )
-    #expect(decodedLow.scoreThreshold == 0.0)
+    #expect(clampedRanking.scoreThreshold == 1.0)
+    clampedRanking.scoreThreshold = -0.5
+    #expect(clampedRanking.scoreThreshold == 0.0)
+
+    // Open RawRepresentable wire structs support custom string literals and single-string Codable.
+    let customWireType: OpenAIResponsesModel.HostedTool.WebSearch.WireType = "web_search_2026_01_01"
+    let customRanker: OpenAIResponsesModel.HostedTool.FileSearch.Ranker = "default-2024-11-15"
+    let customMemory: OpenAIResponsesModel.HostedTool.ContainerMemoryLimit = "128g"
+    let customQuality: OpenAIResponsesModel.HostedTool.ImageGeneration.Quality = "ultra"
+    let encoder = JSONEncoder()
+    let decoder = JSONDecoder()
+    #expect(
+      try decoder.decode(
+        OpenAIResponsesModel.HostedTool.WebSearch.WireType.self, from: encoder.encode(customWireType),
+      ) == customWireType)
+    #expect(
+      try decoder.decode(
+        OpenAIResponsesModel.HostedTool.FileSearch.Ranker.self, from: encoder.encode(customRanker),
+      ) == customRanker)
+    #expect(
+      try decoder.decode(
+        OpenAIResponsesModel.HostedTool.ContainerMemoryLimit.self, from: encoder.encode(customMemory),
+      ) == customMemory)
+    #expect(
+      try decoder.decode(
+        OpenAIResponsesModel.HostedTool.ImageGeneration.Quality.self, from: encoder.encode(customQuality),
+      ) == customQuality)
+
+    // Shared UserLocation and FileSearchAttributeValue are identical across nested typealiases.
+    let sharedLocation = UserLocation(city: "Tokyo", country: "JP")
+    let chatLocation: OpenAIChatCompletionsModel.WebSearchOptions.UserLocation = sharedLocation
+    let responsesLocation: OpenAIResponsesModel.HostedTool.WebSearch.UserLocation = chatLocation
+    #expect(responsesLocation == sharedLocation)
+    let sharedAttr: FileSearchAttributeValue = .string("legal")
+    let responsesAttr: OpenAIResponsesModel.HostedTool.FileSearch.AttributeValue = sharedAttr
+    if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
+      let outputAttr: HostedToolOutput.FileSearch.AttributeValue = responsesAttr
+      #expect(outputAttr == sharedAttr)
+    }
   }
 
   @Test("Invalid hosted shell and fine-grained tool options fail before authentication")
@@ -1524,9 +1563,41 @@ struct OpenAIHostedToolsAndMediaTests {
         id: "gpt-6.3-astra",
         configure: { $0.options = .init(maxToolCalls: 0) },
       ),
+      // Duplicate hosted tool kind
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
+        hostedTools: [.webSearch(), .webSearch()],
+      ),
+      // Blank open RawRepresentable wire strings
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
+        hostedTools: [.webSearch(.init(wireType: "  "))],
+      ),
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
+        hostedTools: [.fileSearch(.init(vectorStoreIDs: ["vs_1"], rankingOptions: .init(ranker: "")))],
+      ),
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
+        hostedTools: [.codeInterpreter(.init(container: .auto(memoryLimit: " ")))],
+      ),
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
+        hostedTools: [.shell(.init(environment: .auto(memoryLimit: "\t")))],
+      ),
+      endpoint.responsesModel(
+        id: "gpt-6.3-astra",
+        hostedTools: [.imageGeneration(.init(quality: "  "))],
+      ),
     ]
 
     for model in invalidModels {
+      do {
+        _ = try OpenAIResponsesModel.Executor(configuration: model.executorConfiguration)
+        Issue.record("Expected invalidConfiguration at Executor.init(configuration:)")
+      } catch RemoteModelError.invalidConfiguration {
+        // expected
+      }
       do {
         try await LanguageModelSession(model: model).respond(to: "Test")
         Issue.record("Expected invalidConfiguration")

@@ -72,7 +72,7 @@ extension RemoteEndpoint where API: OpenAICompatibleAPI {
   }
 }
 
-extension RemoteEndpoint where API == OpenAICompatible {
+extension RemoteEndpoint where API == OpenAIAPI {
   /// Creates an `OpenAIResponsesModel` configured with explicit third-party gateway wire variations.
   ///
   /// The `configure` closure receives a ``CompatibleModelConfiguration`` seeded with

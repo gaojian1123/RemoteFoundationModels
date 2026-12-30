@@ -3,7 +3,8 @@ import UniformTypeIdentifiers
 
 extension ModelSupport {
   /// An audio format the adapter can encode inline in prompts or tool results on OS 27.2+.
-  public enum AudioInputFormat: String, Sendable, Hashable, CaseIterable {
+  @nonexhaustive
+  public enum AudioInputFormat: String, Sendable, Hashable, Codable, CaseIterable {
     /// RIFF WAVE audio (`audio/wav`).
     case wav
     /// MPEG Layer-3 audio (`audio/mpeg`).

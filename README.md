@@ -122,7 +122,7 @@ let ollama = RemoteEndpoint.ollama().chatModel(id: "qwen3:8b")
 - [Data entries and hosted tools](Sources/RemoteFoundationModels/Documentation.docc/DataEntriesAndHostedTools.md): generated images, audio, citations, hosted built-in tools, and per-turn `TurnControls` on OS 27.2+ (Xcode 27.2+).
 - [Images and files](Sources/RemoteFoundationModels/Documentation.docc/ImageAndFileAttachments.md): customize the adapter's file and audio input presets on OS 27.2+ (Xcode 27.2+), or pass `support: .default` to disable non-image files.
 - [Authentication and transport](Sources/RemoteFoundationModels/Documentation.docc/AuthenticationAndTransport.md): credentials, privacy, token usage, and custom networking.
-- [Errors and retries](Sources/RemoteFoundationModels/Documentation.docc/ErrorHandlingAndRetries.md): rate limits, quota exhaustion, timeouts, and interrupted streams.
+- [Errors and retries](Sources/RemoteFoundationModels/Documentation.docc/ErrorHandlingAndRetries.md): rate limits, quota exhaustion, timeouts, transport failures, and interrupted responses.
 - [OpenRouter routing, fallbacks, and metadata](Sources/RemoteFoundationModels/Documentation.docc/OpenRouterGuide.md): regional endpoints, attribution headers, provider preferences, routing variants, cross-model fallbacks, cost/provider/served-model observation, and reasoning replay safety.
 - [Third-party gateways and presets](Sources/RemoteFoundationModels/Documentation.docc/ThirdPartyGateways.md): DeepSeek, Ollama, vLLM, Meta Responses, Gemini's OpenAI-compatible endpoint, and generic `compatibleChatModel` / `compatibleResponsesModel` wire and schema variations.
 

@@ -359,7 +359,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
 
     // 1. Premature EOF guard for streaming responses.
     if isStreaming, let prematureEOF = turn.prematureEOFMessage {
-      throw RemoteModelError.streamInterrupted(message: prematureEOF)
+      throw RemoteModelError.responseInterrupted(message: prematureEOF)
     }
 
     // 2. Report token usage and extension response metadata before validation so observers
@@ -382,7 +382,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       )
     }
     if let reason = turn.interruptedReason {
-      throw RemoteModelError.streamInterrupted(
+      throw RemoteModelError.responseInterrupted(
         message: "Response generation was interrupted (reason: \(reason))."
       )
     }
@@ -401,10 +401,10 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       if !turn.toolCalls.isEmpty || turn.hasUnfinishedMedia
         || (!hasAnswer && !sink.didEmitResponseText && !hasFinalMedia)
       {
-        throw RemoteModelError.streamInterrupted(message: "Response output was incomplete (reason: \(reason)).")
+        throw RemoteModelError.responseInterrupted(message: "Response output was incomplete (reason: \(reason)).")
       }
     } else if turn.hasUnfinishedMedia {
-      throw RemoteModelError.streamInterrupted(message: "Response image generation did not complete.")
+      throw RemoteModelError.responseInterrupted(message: "Response image generation did not complete.")
     }
 
     // 3. Validate all assembled tool calls (wire integrity, JSON object syntax, and `@Guide` constraints).

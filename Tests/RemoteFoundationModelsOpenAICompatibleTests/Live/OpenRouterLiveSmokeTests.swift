@@ -109,7 +109,7 @@ struct OpenRouterLiveSmokeTests {
         preferredMaxLatency: .percentiles(p50: 60.0, p75: 60.0, p90: 60.0, p99: 60.0),
         maxPrice: OpenRouter.MaxPrice(prompt: 100.0, completion: 100.0, image: 100.0, audio: 100.0, request: 100.0),
       ),
-      fallbacks: [OpenRouterLiveEnv.fallbackModelID],
+      fallbackModels: [OpenRouterLiveEnv.fallbackModelID],
     )
     let model = try OpenRouterLiveEnv.endpoint().chatModel(id: OpenRouterLiveEnv.modelID) {
       $0.execution.retryPolicy = .disabled
@@ -228,7 +228,7 @@ struct OpenRouterLiveSmokeTests {
     let transport = RecordingCompatibleLiveTransport()
     let model = try OpenRouterLiveEnv.endpoint(transport: transport).chatModel(id: primaryID) {
       $0.execution.retryPolicy = .disabled
-      $0.openRouter.models = [primaryID, backupID]
+      $0.openRouter.fallbackModels = [primaryID, backupID]
       $0.responseMetadataObserver = { metadata in observedMetadata.withLock { $0.append(metadata) } }
     }
 
@@ -242,7 +242,31 @@ struct OpenRouterLiveSmokeTests {
     #expect(firstBody["models"] == .array([.string(primaryID), .string(backupID)]))
 
     let metadata = try #require(observedMetadata.withLock { $0.last })
-    #expect(metadata.servedModelID == backupID)
+    let servedModelID = try #require(metadata.servedModelID)
+    #expect(!servedModelID.isEmpty)
+    let normalizedPrimary = Self.strippingRoutingVariants(primaryID)
+    let normalizedServed = Self.strippingRoutingVariants(servedModelID)
+    let backupBase =
+      backupID
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+      .split(separator: ":", maxSplits: 1)
+      .first
+      .map(String.init)
+    if OpenRouter.Router.allCases.contains(where: { $0.rawValue == backupBase }) {
+      #expect(normalizedServed != normalizedPrimary)
+    } else {
+      #expect(servedModelID == backupID)
+    }
     #expect(metadata.provider?.isEmpty == false)
+  }
+
+  private static func strippingRoutingVariants(_ modelID: String) -> String {
+    let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let components = trimmed.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+    guard let base = components.first, !base.isEmpty else { return trimmed }
+    let variantNames = Set(OpenRouter.RoutingVariant.allCases.map(\.rawValue))
+    let kept = components.dropFirst().filter { !$0.isEmpty && !variantNames.contains($0) }
+    return ([base] + kept).joined(separator: ":")
   }
 }

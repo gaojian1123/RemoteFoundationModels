@@ -188,9 +188,25 @@ extension RemoteHTTPClient {
           hadCommittedOutput: hadCommittedOutput,
           underlyingTransportError: urlError,
         )
-      default:
+      case .notConnectedToInternet,
+        .networkConnectionLost,
+        .cannotFindHost,
+        .cannotConnectToHost,
+        .dnsLookupFailed,
+        .internationalRoamingOff,
+        .callIsActive,
+        .dataNotAllowed,
+        .resourceUnavailable,
+        .backgroundSessionWasDisconnected:
         return RemoteHTTPFailure(
           classification: .remote(.networkUnavailable(message: urlError.localizedDescription)),
+          message: urlError.localizedDescription,
+          hadCommittedOutput: hadCommittedOutput,
+          underlyingTransportError: urlError,
+        )
+      default:
+        return RemoteHTTPFailure(
+          classification: .remote(.transportFailure(message: urlError.localizedDescription)),
           message: urlError.localizedDescription,
           hadCommittedOutput: hadCommittedOutput,
           underlyingTransportError: urlError,
@@ -199,7 +215,7 @@ extension RemoteHTTPClient {
     }
     let message = "The HTTP transport failed."
     return RemoteHTTPFailure(
-      classification: .remote(.networkUnavailable(message: message)),
+      classification: .remote(.transportFailure(message: message)),
       message: message,
       hadCommittedOutput: hadCommittedOutput,
       underlyingTransportError: error,
@@ -427,9 +443,9 @@ extension RemoteHTTPClient {
 
     // 11. Statusless unknown/client mid-stream errors never fabricate HTTP 500; preserve providerCode in message.
     if let code = effectiveCode, !code.isEmpty, !message.contains("[\(code)]") {
-      return .remote(.streamInterrupted(message: "[\(code)] \(message)"))
+      return .remote(.responseInterrupted(message: "[\(code)] \(message)"))
     }
-    return .remote(.streamInterrupted(message: message))
+    return .remote(.responseInterrupted(message: message))
   }
 
   // MARK: - Payload Extraction (OpenAI, Google Interactions, Google RPC, SSE)

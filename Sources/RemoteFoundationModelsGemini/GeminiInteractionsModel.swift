@@ -29,14 +29,34 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
 
     /// Creates and validates an executor from a model's opaque configuration.
     ///
-    /// - Throws: `RemoteModelError.invalidConfiguration(message:)` if
-    ///   the model ID is blank or the endpoint doesn't support the requested preview mode.
+    /// - Throws: `RemoteModelError.invalidConfiguration(message:)` if the model ID or API version
+    ///   is blank, `options.functionCallArguments == .streaming` is requested on a non-`v1beta`
+    ///   endpoint, `options.imageResolution` or `options.responseFormats` carries a blank wire
+    ///   value, or `hostedTools` contains duplicate kinds or invalid tool parameters.
     public init(configuration: Configuration) throws {
       try EndpointURLResolver.validate(modelID: configuration.id)
-      if configuration.options.functionCallArguments == .streamingPreview, configuration.apiVersion != .v1beta {
+      let trimmedVersion = try configuration.apiVersion.validatedPathSegment()
+      if configuration.options.functionCallArguments == .streaming,
+        trimmedVersion != GeminiAPIVersion.v1beta.rawValue
+      {
         throw RemoteModelError.invalidConfiguration(
-          message: "The function argument streaming preview requires a v1beta Gemini endpoint."
+          message: "Gemini function argument streaming requires a v1beta Gemini endpoint."
         )
+      }
+      try configuration.options.imageResolution?.requireNonBlankRawValue(
+        message: "GeminiInteractionsModel.Options.imageResolution must not be empty."
+      )
+      for format in configuration.options.responseFormats {
+        try format.validateImageSize()
+      }
+      var seenHostedKinds: Set<HostedToolKind> = []
+      for tool in configuration.hostedTools {
+        guard seenHostedKinds.insert(tool.kind).inserted else {
+          throw RemoteModelError.invalidConfiguration(
+            message: "Duplicate hosted tool kind '\(tool.kind.rawValue)' in Gemini Interactions hostedTools."
+          )
+        }
+        try tool.validate()
       }
       self.configuration = configuration
     }
@@ -250,7 +270,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
   }
 }
 
-extension RemoteEndpoint where API == GeminiNative {
+extension RemoteEndpoint where API == GeminiAPI {
   /// Creates a native Google Gemini Interactions `LanguageModel` targeting this endpoint.
   ///
   /// The `configure` closure receives a `RemoteModelConfiguration` seeded with

@@ -346,7 +346,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   }
 }
 
-extension RemoteEndpoint where API == OpenAICompatible {
+extension RemoteEndpoint where API == OpenAIAPI {
   /// Creates an official OpenAI Chat Completions `LanguageModel` targeting this endpoint.
   ///
   /// The `configure` closure receives a `RemoteModelConfiguration` seeded with

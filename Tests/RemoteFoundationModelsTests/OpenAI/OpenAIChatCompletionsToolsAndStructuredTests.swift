@@ -625,8 +625,7 @@ struct OpenAIChatCompletionsToolsAndStructuredTests {
     do {
       try await LanguageModelSession(model: quotaModel).respond(to: "Quota check")
       Issue.record("Expected RemoteModelError.quotaExceeded")
-    } catch let error as RemoteModelError {
-      #expect(error.isQuotaExhausted == true)
+    } catch RemoteModelError.quotaExceeded {
       #expect(quotaTransport.recordedRequests.count == 1)
     }
 

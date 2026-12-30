@@ -166,8 +166,8 @@ private func makeRequest(
 struct RemoteHTTPClientTests {
   // MARK: - RetryPolicy Public Defaults
 
-  @Test("RetryPolicy exposes documented public defaults and clamps invalid inputs")
-  func retryPolicyPublicDefaultsAndClamping() {
+  @Test("RetryPolicy and ExecutionPolicy expose documented defaults, clamp invalid inputs, and round-trip Codable")
+  func retryPolicyPublicDefaultsAndClamping() throws {
     let policy = RetryPolicy.default
     #expect(policy.maxRetries == 2)
     #expect(policy.longestServerWait == .seconds(30))
@@ -177,6 +177,39 @@ struct RemoteHTTPClientTests {
     let clampedLow = RetryPolicy(maxRetries: -5, longestServerWait: .seconds(-1))
     #expect(clampedLow.maxRetries == 0)
     #expect(clampedLow.longestServerWait == .zero)
+
+    // ExecutionPolicy Codable round-trips and clamps invalid decoded bounds.
+    let encoder = JSONEncoder()
+    let decoder = JSONDecoder()
+    for policy in [
+      ExecutionPolicy.default,
+      ExecutionPolicy(requestTimeout: .seconds(45), sseIdleTimeout: nil, retryPolicy: .disabled),
+    ] {
+      let encoded = try encoder.encode(policy)
+      #expect(try decoder.decode(ExecutionPolicy.self, from: encoded) == policy)
+    }
+
+    let rawNegative = try encoder.encode(
+      RawExecutionPolicy(
+        requestTimeout: .seconds(-5),
+        sseIdleTimeout: .seconds(0),
+        retryPolicy: RawRetryPolicy(maxRetries: -3, longestServerWait: .seconds(-2)),
+      ))
+    let decodedClamped = try decoder.decode(ExecutionPolicy.self, from: rawNegative)
+    #expect(decodedClamped.requestTimeout == .zero)
+    #expect(decodedClamped.sseIdleTimeout == nil)
+    #expect(decodedClamped.retryPolicy == RetryPolicy(maxRetries: 0, longestServerWait: .zero))
+  }
+
+  private struct RawRetryPolicy: Encodable {
+    let maxRetries: Int
+    let longestServerWait: Duration
+  }
+
+  private struct RawExecutionPolicy: Encodable {
+    let requestTimeout: Duration
+    let sseIdleTimeout: Duration?
+    let retryPolicy: RawRetryPolicy
   }
 
   // MARK: - Pre-commit Retry
@@ -379,14 +412,17 @@ struct RemoteHTTPClientTests {
     #expect((failure.toRemoteError() as? RemoteModelError)?.statusCode == 503)
   }
 
-  @Test("Discovery preserves a custom transport error; inference does not copy its description")
+  @Test(
+    "Discovery preserves a custom transport error; inference maps it to non-retryable transportFailure without copying its description"
+  )
   func customErrorURL() {
     let message = "Order ABC-42 at https://example.test/path?private-query failed."
     let error = NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     let failure = RemoteHTTPClient.classifyTransportFailure(error, hadCommittedOutput: false)
     #expect(failure.toRemoteError() as NSError === error)
-    guard case RemoteModelError.networkUnavailable(let detail) = failure.toFoundationModelsError() else {
-      Issue.record("Expected a network error for inference")
+    #expect(failure.classification.isRetryable == false)
+    guard case RemoteModelError.transportFailure(let detail) = failure.toFoundationModelsError() else {
+      Issue.record("Expected transportFailure for inference")
       return
     }
     #expect(!detail.contains("ABC-42"))
@@ -605,8 +641,7 @@ struct RemoteHTTPClientTests {
         _ = try await client.data(for: makeRequest())
         Issue.record("Expected failure for HTTP \(status)")
       } catch let failure as RemoteHTTPFailure {
-        if case .remote(let err) = failure.classification {
-          #expect(err.isQuotaExhausted == true)
+        if case .remote(let err) = failure.classification, case .quotaExceeded = err {
           #expect(err.isRetryable == false)
           #expect(err.statusCode == status)
           #expect(err.providerCode == expectedCode)
@@ -846,7 +881,7 @@ struct RemoteHTTPClientTests {
       Issue.record("Expected httpError(422), got \(f422.classification)")
     }
 
-    // 6. Statusless unknown/client errors MUST map to .streamInterrupted (NEVER fabricate 500!) and preserve providerCode
+    // 6. Statusless unknown/client errors MUST map to .responseInterrupted (NEVER fabricate 500!) and preserve providerCode
     let statuslessCases: [(raw: String, expectedCode: String?)] = [
       (#"{"error":{"code":"invalid_request","message":"Unsupported parameter"}}"#, "invalid_request"),
       (#"{"error":{"code":"mystery_failure","message":"Unknown mid-stream failure"}}"#, "mystery_failure"),
@@ -855,7 +890,7 @@ struct RemoteHTTPClientTests {
     for (raw, expectedCode) in statuslessCases {
       let payload = try JSONObject.parse(raw)
       let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload, now: fixedNow)
-      if case .remote(.streamInterrupted(let message)) = failure.classification {
+      if case .remote(.responseInterrupted(let message)) = failure.classification {
         #expect(!message.isEmpty)
         if let expectedCode {
           #expect(message.contains("[\(expectedCode)]"))
@@ -864,7 +899,7 @@ struct RemoteHTTPClientTests {
         #expect(failure.rawBody == nil)
         #expect(failure.classification.isRetryable == false)
       } else {
-        Issue.record("Expected streamInterrupted (never HTTP 500) for \(raw), got \(failure.classification)")
+        Issue.record("Expected responseInterrupted (never HTTP 500) for \(raw), got \(failure.classification)")
       }
     }
 
@@ -892,7 +927,7 @@ struct RemoteHTTPClientTests {
 
     let stringGeneric = try JSONObject.parse(#"{"error":"Custom proxy fault"}"#)
     let fStringGeneric = RemoteHTTPClient.decodeEmbeddedError(from: stringGeneric, now: fixedNow)
-    #expect(fStringGeneric.classification == .remote(.streamInterrupted(message: "Custom proxy fault")))
+    #expect(fStringGeneric.classification == .remote(.responseInterrupted(message: "Custom proxy fault")))
 
     // 7. End-to-end inside stream(): statusless unknown error does NOT retry; explicit transient code DOES retry before commit
     let virtualClock = VirtualHTTPClock()
@@ -908,9 +943,9 @@ struct RemoteHTTPClientTests {
           throw attempt.decodeEmbeddedError(from: obj)
         }
       }
-      Issue.record("Expected streamInterrupted failure")
+      Issue.record("Expected responseInterrupted failure")
     } catch let failure as RemoteHTTPFailure {
-      #expect(failure.classification == .remote(.streamInterrupted(message: "[invalid_request] Bad arg")))
+      #expect(failure.classification == .remote(.responseInterrupted(message: "[invalid_request] Bad arg")))
       #expect(failure.statusCode == nil)
       #expect(failure.rawBody == nil)
       #expect(failure.hadCommittedOutput == false)
@@ -1051,13 +1086,13 @@ struct RemoteHTTPClientTests {
       providerCode: "resource_exhausted",
       message: "Billing",
     )
-    if let remote = quotaFailure.toFoundationModelsError() as? RemoteModelError {
-      #expect(remote.isQuotaExhausted == true)
+    if case RemoteModelError.quotaExceeded = quotaFailure.toFoundationModelsError() {
+      // expected
     } else {
       Issue.record("Expected RemoteModelError.quotaExceeded")
     }
-    if let remote = quotaFailure.toRemoteError() as? RemoteModelError {
-      #expect(remote.isQuotaExhausted == true)
+    if case RemoteModelError.quotaExceeded = quotaFailure.toRemoteError() {
+      // expected
     } else {
       Issue.record("Expected RemoteModelError.quotaExceeded from toRemoteError")
     }
@@ -1769,22 +1804,20 @@ struct RemoteHTTPClientTests {
       (.invalidConfiguration(message: "secret https://u:p@example.test/v1?k=1"), "Invalid configuration"),
       (.invalidRequest(message: "secret https://u:p@example.test/v1?k=1"), "Invalid request"),
       (.unsupportedEnvironment(message: "secret https://u:p@example.test/v1?k=1"), "Unsupported environment"),
+      (.responseInterrupted(message: "secret https://u:p@example.test/v1?k=1"), "Response interrupted"),
+      (.transportFailure(message: "secret https://u:p@example.test/v1?k=1"), "HTTP transport failure"),
     ]
     for (error, expectedSummary) in localCases {
       #expect(error.statusCode == nil)
       #expect(error.providerCode == nil)
       #expect(error.retryAfter == nil)
       #expect(!error.isRetryable)
-      #expect(!error.isQuotaExhausted)
+      #expect(error.message == "secret https://u:p@example.test/v1?k=1")
       #expect(error.description == expectedSummary)
       #expect(error.errorDescription == expectedSummary)
       #expect(!String(describing: error).contains("secret"))
       let redacted = error.redactingDetails(EndpointURLResolver.redactingURLs(in:))
-      let detail =
-        switch redacted {
-        case .invalidConfiguration(let msg), .invalidRequest(let msg), .unsupportedEnvironment(let msg): msg
-        default: ""
-        }
+      let detail = redacted.message ?? ""
       #expect(!detail.contains("u:p"))
       #expect(!detail.contains("k=1"))
       #expect(detail.contains("https://example.test/v1"))
@@ -2174,7 +2207,7 @@ struct RemoteHTTPClientTests {
     } catch let failure as RemoteHTTPFailure {
       #expect(failure.statusCode == nil)
       #expect(failure.shouldRetryHeader == true)
-      #expect(failure.classification == .remote(.streamInterrupted(message: "[invalid_request] Bad input")))
+      #expect(failure.classification == .remote(.responseInterrupted(message: "[invalid_request] Bad input")))
     }
     #expect(t200ShouldRetry.recordedRequests.count == 1)
     #expect(virtualClock.retrySleeps.isEmpty)
@@ -2384,9 +2417,133 @@ struct RemoteHTTPClientTests {
       _ = try await endpoint.listModels(retryPolicy: .disabled)
       Issue.record("Expected a root-level Pydantic error during discovery")
     } catch let error as RemoteModelError {
-      guard case .streamInterrupted(let detail) = error else { throw error }
+      guard case .responseInterrupted(let detail) = error else { throw error }
       #expect(detail.contains("Invalid input"))
       #expect(!error.localizedDescription.contains("Invalid input"))
+    }
+  }
+
+  @Test(
+    "Routes deterministic TLS/ATS/URL/custom transport errors to non-retryable transportFailure and keeps transient connectivity errors retryable"
+  )
+  func transportFailureVsNetworkUnavailableClassificationAndRetries() async throws {
+    let virtualClock = VirtualHTTPClock()
+
+    let deterministicCodes: [URLError.Code] = [
+      .secureConnectionFailed,
+      .serverCertificateHasBadDate,
+      .serverCertificateUntrusted,
+      .serverCertificateHasUnknownRoot,
+      .serverCertificateNotYetValid,
+      .clientCertificateRejected,
+      .clientCertificateRequired,
+      .appTransportSecurityRequiresSecureConnection,
+      .badURL,
+      .unsupportedURL,
+      .cannotLoadFromNetwork,
+    ]
+    for code in deterministicCodes {
+      let transport = StubHTTPTransport([.error(URLError(code)), .json(body: #"{"ok":true}"#)])
+      let client = RemoteHTTPClient(transport: transport, retryPolicy: .default, clock: virtualClock.clock)
+      do {
+        _ = try await client.data(for: makeRequest())
+        Issue.record("Expected non-retryable transportFailure for URLError.\(code)")
+      } catch let failure as RemoteHTTPFailure {
+        guard case .remote(let remote) = failure.classification,
+          case .transportFailure = remote
+        else {
+          Issue.record("Expected transportFailure for URLError.\(code), got \(failure.classification)")
+          continue
+        }
+        #expect(remote.isRetryable == false)
+        #expect(remote.description == "HTTP transport failure")
+        #expect(remote.message != nil)
+        #expect((failure.toRemoteError() as? URLError)?.code == code)
+      }
+      #expect(transport.recordedRequests.count == 1)
+    }
+
+    // Unknown custom HTTPTransport error -> non-retryable transportFailure on inference, original error on discovery.
+    struct AppTransportError: Error, Equatable {
+      let token = "secret-app-token"
+    }
+    let customErr = AppTransportError()
+    let customTransport = StubHTTPTransport([.error(customErr), .json(body: #"{"ok":true}"#)])
+    let customClient = RemoteHTTPClient(transport: customTransport, retryPolicy: .default, clock: virtualClock.clock)
+    do {
+      _ = try await customClient.data(for: makeRequest())
+      Issue.record("Expected non-retryable transportFailure for custom HTTPTransport error")
+    } catch let failure as RemoteHTTPFailure {
+      guard case RemoteModelError.transportFailure(let msg) = failure.toFoundationModelsError() else {
+        Issue.record("Expected transportFailure for custom error, got \(failure.toFoundationModelsError())")
+        return
+      }
+      #expect(!msg.contains("secret-app-token"))
+      #expect(failure.toRemoteError() as? AppTransportError == customErr)
+    }
+    #expect(customTransport.recordedRequests.count == 1)
+
+    // Genuinely transient connectivity URLErrors and explicit RemoteModelError.networkUnavailable stay retryable.
+    let transientCodes: [URLError.Code] = [
+      .notConnectedToInternet,
+      .networkConnectionLost,
+      .cannotFindHost,
+      .cannotConnectToHost,
+      .dnsLookupFailed,
+      .internationalRoamingOff,
+      .callIsActive,
+      .dataNotAllowed,
+      .resourceUnavailable,
+    ]
+    for code in transientCodes {
+      let transport = StubHTTPTransport([.error(URLError(code)), .json(body: #"{"ok":true}"#)])
+      let client = RemoteHTTPClient(transport: transport, retryPolicy: .default, clock: virtualClock.clock)
+      let response = try await client.data(for: makeRequest())
+      #expect(response.statusCode == 200)
+      #expect(transport.recordedRequests.count == 2)
+    }
+
+    let explicitNetworkTransport = StubHTTPTransport([
+      .error(RemoteModelError.networkUnavailable(message: "Custom socket reset")),
+      .json(body: #"{"ok":true}"#),
+    ])
+    let explicitClient = RemoteHTTPClient(
+      transport: explicitNetworkTransport, retryPolicy: .default, clock: virtualClock.clock,
+    )
+    let explicitResponse = try await explicitClient.data(for: makeRequest())
+    #expect(explicitResponse.statusCode == 200)
+    #expect(explicitNetworkTransport.recordedRequests.count == 2)
+  }
+
+  @Test("RemoteModelError.message returns associated detail for message-carrying cases and nil otherwise")
+  func remoteModelErrorMessageAccessor() throws {
+    let url = try #require(URL(string: "https://example.test/v1"))
+    let withMessages: [RemoteModelError] = [
+      .invalidConfiguration(message: "m1"),
+      .invalidRequest(message: "m2"),
+      .unsupportedEnvironment(message: "m3"),
+      .missingCredentials(message: "m4"),
+      .unauthorized(statusCode: 401, providerCode: "auth", message: "m5"),
+      .forbidden(statusCode: 403, providerCode: "perm", message: "m6"),
+      .quotaExceeded(statusCode: 402, providerCode: "quota", message: "m7"),
+      .incompatibleEndpoint(statusCode: 404, providerCode: "not_found", message: "m8"),
+      .responseInterrupted(message: "m9"),
+      .networkUnavailable(message: "m10"),
+      .transportFailure(message: "m11"),
+      .serverError(statusCode: 503, providerCode: "overloaded", retryAfter: nil, message: "m12"),
+      .httpError(statusCode: 418, providerCode: "teapot", retryAfter: nil, message: "m13"),
+    ]
+    for (idx, error) in withMessages.enumerated() {
+      #expect(error.message == "m\(idx + 1)")
+      #expect(!error.description.contains("m\(idx + 1)"))
+    }
+
+    let withoutMessages: [RemoteModelError] = [
+      .redirectRefused(originalURL: url, redirectedURL: url, statusCode: 302),
+      .authenticationChallengeCancelled(authenticationMethod: "tls", host: "example.test"),
+    ]
+    for error in withoutMessages {
+      #expect(error.message == nil)
     }
   }
 }

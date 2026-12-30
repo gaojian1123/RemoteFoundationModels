@@ -165,7 +165,7 @@ final class GeminiStreamTranslator {
 
     try Task.checkCancellation()
     if let stepValidationError { throw stepValidationError }
-    throw RemoteModelError.streamInterrupted(
+    throw RemoteModelError.responseInterrupted(
       message: "Gemini Interactions stream ended before receiving an interaction.completed event."
     )
   }
@@ -243,7 +243,8 @@ final class GeminiStreamTranslator {
 
     if !pendingToolCalls.isEmpty {
       guard finalStatus == "requires_action" || finalStatus == "completed" else {
-        throw RemoteModelError.streamInterrupted(message: "Gemini interaction ended before completing its tool calls.")
+        throw RemoteModelError.responseInterrupted(
+          message: "Gemini interaction ended before completing its tool calls.")
       }
       for call in pendingToolCalls {
         try await sink.emitToolCall(
@@ -280,7 +281,7 @@ final class GeminiStreamTranslator {
     do {
       wireEvent = try GeminiInteractionsWireEvent.parse(from: sseEvent)
     } catch {
-      throw RemoteModelError.streamInterrupted(
+      throw RemoteModelError.responseInterrupted(
         message: "Failed to parse Gemini Interactions SSE event: \(error.localizedDescription)"
       )
     }
@@ -736,7 +737,7 @@ final class GeminiStreamTranslator {
       throw attempt.decodeEmbeddedError(from: root)
     }
     if statuses.contains("in_progress") || statuses.contains("queued") {
-      throw RemoteModelError.streamInterrupted(message: "Gemini interaction was still pending at completion.")
+      throw RemoteModelError.responseInterrupted(message: "Gemini interaction was still pending at completion.")
     }
 
     if isUnary, let steps = interaction["steps"]?.arrayValue {
@@ -754,7 +755,8 @@ final class GeminiStreamTranslator {
     }
 
     if statuses.isEmpty, !pendingToolCalls.isEmpty {
-      throw RemoteModelError.streamInterrupted(message: "Gemini omitted the interaction status for pending tool calls.")
+      throw RemoteModelError.responseInterrupted(
+        message: "Gemini omitted the interaction status for pending tool calls.")
     }
     if let usage = GeminiInteractionsUsage(from: interaction["usage"]?.objectValue ?? root["usage"]?.objectValue) {
       accumulatedUsage.formAccumulate(usage)

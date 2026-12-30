@@ -303,12 +303,12 @@ struct GeminiHostedToolsAndMediaTests {
         Issue.record("Must fail before auth")
         throw CancellationError()
       }
-      // 1. streamingPreview + hostedTools rejected.
+      // 1. streaming + hostedTools rejected.
       let conflictStream = RemoteEndpoint.gemini(authentication: failAuth, transport: StubHTTPTransport())
         .interactionsModel(
           id: "gemini-3-pro",
           hostedTools: [.googleSearch()],
-          configure: { $0.options = .init(functionCallArguments: .streamingPreview) },
+          configure: { $0.options = .init(functionCallArguments: .streaming) },
         )
       do {
         try await LanguageModelSession(model: conflictStream).respond(to: "Hi")

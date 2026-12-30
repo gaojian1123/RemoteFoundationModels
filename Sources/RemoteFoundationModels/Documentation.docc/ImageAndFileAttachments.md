@@ -129,6 +129,6 @@ let geminiModel = gemini.interactionsModel(id: geminiID) {
 ### Protocol Wire Representation and Gemini Resolution
 
 - ``OpenAIResponsesModel`` and ``OpenAIChatCompletionsModel`` serialize images as RFC 2397 `data:<mimeType>;base64,...` URIs.
-- ``GeminiInteractionsModel`` serializes native inline image blocks with raw Base64 (`data`), `mime_type`, and an optional `resolution` controlled by ``GeminiInteractionsModel/Options/imageResolution`` (``GeminiInteractionsModel/ImageResolution``: `.providerDefault`, `.low`, `.medium`, `.high`, `.ultraHigh`).
+- ``GeminiInteractionsModel`` serializes native inline image blocks with raw Base64 (`data`), `mime_type`, and an optional `resolution` controlled by ``GeminiInteractionsModel/Options/imageResolution`` (`nil` omits `"resolution"`; ``GeminiInteractionsModel/ImageResolution`` presets `.low`, `.medium`, `.high`, `.ultraHigh`, or a custom string literal).
 
 Decoding or encoding failures surface as ``ImageEncodingError``.

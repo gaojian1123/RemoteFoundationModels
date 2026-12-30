@@ -97,7 +97,7 @@ private final class TransferDelegate: NSObject, URLSessionDataDelegate, Sendable
     func finish(throwing error: (any Error)?) {
       switch self {
       case .waiting(_, let continuation, _):
-        continuation.resume(throwing: error ?? RemoteModelError.networkUnavailable(message: "Missing HTTP response."))
+        continuation.resume(throwing: error ?? RemoteModelError.transportFailure(message: "Missing HTTP response."))
       case .streaming(let continuation, _):
         continuation.finish(throwing: error)
       }
@@ -154,7 +154,7 @@ private final class TransferDelegate: NSObject, URLSessionDataDelegate, Sendable
   ) {
     guard let http = response as? HTTPURLResponse else {
       let transfer = transfers.withLock { $0?.removeValue(forKey: dataTask) }
-      transfer?.finish(throwing: RemoteModelError.networkUnavailable(message: "Received non-HTTP response."))
+      transfer?.finish(throwing: RemoteModelError.transportFailure(message: "Received non-HTTP response."))
       completionHandler(.cancel)
       return
     }

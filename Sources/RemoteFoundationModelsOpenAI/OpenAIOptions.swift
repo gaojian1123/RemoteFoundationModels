@@ -45,6 +45,7 @@ public struct OpenAIJSONSchemaOptions: Sendable, Hashable {
 }
 
 /// How Chat Completions and Responses request a structured answer, independent of function tools.
+@nonexhaustive
 public enum OpenAIStructuredOutput: Sendable, Hashable {
   /// Send a `json_schema` response format with the specified schema settings.
   ///
@@ -76,6 +77,55 @@ public enum OpenAIStructuredOutput: Sendable, Hashable {
     case .jsonObject:
       false
     }
+  }
+}
+
+/// Approximate user location hint for localized OpenAI web search results.
+public struct UserLocation: Sendable, Hashable {
+  /// City name (for example `"Tokyo"`).
+  public var city: String?
+  /// Two-letter ISO country code (for example `"JP"`).
+  public var country: String?
+  /// Region or state name.
+  public var region: String?
+  /// IANA timezone identifier (for example `"Asia/Tokyo"`).
+  public var timezone: String?
+
+  /// Creates an approximate user location hint.
+  public init(
+    city: String? = nil,
+    country: String? = nil,
+    region: String? = nil,
+    timezone: String? = nil,
+  ) {
+    self.city = city
+    self.country = country
+    self.region = region
+    self.timezone = timezone
+  }
+
+  /// Chat Completions nests fields inside `user_location.approximate`.
+  var chatWireObject: JSONObject {
+    var approximate = JSONObject()
+    appendFields(to: &approximate)
+    return JSONObject([
+      ("type", .string("approximate")),
+      ("approximate", .object(approximate)),
+    ])
+  }
+
+  /// Responses encodes fields directly alongside `"type": "approximate"`.
+  var responsesWireObject: JSONObject {
+    var obj = JSONObject([("type", .string("approximate"))])
+    appendFields(to: &obj)
+    return obj
+  }
+
+  private func appendFields(to object: inout JSONObject) {
+    if let city, !city.isEmpty { object["city"] = .string(city) }
+    if let country, !country.isEmpty { object["country"] = .string(country) }
+    if let region, !region.isEmpty { object["region"] = .string(region) }
+    if let timezone, !timezone.isEmpty { object["timezone"] = .string(timezone) }
   }
 }
 

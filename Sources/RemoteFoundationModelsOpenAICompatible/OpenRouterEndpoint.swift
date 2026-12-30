@@ -12,6 +12,7 @@ public typealias OpenRouterEndpoint = RemoteEndpoint<OpenRouterAPI>
 
 extension OpenRouter {
   /// Regional OpenRouter v1 API prefix for global or in-region routing.
+  @nonexhaustive
   public enum Region: String, Sendable, Hashable, Codable, CaseIterable {
     /// Global OpenRouter routing (`https://openrouter.ai/api/v1`).
     case global

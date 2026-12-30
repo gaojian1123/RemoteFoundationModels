@@ -25,10 +25,26 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
     /// Creates and validates an executor from a model's opaque configuration.
     ///
-    /// - Throws: `RemoteModelError.invalidConfiguration(message:)` if
-    ///   ``OpenAIResponsesModel/id`` is empty or whitespace-only.
+    /// - Throws: `RemoteModelError.invalidConfiguration(message:)` if ``OpenAIResponsesModel/id``
+    ///   is empty or whitespace-only, `options.maxToolCalls` is less than `1`, `hostedTools`
+    ///   contains duplicate kinds or invalid tool parameters, or an attached gateway extension
+    ///   configuration is invalid.
     public init(configuration: Configuration) throws {
       try EndpointURLResolver.validate(modelID: configuration.id)
+      if let maxToolCalls = configuration.options.maxToolCalls, maxToolCalls < 1 {
+        throw RemoteModelError.invalidConfiguration(
+          message: "OpenAIResponsesModel.Options.maxToolCalls must be at least 1."
+        )
+      }
+      var seenHostedKinds: Set<HostedToolKind> = []
+      for tool in configuration.hostedTools {
+        guard seenHostedKinds.insert(tool.kind).inserted else {
+          throw RemoteModelError.invalidConfiguration(
+            message: "Duplicate hosted tool kind '\(tool.kind.rawValue)' in OpenAI Responses hostedTools."
+          )
+        }
+        try tool.validate()
+      }
       try configuration.wireExtension?.base.validateConfiguration(modelID: configuration.id)
       self.configuration = configuration
     }
@@ -486,7 +502,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
   }
 }
 
-extension RemoteEndpoint where API == OpenAICompatible {
+extension RemoteEndpoint where API == OpenAIAPI {
   /// Creates an official OpenAI Responses `LanguageModel` targeting this endpoint.
   ///
   /// The `configure` closure receives a `RemoteModelConfiguration` seeded with

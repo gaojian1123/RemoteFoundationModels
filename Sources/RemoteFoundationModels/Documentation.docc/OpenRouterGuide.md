@@ -65,45 +65,47 @@ Key routing controls:
 - **Provider selection**: `order`, `only`, `ignore`, `allowFallbacks`, and `requireParameters`.
 - **Privacy & compliance**: `dataCollection` (``OpenRouter/ProviderPreferences/DataCollection/allow`` or `.deny`), `zdr` (Zero Data Retention), and `enforceDistillableText`.
 - **Quantization filtering**: `quantizations` using ``OpenRouter/ProviderPreferences/Quantization`` presets (`.fp8`, `.bf16`, `.int4`, `.mxfp4`, etc.) or string literals.
-- **Sorting**: ``OpenRouter/ProviderPreferences/Sort`` supports shorthand strings (`.price`, `.throughput`, `.latency`, `.exacto`) and object forms (`.by(_:)`, `.by(_:partition:)`, `.partition(_:)`).
+- **Sorting**: ``OpenRouter/ProviderPreferences/Sort`` supports shorthand strings (`.price`, `.throughput`, `.latency`, `.exacto`) and object forms (`.by(_:)`, `.by(_:partition:)`, `.partition(_:)`) with open ``OpenRouter/ProviderPreferences/Sort/Strategy`` string literals.
 - **Performance & price**: ``OpenRouter/PerformanceThreshold`` accepts either `.scalar(_:)` or per-percentile ``OpenRouter/PercentileCutoffs`` (`p50`, `p75`, `p90`, `p99`), and ``OpenRouter/MaxPrice`` sets USD caps (`prompt`, `completion`, `image`, `audio`, `request`).
 
-Negative, `NaN`, or infinite numbers and blank provider slugs fail locally before authentication with ``RemoteModelError/invalidConfiguration(message:)``.
+Negative, `NaN`, or infinite numbers and blank provider slugs or sort strategies fail locally before authentication with ``RemoteModelError/invalidConfiguration(message:)``.
 
 ### Routing Variants and Dynamic Routers
 
-Use ``OpenRouter/RoutingVariant``, ``OpenRouter/Router``, and ``OpenRouter/ModelID`` to compose OpenRouter model identifiers without typo-prone string concatenation:
+Use ``OpenRouter/RoutingVariant`` and ``OpenRouter/Router`` to compose OpenRouter model identifiers without typo-prone string concatenation:
 
 ```swift
 // Append :nitro, :floor, or :exacto while preserving existing suffixes such as :free
 let fast = OpenRouter.RoutingVariant.nitro.applying(to: "meta-llama/llama-4-maverick")
-let exacto = OpenRouter.ModelID.applying(.exacto, to: "deepseek/deepseek-r1:free")
+let exacto = OpenRouter.RoutingVariant.exacto.applying(to: "deepseek/deepseek-r1:free")
+let chained = OpenRouter.RoutingVariant.applying([.floor, .exacto], to: "openai/gpt-6.2-sol")
 
 // Dynamic router aliases
 let autoModel = global.chatModel(id: OpenRouter.Router.auto.modelID)
 let fastFree = OpenRouter.Router.free.with(.nitro)
+let exactoFree = OpenRouter.Router.free.with([.floor, .exacto])
 ```
 
 ### Cross-Model Fallbacks
 
-Configure cross-model failover using either ``OpenRouter/Options/models`` or ``OpenRouter/Options/fallbacks``:
+Configure cross-model failover using ``OpenRouter/Options/fallbackModels``:
 
 ```swift
 let failover = global.chatModel(id: "anthropic/claude-sonnet-4") {
-  $0.openRouter.fallbacks = ["openai/gpt-6.2-sol", "google/gemini-3.5-pro"]
+  $0.openRouter.fallbackModels = ["openai/gpt-6.2-sol", "google/gemini-3.5-pro"]
 }
 ```
 
-- `models` and `fallbacks` are **mutually exclusive**. In both cases the model's primary `id` is sent in `model` (tried first), and the failover list is serialized to OpenRouter's `models` array on OpenAI Chat Completions and Responses endpoints.
-- When supplied, `models` accepts any non-empty list of non-blank model identifiers; `fallbacks` enforces a 1 to ``OpenRouter/Options/maxFallbacksCount`` (3) backup-entry ceiling.
-- Invalid combinations fail locally at executor initialization before authentication or network I/O with ``RemoteModelError/invalidConfiguration(message:)``.
+- The model's primary `id` is sent in `model` (tried first), and `fallbackModels` is serialized to OpenRouter's `models` failover array on OpenAI Chat Completions and Responses endpoints.
+- When supplied, `fallbackModels` accepts any non-empty list of non-blank model identifiers.
+- Invalid lists fail locally at executor initialization before authentication or network I/O with ``RemoteModelError/invalidConfiguration(message:)``.
 
 ### Observing Cost, Upstream Provider, and Served Model
 
 Set ``OpenRouter/ModelConfiguration/responseMetadataObserver`` (an ``OpenRouter/ResponseMetadataObserver``) inside the `configure` closure on ``OpenRouterEndpoint``'s `responsesModel(...)` or `chatModel(...)` factory to receive ``OpenRouter/ResponseMetadata`` (`billedCost`, `provider`, and `servedModelID`) decoded in the exact same SSE or unary pass as the response stream:
 
 ```swift
-let model = global.chatModel(id: OpenRouter.ModelID.auto) {
+let model = global.chatModel(id: OpenRouter.Router.auto.modelID) {
   $0.tokenUsageObserver = { usage in
     print("Tokens: \(usage.inputTokens) in / \(usage.outputTokens) out")
   }
@@ -123,8 +125,8 @@ let model = global.chatModel(id: OpenRouter.ModelID.auto) {
 Control cross-turn reasoning replay with ``OpenRouter/Options/reasoningReplay`` (``OpenRouter/Options/ReasoningReplay``), which defaults to ``OpenRouter/Options/ReasoningReplay/automatic``:
 
 - **Pinned single models** (including same-model `provider` routing): `.automatic` replays same-origin reasoning using the dialect's configured scope (defaulting to `.currentTurn`). On Chat Completions, streaming `reasoning_details` chunks are merged across frames and filtered to drop unsigned `reasoning.text` entries for `anthropic-claude-v1` and `google-gemini-v1` formats before replay. On Responses, signed reasoning items are replayed in order.
-- **Cross-model fallbacks and dynamic routers**: Whenever `models`, `fallbacks`, `openrouter/auto`, or `openrouter/free` is active, `.automatic` suppresses opaque reasoning signature replay across turns so a server-side failover to another model cannot trigger signature verification errors—while keeping logical text, tool calls/results, and media replay intact.
-- **Served-model canonical origin**: Whenever OpenRouter reports a served model identifier (`model` / `response.model`), the adapter records that served model in the turn's canonical origin tag rather than the requested alias, blocking signatures emitted by a prior mismatched model from replaying on later turns. Because server-side failover during an upcoming request cannot be predicted before dispatch, prefer `.automatic` whenever `models`/`fallbacks` or dynamic routers are active instead of forcing `.replay(scope:)`.
+- **Cross-model fallbacks and dynamic routers**: Whenever `fallbackModels`, `openrouter/auto`, or `openrouter/free` is active, `.automatic` suppresses opaque reasoning signature replay across turns so a server-side failover to another model cannot trigger signature verification errors—while keeping logical text, tool calls/results, and media replay intact.
+- **Served-model canonical origin**: Whenever OpenRouter reports a served model identifier (`model` / `response.model`), the adapter records that served model in the turn's canonical origin tag rather than the requested alias, blocking signatures emitted by a prior mismatched model from replaying on later turns. Because server-side failover during an upcoming request cannot be predicted before dispatch, prefer `.automatic` whenever `fallbackModels` or dynamic routers are active instead of forcing `.replay(scope:)`.
 - Use `.disabled` to turn off all opaque reasoning replay on OpenRouter unconditionally.
 
 ### Inspecting Attached Configuration

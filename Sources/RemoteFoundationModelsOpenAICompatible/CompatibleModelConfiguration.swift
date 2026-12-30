@@ -5,8 +5,7 @@ public import RemoteFoundationModelsCore
 ///
 /// Protocol option properties on ``options`` are forwarded via `@dynamicMemberLookup`, while
 /// gateway wire variations live under ``compatible``.
-@dynamicMemberLookup
-public struct CompatibleModelConfiguration<Options: Sendable, CompatibleOptions: Sendable>: Sendable {
+public struct CompatibleModelConfiguration<Options: Sendable, CompatibleOptions: Sendable>: RemoteModelConfigurable {
   /// Protocol options seeded with the endpoint preset's defaults.
   public var options: Options
   /// Gateway wire-variation options seeded with the endpoint preset's defaults.
@@ -23,12 +22,6 @@ public struct CompatibleModelConfiguration<Options: Sendable, CompatibleOptions:
     self.compatible = compatible
     self.tokenUsageObserver = tokenUsageObserver
   }
-
-  /// Forwards read and write access to mutable properties on ``options``.
-  public subscript<Value>(dynamicMember keyPath: WritableKeyPath<Options, Value>) -> Value {
-    get { options[keyPath: keyPath] }
-    set { options[keyPath: keyPath] = newValue }
-  }
 }
 
 extension OpenRouter {
@@ -36,8 +29,7 @@ extension OpenRouter {
   ///
   /// Protocol option properties on ``options`` are forwarded via `@dynamicMemberLookup`, while
   /// OpenRouter routing, fallback, and reasoning-replay preferences live under ``openRouter``.
-  @dynamicMemberLookup
-  public struct ModelConfiguration<Options: Sendable>: Sendable {
+  public struct ModelConfiguration<Options: Sendable>: RemoteModelConfigurable {
     /// Protocol options seeded with the dialect's defaults.
     public var options: Options
     /// OpenRouter routing, fallback, and reasoning-replay preferences.
@@ -57,12 +49,6 @@ extension OpenRouter {
       self.openRouter = openRouter
       self.tokenUsageObserver = tokenUsageObserver
       self.responseMetadataObserver = responseMetadataObserver
-    }
-
-    /// Forwards read and write access to mutable properties on ``options``.
-    public subscript<Value>(dynamicMember keyPath: WritableKeyPath<Options, Value>) -> Value {
-      get { options[keyPath: keyPath] }
-      set { options[keyPath: keyPath] = newValue }
     }
   }
 }

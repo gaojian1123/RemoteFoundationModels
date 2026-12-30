@@ -3,6 +3,7 @@ public import RemoteFoundationModelsCore
 
 extension OpenRouter {
   /// OpenRouter routing variant suffixes appended to a model identifier.
+  @nonexhaustive
   public enum RoutingVariant: String, Sendable, Hashable, Codable, CaseIterable {
     /// Prioritize highest-throughput endpoints (`:nitro`).
     case nitro
@@ -18,50 +19,12 @@ extension OpenRouter {
     ///
     /// Preserves existing suffixes such as `:free` and avoids duplicating this variant.
     public func applying(to modelID: String) -> String {
-      ModelID.applying([self], to: modelID)
-    }
-  }
-
-  /// Well-known OpenRouter dynamic router model identifiers.
-  public enum Router: String, Sendable, Hashable, Codable, CaseIterable {
-    /// OpenRouter Auto Router (`openrouter/auto`).
-    case auto = "openrouter/auto"
-    /// OpenRouter Free Models Router (`openrouter/free`).
-    case free = "openrouter/free"
-
-    /// Wire model identifier string for this router alias.
-    public var modelID: String { rawValue }
-
-    /// Composes this router alias with a single routing variant suffix.
-    public func with(_ variant: RoutingVariant) -> String {
-      ModelID.applying([variant], to: rawValue)
-    }
-
-    /// Composes this router alias with one or more routing variant suffixes in order.
-    public func with(variants: [RoutingVariant]) -> String {
-      ModelID.applying(variants, to: rawValue)
-    }
-  }
-
-  /// Helpers for composing OpenRouter model identifiers, routing variants, and router aliases.
-  public enum ModelID: Sendable {
-    /// OpenRouter Auto Router model identifier (`"openrouter/auto"`).
-    public static let auto: String = Router.auto.rawValue
-    /// OpenRouter Free Models Router model identifier (`"openrouter/free"`).
-    public static let free: String = Router.free.rawValue
-
-    /// Appends a routing variant suffix to `modelID`.
-    ///
-    /// Trims surrounding whitespace and returns an empty string unchanged when `modelID` is blank.
-    public static func applying(
-      _ variant: RoutingVariant,
-      to modelID: String,
-    ) -> String {
-      applying([variant], to: modelID)
+      Self.applying([self], to: modelID)
     }
 
     /// Appends routing variant suffixes to `modelID` in order.
     ///
+    /// Trims surrounding whitespace and returns an empty string unchanged when `modelID` is blank.
     /// Preserves existing catalog suffixes (such as `:free`). If a requested routing variant is
     /// already present, it is moved to the end so the last sorting variant wins without duplication.
     public static func applying(
@@ -83,12 +46,6 @@ extension OpenRouter {
       return ([base] + suffixes).joined(separator: ":")
     }
 
-    static func isDynamicRouter(_ modelID: String) -> Bool {
-      let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-      let base = trimmed.split(separator: ":", maxSplits: 1).first.map(String.init) ?? trimmed
-      return Router.allCases.contains { $0.rawValue == base }
-    }
-
     static func canonicalOriginModelID(for modelID: String) -> String {
       let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !trimmed.isEmpty else { return "" }
@@ -97,6 +54,34 @@ extension OpenRouter {
       let variantNames = Set(RoutingVariant.allCases.map(\.rawValue))
       let kept = components.dropFirst().filter { !variantNames.contains($0.lowercased()) }
       return ([base] + kept).joined(separator: ":")
+    }
+  }
+
+  /// Well-known OpenRouter dynamic router model identifiers.
+  @nonexhaustive
+  public enum Router: String, Sendable, Hashable, Codable, CaseIterable {
+    /// OpenRouter Auto Router (`openrouter/auto`).
+    case auto = "openrouter/auto"
+    /// OpenRouter Free Models Router (`openrouter/free`).
+    case free = "openrouter/free"
+
+    /// Wire model identifier string for this router alias.
+    public var modelID: String { rawValue }
+
+    /// Composes this router alias with a single routing variant suffix.
+    public func with(_ variant: RoutingVariant) -> String {
+      RoutingVariant.applying([variant], to: rawValue)
+    }
+
+    /// Composes this router alias with one or more routing variant suffixes in order.
+    public func with(_ variants: [RoutingVariant]) -> String {
+      RoutingVariant.applying(variants, to: rawValue)
+    }
+
+    static func isDynamicRouter(_ modelID: String) -> Bool {
+      let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let base = trimmed.split(separator: ":", maxSplits: 1).first.map(String.init) ?? trimmed
+      return Router.allCases.contains { $0.rawValue == base }
     }
   }
 
@@ -289,17 +274,30 @@ extension OpenRouter {
     }
 
     /// Upstream provider sorting preference supporting both string and `{by, partition}` object forms.
-    public enum Sort: Sendable, Hashable {
-      /// Metric used to rank eligible upstream endpoints.
-      public enum Strategy: String, Sendable, Hashable, Codable, CaseIterable {
+    public struct Sort: Sendable, Hashable {
+      /// Extensible metric identifier used to rank eligible upstream endpoints.
+      public struct Strategy: RawRepresentable, ExpressibleByStringLiteral, Sendable, Hashable, Codable {
+        /// Wire sort strategy string (for example `"price"` or `"latency"`).
+        public let rawValue: String
+
+        /// Creates a sort strategy from its wire string.
+        public init(rawValue: String) {
+          self.rawValue = rawValue
+        }
+
+        /// Creates a sort strategy from a string literal.
+        public init(stringLiteral value: String) {
+          self.rawValue = value
+        }
+
         /// Sort by lowest price (`"price"`).
-        case price
+        public static let price = Self(rawValue: "price")
         /// Sort by highest throughput (`"throughput"`).
-        case throughput
+        public static let throughput = Self(rawValue: "throughput")
         /// Sort by lowest latency (`"latency"`).
-        case latency
+        public static let latency = Self(rawValue: "latency")
         /// Sort by tool-calling quality signals (`"exacto"`).
-        case exacto
+        public static let exacto = Self(rawValue: "exacto")
       }
 
       /// Partitioning policy when sorting across fallback models.
@@ -310,48 +308,61 @@ extension OpenRouter {
         case none
       }
 
-      /// Shorthand string sort form (for example `"price"`).
-      case strategy(Strategy)
-      /// Object sort form specifying `by` (`{"by": ...}`).
-      case byStrategy(Strategy)
-      /// Object sort form specifying both `by` and `partition` (`{"by": ..., "partition": ...}`).
-      case partitioned(by: Strategy, partition: Partition)
-      /// Object sort form specifying only `partition` (`{"partition": ...}`).
-      case partitionOnly(Partition)
+      private enum Representation: Sendable, Hashable {
+        case strategy(Strategy)
+        case byStrategy(Strategy)
+        case partitioned(by: Strategy, partition: Partition)
+        case partitionOnly(Partition)
+      }
+
+      private let representation: Representation
+
+      private init(_ representation: Representation) {
+        self.representation = representation
+      }
 
       /// Shorthand `"price"` sort strategy.
-      public static let price: Self = .strategy(.price)
+      public static let price = Self(.strategy(.price))
       /// Shorthand `"throughput"` sort strategy.
-      public static let throughput: Self = .strategy(.throughput)
+      public static let throughput = Self(.strategy(.throughput))
       /// Shorthand `"latency"` sort strategy.
-      public static let latency: Self = .strategy(.latency)
+      public static let latency = Self(.strategy(.latency))
       /// Shorthand `"exacto"` sort strategy.
-      public static let exacto: Self = .strategy(.exacto)
+      public static let exacto = Self(.strategy(.exacto))
 
       /// Creates the object sort form specifying `by` (`{"by": strategy}`).
       public static func by(_ strategy: Strategy) -> Self {
-        .byStrategy(strategy)
+        Self(.byStrategy(strategy))
       }
 
       /// Creates the object sort form specifying both `by` and `partition` (`{"by": strategy, "partition": partition}`).
       public static func by(_ strategy: Strategy, partition: Partition) -> Self {
-        .partitioned(by: strategy, partition: partition)
+        Self(.partitioned(by: strategy, partition: partition))
       }
 
       /// Creates the object sort form specifying only `partition` (`{"partition": partition}`).
       public static func partition(_ partition: Partition) -> Self {
-        .partitionOnly(partition)
+        Self(.partitionOnly(partition))
+      }
+
+      func validate() throws {
+        switch representation {
+        case .strategy(let strategy), .byStrategy(let strategy), .partitioned(by: let strategy, _):
+          try strategy.requireNonBlankRawValue(message: "OpenRouter provider.sort strategy must not be empty.")
+        case .partitionOnly:
+          break
+        }
       }
 
       func encodedJSONValue() -> JSONValue {
-        switch self {
+        switch representation {
         case .strategy(let strategy):
-          return .string(strategy.rawValue)
+          return .string(strategy.trimmedRawValue)
         case .byStrategy(let strategy):
-          return .object(["by": .string(strategy.rawValue)])
+          return .object(["by": .string(strategy.trimmedRawValue)])
         case .partitioned(let strategy, let partition):
           return .object([
-            "by": .string(strategy.rawValue),
+            "by": .string(strategy.trimmedRawValue),
             "partition": .string(partition.rawValue),
           ])
         case .partitionOnly(let partition):
@@ -440,6 +451,7 @@ extension OpenRouter {
       try validateNonBlankStrings(only, fieldPath: "provider.only")
       try validateNonBlankStrings(ignore, fieldPath: "provider.ignore")
       try validateNonBlankStrings(quantizations?.map(\.rawValue), fieldPath: "provider.quantizations")
+      try sort?.validate()
       try preferredMinThroughput?.validate(fieldPath: "provider.preferredMinThroughput")
       try preferredMaxLatency?.validate(fieldPath: "provider.preferredMaxLatency")
       try maxPrice?.validate()
@@ -496,10 +508,11 @@ extension OpenRouter {
   /// `OpenAIResponsesModel`.
   public struct Options: Sendable, Hashable {
     /// Controls opaque reasoning replay across turns on OpenRouter-configured models.
+    @nonexhaustive
     public enum ReasoningReplay: Sendable, Hashable {
       /// Replay same-origin reasoning on pinned single models (using the dialect's configured
       /// scope, defaulting to `.currentTurn`), and disable opaque reasoning signature replay
-      /// automatically when cross-model fallbacks (`models` / `fallbacks`) or dynamic router
+      /// automatically when cross-model ``OpenRouter/Options/fallbackModels`` or dynamic router
       /// aliases (`openrouter/auto`, `openrouter/free`) are active.
       case automatic
       /// Never replay opaque reasoning signatures or `reasoning_details` across turns.
@@ -507,29 +520,19 @@ extension OpenRouter {
       /// Replay same-origin reasoning in the given scope (`.currentTurn` or `.allTurns`).
       ///
       /// Served-model Canonical Origin checks block replaying signatures recorded from a different
-      /// prior served model. When combined with cross-model `models`/`fallbacks` or dynamic routers,
-      /// server-side failover during the upcoming request cannot be predicted before dispatch; prefer
-      /// ``automatic`` for cross-model routing.
+      /// prior served model. When combined with cross-model ``OpenRouter/Options/fallbackModels``
+      /// or dynamic routers, server-side failover during the upcoming request cannot be predicted
+      /// before dispatch; prefer ``automatic`` for cross-model routing.
       case replay(scope: ReasoningReplayScope = .currentTurn)
     }
 
-    /// Maximum number of backup models permitted in ``fallbacks``.
-    public static let maxFallbacksCount = 3
-
     /// Upstream provider routing preferences serialized to OpenRouter's `provider` object when non-empty.
     public var provider: ProviderPreferences?
-    /// Ordered candidate model identifiers serialized to OpenRouter's `models` array alongside the
-    /// model's primary `id` (`model`, tried first).
+    /// Ordered backup model identifiers serialized to OpenRouter's `models` failover array
+    /// alongside the model's primary `id` (`model`, tried first).
     ///
-    /// Mutually exclusive with ``fallbacks``. When non-`nil`, must contain at least one non-blank
-    /// model identifier (no fixed upper bound).
-    public var models: [String]?
-    /// Capped shorthand (1 to ``maxFallbacksCount`` entries) for backup model identifiers tried
-    /// after the model's primary `id`, serialized onto OpenRouter's `models` failover array on
-    /// OpenAI Chat Completions and Responses routes.
-    ///
-    /// Mutually exclusive with ``models``.
-    public var fallbacks: [String]?
+    /// When non-`nil`, must contain at least one non-blank model identifier.
+    public var fallbackModels: [String]?
     /// Opaque reasoning replay policy across turns (defaults to ``ReasoningReplay/automatic``).
     public var reasoningReplay: ReasoningReplay
 
@@ -539,50 +542,28 @@ extension OpenRouter {
     /// Creates OpenRouter routing and cross-model fallback options.
     public init(
       provider: ProviderPreferences? = nil,
-      models: [String]? = nil,
-      fallbacks: [String]? = nil,
+      fallbackModels: [String]? = nil,
       reasoningReplay: ReasoningReplay = .automatic,
     ) {
       self.provider = provider
-      self.models = models
-      self.fallbacks = fallbacks
+      self.fallbackModels = fallbackModels
       self.reasoningReplay = reasoningReplay
     }
 
     var hasCrossModelFallbacks: Bool {
-      !(models ?? []).isEmpty || !(fallbacks ?? []).isEmpty
+      !(fallbackModels ?? []).isEmpty
     }
 
     func validate() throws {
       try provider?.validate()
 
-      if models != nil, fallbacks != nil {
-        throw RemoteModelError.invalidConfiguration(
-          message: "OpenRouter `models` and `fallbacks` are mutually exclusive; specify at most one."
-        )
-      }
-
-      if let models {
-        guard !models.isEmpty else {
+      if let fallbackModels {
+        guard !fallbackModels.isEmpty else {
           throw RemoteModelError.invalidConfiguration(
-            message: "OpenRouter `models` must contain at least one model identifier."
+            message: "OpenRouter `fallbackModels` must contain at least one model identifier."
           )
         }
-        try validateNonBlankStrings(models, fieldPath: "`models`")
-      }
-
-      if let fallbacks {
-        guard !fallbacks.isEmpty else {
-          throw RemoteModelError.invalidConfiguration(
-            message: "OpenRouter `fallbacks` must contain at least one model identifier."
-          )
-        }
-        guard fallbacks.count <= Self.maxFallbacksCount else {
-          throw RemoteModelError.invalidConfiguration(
-            message: "OpenRouter `fallbacks` accepts at most \(Self.maxFallbacksCount) model identifiers."
-          )
-        }
-        try validateNonBlankStrings(fallbacks, fieldPath: "`fallbacks`")
+        try validateNonBlankStrings(fallbackModels, fieldPath: "`fallbackModels`")
       }
     }
 
@@ -590,9 +571,9 @@ extension OpenRouter {
       if let providerObject = provider?.encodedJSONObject() {
         body["provider"] = .object(providerObject)
       }
-      if let failoverModels = models ?? fallbacks, !failoverModels.isEmpty {
+      if let fallbackModels, !fallbackModels.isEmpty {
         body["models"] = .array(
-          failoverModels.map { .string($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+          fallbackModels.map { .string($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
         )
       }
     }

@@ -579,8 +579,8 @@ struct OpenAICompatibleReasoningTests {
       where !snapshot.content.isEmpty {
         yieldedChunks.append(snapshot.content)
       }
-      Issue.record("Expected RemoteModelError.streamInterrupted")
-    } catch RemoteModelError.streamInterrupted {}
+      Issue.record("Expected RemoteModelError.responseInterrupted")
+    } catch RemoteModelError.responseInterrupted {}
     #expect(yieldedChunks.isEmpty)
 
     let partialReply = try await LanguageModelSession(model: model).respond(to: "Short reply")
@@ -614,8 +614,8 @@ struct OpenAICompatibleReasoningTests {
       where !snapshot.content.isEmpty {
         toolLengthChunks.append(snapshot.content)
       }
-      Issue.record("Expected RemoteModelError.streamInterrupted for length-limited tool turn")
-    } catch RemoteModelError.streamInterrupted {}
+      Issue.record("Expected RemoteModelError.responseInterrupted for length-limited tool turn")
+    } catch RemoteModelError.responseInterrupted {}
     #expect(toolLengthChunks.isEmpty)
   }
 }

@@ -32,8 +32,8 @@ extension GeminiInteractionsModel {
   public enum FunctionCallArguments: String, Sendable, Hashable, Codable {
     /// Omit the streaming parameter.
     case providerDefault
-    /// Request argument fragments for active functions on `v1beta` only.
-    case streamingPreview
+    /// Request argument fragments for active functions (currently requires a `v1beta` Gemini endpoint).
+    case streaming
   }
 
   /// Controls `generation_config.thinking_summaries` on Gemini Interactions requests.
@@ -47,26 +47,29 @@ extension GeminiInteractionsModel {
     public static let `default`: ThinkingSummaries = .auto
   }
 
-  /// Controls the `resolution` field on inline image content blocks for Gemini Interactions.
-  public enum ImageResolution: String, Sendable, Hashable, Codable {
-    /// Omits `"resolution"`, letting the Gemini endpoint choose its default.
-    case providerDefault
-    /// Low image tokenization resolution (`"low"`).
-    case low
-    /// Medium image tokenization resolution (`"medium"`).
-    case medium
-    /// High image tokenization resolution (`"high"`).
-    case high
-    /// Ultra-high image tokenization resolution (`"ultra_high"`).
-    case ultraHigh = "ultra_high"
+  /// Extensible `resolution` identifier serialized on inline image content blocks for Gemini Interactions.
+  public struct ImageResolution: RawRepresentable, ExpressibleByStringLiteral, Sendable, Hashable, Codable {
+    /// Wire image tokenization resolution string (for example `"high"` or `"ultra_high"`).
+    public let rawValue: String
 
-    /// Default resolution policy (`.providerDefault`).
-    public static let `default`: ImageResolution = .providerDefault
-
-    /// Optional wire string value serialized into inline image blocks, or `nil` when omitted.
-    public var wireValue: String? {
-      self == .providerDefault ? nil : rawValue
+    /// Creates an image resolution from its wire string.
+    public init(rawValue: String) {
+      self.rawValue = rawValue
     }
+
+    /// Creates an image resolution from a string literal.
+    public init(stringLiteral value: String) {
+      self.rawValue = value
+    }
+
+    /// Low image tokenization resolution (`"low"`).
+    public static let low = Self(rawValue: "low")
+    /// Medium image tokenization resolution (`"medium"`).
+    public static let medium = Self(rawValue: "medium")
+    /// High image tokenization resolution (`"high"`).
+    public static let high = Self(rawValue: "high")
+    /// Ultra-high image tokenization resolution (`"ultra_high"`).
+    public static let ultraHigh = Self(rawValue: "ultra_high")
   }
 
   /// Pure-value protocol options for `GeminiInteractionsModel` (zero credentials or closures).
@@ -79,8 +82,8 @@ extension GeminiInteractionsModel {
     public var cacheWrites: CacheWrites
     /// Controls `generation_config.thinking_summaries` (default: `.auto`).
     public var thinkingSummaries: ThinkingSummaries
-    /// Controls inline image `resolution` (default: `.providerDefault`).
-    public var imageResolution: ImageResolution
+    /// Optional inline image `resolution` (`nil` omits `"resolution"` so Gemini chooses its default).
+    public var imageResolution: ImageResolution?
     /// Maximum automatic intra-turn `requires_continuation` hops (default: `4`, clamped to `>= 0`;
     /// `0` disables continuations).
     public var maxContinuations: Int {
@@ -104,7 +107,7 @@ extension GeminiInteractionsModel {
       imageEncoding: ImageEncoding = .default,
       cacheWrites: CacheWrites = .providerDefault,
       thinkingSummaries: ThinkingSummaries = .auto,
-      imageResolution: ImageResolution = .providerDefault,
+      imageResolution: ImageResolution? = nil,
       maxContinuations: Int = 4,
       functionCallArguments: FunctionCallArguments = .providerDefault,
       responseFormats: [ResponseFormat] = [],

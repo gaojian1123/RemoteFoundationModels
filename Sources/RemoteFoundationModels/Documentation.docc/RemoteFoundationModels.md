@@ -94,8 +94,8 @@ let routed = openRouter.responsesModel(
 - ``OpenAIEndpoint``
 - ``GeminiEndpoint``
 - ``OpenAICompatibleAPI``
-- ``OpenAICompatible``
-- ``GeminiNative``
+- ``OpenAIAPI``
+- ``GeminiAPI``
 - ``GeminiAPIVersion``
 - ``OpenRouterAPI``
 - ``OpenRouterEndpoint``
@@ -117,6 +117,7 @@ let routed = openRouter.responsesModel(
 - ``GeminiInteractionsModel``
 - ``GeminiInteractionsModel/Executor``
 - ``ModelSupport``
+- ``RemoteModelConfigurable``
 - ``RemoteModelConfiguration``
 
 ### Shared Inference Policies
@@ -135,6 +136,7 @@ let routed = openRouter.responsesModel(
 - ``OpenAIResponsesModel/HostedTool``
 - ``OpenAIResponsesModel/HostedToolKind``
 - ``OpenAIResponsesModel/TurnControls``
+- ``UserLocation``
 - ``OpenAIStructuredOutput``
 - ``OpenAIJSONSchemaOptions``
 - ``OpenAIToolOptions``
@@ -157,7 +159,6 @@ let routed = openRouter.responsesModel(
 - ``OpenRouter/MaxPrice``
 - ``OpenRouter/RoutingVariant``
 - ``OpenRouter/Router``
-- ``OpenRouter/ModelID``
 - ``OpenRouter/ResponseMetadata``
 - ``OpenRouter/ResponseMetadataObserver``
 
@@ -191,6 +192,7 @@ let routed = openRouter.responsesModel(
 - ``GeneratedAudio``
 - ``ResponseCitations``
 - ``HostedToolOutput``
+- ``FileSearchAttributeValue``
 - ``DataEntryDecodingError``
 - ``ModelSupport/DataOutput``
 - ``ModelSupport/ImageOutputFormat``

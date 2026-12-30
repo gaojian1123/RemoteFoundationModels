@@ -252,16 +252,77 @@
         }
       }
 
-      // Public-field Equatable ignores hidden internal replay metadata.
-      let rawWithInternal = Transcript.DataEntry(
+      // Public-field Equatable and Hashable ignore hidden internal replay metadata.
+      let rawImageWithInternal = Transcript.DataEntry(
         id: "img-eq",
         contentType: .png,
         content: pngBytes,
         metadata: try GeneratedContent(json: #"{"revisedPrompt":"Cat","gemini.media_step":{"origin":"x"}}"#),
       )
-      #expect(
-        try GeneratedImage(rawWithInternal)
-          == GeneratedImage(id: "img-eq", contentType: .png, data: pngBytes, revisedPrompt: "Cat"))
+      let decodedImageWithInternal = try GeneratedImage(rawImageWithInternal)
+      let plainImage = GeneratedImage(id: "img-eq", contentType: .png, data: pngBytes, revisedPrompt: "Cat")
+      let differentTailImage = GeneratedImage(
+        id: "img-eq",
+        contentType: .png,
+        data: Data(repeating: 0xAA, count: 128) + Data([0x01]),
+        revisedPrompt: "Cat",
+      )
+      let differentTailImage2 = GeneratedImage(
+        id: "img-eq",
+        contentType: .png,
+        data: Data(repeating: 0xAA, count: 128) + Data([0x02]),
+        revisedPrompt: "Cat",
+      )
+      #expect(decodedImageWithInternal == plainImage)
+      #expect(Set([decodedImageWithInternal, plainImage]).count == 1)
+      #expect(Set([differentTailImage, differentTailImage2]).count == 2)
+
+      let rawAudioWithInternal = Transcript.DataEntry(
+        id: "aud-eq",
+        contentType: .remoteLinearPCM,
+        content: pcmBytes,
+        metadata: try GeneratedContent(json: #"{"voice":"alloy","rfm.origin":"origin-1"}"#),
+      )
+      let decodedAudioWithInternal = try GeneratedAudio(rawAudioWithInternal)
+      let plainAudio = GeneratedAudio(id: "aud-eq", contentType: .remoteLinearPCM, data: pcmBytes, voice: "alloy")
+      #expect(decodedAudioWithInternal == plainAudio)
+      #expect(Set([decodedAudioWithInternal, plainAudio]).count == 1)
+
+      let rawToolWithInternal = Transcript.DataEntry(
+        id: "tool-eq",
+        contentType: .remoteHostedToolOutput,
+        content: tool.transcriptRepresentation.content,
+        metadata: try GeneratedContent(json: #"{"toolKind":"web_search","rfm.origin":"origin-1"}"#),
+      )
+      let decodedToolWithInternal = try HostedToolOutput(rawToolWithInternal)
+      var plainTool = tool
+      plainTool.id = "tool-eq"
+      #expect(decodedToolWithInternal == plainTool)
+      #expect(Set([decodedToolWithInternal, plainTool]).count == 1)
+
+      let citationsCopy = ResponseCitations(id: "cit-1", responseEntryID: "resp-1", citations: [citation])
+      #expect(Set([citations, citationsCopy]).count == 1)
+
+      // ModelSupport format enums conform to CaseIterable and single-string Codable.
+      #expect(ModelSupport.DocumentFormat.allCases.count == 11)
+      let encoder = JSONEncoder()
+      let decoder = JSONDecoder()
+      for docFormat in ModelSupport.DocumentFormat.allCases {
+        let data = try encoder.encode(docFormat)
+        #expect(try decoder.decode(ModelSupport.DocumentFormat.self, from: data) == docFormat)
+      }
+      for audioIn in ModelSupport.AudioInputFormat.allCases {
+        let data = try encoder.encode(audioIn)
+        #expect(try decoder.decode(ModelSupport.AudioInputFormat.self, from: data) == audioIn)
+      }
+      for imageOut in ModelSupport.ImageOutputFormat.allCases {
+        let data = try encoder.encode(imageOut)
+        #expect(try decoder.decode(ModelSupport.ImageOutputFormat.self, from: data) == imageOut)
+      }
+      for audioOut in ModelSupport.AudioOutputFormat.allCases {
+        let data = try encoder.encode(audioOut)
+        #expect(try decoder.decode(ModelSupport.AudioOutputFormat.self, from: data) == audioOut)
+      }
 
       // Dynamic `UTType(mimeType: "audio/opus")` parity across GeneratedAudio and ModelSupport.
       if let opusMimeType = UTType(mimeType: "audio/opus") {

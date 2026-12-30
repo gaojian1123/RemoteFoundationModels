@@ -7,6 +7,7 @@ import RemoteFoundationModelsOpenAI
 /// preserving client-side validation against the original `GenerationSchema`.
 public struct OpenAICompatibleSchemaOptions: Sendable, Hashable {
   /// How a gateway schema expresses value constraints on the wire.
+  @nonexhaustive
   public enum ConstraintEncoding: String, Sendable, Hashable, Codable {
     /// Keep value constraints (`minimum`, `maxItems`, `pattern`, etc.) as JSON Schema keywords.
     case keywords

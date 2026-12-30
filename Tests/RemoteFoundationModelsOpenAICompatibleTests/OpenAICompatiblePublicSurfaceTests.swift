@@ -241,7 +241,7 @@ struct OpenAICompatiblePublicSurfaceTests {
       #expect($0.openRouter == .default)
       $0.execution.retryPolicy = .disabled
       $0.openRouter.provider = .init(zdr: true)
-      $0.openRouter.fallbacks = ["openai/gpt-5.2"]
+      $0.openRouter.fallbackModels = ["openai/gpt-5.2"]
       $0.tokenUsageObserver = { _ in }
       $0.responseMetadataObserver = { _ in }
       #expect($0.options.execution.retryPolicy == .disabled)
@@ -249,7 +249,7 @@ struct OpenAICompatiblePublicSurfaceTests {
     }
     #expect(orChat.options.execution.retryPolicy == .disabled)
     #expect(orChat.openRouterOptions?.provider?.zdr == true)
-    #expect(orChat.openRouterOptions?.fallbacks == ["openai/gpt-5.2"])
+    #expect(orChat.openRouterOptions?.fallbackModels == ["openai/gpt-5.2"])
 
     let orWholeOptions = openRouter.responsesModel(id: "anthropic/claude-sonnet-4") {
       $0.openRouter.reasoningReplay = .replay(scope: .allTurns)
@@ -385,5 +385,70 @@ struct OpenAICompatiblePublicSurfaceTests {
         firstEndpoint.compatibleResponsesModel(id: "m") { $0.compatible = variant }.executorConfiguration
       }
     #expect(Set(responsesConfigs).count == responsesVariants.count + 1)
+  }
+
+  @Test("RemoteModelConfigurable enables shared multi-vendor BYOK helpers across all configuration containers")
+  func multiVendorRemoteModelConfigurableHelpers() {
+    let observer: TokenUsageObserver = { _ in }
+
+    func applyCommonResponses<C: RemoteModelConfigurable<OpenAIResponsesModel.Options>>(_ config: inout C) {
+      config.execution.retryPolicy = .disabled
+      config.maxToolCalls = 5
+      config.tokenUsageObserver = observer
+    }
+
+    func applyCommonChat<C: RemoteModelConfigurable<OpenAIChatCompletionsModel.Options>>(_ config: inout C) {
+      config.execution.requestTimeout = .seconds(45)
+      config.tokenUsageObserver = observer
+    }
+
+    func attachObserver<C: RemoteModelConfigurable>(_ config: inout C) {
+      config.tokenUsageObserver = observer
+    }
+
+    let openAI: RemoteEndpoint<OpenAIAPI> = .openAI(authentication: .none)
+    let gemini: RemoteEndpoint<GeminiAPI> = .gemini(authentication: .none)
+    let openRouter = RemoteEndpoint.openRouter(authentication: .none)
+    let deepSeek = RemoteEndpoint.deepSeek(authentication: .none)
+    let ollama = RemoteEndpoint.ollama()
+    let vLLM = RemoteEndpoint.vLLM()
+
+    // Direct `configure: applyCommonResponses` passing across RemoteModelConfiguration,
+    // CompatibleModelConfiguration, and OpenRouter.ModelConfiguration while preserving presets.
+    let responsesModels: [OpenAIResponsesModel] = [
+      openAI.responsesModel(id: "gpt-6.2-sol", configure: applyCommonResponses),
+      openAI.compatibleResponsesModel(id: "gw", configure: applyCommonResponses),
+      openRouter.responsesModel(id: "openai/gpt-6.2-sol", configure: applyCommonResponses),
+      deepSeek.responsesModel(id: "deepseek-flash", configure: applyCommonResponses),
+      ollama.responsesModel(id: "qwen3:8b", configure: applyCommonResponses),
+      vLLM.responsesModel(id: "Qwen/Qwen3-8B", configure: applyCommonResponses),
+    ]
+    for model in responsesModels {
+      #expect(model.options.execution.retryPolicy == .disabled)
+      #expect(model.options.maxToolCalls == 5)
+    }
+    // DeepSeek preset defaults survive shared helper application.
+    #expect(responsesModels[3].options.reasoningScope == .allTurns)
+    #expect(responsesModels[3].compatibleOptions?.replaysUnsignedReasoningText == true)
+
+    let chatModels: [OpenAIChatCompletionsModel] = [
+      openAI.chatModel(id: "gpt-6-luna", configure: applyCommonChat),
+      openRouter.chatModel(id: "anthropic/claude-sonnet-4", configure: applyCommonChat),
+      deepSeek.chatModel(id: "deepseek-flash", configure: applyCommonChat),
+      ollama.chatModel(id: "qwen3:8b", configure: applyCommonChat),
+    ]
+    for model in chatModels {
+      #expect(model.options.execution.requestTimeout == .seconds(45))
+    }
+    #expect(chatModels[2].options.structuredOutput == .jsonObject)
+    #expect(chatModels[3].compatibleOptions?.usesLegacyMaxTokens == true)
+
+    // Cross-dialect observer attachment across OpenAI, OpenRouter, DeepSeek, and Gemini.
+    let geminiModel = gemini.interactionsModel(id: "gemini-3.5-flash-lite", configure: attachObserver)
+    let openAIChat = openAI.chatModel(id: "gpt-6-luna", configure: attachObserver)
+    let openRouterResp = openRouter.responsesModel(id: "openai/gpt-6.2-sol", configure: attachObserver)
+    #expect(geminiModel.apiVersion == .v1beta)
+    #expect(openAIChat.options == .default)
+    #expect(openRouterResp.openRouterOptions == .default)
   }
 }
