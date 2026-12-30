@@ -32,9 +32,13 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
   case quotaExceeded(statusCode: Int, providerCode: String? = nil, message: String)
   /// The remote endpoint does not support the expected protocol or returned an incompatible payload.
   case incompatibleEndpoint(statusCode: Int? = nil, providerCode: String? = nil, message: String)
-  /// A streaming or unary response terminated before completing (such as premature SSE EOF,
-  /// length/aborted/resource-limited truncation, unfinished media generation, or a statusless
-  /// mid-stream provider error).
+  /// A streaming or unary response terminated before producing a complete result (such as
+  /// premature SSE EOF, `aborted`/`insufficient_system_resource` termination, length truncation
+  /// with no text or with pending tool calls or unfinished media, unfinished media generation, or
+  /// a statusless mid-stream provider error).
+  ///
+  /// Structured-output truncation throws `GeneratedContent.ParsingError`, while length-limited
+  /// free-text responses with emitted content complete with their accumulated text.
   case responseInterrupted(message: String)
   /// An HTTP redirect was refused by the transport's redirect policy.
   case redirectRefused(originalURL: URL, redirectedURL: URL, statusCode: Int)
