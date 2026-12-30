@@ -436,7 +436,7 @@ struct OpenAIChatCompletionsTests {
     ).chatModel(
       id: "gpt-5.2",
       configure: {
-        $0.options = .init(execution: .init(sseIdleTimeout: .milliseconds(50), retryPolicy: .init(maxRetries: 2)))
+        $0.options = .init(execution: .init(sseIdleTimeout: .seconds(2), retryPolicy: .init(maxRetries: 2)))
       },
     )
     do {
@@ -498,7 +498,7 @@ struct OpenAIChatCompletionsTests {
     ).chatModel(
       id: "gpt-5.2",
       configure: {
-        $0.options = .init(execution: .init(sseIdleTimeout: .milliseconds(50), retryPolicy: .init(maxRetries: 2)))
+        $0.options = .init(execution: .init(sseIdleTimeout: .seconds(2), retryPolicy: .init(maxRetries: 2)))
       },
     )
     do {

@@ -950,7 +950,7 @@ def render_issue_content(
         "1. Remove `#if canImport(FoundationModels, _version: 2.1.14)` guards and Xcode 27.0 fallback branches in `Sources/` and `Tests/`.",
         "2. Update Xcode version notes in `README.md`, `README.zh-CN.md`, and DocC guides where applicable.",
         "3. Run `./scripts/check.sh` to verify formatting, static guardrails, offline tests, Release build, Apple platform test builds, and DocC (`--warnings-as-errors`).",
-        "4. Delete `.github/workflows/spi-xcode-monitor.yml`, `scripts/spi-xcode-monitor.py`, and Suite 8 in `scripts/check.sh` once cleanup is complete.",
+        "4. Delete `.github/workflows/spi-xcode-monitor.yml` and `scripts/spi-xcode-monitor.py` once cleanup is complete.",
     ])
     return title, "\n".join(sections) + "\n"
 
