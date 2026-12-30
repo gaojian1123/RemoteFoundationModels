@@ -60,7 +60,8 @@ INCOMPLETE_BUILD_STATUSES = {"triggered", "pending", "infrastructureerror", "inf
 BUILD_DETAIL_MAX_BYTES = 65536
 MAX_MONITOR_SAMPLES_PER_SWIFT = 2
 MAX_MONITOR_CANDIDATES_TO_PROBE = 6
-MAX_PACKAGE_CANDIDATES_TO_PROBE = 3
+MAX_PACKAGE_CANDIDATES_TO_PROBE = 18
+MAX_ISSUE_PAGES = 50
 
 
 def parse_version(raw: str) -> tuple[int, ...]:
@@ -322,6 +323,8 @@ class PackageBuildsParser(HTMLParser):
                 ):
                     bucket = self.builds_by_swift.setdefault(self.current_swift, [])
                     for href, status in self._row_links:
+                        if status.casefold() in INCOMPLETE_BUILD_STATUSES:
+                            continue
                         bucket.append({
                             "platform": self._row_platform,
                             "path": href,
@@ -666,28 +669,40 @@ def select_authoritative_observation(
     monitor_samples: list[dict],
     package_samples: list[dict],
 ) -> dict | None:
-    pkg_latest = package_samples[0] if package_samples else None
+    pkg_latest = None
+    if package_samples:
+        pkg_latest = package_samples[0]
+        pkg_latest_time = parse_utc_timestamp(pkg_latest.get("built_at"))
+        for sample in package_samples[1:]:
+            sample_time = parse_utc_timestamp(sample.get("built_at"))
+            if sample_time is not None and (pkg_latest_time is None or sample_time > pkg_latest_time):
+                pkg_latest = sample
+                pkg_latest_time = sample_time
+
     if monitor_samples:
         monitor_times = [parse_utc_timestamp(s.get("built_at")) for s in monitor_samples]
         valid_monitor_times = [t for t in monitor_times if t is not None]
-        pkg_time = parse_utc_timestamp(pkg_latest.get("built_at")) if pkg_latest else None
+        max_monitor_time = max(valid_monitor_times) if valid_monitor_times else None
 
-        if (
-            pkg_latest is not None
-            and pkg_time is not None
-            and valid_monitor_times
-            and pkg_time > max(valid_monitor_times)
-        ):
-            effective = [(pkg_latest, "package_builds")]
-            seen_urls = {pkg_latest.get("url")}
-            for sample in monitor_samples:
-                if sample.get("url") not in seen_urls:
-                    effective.append((sample, "build_monitor"))
+        effective: list[tuple[dict, str]] = []
+        seen_urls: set[str | None] = set()
+        if max_monitor_time is not None:
+            for sample in package_samples:
+                pkg_time = parse_utc_timestamp(sample.get("built_at"))
+                if pkg_time is not None and pkg_time > max_monitor_time and sample.get("url") not in seen_urls:
+                    effective.append((sample, "package_builds"))
                     seen_urls.add(sample.get("url"))
-        else:
-            effective = [(sample, "build_monitor") for sample in monitor_samples]
-    elif pkg_latest is not None:
-        effective = [(pkg_latest, "package_builds")]
+        for sample in monitor_samples:
+            if sample.get("url") not in seen_urls:
+                effective.append((sample, "build_monitor"))
+                seen_urls.add(sample.get("url"))
+    elif package_samples:
+        effective = []
+        seen_urls = set()
+        for sample in package_samples:
+            if sample.get("url") not in seen_urls:
+                effective.append((sample, "package_builds"))
+                seen_urls.add(sample.get("url"))
     else:
         return None
 
@@ -718,12 +733,11 @@ def collect_observations(
         # Preserve SPI's newest-first /build-monitor feed order regardless of build outcome
         # so recent completed failures on older builders are never pushed behind older successes.
         mon_candidates = list(monitor_builds.get(sv, []))
+        # Probe all completed Apple platform rows for the package regardless of outcome so
+        # package-only fallback checks cannot miss a failed platform built on an older Xcode.
         pkg_candidates = sorted(
             package_builds.get(sv, []),
-            key=lambda item: (
-                0 if item["status"].casefold() in ("successful", "succeeded") else 1,
-                APPLE_PLATFORM_RANK.get(item["platform"], 99),
-            ),
+            key=lambda item: APPLE_PLATFORM_RANK.get(item["platform"], 99),
         )
         mon_samples = probe_candidates(
             sv,
@@ -735,7 +749,7 @@ def collect_observations(
         pkg_samples = probe_candidates(
             sv,
             pkg_candidates,
-            1,
+            len(pkg_candidates),
             MAX_PACKAGE_CANDIDATES_TO_PROBE,
             fetcher,
         )
@@ -974,14 +988,23 @@ def github_request_json(
         raise RuntimeError(f"GitHub API {method} {url} failed: {exc.reason}") from None
 
 
-def find_existing_monitor_issue(repo: str, token: str, api_url: str) -> dict | None:
+def find_existing_monitor_issue(
+    repo: str,
+    token: str,
+    api_url: str,
+    max_pages: int = MAX_ISSUE_PAGES,
+) -> dict | None:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise ValueError(f"Invalid GITHUB_REPOSITORY value: {repo!r}")
     base_api = api_url.rstrip("/")
     next_url: str | None = f"{base_api}/repos/{repo}/issues?state=all&per_page=100"
-    for _ in range(50):
+    seen_urls: set[str] = set()
+    for _ in range(max_pages):
         if not next_url:
-            break
+            return None
+        if next_url in seen_urls:
+            raise RuntimeError(f"Cyclic pagination detected while scanning issues: {next_url}")
+        seen_urls.add(next_url)
         items, resp_headers = github_request_json(next_url, token)
         if not isinstance(items, list):
             raise RuntimeError("GitHub issues API returned a non-list payload.")
@@ -992,11 +1015,17 @@ def find_existing_monitor_issue(repo: str, token: str, api_url: str) -> dict | N
                 return item
         link_header = resp_headers.get("link", "")
         next_match = NEXT_LINK_RE.search(link_header)
-        candidate = next_match.group(1) if next_match else None
-        if candidate and candidate.startswith(f"{base_api}/"):
-            next_url = candidate
-        else:
-            next_url = None
+        if not next_match:
+            return None
+        candidate = next_match.group(1)
+        if not candidate.startswith(f"{base_api}/"):
+            raise RuntimeError(f"Unexpected pagination Link target outside GitHub API base: {candidate}")
+        next_url = candidate
+    if next_url is not None:
+        raise RuntimeError(
+            f"Reached issue pagination cap ({max_pages} pages) before exhausting repository issues; "
+            "refusing to create a potentially duplicate issue."
+        )
     return None
 
 

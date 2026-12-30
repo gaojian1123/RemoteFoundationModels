@@ -1129,6 +1129,46 @@ def run_self_tests(root: str):
         f"newest Failed 27.0 build must not be skipped behind older Successful 27.2 builds: {mixed_status_obs!r}",
     )
 
+    # Package-only fallback (no /build-monitor samples): a succeeded macOS 27.2 build alongside a
+    # failed iOS 27.0 build must retain both platform rows and block readiness.
+    pkg_fallback_html = (
+        '<h3>Swift 6.4</h3><ul class="build-results">'
+        '<li class="row"><div class="row-labels"><strong>macOS (Xcode)</strong></div>'
+        '<div class="results"><div class="succeeded"><a href="/builds/PKG-MAC-272">Succeeded</a></div></div></li>'
+        '<li class="row"><div class="row-labels"><strong>iOS</strong></div>'
+        '<div class="results"><div class="failed"><a href="/builds/PKG-IOS-270">Failed</a></div></div></li>'
+        "</ul>"
+    )
+    pkg_fallback_parsed = spi_ns["parse_package_builds_html"](pkg_fallback_html)
+    pkg_fallback_pages = {
+        "https://swiftpackageindex.com/builds/PKG-MAC-272": (
+            "<h2>Build Information</h2>"
+            "<p><strong>Successful</strong> build of Pkg, with <strong>Swift 6.4</strong> for "
+            "<strong>macOS (Xcode)</strong> using <strong>Xcode 27.2</strong> on <strong>30 Dec 2026 03:10:00 UTC</strong>.</p>"
+            "<h3>Build Command</h3><pre><code>env DEVELOPER_DIR=/Applications/Xcode-27.2.0.app xcrun xcodebuild</code></pre>"
+        ),
+        "https://swiftpackageindex.com/builds/PKG-IOS-270": (
+            "<h2>Build Information</h2>"
+            "<p><strong>Failed</strong> to build Pkg, with <strong>Swift 6.4</strong> for "
+            "<strong>iOS</strong> using <strong>Xcode 27.0</strong> on <strong>30 Dec 2026 03:15:00 UTC</strong>.</p>"
+            "<h3>Build Command</h3><pre><code>env DEVELOPER_DIR=/Applications/Xcode-27.0.0.app xcrun xcodebuild</code></pre>"
+        ),
+    }
+    pkg_fallback_obs = spi_ns["collect_observations"](
+        [(6, 4)],
+        {},
+        pkg_fallback_parsed,
+        lambda url, _max_bytes: pkg_fallback_pages[url],
+    )
+    pkg_fallback_eval = spi_ns["evaluate_spi_readiness"]([(6, 4)], pkg_fallback_obs, {})
+    expect(
+        pkg_fallback_obs[(6, 4)] is not None
+        and pkg_fallback_obs[(6, 4)]["xcode_version"] == (27, 0, 0)
+        and len(pkg_fallback_obs[(6, 4)]["samples"]) == 2
+        and pkg_fallback_eval["ready"] is False,
+        f"package-only fallback must retain failed platform rows and block readiness: {pkg_fallback_obs!r}",
+    )
+
     for prerelease_bundle, expected_ver in (
         ("Xcode-27.3.0-Beta.1.app", (27, 3, 0)),
         ("Xcode-27.2.0-RC.1.app", (27, 2, 0)),
@@ -1334,6 +1374,22 @@ def run_self_tests(root: str):
         expect(
             matched_issue is not None and matched_issue["number"] == 68 and matched_issue["state"] == "closed",
             f"find_existing_monitor_issue must skip PRs, paginate Link headers, and match closed issues: {matched_issue!r}",
+        )
+
+        # Fail closed when pagination cap is reached before exhausting issues
+        cap_raised = False
+        try:
+            spi_ns["find_existing_monitor_issue"](
+                "gaojian1123/RemoteFoundationModels",
+                "dummy-token",
+                "https://api.github.com",
+                max_pages=1,
+            )
+        except RuntimeError as exc:
+            cap_raised = "pagination cap" in str(exc)
+        expect(
+            cap_raised,
+            "find_existing_monitor_issue must fail closed when pagination cap is reached with more pages remaining",
         )
     finally:
         spi_ns["github_request_json"] = orig_gh_req
