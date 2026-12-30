@@ -52,7 +52,7 @@ while [[ $# -gt 0 ]]; do
         echo "Missing value for --scratch-path" >&2
         exit 1
       fi
-      SCRATCH_PATH="$2"
+      SCRATCH_PATH="$(python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$2")"
       shift 2
       ;;
     -h|--help)
