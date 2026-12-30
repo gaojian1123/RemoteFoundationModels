@@ -30,11 +30,10 @@ public struct GeminiAPIVersion: RawRepresentable, ExpressibleByStringLiteral, Se
     guard !trimmed.isEmpty,
       trimmed != ".",
       trimmed != "..",
-      !trimmed.contains("/"),
-      !trimmed.contains("\\"),
-      !trimmed.contains("?"),
-      !trimmed.contains("#"),
-      !trimmed.contains(where: \.isWhitespace)
+      !trimmed.unicodeScalars.contains(where: {
+        $0 == "/" || $0 == "\\" || $0 == "?" || $0 == "#"
+          || $0.properties.isWhitespace || $0.value < 0x20 || $0.value == 0x7F
+      })
     else {
       throw RemoteModelError.invalidConfiguration(
         message: "Gemini API version must be a single non-empty path segment."
@@ -139,7 +138,7 @@ extension RemoteEndpoint where API == GeminiAPI {
       versionError = error.message ?? error.description
     }
     let prefix = try EndpointURLResolver.requestPrefix(baseURL)
-      .appending(path: versionSegment, directoryHint: .notDirectory)
+      .appending(component: versionSegment, directoryHint: .notDirectory)
     let models = prefix.appending(path: "models", directoryHint: .notDirectory)
     guard var components = URLComponents(url: models, resolvingAgainstBaseURL: true) else {
       throw RemoteModelError.invalidConfiguration(message: "Invalid Gemini catalog address.")

@@ -106,7 +106,8 @@ struct GeminiInteractionsConfigurationTests {
         == canonicalEndpoint.interactionsModel(id: "m").executorConfiguration)
 
     let invalidVersions = [
-      "", "   \n", ".", "..", "../../tenant-b/v1", "v1beta/models", "v1\\evil", "v1?a=1", "v1#frag", "v1 beta",
+      "", "   \n", ".", "..", "../../tenant-b/v1", "../\u{0301}tenant-b",
+      "v1beta/models", "v1/\u{0301}models", "v1\\evil", "v1?a=1", "v1#frag", "v1 beta", "v1\u{0000}a",
     ]
     for badVersion in invalidVersions {
       do {
