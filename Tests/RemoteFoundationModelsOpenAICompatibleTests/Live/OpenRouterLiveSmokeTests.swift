@@ -242,7 +242,28 @@ struct OpenRouterLiveSmokeTests {
     #expect(firstBody["models"] == .array([.string(primaryID), .string(backupID)]))
 
     let metadata = try #require(observedMetadata.withLock { $0.last })
-    #expect(metadata.servedModelID == backupID)
+    let servedModelID = try #require(metadata.servedModelID)
+    #expect(!servedModelID.isEmpty)
+    let primaryBase =
+      primaryID
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+      .split(separator: ":", maxSplits: 1)
+      .first
+      .map(String.init)
+    let backupBase =
+      backupID
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+      .split(separator: ":", maxSplits: 1)
+      .first
+      .map(String.init)
+    if OpenRouter.Router.allCases.contains(where: { $0.rawValue == backupBase }) {
+      #expect(servedModelID != primaryID)
+      #expect(servedModelID.lowercased() != primaryBase)
+    } else {
+      #expect(servedModelID == backupID)
+    }
     #expect(metadata.provider?.isEmpty == false)
   }
 }
