@@ -991,6 +991,10 @@ def run_self_tests(root: str):
         '<div class="status ok"><span>Successful</span><small>5 minutes ago</small></div>'
         '<div class="reference"><span class="beta">1.0.0</span></div>'
         '<div>Swift 6.4</div><div>macOS (Xcode)</div></div></a>'
+        '<a href="/builds/PATCH-4"><div class="row">'
+        '<div class="package-name"><h3>PkgPatch<span> by Author</span></h3></div>'
+        '<div class="status ok"><span>Successful</span><small>5 minutes ago</small></div>'
+        '<div>Swift 6.4.1</div><div>iOS</div></div></a>'
         '<a href="/builds/LIN-3"><div class="row">'
         '<div class="package-name"><h3>Pkg<span> by Author</span></h3></div>'
         '<div class="status ok"><span>Successful</span><small>6 minutes ago</small></div>'
@@ -999,16 +1003,17 @@ def run_self_tests(root: str):
     )
     parsed_mon = spi_ns["parse_build_monitor_html"](sample_monitor_html)
     expect(
-        len(parsed_mon.get((6, 4), [])) == 1
-        and parsed_mon[(6, 4)][0]["path"] == "/builds/OK-2"
-        and parsed_mon[(6, 4)][0]["platform"] == "macOS (Xcode)",
-        f"parse_build_monitor_html must skip Triggered/Linux and ignore package-name collisions: {parsed_mon!r}",
+        len(parsed_mon.get((6, 4), [])) == 2
+        and [e["path"] for e in parsed_mon[(6, 4)]] == ["/builds/OK-2", "/builds/PATCH-4"]
+        and parsed_mon[(6, 4)][0]["platform"] == "macOS (Xcode)"
+        and parsed_mon[(6, 4)][1]["platform"] == "iOS",
+        f"parse_build_monitor_html must accept patch Swift versions (6.4.1), skip Triggered/Linux, and ignore package-name collisions: {parsed_mon!r}",
     )
 
     # Build detail: prefer DEVELOPER_DIR over summary label and ignore Build Log text
     detail_dev_dir = spi_ns["parse_build_detail_html"](
         "<h2>Build Information</h2>"
-        "<p><strong>Successful</strong> build of Pkg, with <strong>Swift 6.4</strong> for "
+        "<p><strong>Successful</strong> build of Pkg, with <strong>Swift 6.4.1</strong> for "
         "<strong>macOS (Xcode)</strong> using <strong>Xcode 27.0</strong> on <strong>30 Dec 2026 03:12:39 UTC</strong>.</p>"
         "<h3>Build Command</h3><pre><code>env DEVELOPER_DIR=/Applications/Xcode-27.2.0.app xcrun xcodebuild</code></pre>"
         '<h3>Build Log</h3><pre id="build-log"><code>DEVELOPER_DIR=/Applications/Xcode-99.0.0.app</code></pre>'
@@ -1017,9 +1022,48 @@ def run_self_tests(root: str):
         detail_dev_dir["xcode_version"] == (27, 2, 0)
         and detail_dev_dir["xcode_source"] == "developer_dir"
         and detail_dev_dir["is_beta"] is False
-        and detail_dev_dir["swift_version"] == (6, 4)
+        and detail_dev_dir["swift_version"] == (6, 4, 1)
         and detail_dev_dir["built_at"] == "30 Dec 2026 03:12:39 UTC",
         f"parse_build_detail_html should prefer Build Command DEVELOPER_DIR and stop at Build Log: {detail_dev_dir!r}",
+    )
+
+    # Summary label alone must never satisfy authoritative readiness when DEVELOPER_DIR is missing/unparseable
+    detail_summary_only_html = (
+        "<h2>Build Information</h2>"
+        "<p><strong>Successful</strong> build of Pkg, with <strong>Swift 6.4</strong> for "
+        "<strong>macOS (Xcode)</strong> using <strong>Xcode 27.3</strong> on <strong>30 Dec 2026 03:12:39 UTC</strong>.</p>"
+        "<h3>Build Command</h3><pre><code>env DEVELOPER_DIR=/Applications/Xcode.app xcrun xcodebuild</code></pre>"
+    )
+    detail_summary_only = spi_ns["parse_build_detail_html"](detail_summary_only_html)
+    expect(
+        detail_summary_only["xcode_version"] is None
+        and detail_summary_only["xcode_source"] is None
+        and detail_summary_only["summary_xcode"] == (27, 3),
+        f"parse_build_detail_html must reject summary-only Xcode labels for readiness: {detail_summary_only!r}",
+    )
+
+    # probe_candidates must accept patch Swift 6.4.1 into (6, 4) bucket and skip summary-only builds
+    patch_detail_html = (
+        "<h2>Build Information</h2>"
+        "<p><strong>Successful</strong> build of Pkg, with <strong>Swift 6.4.1</strong> for "
+        "<strong>iOS</strong> using <strong>Xcode 27.2</strong> on <strong>30 Dec 2026 03:12:39 UTC</strong>.</p>"
+        "<h3>Build Command</h3><pre><code>env DEVELOPER_DIR=/Applications/Xcode-27.2.0.app xcrun xcodebuild</code></pre>"
+    )
+    probed = spi_ns["probe_candidates"](
+        (6, 4),
+        [
+            {"platform": "macOS (Xcode)", "path": "/builds/SUMMARY-ONLY", "status": "Successful"},
+            {"platform": "iOS", "path": "/builds/PATCH-641", "status": "Successful"},
+        ],
+        max_samples=2,
+        max_probes=4,
+        fetcher=lambda url, _max_bytes: detail_summary_only_html if url.endswith("/SUMMARY-ONLY") else patch_detail_html,
+    )
+    expect(
+        len(probed) == 1
+        and probed[0]["url"].endswith("/builds/PATCH-641")
+        and probed[0]["xcode_version"] == (27, 2, 0),
+        f"probe_candidates must reject summary-only builds and accept Swift 6.4.1 for (6, 4): {probed!r}",
     )
 
     detail_beta = spi_ns["parse_build_detail_html"](
@@ -1032,7 +1076,8 @@ def run_self_tests(root: str):
         f"parse_build_detail_html must flag beta Xcode bundles: {detail_beta!r}",
     )
 
-    # Rolling-upgrade safety: mixed 27.2 + 27.0 live samples must pick 27.0 (not ready)
+    # Rolling-upgrade safety: mixed 27.2 + 27.0 live samples must pick 27.0 (not ready),
+    # even when a newer package build succeeded on 27.2 or live samples include a beta build
     sample_27_0 = {
         "xcode_version": (27, 0, 0),
         "is_beta": False,
@@ -1051,6 +1096,15 @@ def run_self_tests(root: str):
         "platform": "macOS (Xcode)",
         "status": "Successful",
     }
+    sample_27_2_newer_pkg = {
+        "xcode_version": (27, 2, 0),
+        "is_beta": False,
+        "bundle_name": "Xcode-27.2.0.app",
+        "built_at": "30 Dec 2026 03:15:00 UTC",
+        "url": "https://swiftpackageindex.com/builds/PKG-NEW",
+        "platform": "macOS (Xcode)",
+        "status": "Succeeded",
+    }
     sample_27_3 = {
         "xcode_version": (27, 3, 0),
         "is_beta": False,
@@ -1065,6 +1119,25 @@ def run_self_tests(root: str):
         mixed_obs is not None and mixed_obs["xcode_version"] == (27, 0, 0),
         f"mixed live samples must select minimum Xcode version: {mixed_obs!r}",
     )
+    mixed_with_newer_pkg = spi_ns["select_authoritative_observation"](
+        [sample_27_2, sample_27_0],
+        [sample_27_2_newer_pkg],
+    )
+    expect(
+        mixed_with_newer_pkg is not None
+        and mixed_with_newer_pkg["xcode_version"] == (27, 0, 0)
+        and len(mixed_with_newer_pkg["samples"]) == 3,
+        f"newer package build must retain live samples in min-version check: {mixed_with_newer_pkg!r}",
+    )
+    sample_live_beta = {**sample_27_2, "is_beta": True, "bundle_name": "Xcode-27.2.0-Beta.1.app"}
+    newer_pkg_with_live_beta = spi_ns["select_authoritative_observation"](
+        [sample_live_beta],
+        [sample_27_2_newer_pkg],
+    )
+    expect(
+        newer_pkg_with_live_beta is not None and newer_pkg_with_live_beta["is_beta"] is True,
+        f"newer stable package build must retain live beta flag: {newer_pkg_with_live_beta!r}",
+    )
 
     # Multi-Swift gating: Swift 6.4 on 27.0 + Swift 6.5 on 27.3 must NOT trigger
     obs_64_old = spi_ns["select_authoritative_observation"]([sample_27_0], [])
@@ -1077,6 +1150,21 @@ def run_self_tests(root: str):
     expect(
         eval_multi_blocked["ready"] is False,
         f"Swift 6.4 < 27.2 must block readiness even when Swift 6.5 >= 27.2: {eval_multi_blocked!r}",
+    )
+
+    # Unconfirmed active toolchain list must preserve diagnostic rows but block readiness
+    eval_unconfirmed = spi_ns["evaluate_spi_readiness"](
+        [(6, 5)],
+        {(6, 5): obs_65_new},
+        {},
+        active_list_confirmed=False,
+    )
+    expect(
+        eval_unconfirmed["ready"] is False
+        and eval_unconfirmed["tvos_ready"] is False
+        and len(eval_unconfirmed["rows"]) == 1
+        and eval_unconfirmed["rows"][0]["observation"] is not None,
+        f"unconfirmed active toolchain list must keep diagnostic observations but block readiness: {eval_unconfirmed!r}",
     )
 
     # Beta Xcode >= 27.2 must NOT trigger

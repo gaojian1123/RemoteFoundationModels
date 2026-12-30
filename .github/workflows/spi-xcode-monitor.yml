@@ -51,7 +51,7 @@ jobs:
               re.MULTILINE,
           )
           SWIFT_TOOLS_RE = re.compile(r"^\s*//\s*swift-tools-version\s*:\s*(\d+)\.(\d+)(?:\.\d+)?", re.MULTILINE)
-          SWIFT_HEADING_RE = re.compile(r"^Swift\s+(\d+)\.(\d+)$")
+          SWIFT_HEADING_RE = re.compile(r"^Swift\s+(\d+)\.(\d+)(?:\.\d+)?$")
           BUILD_PATH_RE = re.compile(r"^/builds/[A-Za-z0-9-]+$")
           DEVELOPER_DIR_RE = re.compile(r"""DEVELOPER_DIR=(?:"([^"]+)"|'([^']+)'|(\S+))""")
           XCODE_BUNDLE_RE = re.compile(r"\bXcode[-_ ]?(\d+(?:\.\d+)*)(?:[^/\s]*)?\.app\b", re.IGNORECASE)
@@ -604,14 +604,12 @@ jobs:
               if date_match:
                   built_at = date_match.group(1)
 
+              # SPI's summary "using Xcode X.Y" label comes from SwiftVersion.xcodeVersion rather than
+              # the recorded build toolchain; require a parsed DEVELOPER_DIR version for readiness.
               if dev_dir_version is not None:
                   xcode_version = dev_dir_version
                   xcode_source = "developer_dir"
                   is_beta = dev_dir_is_beta
-              elif summary_xcode is not None:
-                  xcode_version = summary_xcode
-                  xcode_source = "summary"
-                  is_beta = summary_is_beta
               else:
                   xcode_version = None
                   xcode_source = None
@@ -623,6 +621,7 @@ jobs:
                   "developer_dir": developer_dir,
                   "bundle_name": bundle_name,
                   "summary_xcode": summary_xcode,
+                  "summary_is_beta": summary_is_beta,
                   "swift_version": summary_swift,
                   "built_at": built_at,
                   "is_beta": is_beta,
@@ -682,7 +681,7 @@ jobs:
                       continue
                   if (
                       detail["swift_version"] is not None
-                      and compare_versions(detail["swift_version"], swift_version) != 0
+                      and detail["swift_version"][:2] != swift_version[:2]
                   ):
                       continue
                   samples.append({
@@ -698,10 +697,10 @@ jobs:
               monitor_samples: list[dict],
               package_samples: list[dict],
           ) -> dict | None:
+              pkg_latest = package_samples[0] if package_samples else None
               if monitor_samples:
                   monitor_times = [parse_utc_timestamp(s.get("built_at")) for s in monitor_samples]
                   valid_monitor_times = [t for t in monitor_times if t is not None]
-                  pkg_latest = package_samples[0] if package_samples else None
                   pkg_time = parse_utc_timestamp(pkg_latest.get("built_at")) if pkg_latest else None
 
                   if (
@@ -710,30 +709,32 @@ jobs:
                       and valid_monitor_times
                       and pkg_time > max(valid_monitor_times)
                   ):
-                      effective = [pkg_latest]
-                      origin = "package_builds"
+                      effective = [(pkg_latest, "package_builds")]
+                      seen_urls = {pkg_latest.get("url")}
+                      for sample in monitor_samples:
+                          if sample.get("url") not in seen_urls:
+                              effective.append((sample, "build_monitor"))
+                              seen_urls.add(sample.get("url"))
                   else:
-                      effective = monitor_samples
-                      origin = "build_monitor"
-              elif package_samples:
-                  effective = [package_samples[0]]
-                  origin = "package_builds"
+                      effective = [(sample, "build_monitor") for sample in monitor_samples]
+              elif pkg_latest is not None:
+                  effective = [(pkg_latest, "package_builds")]
               else:
                   return None
 
-              # Pick the lowest observed Xcode version across recent live samples so a half-upgraded
+              # Pick the lowest observed Xcode version across all retained samples so a half-upgraded
               # builder fleet cannot trigger prematurely.
-              min_sample = effective[0]
-              for sample in effective[1:]:
+              min_sample, min_origin = effective[0]
+              for sample, sample_origin in effective[1:]:
                   if compare_versions(sample["xcode_version"], min_sample["xcode_version"]) < 0:
-                      min_sample = sample
+                      min_sample, min_origin = sample, sample_origin
               return {
                   "xcode_version": min_sample["xcode_version"],
-                  "is_beta": any(s["is_beta"] for s in effective),
-                  "origin": origin,
+                  "is_beta": any(s["is_beta"] for s, _ in effective),
+                  "origin": min_origin,
                   "sample": min_sample,
-                  "samples": effective,
-                  "package_sample": package_samples[0] if package_samples else None,
+                  "samples": [s for s, _ in effective],
+                  "package_sample": pkg_latest,
               }
 
 
@@ -743,6 +744,7 @@ jobs:
               declared_xcode: dict[tuple[int, int], tuple[int, ...]],
               target_xcode: tuple[int, ...] = TARGET_XCODE_VERSION,
               tvos_xcode: tuple[int, ...] = TVOS_XCODE_VERSION,
+              active_list_confirmed: bool = True,
           ) -> dict:
               if not active_swift_versions:
                   return {
@@ -797,6 +799,11 @@ jobs:
               all_unresolved = unresolved == len(active_swift_versions)
               if all_unresolved:
                   reason = "Could not observe an Xcode version for any active Swift >= package floor."
+              elif not active_list_confirmed:
+                  reason = (
+                      "Active Swift version list could not be confirmed from SPI SwiftVersion+Build.swift; "
+                      "blocking issue creation (diagnostics only)."
+                  )
               elif unresolved > 0:
                   reason = f"Waiting for completed Apple builds on {unresolved} active Swift version(s)."
               elif not all_meet_target:
@@ -812,9 +819,10 @@ jobs:
                   )
 
               return {
-                  "ready": (not all_unresolved) and unresolved == 0 and all_meet_target,
-                  "tvos_ready": (not all_unresolved) and unresolved == 0 and all_meet_tvos,
+                  "ready": active_list_confirmed and (not all_unresolved) and unresolved == 0 and all_meet_target,
+                  "tvos_ready": active_list_confirmed and (not all_unresolved) and unresolved == 0 and all_meet_tvos,
                   "all_unresolved": all_unresolved,
+                  "active_list_confirmed": active_list_confirmed,
                   "min_xcode": min_xcode,
                   "reason": reason,
                   "rows": rows,
@@ -1060,7 +1068,8 @@ jobs:
               except Exception as exc:
                   print(f"::warning::Failed to read {monitor_url}: {exc}", file=sys.stderr)
 
-              if declared_active:
+              active_list_confirmed = bool(declared_active)
+              if active_list_confirmed:
                   active_swift_versions = [
                       sv for sv in declared_active if compare_versions(sv, min_swift) >= 0
                   ]
@@ -1106,7 +1115,12 @@ jobs:
                   )
                   observations[sv] = select_authoritative_observation(mon_samples, pkg_samples)
 
-              evaluation = evaluate_spi_readiness(active_swift_versions, observations, declared_xcode)
+              evaluation = evaluate_spi_readiness(
+                  active_swift_versions,
+                  observations,
+                  declared_xcode,
+                  active_list_confirmed=active_list_confirmed,
+              )
               total_guards = sum(count for _, count in guard_occurrences)
               summary_lines = [
                   "## SPI Xcode Monitor",
@@ -1137,6 +1151,14 @@ jobs:
               if evaluation["all_unresolved"]:
                   write_step_summary(summary_lines)
                   print("ERROR: Failed to resolve any SPI Xcode build version.", file=sys.stderr)
+                  return 1
+
+              if not active_list_confirmed:
+                  write_step_summary(summary_lines)
+                  print(
+                      "ERROR: Could not confirm complete active SPI Swift version list from SwiftVersion+Build.swift.",
+                      file=sys.stderr,
+                  )
                   return 1
 
               if not evaluation["ready"]:
