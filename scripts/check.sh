@@ -446,7 +446,15 @@ def effective_loc(raw: str) -> int:
     return sum(1 for _, code in strip_comments(raw) if code.strip())
 
 
-def extract_embedded_python_namespace(workflow_path: str, module_name: str):
+def load_python_script_namespace(script_path: str, module_name: str):
+    source = open(script_path, encoding="utf-8").read()
+    tree = ast.parse(source, filename=script_path)
+    namespace = {"__name__": module_name, "__file__": script_path}
+    exec(compile(tree, script_path, "exec"), namespace)
+    return namespace
+
+
+def extract_pr_label_check_namespace(workflow_path: str):
     content = open(workflow_path, encoding="utf-8").read()
     match = re.search(
         r"^(?P<indent>[ \t]*)python3 - <<'PY'\n(?P<body>.*?)\n(?P=indent)PY[ \t]*$",
@@ -467,13 +475,9 @@ def extract_embedded_python_namespace(workflow_path: str, module_name: str):
             and call.func.attr == "exit"
         ):
             tree.body.pop()
-    namespace = {"__name__": module_name}
+    namespace = {"__name__": "pr_label_check_self_test"}
     exec(compile(tree, workflow_path, "exec"), namespace)
     return namespace
-
-
-def extract_pr_label_check_namespace(workflow_path: str):
-    return extract_embedded_python_namespace(workflow_path, "pr_label_check_self_test")
 
 
 def extract_ci_changes_classifier(workflow_path: str):
@@ -915,9 +919,15 @@ def run_self_tests(root: str):
             "empty change list should fall back to full mode",
         )
 
-    # Suite 8: .github/workflows/spi-xcode-monitor.yml embedded Python monitor
+    # Suite 8: scripts/spi-xcode-monitor.py & .github/workflows/spi-xcode-monitor.yml
     spi_workflow_path = os.path.join(root, ".github", "workflows", "spi-xcode-monitor.yml")
-    spi_ns = extract_embedded_python_namespace(spi_workflow_path, "spi_xcode_monitor_self_test")
+    spi_workflow_text = open(spi_workflow_path, encoding="utf-8").read()
+    expect(
+        "python3 scripts/spi-xcode-monitor.py" in spi_workflow_text and len(spi_workflow_text) < 21000,
+        "spi-xcode-monitor.yml must invoke scripts/spi-xcode-monitor.py and stay under GitHub Actions run limits",
+    )
+    spi_script_path = os.path.join(root, "scripts", "spi-xcode-monitor.py")
+    spi_ns = load_python_script_namespace(spi_script_path, "spi_xcode_monitor_self_test")
 
     expect(
         spi_ns["compare_versions"]((27, 2, 0), (27, 2)) == 0
