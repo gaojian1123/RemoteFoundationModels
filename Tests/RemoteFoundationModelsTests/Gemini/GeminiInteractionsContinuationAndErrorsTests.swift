@@ -441,7 +441,10 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       try await sessionB.respond(to: Prompt("Hi"))
       Issue.record("Expected RemoteModelError.serverError")
     } catch let error as RemoteModelError {
-      #expect(error.statusCode == 503)
+      guard case .serverError(let statusCode, let providerCode, _, _) = error else { throw error }
+      #expect(statusCode == nil)
+      #expect(providerCode == "service_unavailable")
+      #expect(error.isRetryable)
     } catch {
       Issue.record("Expected RemoteModelError.serverError, got \(error)")
     }
@@ -522,16 +525,18 @@ struct GeminiInteractionsContinuationAndErrorsTests {
 
     do {
       _ = try await sseTask.value
-      Issue.record("Expected RemoteModelError.responseInterrupted")
+      Issue.record("Expected RemoteModelError.providerError")
     } catch let error as RemoteModelError {
-      if case .responseInterrupted(_, let message) = error {
+      if case .providerError(let code, let message) = error {
         #expect(error.statusCode == nil)
+        #expect(code == "unknown_stream_fault")
+        #expect(error.providerCode == "unknown_stream_fault")
         #expect(message.contains("Stream aborted without HTTP status"))
       } else {
-        Issue.record("Expected responseInterrupted, got \(error)")
+        Issue.record("Expected providerError, got \(error)")
       }
     } catch {
-      Issue.record("Expected RemoteModelError.responseInterrupted, got \(error)")
+      Issue.record("Expected RemoteModelError.providerError, got \(error)")
     }
     #expect(sseTransport.recordedRequests.count == 1)
     #expect(sseTransport.streamCancelCount == 1)
@@ -564,18 +569,18 @@ struct GeminiInteractionsContinuationAndErrorsTests {
 
     do {
       try await failedSession.respond(to: Prompt("Trigger failed interaction"))
-      Issue.record("Expected RemoteModelError.responseInterrupted")
+      Issue.record("Expected RemoteModelError.providerError")
     } catch let error as RemoteModelError {
-      if case .responseInterrupted(let code, let message) = error {
+      if case .providerError(let code, let message) = error {
         #expect(error.statusCode == nil)
         #expect(code == "custom_failure")
         #expect(error.providerCode == "custom_failure")
         #expect(message == "Interaction failed without HTTP status")
       } else {
-        Issue.record("Expected responseInterrupted, got \(error)")
+        Issue.record("Expected providerError, got \(error)")
       }
     } catch {
-      Issue.record("Expected RemoteModelError.responseInterrupted, got \(error)")
+      Issue.record("Expected RemoteModelError.providerError, got \(error)")
     }
     #expect(failedTransport.recordedRequests.count == 1)
     #expect(failedTransport.streamCancelCount == 1)
@@ -764,10 +769,10 @@ struct GeminiInteractionsContinuationAndErrorsTests {
       Issue.record("Expected RemoteModelError.serverError for untyped SSE error")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {
-        #expect(statusCode == 503)
+        #expect(statusCode == nil)
         #expect(providerCode == "overloaded")
       } else {
-        Issue.record("Expected serverError(503), got \(error)")
+        Issue.record("Expected serverError(nil), got \(error)")
       }
     }
     #expect(bareSSEController.isCancelled == true)
@@ -879,14 +884,14 @@ struct GeminiInteractionsContinuationAndErrorsTests {
     }
     do {
       try await LanguageModelSession(model: outerWithInteractionModel).respond(to: Prompt("Hi"))
-      Issue.record("Expected RemoteModelError.serverError(503) from outer error alongside completed interaction")
+      Issue.record("Expected RemoteModelError.serverError(nil) from outer error alongside completed interaction")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, let msg) = error {
-        #expect(statusCode == 503)
+        #expect(statusCode == nil)
         #expect(providerCode == "overloaded")
         #expect(msg == "Outer overload")
       } else {
-        Issue.record("Expected serverError(503), got \(error)")
+        Issue.record("Expected serverError(nil), got \(error)")
       }
     }
     #expect(outerWithInteractionTransport.recordedRequests.count == 2)

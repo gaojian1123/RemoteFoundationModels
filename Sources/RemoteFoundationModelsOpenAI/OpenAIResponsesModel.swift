@@ -231,12 +231,8 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
     mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
       let emissions = accumulator.process(event: event, streamExtension: &streamExtension)
-      if accumulator.hasObservedContainerToolActivity {
-        attempt.markCommitted()
-      }
-      if let errorPayload = accumulator.wireErrorPayload {
-        throw attempt.decodeEmbeddedError(from: errorPayload)
-      }
+      if accumulator.hasObservedContainerToolActivity { attempt.markCommitted() }
+      try throwIfAccumulatedError(attempt: attempt)
       return mapEmissions(emissions)
     }
 
@@ -246,13 +242,18 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
 
     mutating func ingestUnaryJSON(_ root: JSONObject, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
       let emissions = accumulator.ingestNonStreamingJSON(root, streamExtension: &streamExtension)
-      if accumulator.hasObservedContainerToolActivity {
-        attempt.markCommitted()
-      }
+      if accumulator.hasObservedContainerToolActivity { attempt.markCommitted() }
+      try throwIfAccumulatedError(attempt: attempt)
+      return mapEmissions(emissions)
+    }
+
+    private func throwIfAccumulatedError(attempt: RemoteHTTPAttempt) throws {
       if let errorPayload = accumulator.wireErrorPayload {
         throw attempt.decodeEmbeddedError(from: errorPayload)
       }
-      return mapEmissions(emissions)
+      if let interrupted = accumulator.interruptedMessage {
+        throw RemoteModelError.responseInterrupted(message: interrupted)
+      }
     }
 
     func finalize(

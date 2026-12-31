@@ -416,7 +416,14 @@ struct OpenAIStaticOptionsTests {
     let session = try probeSession(chat: chat, transport: transport, tool: tool) { _ in
       Issue.record("An error finish must not publish usage")
     }
-    await #expect(throws: RemoteModelError.self) { try await session.respond(to: "Probe") }
+    do {
+      try await session.respond(to: "Probe")
+      Issue.record("Expected \(chat ? "providerError" : "responseInterrupted")")
+    } catch RemoteModelError.providerError where chat {
+      #expect(chat)
+    } catch RemoteModelError.responseInterrupted where !chat {
+      #expect(!chat)
+    }
     #expect(tool.calls.withLock { $0 } == 0)
     #expect(transport.recordedRequests.count == 1)
   }
@@ -439,7 +446,12 @@ struct OpenAIStaticOptionsTests {
     let session = try probeSession(chat: chat, transport: transport, tool: tool) { value in
       usage.withLock { $0.append(value.inputTokens) }
     }
-    await #expect(throws: RemoteModelError.self) { try await session.respond(to: "Probe") }
+    do {
+      try await session.respond(to: "Probe")
+      Issue.record("Expected RemoteModelError.responseInterrupted for unfinished status \(status)")
+    } catch RemoteModelError.responseInterrupted {
+      // expected
+    }
     #expect(usage.withLock { $0 } == (status == "incomplete" ? [20] : []))
     #expect(tool.calls.withLock { $0 } == 0)
     #expect(transport.recordedRequests.count == 1)
@@ -669,7 +681,12 @@ struct OpenAIStaticOptionsTests {
     ])
     let tool = OptionalProbeTool()
     let session = try probeSession(chat: true, transport: transport, tool: tool) { _ in }
-    await #expect(throws: RemoteModelError.self) { try await session.respond(to: "Probe") }
+    do {
+      try await session.respond(to: "Probe")
+      Issue.record("Expected RemoteModelError.responseInterrupted for pending Chat choice")
+    } catch RemoteModelError.responseInterrupted {
+      // expected
+    }
     #expect(tool.calls.withLock { $0 } == 0)
     #expect(transport.recordedRequests.count == 1)
   }

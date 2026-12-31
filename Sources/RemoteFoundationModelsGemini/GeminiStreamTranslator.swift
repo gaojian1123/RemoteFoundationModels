@@ -189,7 +189,7 @@ final class GeminiStreamTranslator {
     case .object(let obj):
       root = obj
     case .array(let items):
-      if let firstObj = items.first?.objectValue, RemoteHTTPClient.hasExplicitEmbeddedError(in: firstObj) {
+      if let firstObj = items.first?.objectValue, WireErrorFamily.gemini.hasExplicitEmbeddedError(in: firstObj) {
         throw attempt.decodeEmbeddedError(from: firstObj)
       }
       throw RemoteModelError.incompatibleEndpoint(
@@ -715,18 +715,18 @@ final class GeminiStreamTranslator {
   ) async throws -> HopOutcome {
     let nested = root["interaction"]?.objectValue
     let interaction = nested ?? root
-    if RemoteHTTPClient.hasCancellationStatus(in: root) {
+    if WireErrorFamily.gemini.hasCancellationStatus(in: root) {
       throw CancellationError()
     }
     let statuses = RemoteHTTPClient.completionStatuses(in: root, nested: nested)
-    let explicitError = RemoteHTTPClient.hasExplicitEmbeddedError(in: root)
-    if explicitError || RemoteHTTPClient.hasFailureStatus(in: root)
-      || RemoteHTTPClient.hasFlatErrorEnvelope(in: interaction, unlessPresent: ["steps"])
+    let explicitError = WireErrorFamily.gemini.hasExplicitEmbeddedError(in: root)
+    if explicitError || WireErrorFamily.gemini.hasFailureStatus(in: root)
+      || WireErrorFamily.gemini.hasFlatErrorEnvelope(in: interaction, unlessPresent: ["steps"])
     {
       // Only a bare native failed interaction has the legacy transient retry semantics.
       if !explicitError, statuses.contains("failed"),
         ![root, interaction].contains(where: { object in
-          RemoteHTTPClient.hasFlatErrorEnvelope(in: object) || object["code"]?.isNull == false
+          WireErrorFamily.gemini.hasFlatErrorEnvelope(in: object) || object["code"]?.isNull == false
             || object["status_code"]?.isNull == false || object["status"]?.intValue != nil
         })
       {

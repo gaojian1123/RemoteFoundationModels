@@ -207,6 +207,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
   private(set) var receivedFinalUsage = false
   private(set) var toolCallAssembler = OpenAIChatToolCallAssembler()
   private(set) var wireErrorPayload: JSONObject?
+  private(set) var interruptedMessage: String?
   private(set) var audioID: String?
   private(set) var audioExpiresAt: Int64?
   private(set) var audioTranscript: String = ""
@@ -217,7 +218,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
   var rewroteMessageContent: Bool { hasRewrittenContent || !pendingRawContent.isEmpty }
   private(set) var annotations: [JSONValue] = []
   private var pendingChoice = false
-  private static let pendingError: JSONObject = ["message": "Chat Completions ended with a pending choice."]
+  private static let pendingChoiceMessage = "Chat Completions ended with a pending choice."
 
   func finalizedAudioBytes() -> Data {
     audioBuffer.finalize()
@@ -235,7 +236,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
     guard !trimmed.isEmpty else { return [] }
     if event.isDoneSentinel {
       seenDoneSentinel = true
-      if pendingChoice { wireErrorPayload = Self.pendingError }
+      if pendingChoice { interruptedMessage = Self.pendingChoiceMessage }
       return []
     }
 
@@ -251,7 +252,9 @@ struct OpenAIChatSSEAccumulator: Sendable {
   }
 
   var allowsTerminalFlush: Bool {
-    guard wireErrorPayload == nil, finishReason != "content_filter", extensionInterruptedReason == nil else {
+    guard wireErrorPayload == nil, interruptedMessage == nil, finishReason != "content_filter",
+      extensionInterruptedReason == nil
+    else {
       return false
     }
     if finishReason == "length" || finishReason == "incomplete",
@@ -279,10 +282,10 @@ struct OpenAIChatSSEAccumulator: Sendable {
     streamExtension: inout (any OpenAIStreamExtension)?,
   ) -> [Emission] {
     let payloadKeys = streaming ? ["choices", "usage"] : ["choices"]
-    if RemoteHTTPClient.hasCancellationStatus(in: root)
-      || RemoteHTTPClient.hasFailureStatus(in: root)
-      || RemoteHTTPClient.hasExplicitEmbeddedError(in: root)
-      || RemoteHTTPClient.hasFlatErrorEnvelope(in: root, unlessPresent: payloadKeys)
+    if WireErrorFamily.openAI.hasCancellationStatus(in: root)
+      || WireErrorFamily.openAI.hasFailureStatus(in: root)
+      || WireErrorFamily.openAI.hasExplicitEmbeddedError(in: root)
+      || WireErrorFamily.openAI.hasFlatErrorEnvelope(in: root, unlessPresent: payloadKeys)
     {
       wireErrorPayload = root
       return []
@@ -291,8 +294,8 @@ struct OpenAIChatSSEAccumulator: Sendable {
     let choice = root["choices"]?.arrayValue?.first?.objectValue
     if let choice {
       let reason = choice["finish_reason"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-      if reason == "error" || reason == "failed" || RemoteHTTPClient.hasFailureStatus(in: choice)
-        || RemoteHTTPClient.hasExplicitEmbeddedError(in: choice)
+      if reason == "error" || reason == "failed" || WireErrorFamily.openAI.hasFailureStatus(in: choice)
+        || WireErrorFamily.openAI.hasExplicitEmbeddedError(in: choice)
       {
         var failure = root
         for (key, value) in choice where !value.isNull {
@@ -312,7 +315,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
       pendingChoice = false
     }
     if pendingChoice, !streaming || finishReason != nil {
-      wireErrorPayload = Self.pendingError
+      interruptedMessage = Self.pendingChoiceMessage
       return []
     }
     if let usageObj = root["usage"]?.objectValue {

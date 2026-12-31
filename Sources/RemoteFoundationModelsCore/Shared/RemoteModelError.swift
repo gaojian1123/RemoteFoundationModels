@@ -25,21 +25,25 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
   /// Authentication credentials were unavailable, empty, or conflicting.
   case missingCredentials(message: String)
   /// The remote server rejected authentication credentials (typically HTTP 401).
-  case unauthorized(statusCode: Int = 401, providerCode: String? = nil, message: String)
+  case unauthorized(statusCode: Int? = nil, providerCode: String? = nil, message: String)
   /// The authenticated caller lacks permission for the requested resource (typically HTTP 403).
-  case forbidden(statusCode: Int = 403, providerCode: String? = nil, message: String)
+  case forbidden(statusCode: Int? = nil, providerCode: String? = nil, message: String)
   /// Account billing, balance, or usage quota has been exhausted (non-retryable).
-  case quotaExceeded(statusCode: Int, providerCode: String? = nil, message: String)
+  case quotaExceeded(statusCode: Int? = nil, providerCode: String? = nil, message: String)
   /// The remote endpoint does not support the expected protocol or returned an incompatible payload.
   case incompatibleEndpoint(statusCode: Int? = nil, providerCode: String? = nil, message: String)
   /// A streaming or unary response terminated before producing a complete result (such as
-  /// premature SSE EOF, `aborted`/`insufficient_system_resource` termination, length truncation
-  /// with no text or with pending tool calls or unfinished media, unfinished media generation, or
-  /// a statusless mid-stream provider error).
+  /// premature SSE EOF, `aborted`/`insufficient_system_resource` termination, a nonterminal
+  /// completion status, length truncation with no text or with pending tool calls or unfinished
+  /// media, or unfinished media generation).
   ///
   /// Structured-output truncation throws `GeneratedContent.ParsingError`, while length-limited
   /// free-text responses with emitted content complete with their accumulated text.
-  case responseInterrupted(providerCode: String? = nil, message: String)
+  case responseInterrupted(message: String)
+  /// The remote server returned an unclassified error payload without an HTTP error status or
+  /// embedded numeric `4xx`/`5xx` code (such as an HTTP 200 JSON or SSE error payload carrying
+  /// `unsupported_parameter`, `invalid_request`, or `"api_error"`).
+  case providerError(providerCode: String? = nil, message: String)
   /// An HTTP redirect was refused by the transport's redirect policy.
   case redirectRefused(originalURL: URL, redirectedURL: URL, statusCode: Int)
   /// A transport authentication challenge (such as TLS server trust, client certificate,
@@ -51,12 +55,13 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
   /// App Transport Security policy, an invalid URL, a non-HTTP response, or an unclassified
   /// custom `HTTPTransport` error).
   case transportFailure(message: String)
-  /// The remote server returned a 5xx transient server failure.
-  case serverError(statusCode: Int, providerCode: String? = nil, retryAfter: Duration? = nil, message: String)
+  /// The remote server returned a transient server failure (typically HTTP 5xx or a documented
+  /// transient provider code).
+  case serverError(statusCode: Int? = nil, providerCode: String? = nil, retryAfter: Duration? = nil, message: String)
   /// The remote server returned an unclassified HTTP error status.
   case httpError(statusCode: Int, providerCode: String? = nil, retryAfter: Duration? = nil, message: String)
 
-  /// Associated HTTP status code, if the error originated from an HTTP response.
+  /// Associated HTTP status code, if the error originated from an HTTP response or embedded numeric status.
   public var statusCode: Int? {
     switch self {
     case .invalidConfiguration,
@@ -64,6 +69,7 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
       .unsupportedEnvironment,
       .missingCredentials,
       .responseInterrupted,
+      .providerError,
       .authenticationChallengeCancelled,
       .networkUnavailable,
       .transportFailure:
@@ -71,10 +77,10 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
     case .unauthorized(let status, _, _),
       .forbidden(let status, _, _),
       .quotaExceeded(let status, _, _),
-      .serverError(let status, _, _, _),
-      .httpError(let status, _, _, _):
+      .incompatibleEndpoint(let status, _, _),
+      .serverError(let status, _, _, _):
       return status
-    case .incompatibleEndpoint(let status, _, _):
+    case .httpError(let status, _, _, _):
       return status
     case .redirectRefused(_, _, let status):
       return status
@@ -88,7 +94,7 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
       .forbidden(_, let code, _),
       .quotaExceeded(_, let code, _),
       .incompatibleEndpoint(_, let code, _),
-      .responseInterrupted(let code, _),
+      .providerError(let code, _),
       .serverError(_, let code, _, _),
       .httpError(_, let code, _, _):
       return code
@@ -96,6 +102,7 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
       .invalidRequest,
       .unsupportedEnvironment,
       .missingCredentials,
+      .responseInterrupted,
       .redirectRefused,
       .authenticationChallengeCancelled,
       .networkUnavailable,
@@ -120,7 +127,8 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
       .forbidden(_, _, let message),
       .quotaExceeded(_, _, let message),
       .incompatibleEndpoint(_, _, let message),
-      .responseInterrupted(_, let message),
+      .responseInterrupted(let message),
+      .providerError(_, let message),
       .networkUnavailable(let message),
       .transportFailure(let message),
       .serverError(_, _, _, let message),
@@ -160,6 +168,7 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
       .quotaExceeded,
       .incompatibleEndpoint,
       .responseInterrupted,
+      .providerError,
       .redirectRefused,
       .authenticationChallengeCancelled,
       .transportFailure:
@@ -183,6 +192,7 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
       case .quotaExceeded: "Quota exceeded"
       case .incompatibleEndpoint: "Incompatible endpoint"
       case .responseInterrupted: "Response interrupted"
+      case .providerError: "Provider error"
       case .redirectRefused: "Refused HTTP redirect"
       case .authenticationChallengeCancelled: "Authentication challenge cancelled"
       case .networkUnavailable: "Network unavailable"
@@ -221,8 +231,10 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
       .quotaExceeded(statusCode: status, providerCode: code.map(redact), message: redact(message))
     case .incompatibleEndpoint(let status, let code, let message):
       .incompatibleEndpoint(statusCode: status, providerCode: code.map(redact), message: redact(message))
-    case .responseInterrupted(let code, let message):
-      .responseInterrupted(providerCode: code.map(redact), message: redact(message))
+    case .responseInterrupted(let message):
+      .responseInterrupted(message: redact(message))
+    case .providerError(let code, let message):
+      .providerError(providerCode: code.map(redact), message: redact(message))
     case .redirectRefused(let source, let target, let status):
       .redactedRedirect(from: source, to: target, statusCode: status)
     case .authenticationChallengeCancelled(let method, let host):
@@ -243,10 +255,12 @@ public enum RemoteModelError: Error, LocalizedError, CustomStringConvertible, Se
 /// `URLError`) and `LanguageModelExecutor` adapters (`LanguageModelError`).
 package enum WireErrorClassification: Sendable, Equatable {
   case remote(RemoteModelError)
-  case rateLimited(resetDate: Date?, retryAfter: Duration?, providerCode: String?, message: String)
+  case rateLimited(
+    statusCode: Int? = nil, resetDate: Date?, retryAfter: Duration?, providerCode: String?, message: String,
+  )
   case timeout(statusCode: Int? = nil, retryAfter: Duration? = nil, providerCode: String? = nil, message: String)
-  case contextSizeExceeded(contextSize: Int, tokenCount: Int, message: String)
-  case guardrailViolation(providerCode: String?, message: String)
+  case contextSizeExceeded(statusCode: Int? = nil, contextSize: Int, tokenCount: Int, message: String)
+  case guardrailViolation(statusCode: Int? = nil, providerCode: String?, message: String)
   case cancelled
 
   package var isRetryable: Bool {
@@ -264,7 +278,7 @@ package enum WireErrorClassification: Sendable, Equatable {
 
   package var retryAfter: Duration? {
     switch self {
-    case .rateLimited(_, let delay, _, _),
+    case .rateLimited(_, _, let delay, _, _),
       .timeout(_, let delay, _, _):
       return delay
     case .remote(let error):
@@ -282,13 +296,13 @@ extension WireErrorClassification {
     switch self {
     case .remote(let error):
       return error
-    case .rateLimited(let resetDate, _, _, _):
+    case .rateLimited(_, let resetDate, _, _, _):
       return LanguageModelError.rateLimited(
         .init(resetDate: resetDate, debugDescription: "The request exceeded the provider's rate limit.")
       )
     case .timeout:
       return LanguageModelError.timeout(.init(debugDescription: "The remote request timed out."))
-    case .contextSizeExceeded(let contextSize, let tokenCount, _):
+    case .contextSizeExceeded(_, let contextSize, let tokenCount, _):
       return LanguageModelError.contextSizeExceeded(
         .init(
           contextSize: contextSize, tokenCount: tokenCount,

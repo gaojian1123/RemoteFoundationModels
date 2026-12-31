@@ -368,8 +368,8 @@ extension OpenAIResponsesSSEAccumulator {
       slot.status = status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
     if slot.type == "function_call" || slot.type == "image_generation_call",
-      RemoteHTTPClient.hasCancellationStatus(in: item) || RemoteHTTPClient.hasFailureStatus(in: item)
-        || RemoteHTTPClient.hasExplicitEmbeddedError(in: item)
+      WireErrorFamily.openAI.hasCancellationStatus(in: item) || WireErrorFamily.openAI.hasFailureStatus(in: item)
+        || WireErrorFamily.openAI.hasExplicitEmbeddedError(in: item)
     {
       wireErrorPayload = item
     }

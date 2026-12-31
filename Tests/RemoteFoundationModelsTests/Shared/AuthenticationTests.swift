@@ -556,7 +556,7 @@ struct AuthenticationTests {
         try await session.respond(to: "Hi")
         Issue.record("Expected provider failure")
       } catch let error as RemoteModelError {
-        guard case .responseInterrupted(_, let detail) = error else { throw error }
+        guard case .providerError(_, let detail) = error else { throw error }
         #expect(!detail.contains(marker))
         if !malformed { #expect(detail.contains("Gateway error")) }
         #expect(!error.localizedDescription.contains(marker))

@@ -143,7 +143,9 @@ private struct CustomProtocolModel: LanguageModel, Sendable {
                 message: "Expected JSON object body from custom protocol endpoint.",
               )
             }
-            if RemoteHTTPClient.hasExplicitEmbeddedError(in: root) || RemoteHTTPClient.hasFailureStatus(in: root) {
+            if WireErrorFamily.openAI.hasExplicitEmbeddedError(in: root)
+              || WireErrorFamily.openAI.hasFailureStatus(in: root)
+            {
               throw attempt.decodeEmbeddedError(from: root)
             }
             if let text = root["text"]?.stringValue, !text.isEmpty {
