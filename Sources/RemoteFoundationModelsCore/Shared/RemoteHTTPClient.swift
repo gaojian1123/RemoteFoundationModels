@@ -231,7 +231,9 @@ package struct RemoteHTTPFailure: Error, Sendable, Equatable {
     ) -> RemoteModelError {
       let resolvedCode = code ?? providerCode
       if let resolved = statusCode ?? embeddedStatus {
-        return .httpError(statusCode: resolved, providerCode: resolvedCode, retryAfter: retryAfter, message: message)
+        return .httpError(
+          statusCode: resolved, providerCode: resolvedCode, retryAfter: retryAfter ?? serverWait, message: message,
+        )
       }
       return .providerError(providerCode: resolvedCode, message: message)
     }

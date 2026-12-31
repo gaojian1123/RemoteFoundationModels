@@ -25,7 +25,6 @@ extension WireErrorFamily {
     let supportsChoiceCancellation: Bool
     let supportsErrorArrays: Bool
     let supportsFastAPIDetail: Bool
-    let supportsGoogleRPCDetails: Bool
     let quotaCodes: Set<String>
     let quotaSuffixes: [String]
     let treatResourceExhaustedAsQuotaUnlessRateLimited: Bool
@@ -39,7 +38,7 @@ extension WireErrorFamily {
     let incompatibleEndpointCodes: Set<String>
     let transientServerCodes: Set<String>
 
-    /// OpenAI Error Codes + OpenRouter/DeepSeek billing & FastAPI 422 gateway conventions.
+    /// OpenAI Error Codes + OpenRouter/DeepSeek/Gemini OpenAI-compatible & FastAPI 422 gateway conventions.
     ///
     /// Deliberately excludes `"api_error"` from `transientServerCodes` because third-party
     /// gateways reuse it on HTTP 200 parameter rejections.
@@ -48,14 +47,13 @@ extension WireErrorFamily {
       supportsChoiceCancellation: true,
       supportsErrorArrays: false,
       supportsFastAPIDetail: true,
-      supportsGoogleRPCDetails: false,
       quotaCodes: [
         "insufficient_quota", "credit_balance_exhausted", "billing_hard_limit_reached",
         "billing_not_active", "organization_usage_limit_exceeded", "payment_required", "quota_exceeded",
       ],
       quotaSuffixes: ["_spend_limit_exceeded"],
       treatResourceExhaustedAsQuotaUnlessRateLimited: false,
-      unauthorizedCodes: ["invalid_api_key", "authentication_error"],
+      unauthorizedCodes: ["invalid_api_key", "authentication_error", "api_key_invalid"],
       forbiddenCodes: ["forbidden", "permission_denied"],
       rateLimitCodes: ["rate_limit_exceeded", "too_many_requests"],
       contextCodes: ["context_length_exceeded", "string_above_max_length"],
@@ -74,7 +72,6 @@ extension WireErrorFamily {
       supportsChoiceCancellation: false,
       supportsErrorArrays: true,
       supportsFastAPIDetail: false,
-      supportsGoogleRPCDetails: true,
       quotaCodes: ["payment_required", "quota_exceeded"],
       quotaSuffixes: [],
       treatResourceExhaustedAsQuotaUnlessRateLimited: true,
@@ -244,7 +241,9 @@ extension WireErrorFamily {
       }
     }
 
-    if rules.supportsGoogleRPCDetails, let details = errorObj["details"]?.arrayValue {
+    // Parse explicitly `@type`-namespaced Google RPC details on both families so Gemini's
+    // OpenAI-compatible route retains `API_KEY_INVALID` and `RetryInfo` fidelity.
+    if let details = errorObj["details"]?.arrayValue {
       for detail in details {
         guard let obj = detail.objectValue else { continue }
         let typeURL = obj["@type"]?.stringValue ?? ""

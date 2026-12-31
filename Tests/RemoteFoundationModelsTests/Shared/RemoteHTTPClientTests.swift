@@ -720,21 +720,40 @@ struct RemoteHTTPClientTests {
 
   @Test("Decodes Google RPC ErrorInfo API_KEY_INVALID overriding HTTP 400, SSE-framed errors, and semantic categories")
   func decodesStandardAndSSEFramedHTTPErrors() async throws {
-    // 1. Google RPC API_KEY_INVALID overrides HTTP 400 -> unauthorized
+    // 1. Google RPC API_KEY_INVALID overrides HTTP 400 -> unauthorized on both native Gemini and Gemini's OpenAI-compatible route
     let apiKeyBody =
       #"[{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"API key not valid. Please pass a valid API key.","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID","domain":"googleapis.com"}]}}]"#
-    let tAuth = StubHTTPTransport([.json(statusCode: 400, body: apiKeyBody)])
+    for family in [WireErrorFamily.gemini, .openAI] {
+      let tAuth = StubHTTPTransport([.json(statusCode: 400, body: apiKeyBody)])
+      do {
+        _ = try await RemoteHTTPClient(transport: tAuth, retryPolicy: .disabled, errorFamily: family)
+          .data(for: makeRequest())
+        Issue.record("Expected unauthorized for \(family)")
+      } catch let failure as RemoteHTTPFailure {
+        if case .remote(.unauthorized(let status, let code, let message)) = failure.classification {
+          #expect(status == 400)
+          #expect(code == "API_KEY_INVALID")
+          #expect(message.contains("API key not valid"))
+        } else {
+          Issue.record("Expected unauthorized for \(family), got \(failure.classification)")
+        }
+      }
+    }
+
+    // 1b. Gemini OpenAI-compatible route also honors google.rpc.RetryInfo delays under .openAI
+    let rpcRetryBody =
+      #"{"error":{"code":429,"status":"TOO_MANY_REQUESTS","message":"RPC delay","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"4s"}]}}"#
+    let tOpenAIRetryInfo = StubHTTPTransport([.json(statusCode: 429, body: rpcRetryBody)])
     do {
-      _ = try await RemoteHTTPClient(transport: tAuth, retryPolicy: .disabled, errorFamily: .gemini)
+      _ = try await RemoteHTTPClient(transport: tOpenAIRetryInfo, retryPolicy: .disabled, errorFamily: .openAI)
         .data(for: makeRequest())
-      Issue.record("Expected unauthorized")
+      Issue.record("Expected rateLimited with RetryInfo delay under .openAI")
     } catch let failure as RemoteHTTPFailure {
-      if case .remote(.unauthorized(let status, let code, let message)) = failure.classification {
-        #expect(status == 400)
-        #expect(code == "API_KEY_INVALID")
-        #expect(message.contains("API key not valid"))
+      if case .rateLimited(let status, _, let retryAfter, _, _) = failure.classification {
+        #expect(status == 429)
+        #expect(retryAfter == .seconds(4))
       } else {
-        Issue.record("Expected unauthorized, got \(failure.classification)")
+        Issue.record("Expected rateLimited, got \(failure.classification)")
       }
     }
 
@@ -1321,22 +1340,24 @@ struct RemoteHTTPClientTests {
     )
     let embedded400Safety = RemoteHTTPClient.decodeEmbeddedError(
       from: try JSONObject.parse(#"{"error":{"code":400,"status":"prohibited_content","message":"Blocked"}}"#),
+      headers: HTTPHeaders(["Retry-After": "9"]),
       errorFamily: .gemini,
     )
     #expect(
       embedded400Safety.toRemoteError() as? RemoteModelError
-        == .httpError(statusCode: 400, providerCode: "prohibited_content", message: "Blocked")
+        == .httpError(statusCode: 400, providerCode: "prohibited_content", retryAfter: .seconds(9), message: "Blocked")
     )
     let embedded400Context = RemoteHTTPClient.decodeEmbeddedError(
       from: try JSONObject.parse(
         #"{"error":{"status":400,"code":"context_length_exceeded","message":"Maximum context length is 8192 tokens, requested 9000"}}"#
       ),
+      headers: HTTPHeaders(["Retry-After": "12"]),
       errorFamily: .openAI,
     )
     #expect(
       embedded400Context.toRemoteError() as? RemoteModelError
         == .httpError(
-          statusCode: 400, providerCode: "context_length_exceeded",
+          statusCode: 400, providerCode: "context_length_exceeded", retryAfter: .seconds(12),
           message: "Maximum context length is 8192 tokens, requested 9000",
         )
     )
