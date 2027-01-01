@@ -27,7 +27,6 @@ extension WireErrorFamily {
     let supportsFastAPIDetail: Bool
     let quotaCodes: Set<String>
     let quotaSuffixes: [String]
-    let treatResourceExhaustedAsQuotaUnlessRateLimited: Bool
     let unauthorizedCodes: Set<String>
     let forbiddenCodes: Set<String>
     let rateLimitCodes: Set<String>
@@ -52,7 +51,6 @@ extension WireErrorFamily {
         "billing_not_active", "organization_usage_limit_exceeded", "payment_required", "quota_exceeded",
       ],
       quotaSuffixes: ["_spend_limit_exceeded"],
-      treatResourceExhaustedAsQuotaUnlessRateLimited: false,
       unauthorizedCodes: ["invalid_api_key", "authentication_error", "api_key_invalid"],
       forbiddenCodes: ["forbidden", "permission_denied"],
       rateLimitCodes: ["rate_limit_exceeded", "too_many_requests"],
@@ -77,7 +75,6 @@ extension WireErrorFamily {
       supportsFastAPIDetail: false,
       quotaCodes: ["payment_required", "quota_exceeded"],
       quotaSuffixes: [],
-      treatResourceExhaustedAsQuotaUnlessRateLimited: true,
       unauthorizedCodes: ["authentication", "unauthenticated", "api_key_invalid"],
       forbiddenCodes: ["permission_denied"],
       rateLimitCodes: ["rate_limit_exceeded", "too_many_requests"],
@@ -347,9 +344,7 @@ extension WireErrorFamily {
   private func isQuotaExhausted(codes: Set<String>, rules: Rules) -> Bool {
     if !codes.isDisjoint(with: rules.quotaCodes) { return true }
     if rules.quotaSuffixes.contains(where: { suffix in codes.contains { $0.hasSuffix(suffix) } }) { return true }
-    return rules.treatResourceExhaustedAsQuotaUnlessRateLimited
-      && codes.contains("resource_exhausted")
-      && !codes.contains("rate_limit_exceeded")
+    return codes.contains("resource_exhausted") && !codes.contains("rate_limit_exceeded")
   }
 
   // MARK: - Protocol-Specific Field Parsers

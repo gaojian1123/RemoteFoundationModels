@@ -678,6 +678,11 @@ struct RemoteHTTPClientTests {
       ),
       (
         .openAI, 429,
+        #"[{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded for Gemini OpenAI route"}}]"#,
+        "RESOURCE_EXHAUSTED",
+      ),
+      (
+        .openAI, 429,
         #"{"error":{"code":"monthly_spend_limit_exceeded","message":"Spend limit reached"}}"#,
         "monthly_spend_limit_exceeded",
       ),
@@ -702,23 +707,25 @@ struct RemoteHTTPClientTests {
       }
     }
 
-    // Google RESOURCE_EXHAUSTED explicitly tagged with ErrorInfo reason RATE_LIMIT_EXCEEDED on 429 -> rateLimited
+    // Google RESOURCE_EXHAUSTED explicitly tagged with ErrorInfo reason RATE_LIMIT_EXCEEDED on 429 -> rateLimited on both families
     let rateLimitedRPC =
       #"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Too many requests","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED"}]}}"#
-    let tRate = StubHTTPTransport([.json(statusCode: 429, body: rateLimitedRPC)])
-    let cRate = RemoteHTTPClient(transport: tRate, retryPolicy: .disabled, errorFamily: .gemini)
-    do {
-      _ = try await cRate.data(for: makeRequest())
-      Issue.record("Expected rateLimited")
-    } catch let failure as RemoteHTTPFailure {
-      if case .rateLimited(_, _, _, let code, _) = failure.classification {
-        #expect(code == "RATE_LIMIT_EXCEEDED")
-        #expect(failure.classification.isRetryable == true)
-      } else {
-        Issue.record("Expected rateLimited, got \(failure.classification)")
+    for family in [WireErrorFamily.gemini, .openAI] {
+      let tRate = StubHTTPTransport([.json(statusCode: 429, body: rateLimitedRPC)])
+      let cRate = RemoteHTTPClient(transport: tRate, retryPolicy: .disabled, errorFamily: family)
+      do {
+        _ = try await cRate.data(for: makeRequest())
+        Issue.record("Expected rateLimited for \(family)")
+      } catch let failure as RemoteHTTPFailure {
+        if case .rateLimited(_, _, _, let code, _) = failure.classification {
+          #expect(code == "RATE_LIMIT_EXCEEDED")
+          #expect(failure.classification.isRetryable == true)
+        } else {
+          Issue.record("Expected rateLimited for \(family), got \(failure.classification)")
+        }
+      } catch {
+        Issue.record("Expected RemoteHTTPFailure, got \(error)")
       }
-    } catch {
-      Issue.record("Expected RemoteHTTPFailure, got \(error)")
     }
   }
 

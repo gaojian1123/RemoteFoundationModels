@@ -46,10 +46,11 @@ Validation diagnostics identify the declared field and violated rule or a JSON b
 
 ### Quota Exhaustion Precedence
 
-Many providers return HTTP 429 for both temporary rate limits and exhausted billing balances. `RemoteFoundationModels` **always classifies quota exhaustion before HTTP 429 rate limiting**:
+Many providers return HTTP 429 for both temporary rate limits and exhausted billing balances. `RemoteFoundationModels` **always classifies quota exhaustion before HTTP 429 rate limiting** using each protocol family's documented billing codes:
 
-- HTTP 402, `insufficient_quota`, `credit_balance_exhausted`, `billing_hard_limit_reached`, `billing_not_active`, `organization_usage_limit_exceeded`, `*_spend_limit_exceeded`, `payment_required`, `quota_exceeded`, and Google RPC `RESOURCE_EXHAUSTED` map to ``RemoteModelError/quotaExceeded(statusCode:providerCode:message:)`` (match `if case .quotaExceeded = error`; ``RemoteModelError/isRetryable`` is `false`; `statusCode` is `nil` when decoded from a statusless HTTP 200 payload).
-- Google uses `RESOURCE_EXHAUSTED` for both cases. On native Gemini endpoints, the adapter treats it as quota exhaustion unless `RATE_LIMIT_EXCEEDED` indicates temporary throttling. A separate depletion signal such as `quota_exceeded` or `payment_required` still takes precedence.
+- **All endpoints**: HTTP 402, `payment_required`, `quota_exceeded`, and Google RPC `RESOURCE_EXHAUSTED` (unless paired with `RATE_LIMIT_EXCEEDED`, covering both native Gemini endpoints and Gemini's OpenAI-compatible route) map to ``RemoteModelError/quotaExceeded(statusCode:providerCode:message:)`` (match `if case .quotaExceeded = error`; ``RemoteModelError/isRetryable`` is `false`; `statusCode` is `nil` when decoded from a statusless HTTP 200 payload).
+- **OpenAI and OpenAI-compatible endpoints**: `insufficient_quota`, `credit_balance_exhausted`, `billing_hard_limit_reached`, `billing_not_active`, `organization_usage_limit_exceeded`, and `*_spend_limit_exceeded` also map to ``RemoteModelError/quotaExceeded(statusCode:providerCode:message:)``.
+- **Google RPC throttling override**: When Google returns `RESOURCE_EXHAUSTED` tagged with `RATE_LIMIT_EXCEEDED`, the adapter classifies it as temporary throttling (`LanguageModelError.rateLimited` during inference) rather than quota exhaustion, unless a separate depletion signal such as `quota_exceeded` or `payment_required` is also present.
 
 ### Pre-Commit Retries and the Committed Output Barrier
 
