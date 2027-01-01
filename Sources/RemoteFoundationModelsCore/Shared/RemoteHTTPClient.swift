@@ -68,6 +68,7 @@ package final class RemoteHTTPAttempt: Sendable {
   }
 
   package let attemptIndex: Int
+  private let errorFamily: WireErrorFamily
   private let state: Mutex<State>
   private let now: @Sendable () -> Date
   private let sensitiveValues: [String]
@@ -75,10 +76,12 @@ package final class RemoteHTTPAttempt: Sendable {
   init(
     request: HTTPRequest,
     attemptIndex: Int,
+    errorFamily: WireErrorFamily,
     initiallyCommitted: Bool,
     now: @escaping @Sendable () -> Date,
   ) {
     self.attemptIndex = attemptIndex
+    self.errorFamily = errorFamily
     self.state = Mutex(State(isCommitted: initiallyCommitted, responseHeaders: HTTPHeaders()))
     self.now = now
     var values: [String] = []
@@ -147,18 +150,15 @@ package final class RemoteHTTPAttempt: Sendable {
       ?? RemoteHTTPClient.extractRetryAfter(headers: headers, rpcRetryDelay: nil, now: now())
   }
 
-  /// Decodes a mid-stream embedded JSON error object into a `RemoteHTTPFailure` carrying the
-  /// client's current clock timestamp, 2xx response headers, and this attempt's commitment state.
-  package func decodeEmbeddedError(
-    from payload: JSONObject,
-    statusCode: Int? = nil,
-  ) -> RemoteHTTPFailure {
+  /// Decodes an embedded JSON error object into a `RemoteHTTPFailure` carrying the client's
+  /// protocol family, current clock timestamp, 2xx response headers, and commitment state.
+  package func decodeEmbeddedError(from payload: JSONObject) -> RemoteHTTPFailure {
     let snapshot = state.withLock { $0 }
     var failure = RemoteHTTPClient.decodeEmbeddedError(
       from: payload,
-      statusCode: statusCode,
       headers: snapshot.responseHeaders,
       now: now(),
+      errorFamily: errorFamily,
       redact: redact,
     )
     failure.hadCommittedOutput = snapshot.isCommitted
@@ -223,18 +223,28 @@ package struct RemoteHTTPFailure: Error, Sendable, Equatable {
     if let underlyingTransportError {
       return underlyingTransportError
     }
+    func statusOrProviderError(
+      embeddedStatus: Int?,
+      code: String? = nil,
+      retryAfter: Duration? = nil,
+      message: String,
+    ) -> RemoteModelError {
+      let resolvedCode = code ?? providerCode
+      if let resolved = statusCode ?? embeddedStatus {
+        return .httpError(
+          statusCode: resolved, providerCode: resolvedCode, retryAfter: retryAfter ?? serverWait, message: message,
+        )
+      }
+      return .providerError(providerCode: resolvedCode, message: message)
+    }
+
     switch classification {
     case .remote(let error):
       return error
     case .cancelled:
       return CancellationError()
-    case .rateLimited(_, let retryAfter, let code, let msg):
-      return RemoteModelError.httpError(
-        statusCode: statusCode ?? 429,
-        providerCode: code ?? providerCode,
-        retryAfter: retryAfter,
-        message: msg,
-      )
+    case .rateLimited(let embeddedStatus, _, let retryAfter, let code, let msg):
+      return statusOrProviderError(embeddedStatus: embeddedStatus, code: code, retryAfter: retryAfter, message: msg)
     case .timeout(let timeoutStatus, let retryAfter, let code, let msg):
       if let resolved = statusCode ?? timeoutStatus {
         if (500...599).contains(resolved) {
@@ -255,18 +265,10 @@ package struct RemoteHTTPFailure: Error, Sendable, Equatable {
         }
       }
       return URLError(.timedOut)
-    case .guardrailViolation(let code, let msg):
-      return RemoteModelError.httpError(
-        statusCode: statusCode ?? 400,
-        providerCode: code ?? providerCode,
-        message: msg,
-      )
-    case .contextSizeExceeded(_, _, let msg):
-      return RemoteModelError.httpError(
-        statusCode: statusCode ?? 400,
-        providerCode: providerCode,
-        message: msg,
-      )
+    case .guardrailViolation(let embeddedStatus, let code, let msg):
+      return statusOrProviderError(embeddedStatus: embeddedStatus, code: code, message: msg)
+    case .contextSizeExceeded(let embeddedStatus, _, _, let msg):
+      return statusOrProviderError(embeddedStatus: embeddedStatus, message: msg)
     }
   }
 }
@@ -283,22 +285,26 @@ package struct RemoteHTTPClient: Sendable {
 
   package let transport: any HTTPTransport
   package let retryPolicy: RetryPolicy
+  let errorFamily: WireErrorFamily
   let clock: RemoteHTTPClientClock
 
   package init(
     transport: any HTTPTransport = HTTPTransports.shared,
     retryPolicy: RetryPolicy = .default,
+    errorFamily: WireErrorFamily = .openAI,
   ) {
-    self.init(transport: transport, retryPolicy: retryPolicy, clock: .live)
+    self.init(transport: transport, retryPolicy: retryPolicy, errorFamily: errorFamily, clock: .live)
   }
 
   init(
     transport: any HTTPTransport = HTTPTransports.shared,
     retryPolicy: RetryPolicy = .default,
+    errorFamily: WireErrorFamily = .openAI,
     clock: RemoteHTTPClientClock,
   ) {
     self.transport = transport
     self.retryPolicy = retryPolicy
+    self.errorFamily = errorFamily
     self.clock = clock
   }
 
@@ -329,6 +335,7 @@ package struct RemoteHTTPClient: Sendable {
       let attempt = RemoteHTTPAttempt(
         request: request,
         attemptIndex: attemptIndex,
+        errorFamily: errorFamily,
         initiallyCommitted: hasCommittedOutput,
         now: clock.now,
       )
@@ -454,6 +461,7 @@ package struct RemoteHTTPClient: Sendable {
         body: body,
         hadCommittedOutput: attempt.isCommitted,
         now: clock.now(),
+        errorFamily: errorFamily,
         redact: attempt.redact,
       )
     }

@@ -222,8 +222,10 @@ struct RemoteEndpointTests {
       _ = try await endpoint.listModels(retryPolicy: .disabled)
       Issue.record("Expected the catalog error, not an empty result")
     } catch let error as RemoteModelError {
-      #expect(error.statusCode == 503)
-      #expect(error.providerCode == "overloaded" || error.providerCode == "503")
+      guard case .serverError(let statusCode, let providerCode, _, _) = error else { throw error }
+      let hasNumericCode = payload.contains(#""code":503"#)
+      #expect(statusCode == (hasNumericCode ? 503 : nil))
+      #expect(providerCode == (hasNumericCode ? "503" : "overloaded"))
     }
   }
 
@@ -731,10 +733,10 @@ struct RemoteEndpointTests {
       Issue.record("Expected RemoteModelError.serverError without retry")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {
-        #expect(statusCode == 503)
+        #expect(statusCode == nil)
         #expect(providerCode == "overloaded")
       } else {
-        Issue.record("Expected serverError(503), got \(error)")
+        Issue.record("Expected serverError(nil), got \(error)")
       }
     }
     #expect(noRetryTransport.recordedRequests.count == 1)

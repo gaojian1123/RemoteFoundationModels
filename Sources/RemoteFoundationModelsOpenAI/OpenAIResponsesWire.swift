@@ -146,6 +146,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   var hasObservedContainerToolActivity: Bool = false
   private(set) var incompleteReason: String?
   var wireErrorPayload: JSONObject?
+  private(set) var interruptedMessage: String?
   var extensionReasoningText: String = ""
   var extraExtensionText: String = ""
   var hasRewrittenSnapshotText: Bool = false
@@ -194,14 +195,14 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       .lowercased()
     if eventType == "response.cancelled"
       || eventType == "response.canceled"
-      || RemoteHTTPClient.hasCancellationStatus(in: obj)
+      || WireErrorFamily.openAI.hasCancellationStatus(in: obj)
     {
       wireErrorPayload = Self.cancelledErrorPayload
       return []
     }
 
-    if RemoteHTTPClient.hasFailureStatus(in: obj)
-      || RemoteHTTPClient.hasExplicitEmbeddedError(in: obj)
+    if WireErrorFamily.openAI.hasFailureStatus(in: obj)
+      || WireErrorFamily.openAI.hasExplicitEmbeddedError(in: obj)
     {
       wireErrorPayload = obj
       return []
@@ -216,7 +217,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     let coreEmissions = processNonDeltaEvent(
       obj, eventType: eventType, capturesToolCalls: capturesToolCalls, toolCallDeltas: &toolCallDeltas,
     )
-    if wireErrorPayload != nil || streamExtension == nil {
+    if wireErrorPayload != nil || interruptedMessage != nil || streamExtension == nil {
       return coreEmissions
     }
     return applyStreamExtension(
@@ -488,7 +489,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
     default:
       if eventType.isEmpty,
-        RemoteHTTPClient.hasFlatErrorEnvelope(in: obj, unlessPresent: ["response", "output", "delta", "item"])
+        WireErrorFamily.openAI.hasFlatErrorEnvelope(in: obj, unlessPresent: ["response", "output", "delta", "item"])
       {
         wireErrorPayload = obj
       }
@@ -497,7 +498,9 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   }
 
   var allowsTerminalFlush: Bool {
-    guard wireErrorPayload == nil, incompleteReason != "content_filter", !hasUnfinishedImageGeneration else {
+    guard wireErrorPayload == nil, interruptedMessage == nil, incompleteReason != "content_filter",
+      !hasUnfinishedImageGeneration
+    else {
       return false
     }
     if incompleteReason != nil,
@@ -513,13 +516,13 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     _ root: JSONObject,
     streamExtension: inout (any OpenAIStreamExtension)?,
   ) -> [Emission] {
-    if RemoteHTTPClient.hasCancellationStatus(in: root) {
+    if WireErrorFamily.openAI.hasCancellationStatus(in: root) {
       wireErrorPayload = Self.cancelledErrorPayload
       return []
     }
-    if RemoteHTTPClient.hasFailureStatus(in: root)
-      || RemoteHTTPClient.hasExplicitEmbeddedError(in: root)
-      || RemoteHTTPClient.hasFlatErrorEnvelope(in: root, unlessPresent: ["output", "output_text"])
+    if WireErrorFamily.openAI.hasFailureStatus(in: root)
+      || WireErrorFamily.openAI.hasExplicitEmbeddedError(in: root)
+      || WireErrorFamily.openAI.hasFlatErrorEnvelope(in: root, unlessPresent: ["output", "output_text"])
     {
       wireErrorPayload = root
       return []
@@ -529,7 +532,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       root, incompleteEvent: false,
       capturesToolCalls: streamExtension != nil, toolCallDeltas: &toolCallDeltas,
     )
-    if wireErrorPayload != nil || streamExtension == nil {
+    if wireErrorPayload != nil || interruptedMessage != nil || streamExtension == nil {
       return coreEmissions
     }
     return applyStreamExtension(
@@ -547,13 +550,13 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   ) -> [Emission] {
     let nested = root["response"]?.objectValue
     let response = nested ?? root
-    if RemoteHTTPClient.hasFlatErrorEnvelope(in: response, unlessPresent: ["output", "output_text"]) {
+    if WireErrorFamily.openAI.hasFlatErrorEnvelope(in: response, unlessPresent: ["output", "output_text"]) {
       wireErrorPayload = root
       return []
     }
     let statuses = RemoteHTTPClient.completionStatuses(in: root, nested: nested)
     guard statuses.allSatisfy({ $0 == "completed" || $0 == "incomplete" }) else {
-      wireErrorPayload = ["message": "Responses returned a nonterminal status instead of a completed response."]
+      interruptedMessage = "Responses returned a nonterminal status instead of a completed response."
       return []
     }
     if let usageObj = response["usage"]?.objectValue ?? root["usage"]?.objectValue {

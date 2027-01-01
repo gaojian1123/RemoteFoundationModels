@@ -389,7 +389,8 @@ struct RemoteHTTPClientTests {
     for name in ["response", "interaction"] {
       var payload: JSONObject = ["status": "failed", "error": ["code": "overloaded"]]
       payload[name] = ["status": "cancelled"]
-      let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload)
+      let family: WireErrorFamily = name == "interaction" ? .gemini : .openAI
+      let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload, errorFamily: family)
       #expect(failure.classification == .cancelled)
     }
   }
@@ -406,7 +407,8 @@ struct RemoteHTTPClientTests {
       failureObject["message"] = "Busy"
     }
     let payload: JSONObject = ["status": "completed", name: .object(failureObject)]
-    let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload)
+    let family: WireErrorFamily = name == "interaction" ? .gemini : .openAI
+    let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload, errorFamily: family)
     #expect(failure.message == "Busy")
     #expect(failure.classification.isRetryable)
     #expect((failure.toRemoteError() as? RemoteModelError)?.statusCode == 503)
@@ -490,6 +492,7 @@ struct RemoteHTTPClientTests {
     let cPriority = RemoteHTTPClient(
       transport: tPriority,
       retryPolicy: RetryPolicy(maxRetries: 3, longestServerWait: .seconds(10)),
+      errorFamily: .gemini,
       clock: virtualClock.clock,
     )
     let res = try await cPriority.data(for: makeRequest())
@@ -514,7 +517,7 @@ struct RemoteHTTPClientTests {
       _ = try await cOverCap.data(for: makeRequest())
       Issue.record("Expected fast failure")
     } catch let failure as RemoteHTTPFailure {
-      if case .rateLimited(let resetDate, let retryAfter, _, _) = failure.classification {
+      if case .rateLimited(_, let resetDate, let retryAfter, _, _) = failure.classification {
         #expect(retryAfter == .seconds(120))
         #expect(resetDate == fixedNow.addingTimeInterval(120))
       } else {
@@ -551,92 +554,143 @@ struct RemoteHTTPClientTests {
   // MARK: - Error Decoding (HTTP & Embedded Mid-Stream)
 
   @Test(
-    "Quota classification survives redaction and never publishes opaque error bodies",
+    "Structured quota classification survives redaction and opaque plain-text bodies never leak",
     arguments: [
-      ("application/json", #"{"message":"You exceeded your current quota"}"#),
       (
-        "application/json",
-        #"{"error":{"code":"rate_limit_exceeded","message":"insufficient_quota: You exceeded your current quota"}}"#,
+        WireErrorFamily.openAI, "application/json",
+        #"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#,
       ),
       (
-        "application/json",
-        #"{"error":{"code":"rate_limit_exceeded","status":"RESOURCE_EXHAUSTED","message":"Credit balance is too low"}}"#,
+        WireErrorFamily.openAI, "application/json",
+        #"{"error":{"code":"organization_usage_limit_exceeded","message":"Monthly org limit reached"}}"#,
       ),
-      ("text/plain", "insufficient_quota: private-body"),
-      ("text/plain", "credit_balance_exhausted: private-body"),
-      ("text/event-stream", "event: error\ndata: insufficient_quota: private-body\n\n"),
-      ("text/event-stream", "data: {\"type\":\"response.created\"}\n\nevent: error\ndata: insufficient_quota\n\n"),
-      ("text/event-stream", #"data: {"error":{"type":"insufficient_quota"}}"# + "\n\n"),
+      (
+        WireErrorFamily.openAI, "text/event-stream",
+        #"data: {"error":{"type":"insufficient_quota"}}"# + "\n\n",
+      ),
+      (
+        WireErrorFamily.gemini, "application/json",
+        #"{"error":{"code":"quota_exceeded","status":"RESOURCE_EXHAUSTED","message":"Daily quota exhausted"}}"#,
+      ),
     ],
   )
-  func privateQuotaClassification(_ payload: (String, String)) async throws {
+  func privateQuotaClassification(_ payload: (WireErrorFamily, String, String)) async throws {
     let reply = StubHTTPResponse.stream(
-      statusCode: 429, headers: HTTPHeaders(["Content-Type": payload.0, "Retry-After": "0"]),
-      chunks: [Data(payload.1.utf8)],
+      statusCode: 429, headers: HTTPHeaders(["Content-Type": payload.1, "Retry-After": "0"]),
+      chunks: [Data(payload.2.utf8)],
     )
     let transport = StubHTTPTransport([reply, .json(body: "{}")])
-    let client = RemoteHTTPClient(transport: transport, retryPolicy: .init(maxRetries: 1))
+    let client = RemoteHTTPClient(transport: transport, retryPolicy: .init(maxRetries: 1), errorFamily: payload.0)
     let request = makeRequest(headers: ["X-Account": "a"], sensitiveHeaderNames: ["x-account"])
     do {
       _ = try await client.data(for: request)
       Issue.record("A depleted quota must not retry")
     } catch let failure as RemoteHTTPFailure {
       let error = try #require(failure.toRemoteError() as? RemoteModelError)
-      guard case .quotaExceeded(_, _, let detail) = error else { throw error }
-      #expect(!detail.contains("private-body"))
-      #expect(!error.localizedDescription.contains("private-body"))
+      guard case .quotaExceeded = error else { throw error }
+      #expect(!error.isRetryable)
     }
     #expect(transport.recordedRequests.count == 1)
+
+    // Opaque plain-text bodies classify strictly by HTTP status without prose scanning or leaking body content.
+    let plainTextTransport = StubHTTPTransport([
+      .stream(
+        statusCode: 429, headers: HTTPHeaders(["Content-Type": "text/plain"]),
+        chunks: [Data("insufficient_quota: private-body".utf8)],
+      )
+    ])
+    do {
+      _ = try await RemoteHTTPClient(transport: plainTextTransport, retryPolicy: .disabled).data(for: makeRequest())
+      Issue.record("Expected HTTP 429 rateLimited for opaque plain-text body")
+    } catch let failure as RemoteHTTPFailure {
+      guard case .rateLimited(_, _, _, _, let detail) = failure.classification else { throw failure }
+      #expect(!detail.contains("private-body"))
+      #expect(detail == "HTTP 429 error")
+    }
   }
 
   @Test(
-    "Context counts follow their labels, not HTTP or private URL digits",
+    "Context counts follow their labels, ignore URL digits, and never publish opaque plain-text bodies",
     arguments: [
-      "maximum context length is 8192 tokens, requested 9000",
-      "https://example.test/v1?key=12345 maximum context length is 8192 tokens, requested 9000",
-      "The input token count (9000) exceeds the maximum number of tokens allowed (8192)",
+      (
+        WireErrorFamily.openAI,
+        #"{"error":{"code":"context_length_exceeded","message":"maximum context length is 8192 tokens, requested 9000"}}"#,
+      ),
+      (
+        WireErrorFamily.openAI,
+        #"{"error":{"code":"invalid_request_error","message":"https://example.test/v1?key=12345 maximum context length is 8192 tokens, requested 9000"}}"#,
+      ),
+      (
+        WireErrorFamily.openAI,
+        #"{"error":{"code":"invalid_request_error","message":"The input token count (9000) exceeds the maximum number of tokens allowed (8192)"}}"#,
+      ),
+      (
+        WireErrorFamily.gemini,
+        #"{"error":{"code":"invalid_request","message":"The input token count (9000) exceeds the maximum number of tokens allowed (8192)"}}"#,
+      ),
     ],
   )
-  func privateContextCounts(_ diagnostic: String) async throws {
-    let text = diagnostic + ": private-body"
-    let transport = StubHTTPTransport([
-      .stream(statusCode: 400, headers: HTTPHeaders(["Content-Type": "text/plain"]), chunks: [Data(text.utf8)])
-    ])
+  func privateContextCounts(_ item: (WireErrorFamily, String)) async throws {
+    let transport = StubHTTPTransport([.json(statusCode: 400, body: item.1)])
     do {
-      _ = try await RemoteHTTPClient(transport: transport).data(for: makeRequest())
+      _ = try await RemoteHTTPClient(transport: transport, retryPolicy: .disabled, errorFamily: item.0)
+        .data(for: makeRequest())
       Issue.record("Expected a context overflow")
     } catch let failure as RemoteHTTPFailure {
-      guard case .contextSizeExceeded(let limit, let used, let message) = failure.classification else { throw failure }
+      guard case .contextSizeExceeded(_, let limit, let used, _) = failure.classification else { throw failure }
       #expect(limit == 8192)
       #expect(used == 9000)
-      #expect(!message.contains("private-body"))
+    }
+
+    // Opaque plain-text 400 falls back to HTTP 400 without exposing body prose.
+    let plainTransport = StubHTTPTransport([
+      .stream(
+        statusCode: 400, headers: HTTPHeaders(["Content-Type": "text/plain"]),
+        chunks: [Data("maximum context length is 8192: private-body".utf8)],
+      )
+    ])
+    do {
+      _ = try await RemoteHTTPClient(transport: plainTransport, retryPolicy: .disabled).data(for: makeRequest())
+      Issue.record("Expected HTTP 400 httpError for opaque plain-text body")
+    } catch let failure as RemoteHTTPFailure {
+      guard case .remote(.httpError(400, _, _, let detail)) = failure.classification else { throw failure }
+      #expect(!detail.contains("private-body"))
+      #expect(detail == "HTTP 400 error")
     }
   }
 
   @Test("Classifies quota exhaustion before HTTP 429 across OpenAI, Google Interactions, and Google RPC")
   func quotaExhaustedPrecedesRateLimit() async {
-    let cases: [(Int, String, String?)] = [
-      (402, #"{"error":{"code":"resource_exhausted","message":"Billing account inactive"}}"#, "resource_exhausted"),
+    let cases: [(WireErrorFamily, Int, String, String?)] = [
       (
-        429,
+        .gemini, 402, #"{"error":{"code":"resource_exhausted","message":"Billing account inactive"}}"#,
+        "resource_exhausted",
+      ),
+      (
+        .openAI, 429,
         #"{"error":{"message":"You exceeded your current quota","type":"insufficient_quota","code":"insufficient_quota"}}"#,
         "insufficient_quota",
       ),
       (
-        429,
+        .gemini, 429,
         #"[{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded for generate_content"}}]"#,
         "RESOURCE_EXHAUSTED",
       ),
       (
-        429,
+        .openAI, 429,
+        #"[{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded for Gemini OpenAI route"}}]"#,
+        "RESOURCE_EXHAUSTED",
+      ),
+      (
+        .openAI, 429,
         #"{"error":{"code":"monthly_spend_limit_exceeded","message":"Spend limit reached"}}"#,
         "monthly_spend_limit_exceeded",
       ),
     ]
 
-    for (status, body, expectedCode) in cases {
+    for (family, status, body, expectedCode) in cases {
       let transport = StubHTTPTransport([.json(statusCode: status, body: body)])
-      let client = RemoteHTTPClient(transport: transport, retryPolicy: .disabled)
+      let client = RemoteHTTPClient(transport: transport, retryPolicy: .disabled, errorFamily: family)
       do {
         _ = try await client.data(for: makeRequest())
         Issue.record("Expected failure for HTTP \(status)")
@@ -653,42 +707,64 @@ struct RemoteHTTPClientTests {
       }
     }
 
-    // Google RESOURCE_EXHAUSTED explicitly tagged with ErrorInfo reason RATE_LIMIT_EXCEEDED on 429 -> rateLimited
+    // Google RESOURCE_EXHAUSTED explicitly tagged with ErrorInfo reason RATE_LIMIT_EXCEEDED on 429 -> rateLimited on both families
     let rateLimitedRPC =
       #"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Too many requests","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED"}]}}"#
-    let tRate = StubHTTPTransport([.json(statusCode: 429, body: rateLimitedRPC)])
-    let cRate = RemoteHTTPClient(transport: tRate, retryPolicy: .disabled)
-    do {
-      _ = try await cRate.data(for: makeRequest())
-      Issue.record("Expected rateLimited")
-    } catch let failure as RemoteHTTPFailure {
-      if case .rateLimited(_, _, let code, _) = failure.classification {
-        #expect(code == "RATE_LIMIT_EXCEEDED")
-        #expect(failure.classification.isRetryable == true)
-      } else {
-        Issue.record("Expected rateLimited, got \(failure.classification)")
+    for family in [WireErrorFamily.gemini, .openAI] {
+      let tRate = StubHTTPTransport([.json(statusCode: 429, body: rateLimitedRPC)])
+      let cRate = RemoteHTTPClient(transport: tRate, retryPolicy: .disabled, errorFamily: family)
+      do {
+        _ = try await cRate.data(for: makeRequest())
+        Issue.record("Expected rateLimited for \(family)")
+      } catch let failure as RemoteHTTPFailure {
+        if case .rateLimited(_, _, _, let code, _) = failure.classification {
+          #expect(code == "RATE_LIMIT_EXCEEDED")
+          #expect(failure.classification.isRetryable == true)
+        } else {
+          Issue.record("Expected rateLimited for \(family), got \(failure.classification)")
+        }
+      } catch {
+        Issue.record("Expected RemoteHTTPFailure, got \(error)")
       }
-    } catch {
-      Issue.record("Expected RemoteHTTPFailure, got \(error)")
     }
   }
 
   @Test("Decodes Google RPC ErrorInfo API_KEY_INVALID overriding HTTP 400, SSE-framed errors, and semantic categories")
   func decodesStandardAndSSEFramedHTTPErrors() async throws {
-    // 1. Google RPC API_KEY_INVALID overrides HTTP 400 -> unauthorized
+    // 1. Google RPC API_KEY_INVALID overrides HTTP 400 -> unauthorized on both native Gemini and Gemini's OpenAI-compatible route
     let apiKeyBody =
       #"[{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"API key not valid. Please pass a valid API key.","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID","domain":"googleapis.com"}]}}]"#
-    let tAuth = StubHTTPTransport([.json(statusCode: 400, body: apiKeyBody)])
+    for family in [WireErrorFamily.gemini, .openAI] {
+      let tAuth = StubHTTPTransport([.json(statusCode: 400, body: apiKeyBody)])
+      do {
+        _ = try await RemoteHTTPClient(transport: tAuth, retryPolicy: .disabled, errorFamily: family)
+          .data(for: makeRequest())
+        Issue.record("Expected unauthorized for \(family)")
+      } catch let failure as RemoteHTTPFailure {
+        if case .remote(.unauthorized(let status, let code, let message)) = failure.classification {
+          #expect(status == 400)
+          #expect(code == "API_KEY_INVALID")
+          #expect(message.contains("API key not valid"))
+        } else {
+          Issue.record("Expected unauthorized for \(family), got \(failure.classification)")
+        }
+      }
+    }
+
+    // 1b. Gemini OpenAI-compatible route also honors google.rpc.RetryInfo delays under .openAI
+    let rpcRetryBody =
+      #"{"error":{"code":429,"status":"TOO_MANY_REQUESTS","message":"RPC delay","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"4s"}]}}"#
+    let tOpenAIRetryInfo = StubHTTPTransport([.json(statusCode: 429, body: rpcRetryBody)])
     do {
-      _ = try await RemoteHTTPClient(transport: tAuth, retryPolicy: .disabled).data(for: makeRequest())
-      Issue.record("Expected unauthorized")
+      _ = try await RemoteHTTPClient(transport: tOpenAIRetryInfo, retryPolicy: .disabled, errorFamily: .openAI)
+        .data(for: makeRequest())
+      Issue.record("Expected rateLimited with RetryInfo delay under .openAI")
     } catch let failure as RemoteHTTPFailure {
-      if case .remote(.unauthorized(let status, let code, let message)) = failure.classification {
-        #expect(status == 400)
-        #expect(code == "API_KEY_INVALID")
-        #expect(message.contains("API key not valid"))
+      if case .rateLimited(let status, _, let retryAfter, _, _) = failure.classification {
+        #expect(status == 429)
+        #expect(retryAfter == .seconds(4))
       } else {
-        Issue.record("Expected unauthorized, got \(failure.classification)")
+        Issue.record("Expected rateLimited, got \(failure.classification)")
       }
     }
 
@@ -701,7 +777,7 @@ struct RemoteHTTPClientTests {
       _ = try await RemoteHTTPClient(transport: tSSE, retryPolicy: .disabled).data(for: makeRequest())
       Issue.record("Expected rateLimited from SSE fixture")
     } catch let failure as RemoteHTTPFailure {
-      if case .rateLimited(_, _, let code, let message) = failure.classification {
+      if case .rateLimited(_, _, _, let code, let message) = failure.classification {
         #expect(code == "rate_limit_exceeded")
         #expect(message.contains("mid-stream"))
       } else {
@@ -722,13 +798,13 @@ struct RemoteHTTPClientTests {
       .json(statusCode: 403, body: #"{"error":{"code":"permission_denied","message":"Access denied"}}"#),
       .json(statusCode: 504, body: #"{"error":{"code":"deadline_exceeded","message":"Gateway timeout"}}"#),
     ])
-    let client = RemoteHTTPClient(transport: semanticTransport, retryPolicy: .disabled)
+    let client = RemoteHTTPClient(transport: semanticTransport, retryPolicy: .disabled, errorFamily: .gemini)
 
     do {
       _ = try await client.data(for: makeRequest())
       Issue.record("Expected contextSizeExceeded")
     } catch let f as RemoteHTTPFailure {
-      if case .contextSizeExceeded(let limit, let used, _) = f.classification {
+      if case .contextSizeExceeded(_, let limit, let used, _) = f.classification {
         #expect(limit == 128_000)
         #expect(used == 140_500)
         #expect(f.classification.isRetryable == false)
@@ -741,7 +817,7 @@ struct RemoteHTTPClientTests {
       _ = try await client.data(for: makeRequest())
       Issue.record("Expected guardrailViolation")
     } catch let f as RemoteHTTPFailure {
-      if case .guardrailViolation(let code, _) = f.classification {
+      if case .guardrailViolation(_, let code, _) = f.classification {
         #expect(code == "prohibited_content")
         #expect(f.classification.isRetryable == false)
       } else {
@@ -798,38 +874,101 @@ struct RemoteHTTPClientTests {
   }
 
   @Test(
-    "Embedded mid-stream errors classify explicit transient codes, numeric 4xx/5xx, and never fabricate 500 for statusless unknown errors"
+    "Embedded errors classify documented transient codes per family without fabricating HTTP statuses"
   )
   func embeddedMidStreamErrorDecodingInvariants() async throws {
     let fixedNow = Date(timeIntervalSince1970: 1_770_000_000)
 
-    // 1. Explicit 503 transient codes
-    for code in ["service_unavailable", "unavailable", "overloaded"] {
+    // 1. OpenAI statusless transient codes -> retryable serverError(statusCode: nil)
+    for code in [
+      "service_unavailable", "server_is_overloaded",
+      "overloaded", "internal_error", "server_error",
+    ] {
       let payload = try JSONObject.parse(#"{"error":{"code":"\#(code)","message":"Try later"}}"#)
-      let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload, now: fixedNow)
+      let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload, now: fixedNow, errorFamily: .openAI)
       if case .remote(.serverError(let status, let providerCode, _, let msg)) = failure.classification {
-        #expect(status == 503)
+        #expect(status == nil)
         #expect(providerCode == code)
         #expect(msg == "Try later")
         #expect(failure.classification.isRetryable == true)
         #expect(failure.statusCode == nil)
       } else {
-        Issue.record("Expected serverError(503) for \(code), got \(failure.classification)")
+        Issue.record("Expected serverError(nil) for OpenAI \(code), got \(failure.classification)")
       }
     }
 
-    // 2. Explicit 500 transient codes (ambiguous "api_error" is intentionally excluded)
-    for code in ["internal", "internal_error", "server_error"] {
+    // 2. Gemini statusless transient codes (including Gemini Interactions' documented `api_error` 500)
+    //    -> retryable serverError(statusCode: nil); OpenAI keeps statusless `api_error` non-retryable.
+    for code in ["api_error", "service_unavailable", "unavailable", "internal", "server_error", "overloaded"] {
       let payload = try JSONObject.parse(#"{"error":{"code":"\#(code)","message":"Transient failure"}}"#)
-      let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload, now: fixedNow)
+      let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload, now: fixedNow, errorFamily: .gemini)
       if case .remote(.serverError(let status, let providerCode, _, _)) = failure.classification {
-        #expect(status == 500)
+        #expect(status == nil)
         #expect(providerCode == code)
         #expect(failure.classification.isRetryable == true)
       } else {
-        Issue.record("Expected serverError(500) for \(code), got \(failure.classification)")
+        Issue.record("Expected serverError(nil) for Gemini \(code), got \(failure.classification)")
       }
     }
+
+    // 2a. Statusless semantic errors preserve statusCode == nil (never fabricate 401/403/429).
+    let statuslessQuota = RemoteHTTPClient.decodeEmbeddedError(
+      from: try JSONObject.parse(#"{"error":{"code":"insufficient_quota","message":"No balance"}}"#),
+      now: fixedNow,
+      errorFamily: .openAI,
+    )
+    #expect(
+      statuslessQuota.classification
+        == .remote(.quotaExceeded(statusCode: nil, providerCode: "insufficient_quota", message: "No balance"))
+    )
+    let statuslessAuth = RemoteHTTPClient.decodeEmbeddedError(
+      from: try JSONObject.parse(#"{"error":{"code":"authentication","message":"Invalid key"}}"#),
+      now: fixedNow,
+      errorFamily: .gemini,
+    )
+    #expect(
+      statuslessAuth.classification
+        == .remote(.unauthorized(statusCode: nil, providerCode: "authentication", message: "Invalid key"))
+    )
+    let statuslessForbidden = RemoteHTTPClient.decodeEmbeddedError(
+      from: try JSONObject.parse(#"{"error":{"code":"permission_denied","message":"Denied"}}"#),
+      now: fixedNow,
+      errorFamily: .gemini,
+    )
+    #expect(
+      statuslessForbidden.classification
+        == .remote(.forbidden(statusCode: nil, providerCode: "permission_denied", message: "Denied"))
+    )
+    let geminiUnimplemented = RemoteHTTPClient.decodeEmbeddedError(
+      from: try JSONObject.parse(#"{"error":{"code":"unimplemented","message":"Feature unavailable"}}"#),
+      now: fixedNow,
+      errorFamily: .gemini,
+    )
+    #expect(
+      geminiUnimplemented.classification
+        == .remote(
+          .incompatibleEndpoint(statusCode: nil, providerCode: "unimplemented", message: "Feature unavailable"))
+    )
+    for guardrailCode in ["image_recitation", "image_other"] {
+      let blocked = RemoteHTTPClient.decodeEmbeddedError(
+        from: try JSONObject.parse(#"{"error":{"code":"\#(guardrailCode)","message":"Blocked"}}"#),
+        now: fixedNow,
+        errorFamily: .gemini,
+      )
+      #expect(
+        blocked.classification
+          == .guardrailViolation(statusCode: nil, providerCode: guardrailCode, message: "Blocked")
+      )
+    }
+    let unsupportedLanguage = RemoteHTTPClient.decodeEmbeddedError(
+      from: try JSONObject.parse(#"{"error":{"code":"language","message":"Unsupported language"}}"#),
+      now: fixedNow,
+      errorFamily: .gemini,
+    )
+    #expect(
+      unsupportedLanguage.classification
+        == .remote(.providerError(providerCode: "language", message: "Unsupported language"))
+    )
 
     // 2b. Real HTTP 500 or explicit numeric 500 with "api_error" remains retryable serverError(500)
     let http500APIErrorTransport = StubHTTPTransport([
@@ -869,8 +1008,9 @@ struct RemoteHTTPClientTests {
       let payload = try JSONObject.parse(
         #"{"error":{"code":"\#(code)","message":"Slow","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"3s"}]}}"#
       )
-      let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload, now: fixedNow)
-      if case .rateLimited(let resetDate, let retryAfter, _, _) = failure.classification {
+      let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload, now: fixedNow, errorFamily: .gemini)
+      if case .rateLimited(let embeddedStatus, let resetDate, let retryAfter, _, _) = failure.classification {
+        #expect(embeddedStatus == nil)
         #expect(retryAfter == .seconds(3))
         #expect(resetDate == fixedNow.addingTimeInterval(3))
         #expect(failure.classification.isRetryable == true)
@@ -914,12 +1054,18 @@ struct RemoteHTTPClientTests {
       Issue.record("Expected httpError(422), got \(f422.classification)")
     }
 
-    // 6. Statusless unknown/client errors (including ambiguous "api_error") MUST map to .responseInterrupted
-    //    (NEVER fabricate 500!) and preserve providerCode as a structured field without mutating message.
+    // 6. Statusless unknown/client errors (including ambiguous "api_error" and unsupported_parameter)
+    //    MUST map to .providerError (NEVER fabricate HTTP 400/500 or overload .responseInterrupted!)
+    //    and preserve providerCode as a structured field without mutating message.
     let statuslessCases: [(raw: String, expectedCode: String?, expectedMessage: String)] = [
       (
         #"{"type":"api_error","message":"Unsupported parameter: reasoning"}"#,
         "api_error",
+        "Unsupported parameter: reasoning",
+      ),
+      (
+        #"{"error":{"type":"api_error","code":"unsupported_parameter","message":"Unsupported parameter: reasoning"}}"#,
+        "unsupported_parameter",
         "Unsupported parameter: reasoning",
       ),
       (
@@ -952,25 +1098,28 @@ struct RemoteHTTPClientTests {
       let payload = try JSONObject.parse(raw)
       let failure = RemoteHTTPClient.decodeEmbeddedError(from: payload, now: fixedNow)
       if case .remote(let remote) = failure.classification,
-        case .responseInterrupted(let code, let message) = remote
+        case .providerError(let code, let message) = remote
       {
         #expect(code == expectedCode)
         #expect(remote.providerCode == expectedCode)
         #expect(message == expectedMessage)
         #expect(remote.message == expectedMessage)
         #expect(remote.statusCode == nil)
+        #expect(remote.description == "Provider error")
         #expect(failure.statusCode == nil)
         #expect(failure.rawBody == nil)
         #expect(failure.classification.isRetryable == false)
       } else {
-        Issue.record("Expected responseInterrupted (never HTTP 500) for \(raw), got \(failure.classification)")
+        Issue.record(
+          "Expected providerError (never HTTP 500 or responseInterrupted) for \(raw), got \(failure.classification)")
       }
     }
 
     // 6b. String-valued `"error"` payloads preserve real message and semantic classification
     let stringCtx = try JSONObject.parse(#"{"error":"maximum context length is 8192 tokens, requested 9000"}"#)
     let fStringCtx = RemoteHTTPClient.decodeEmbeddedError(from: stringCtx, now: fixedNow)
-    if case .contextSizeExceeded(let limit, let count, let msg) = fStringCtx.classification {
+    if case .contextSizeExceeded(let embeddedStatus, let limit, let count, let msg) = fStringCtx.classification {
+      #expect(embeddedStatus == nil)
       #expect(limit == 8192)
       #expect(count == 9000)
       #expect(msg.contains("8192"))
@@ -982,16 +1131,12 @@ struct RemoteHTTPClientTests {
 
     let stringAuth = try JSONObject.parse(#"{"error":"API key not valid"}"#)
     let fStringAuth = RemoteHTTPClient.decodeEmbeddedError(from: stringAuth, now: fixedNow)
-    if case .remote(.unauthorized(_, _, let msg)) = fStringAuth.classification {
-      #expect(msg == "API key not valid")
-      #expect(fStringAuth.statusCode == nil)
-    } else {
-      Issue.record("Expected unauthorized for string error, got \(fStringAuth.classification)")
-    }
+    #expect(fStringAuth.classification == .remote(.providerError(message: "API key not valid")))
+    #expect(fStringAuth.statusCode == nil)
 
     let stringGeneric = try JSONObject.parse(#"{"error":"Custom proxy fault"}"#)
     let fStringGeneric = RemoteHTTPClient.decodeEmbeddedError(from: stringGeneric, now: fixedNow)
-    #expect(fStringGeneric.classification == .remote(.responseInterrupted(message: "Custom proxy fault")))
+    #expect(fStringGeneric.classification == .remote(.providerError(message: "Custom proxy fault")))
 
     // 7. End-to-end inside stream(): statusless unknown error does NOT retry; explicit transient code DOES retry before commit
     let virtualClock = VirtualHTTPClock()
@@ -1007,11 +1152,11 @@ struct RemoteHTTPClientTests {
           throw attempt.decodeEmbeddedError(from: obj)
         }
       }
-      Issue.record("Expected responseInterrupted failure")
+      Issue.record("Expected providerError failure")
     } catch let failure as RemoteHTTPFailure {
       #expect(
         failure.classification
-          == .remote(.responseInterrupted(providerCode: "invalid_request", message: "Bad arg")))
+          == .remote(.providerError(providerCode: "invalid_request", message: "Bad arg")))
       #expect(failure.statusCode == nil)
       #expect(failure.rawBody == nil)
       #expect(failure.hadCommittedOutput == false)
@@ -1050,7 +1195,7 @@ struct RemoteHTTPClientTests {
   // MARK: - Error Bridging (toFoundationModelsError & toRemoteError)
 
   @Test("Maps every WireErrorClassification and RemoteHTTPFailure to FoundationModels and Remote errors")
-  func mapsFailuresToFoundationModelsAndRemoteErrors() {
+  func mapsFailuresToFoundationModelsAndRemoteErrors() throws {
     let resetDate = Date(timeIntervalSince1970: 1_770_000_000)
 
     // rateLimited
@@ -1199,6 +1344,65 @@ struct RemoteHTTPClientTests {
     } else {
       Issue.record("Expected httpError with providerCode safety")
     }
+
+    // Embedded numeric 429/400 statuses on HTTP 200 preserve statusCode and retryAfter in model discovery.
+    let embedded429 = RemoteHTTPClient.decodeEmbeddedError(
+      from: try JSONObject.parse(
+        #"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Throttled","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED"},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"5s"}]}}"#
+      ),
+      errorFamily: .gemini,
+    )
+    #expect(
+      embedded429.toRemoteError() as? RemoteModelError
+        == .httpError(
+          statusCode: 429, providerCode: "RATE_LIMIT_EXCEEDED", retryAfter: .seconds(5), message: "Throttled",
+        )
+    )
+    let embedded400Safety = RemoteHTTPClient.decodeEmbeddedError(
+      from: try JSONObject.parse(#"{"error":{"code":400,"status":"prohibited_content","message":"Blocked"}}"#),
+      headers: HTTPHeaders(["Retry-After": "9"]),
+      errorFamily: .gemini,
+    )
+    #expect(
+      embedded400Safety.toRemoteError() as? RemoteModelError
+        == .httpError(statusCode: 400, providerCode: "prohibited_content", retryAfter: .seconds(9), message: "Blocked")
+    )
+    let embedded400Context = RemoteHTTPClient.decodeEmbeddedError(
+      from: try JSONObject.parse(
+        #"{"error":{"status":400,"code":"context_length_exceeded","message":"Maximum context length is 8192 tokens, requested 9000"}}"#
+      ),
+      headers: HTTPHeaders(["Retry-After": "12"]),
+      errorFamily: .openAI,
+    )
+    #expect(
+      embedded400Context.toRemoteError() as? RemoteModelError
+        == .httpError(
+          statusCode: 400, providerCode: "context_length_exceeded", retryAfter: .seconds(12),
+          message: "Maximum context length is 8192 tokens, requested 9000",
+        )
+    )
+
+    // Statusless embedded semantic failures map to providerError in model discovery (never fabricate 400/429).
+    let statuslessRate = RemoteHTTPFailure(
+      classification: .rateLimited(
+        resetDate: nil, retryAfter: nil, providerCode: "rate_limit_exceeded", message: "Slow",
+      ),
+      providerCode: "rate_limit_exceeded",
+      message: "Slow",
+    )
+    #expect(
+      statuslessRate.toRemoteError() as? RemoteModelError
+        == .providerError(providerCode: "rate_limit_exceeded", message: "Slow")
+    )
+    let statuslessSafety = RemoteHTTPFailure(
+      classification: .guardrailViolation(providerCode: "safety", message: "Blocked"),
+      providerCode: "safety",
+      message: "Blocked",
+    )
+    #expect(
+      statuslessSafety.toRemoteError() as? RemoteModelError
+        == .providerError(providerCode: "safety", message: "Blocked")
+    )
 
     // cancelled
     let cancelFailure = RemoteHTTPFailure(classification: .cancelled, message: "Cancelled")
@@ -1871,6 +2075,7 @@ struct RemoteHTTPClientTests {
       (.invalidRequest(message: "secret https://u:p@example.test/v1?k=1"), "Invalid request"),
       (.unsupportedEnvironment(message: "secret https://u:p@example.test/v1?k=1"), "Unsupported environment"),
       (.responseInterrupted(message: "secret https://u:p@example.test/v1?k=1"), "Response interrupted"),
+      (.providerError(message: "secret https://u:p@example.test/v1?k=1"), "Provider error"),
       (.transportFailure(message: "secret https://u:p@example.test/v1?k=1"), "HTTP transport failure"),
     ]
     for (error, expectedSummary) in localCases {
@@ -1889,15 +2094,15 @@ struct RemoteHTTPClientTests {
       #expect(detail.contains("https://example.test/v1"))
     }
 
-    let codedInterrupted = RemoteModelError.responseInterrupted(
+    let codedProviderError = RemoteModelError.providerError(
       providerCode: "api_error https://u:p@example.test/v1?k=1",
       message: "secret https://u:p@example.test/v1?k=1",
     )
-    #expect(codedInterrupted.statusCode == nil)
-    #expect(codedInterrupted.providerCode == "api_error https://u:p@example.test/v1?k=1")
-    #expect(!codedInterrupted.isRetryable)
-    #expect(codedInterrupted.description == "Response interrupted")
-    let redactedCoded = codedInterrupted.redactingDetails(EndpointURLResolver.redactingURLs(in:))
+    #expect(codedProviderError.statusCode == nil)
+    #expect(codedProviderError.providerCode == "api_error https://u:p@example.test/v1?k=1")
+    #expect(!codedProviderError.isRetryable)
+    #expect(codedProviderError.description == "Provider error")
+    let redactedCoded = codedProviderError.redactingDetails(EndpointURLResolver.redactingURLs(in:))
     #expect(redactedCoded.providerCode == "api_error https://example.test/v1")
     #expect(redactedCoded.message == "secret https://example.test/v1")
   }
@@ -2287,7 +2492,7 @@ struct RemoteHTTPClientTests {
       #expect(failure.shouldRetryHeader == true)
       #expect(
         failure.classification
-          == .remote(.responseInterrupted(providerCode: "invalid_request", message: "Bad input")))
+          == .remote(.providerError(providerCode: "invalid_request", message: "Bad input")))
     }
     #expect(t200ShouldRetry.recordedRequests.count == 1)
     #expect(virtualClock.retrySleeps.isEmpty)
@@ -2425,17 +2630,21 @@ struct RemoteHTTPClientTests {
       }
     }
 
-    // Flat 200 envelope detection requires Pydantic's (loc, msg, type) shape so non-error metadata is ignored.
+    // Flat 200 envelope detection requires Pydantic's (loc, msg, type) shape (OpenAI family only).
     let flatEnvelope = try JSONObject.parse(pydantic422)
-    #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: flatEnvelope) == true)
+    #expect(WireErrorFamily.openAI.hasFlatErrorEnvelope(in: flatEnvelope) == true)
+    #expect(WireErrorFamily.gemini.hasFlatErrorEnvelope(in: flatEnvelope) == false)
+    let errorsArray = try JSONObject.parse(#"{"errors":[{"code":"rate_limit_exceeded","message":"Slow"}]}"#)
+    #expect(WireErrorFamily.gemini.hasExplicitEmbeddedError(in: errorsArray) == true)
+    #expect(WireErrorFamily.openAI.hasExplicitEmbeddedError(in: errorsArray) == false)
     let emptyDetail = try JSONObject.parse(#"{"detail":[]}"#)
-    #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: emptyDetail) == false)
+    #expect(WireErrorFamily.openAI.hasFlatErrorEnvelope(in: emptyDetail) == false)
     let nonErrorObjectDetail = try JSONObject.parse(#"{"detail":{"type":"heartbeat"}}"#)
-    #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: nonErrorObjectDetail) == false)
+    #expect(WireErrorFamily.openAI.hasFlatErrorEnvelope(in: nonErrorObjectDetail) == false)
     let nonErrorArrayDetail = try JSONObject.parse(#"{"detail":[{"type":"info"}]}"#)
-    #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: nonErrorArrayDetail) == false)
+    #expect(WireErrorFamily.openAI.hasFlatErrorEnvelope(in: nonErrorArrayDetail) == false)
     let nonErrorMetadataWithMessage = try JSONObject.parse(#"{"detail":[{"type":"info","message":"heartbeat"}]}"#)
-    #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: nonErrorMetadataWithMessage) == false)
+    #expect(WireErrorFamily.openAI.hasFlatErrorEnvelope(in: nonErrorMetadataWithMessage) == false)
 
     // Actual HTTP 422 failures still extract messages permissively even without `loc`.
     let permissiveTransport = StubHTTPTransport([
@@ -2485,7 +2694,7 @@ struct RemoteHTTPClientTests {
     // and format cleanly without a leading path separator, including during model discovery.
     let rootValidationBody = #"{"detail":[{"loc":[],"msg":"Invalid input","type":"value_error"}]}"#
     let rootEnvelope = try JSONObject.parse(rootValidationBody)
-    #expect(RemoteHTTPClient.hasFlatErrorEnvelope(in: rootEnvelope) == true)
+    #expect(WireErrorFamily.openAI.hasFlatErrorEnvelope(in: rootEnvelope) == true)
     let rootFailure = RemoteHTTPClient.decodeEmbeddedError(from: rootEnvelope)
     #expect(rootFailure.providerCode == "value_error")
     #expect(rootFailure.message == "Invalid input")
@@ -2497,7 +2706,7 @@ struct RemoteHTTPClientTests {
       _ = try await endpoint.listModels(retryPolicy: .disabled)
       Issue.record("Expected a root-level Pydantic error during discovery")
     } catch let error as RemoteModelError {
-      guard case .responseInterrupted(let code, let detail) = error else { throw error }
+      guard case .providerError(let code, let detail) = error else { throw error }
       #expect(code == "value_error")
       #expect(error.providerCode == "value_error")
       #expect(detail == "Invalid input")
@@ -2610,10 +2819,11 @@ struct RemoteHTTPClientTests {
       .quotaExceeded(statusCode: 402, providerCode: "quota", message: "m7"),
       .incompatibleEndpoint(statusCode: 404, providerCode: "not_found", message: "m8"),
       .responseInterrupted(message: "m9"),
-      .networkUnavailable(message: "m10"),
-      .transportFailure(message: "m11"),
-      .serverError(statusCode: 503, providerCode: "overloaded", retryAfter: nil, message: "m12"),
-      .httpError(statusCode: 418, providerCode: "teapot", retryAfter: nil, message: "m13"),
+      .providerError(providerCode: "unsupported_parameter", message: "m10"),
+      .networkUnavailable(message: "m11"),
+      .transportFailure(message: "m12"),
+      .serverError(statusCode: 503, providerCode: "overloaded", retryAfter: nil, message: "m13"),
+      .httpError(statusCode: 418, providerCode: "teapot", retryAfter: nil, message: "m14"),
     ]
     for (idx, error) in withMessages.enumerated() {
       #expect(error.message == "m\(idx + 1)")

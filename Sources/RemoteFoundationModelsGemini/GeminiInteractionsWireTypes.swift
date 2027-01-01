@@ -90,8 +90,9 @@ enum GeminiInteractionsWireEvent: Sendable, Equatable {
       return .interactionCreated(interaction: root["interaction"]?.objectValue)
 
     case "interaction.status_update":
-      if RemoteHTTPClient.hasCancellationStatus(in: root) || RemoteHTTPClient.hasFailureStatus(in: root)
-        || RemoteHTTPClient.hasExplicitEmbeddedError(in: root)
+      if WireErrorFamily.gemini.hasCancellationStatus(in: root)
+        || WireErrorFamily.gemini.hasFailureStatus(in: root)
+        || WireErrorFamily.gemini.hasExplicitEmbeddedError(in: root)
       {
         return .error(payload: root)
       }
@@ -134,11 +135,13 @@ enum GeminiInteractionsWireEvent: Sendable, Equatable {
       return .done
 
     default:
-      if RemoteHTTPClient.hasExplicitEmbeddedError(in: root) {
+      if WireErrorFamily.gemini.hasExplicitEmbeddedError(in: root) {
         return .error(payload: root)
       }
       if eventType.isEmpty,
-        RemoteHTTPClient.hasFlatErrorEnvelope(in: root, unlessPresent: ["interaction", "steps", "step", "delta"])
+        WireErrorFamily.gemini.hasFlatErrorEnvelope(
+          in: root, unlessPresent: ["interaction", "steps", "step", "delta"],
+        )
       {
         return .error(payload: root)
       }

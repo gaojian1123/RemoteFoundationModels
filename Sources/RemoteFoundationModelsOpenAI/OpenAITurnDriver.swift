@@ -200,6 +200,7 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
     let httpClient = RemoteHTTPClient(
       transport: endpoint.transport,
       retryPolicy: configuration.execution.retryPolicy,
+      errorFamily: .openAI,
     )
     let sink = GenerationChannelSink(channel: channel)
 

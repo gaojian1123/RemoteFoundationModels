@@ -110,6 +110,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
       let httpClient = RemoteHTTPClient(
         transport: model.endpoint.transport,
         retryPolicy: options.execution.retryPolicy,
+        errorFamily: .gemini,
       )
       let sink = GenerationChannelSink(channel: channel)
       let translator = GeminiStreamTranslator(

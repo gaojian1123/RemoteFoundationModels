@@ -246,7 +246,8 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
       throw RemoteModelError.invalidConfiguration(message: configurationError)
     }
     let headers = try await prepareHeaders(for: .modelDiscovery)
-    let httpClient = RemoteHTTPClient(transport: transport, retryPolicy: retryPolicy)
+    let errorFamily: WireErrorFamily = authStyle == .googleAPIKey ? .gemini : .openAI
+    let httpClient = RemoteHTTPClient(transport: transport, retryPolicy: retryPolicy, errorFamily: errorFamily)
 
     var collected: [DiscoveredModel] = []
     var seenModelIDs: Set<String> = []
@@ -272,7 +273,9 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
               message: "The catalog response changed HTTP origin.",
             )
           }
-          return try Self.parsePage(from: response, resourcePrefix: catalog.resourcePrefix, attempt: attempt)
+          return try Self.parsePage(
+            from: response, resourcePrefix: catalog.resourcePrefix, errorFamily: errorFamily, attempt: attempt,
+          )
         }
       } catch let failure as RemoteHTTPFailure {
         throw failure.toRemoteError()
@@ -339,6 +342,7 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
   private static func parsePage(
     from response: BufferedHTTPResponse,
     resourcePrefix: String?,
+    errorFamily: WireErrorFamily,
     attempt: RemoteHTTPAttempt,
   ) throws -> Page {
     let root: JSONValue
@@ -361,8 +365,8 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
       rawItems = array
 
     case .object(let obj):
-      if RemoteHTTPClient.hasCancellationStatus(in: obj) || RemoteHTTPClient.hasFailureStatus(in: obj)
-        || RemoteHTTPClient.hasExplicitEmbeddedError(in: obj)
+      if errorFamily.hasCancellationStatus(in: obj) || errorFamily.hasFailureStatus(in: obj)
+        || errorFamily.hasExplicitEmbeddedError(in: obj)
       {
         throw attempt.decodeEmbeddedError(from: obj)
       }
@@ -372,7 +376,7 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
         rawItems = modelsArr
       } else if let outputModels = obj["output"]?["models"]?.arrayValue {
         rawItems = outputModels
-      } else if RemoteHTTPClient.hasFlatErrorEnvelope(in: obj) {
+      } else if errorFamily.hasFlatErrorEnvelope(in: obj) {
         throw attempt.decodeEmbeddedError(from: obj)
       } else {
         rawItems = []
@@ -397,8 +401,8 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
     if rawItems.count == 1,
       let first = rawItems[0].objectValue,
       modelIdentity(in: first, resourcePrefix: resourcePrefix) == nil,
-      RemoteHTTPClient.hasCancellationStatus(in: first) || RemoteHTTPClient.hasFailureStatus(in: first)
-        || RemoteHTTPClient.hasExplicitEmbeddedError(in: first) || RemoteHTTPClient.hasFlatErrorEnvelope(in: first)
+      errorFamily.hasCancellationStatus(in: first) || errorFamily.hasFailureStatus(in: first)
+        || errorFamily.hasExplicitEmbeddedError(in: first) || errorFamily.hasFlatErrorEnvelope(in: first)
     {
       throw attempt.decodeEmbeddedError(from: first)
     }

@@ -444,10 +444,10 @@ struct OpenAIChatCompletionsTests {
       Issue.record("Expected RemoteModelError.serverError without retry")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {
-        #expect(statusCode == 503)
+        #expect(statusCode == nil)
         #expect(providerCode == "overloaded")
       } else {
-        Issue.record("Expected serverError(503), got \(error)")
+        Issue.record("Expected serverError(nil), got \(error)")
       }
     }
     #expect(stalledController.isCancelled == true)
@@ -503,13 +503,13 @@ struct OpenAIChatCompletionsTests {
     )
     do {
       try await LanguageModelSession(model: flatSSEModel).respond(to: "Hello")
-      Issue.record("Expected RemoteModelError.serverError(503) for flat untagged SSE error")
+      Issue.record("Expected RemoteModelError.serverError(nil) for flat untagged SSE error")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {
-        #expect(statusCode == 503)
+        #expect(statusCode == nil)
         #expect(providerCode == "overloaded")
       } else {
-        Issue.record("Expected serverError(503), got \(error)")
+        Issue.record("Expected serverError(nil), got \(error)")
       }
     }
     #expect(flatSSEController.isCancelled == true)
@@ -560,10 +560,10 @@ struct OpenAIChatCompletionsTests {
       Issue.record("Expected RemoteModelError.serverError without retry")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {
-        #expect(statusCode == 503)
+        #expect(statusCode == nil)
         #expect(providerCode == "overloaded")
       } else {
-        Issue.record("Expected serverError(503), got \(error)")
+        Issue.record("Expected serverError(nil), got \(error)")
       }
     }
     #expect(noRetryTransport.recordedRequests.count == 1)
@@ -602,45 +602,59 @@ struct OpenAIChatCompletionsTests {
     )
     do {
       try await LanguageModelSession(model: guardModel).respond(to: "Hello")
-      Issue.record("Expected RemoteModelError.responseInterrupted without retry")
+      Issue.record("Expected RemoteModelError.providerError without retry")
     } catch let error as RemoteModelError {
-      if case .responseInterrupted(let code, let message) = error {
+      if case .providerError(let code, let message) = error {
         #expect(code == "invalid_request")
         #expect(error.providerCode == "invalid_request")
         #expect(!message.isEmpty)
       } else {
-        Issue.record("Expected responseInterrupted, got \(error)")
+        Issue.record("Expected providerError, got \(error)")
       }
     }
     #expect(guardTransport.recordedRequests.count == 1)
 
-    // 3b. HTTP 200 flat `type: "api_error"` parameter rejection does not fabricate HTTP 500 or retry.
-    let apiErrorJSON = #"{"type":"api_error","message":"Unsupported parameter: stream_options"}"#
-    let apiErrorTransport = StubHTTPTransport([
-      .json(statusCode: 200, body: apiErrorJSON),
-      .json(statusCode: 200, body: okJSON),
-    ])
-    let apiErrorModel = try RemoteEndpoint.openAI(
-      baseURL: baseURL, authentication: .apiKey("sk-test"), transport: apiErrorTransport,
-    ).chatModel(
-      id: "gpt-5.2",
-      configure: { $0.execution.retryPolicy = .init(maxRetries: 2) },
-    )
-    do {
-      try await LanguageModelSession(model: apiErrorModel).respond(to: "Hello")
-      Issue.record("Expected RemoteModelError.responseInterrupted without retry for HTTP 200 api_error")
-    } catch let error as RemoteModelError {
-      if case .responseInterrupted(let code, let message) = error {
-        #expect(code == "api_error")
-        #expect(error.providerCode == "api_error")
-        #expect(error.statusCode == nil)
-        #expect(!error.isRetryable)
-        #expect(message == "Unsupported parameter: stream_options")
-      } else {
-        Issue.record("Expected responseInterrupted, got \(error)")
+    // 3b. HTTP 200 `type: "api_error"` / `code: "unsupported_parameter"` parameter rejections map to
+    //     non-retryable .providerError without fabricating HTTP 500 or overloading .responseInterrupted.
+    for (body, expectedCode, expectedMessage) in [
+      (
+        #"{"type":"api_error","message":"Unsupported parameter: stream_options"}"#,
+        "api_error",
+        "Unsupported parameter: stream_options",
+      ),
+      (
+        #"{"error":{"type":"api_error","code":"unsupported_parameter","message":"Unsupported parameter: reasoning"}}"#,
+        "unsupported_parameter",
+        "Unsupported parameter: reasoning",
+      ),
+    ] {
+      let apiErrorTransport = StubHTTPTransport([
+        .json(statusCode: 200, body: body),
+        .json(statusCode: 200, body: okJSON),
+      ])
+      let apiErrorModel = try RemoteEndpoint.openAI(
+        baseURL: baseURL, authentication: .apiKey("sk-test"), transport: apiErrorTransport,
+      ).chatModel(
+        id: "gpt-5.2",
+        configure: { $0.execution.retryPolicy = .init(maxRetries: 2) },
+      )
+      do {
+        try await LanguageModelSession(model: apiErrorModel).respond(to: "Hello")
+        Issue.record("Expected RemoteModelError.providerError without retry for HTTP 200 \(expectedCode)")
+      } catch let error as RemoteModelError {
+        if case .providerError(let code, let message) = error {
+          #expect(code == expectedCode)
+          #expect(error.providerCode == expectedCode)
+          #expect(error.statusCode == nil)
+          #expect(!error.isRetryable)
+          #expect(error.description == "Provider error")
+          #expect(message == expectedMessage)
+        } else {
+          Issue.record("Expected providerError, got \(error)")
+        }
       }
+      #expect(apiErrorTransport.recordedRequests.count == 1)
     }
-    #expect(apiErrorTransport.recordedRequests.count == 1)
 
     // 4. Retryable embedded error stops once maxRetries is exhausted (1 initial + 1 retry = 2 requests).
     let maxRetriesTransport = StubHTTPTransport([
@@ -659,10 +673,10 @@ struct OpenAIChatCompletionsTests {
       Issue.record("Expected RemoteModelError.serverError after exhausting maxRetries")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {
-        #expect(statusCode == 503)
+        #expect(statusCode == nil)
         #expect(providerCode == "overloaded")
       } else {
-        Issue.record("Expected serverError(503), got \(error)")
+        Issue.record("Expected serverError(nil), got \(error)")
       }
     }
     #expect(maxRetriesTransport.recordedRequests.count == 2)
@@ -687,11 +701,11 @@ struct OpenAIChatCompletionsTests {
       Issue.record("Expected RemoteModelError.serverError for flat detail HTTP 200 envelope")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, let msg) = error {
-        #expect(statusCode == 503)
+        #expect(statusCode == nil)
         #expect(providerCode == "overloaded")
         #expect(msg == "Gateway overloaded")
       } else {
-        Issue.record("Expected serverError(503), got \(error)")
+        Issue.record("Expected serverError(nil), got \(error)")
       }
     }
     #expect(flatDetailTransport.recordedRequests.count == 1)
@@ -729,13 +743,13 @@ struct OpenAIChatCompletionsTests {
     }
     do {
       try await LanguageModelSession(model: choiceErrorModel).respond(to: "Hello")
-      Issue.record("Expected serverError(503) for message-less type=error envelope")
+      Issue.record("Expected serverError(nil) for message-less type=error envelope")
     } catch let error as RemoteModelError {
       if case .serverError(let statusCode, let providerCode, _, _) = error {
-        #expect(statusCode == 503)
+        #expect(statusCode == nil)
         #expect(providerCode == "overloaded")
       } else {
-        Issue.record("Expected serverError(503), got \(error)")
+        Issue.record("Expected serverError(nil), got \(error)")
       }
     }
     #expect(choiceErrorTransport.recordedRequests.count == 2)

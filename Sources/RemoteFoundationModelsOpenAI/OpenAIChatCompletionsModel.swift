@@ -189,9 +189,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
 
     mutating func ingestSSEEvent(_ event: SSEEvent, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
       let emissions = accumulator.process(event: event, streamExtension: &streamExtension)
-      if let errorPayload = accumulator.wireErrorPayload {
-        throw attempt.decodeEmbeddedError(from: errorPayload)
-      }
+      try throwIfAccumulatedError(attempt: attempt)
       return Self.mapEmissions(emissions)
     }
 
@@ -201,10 +199,17 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
 
     mutating func ingestUnaryJSON(_ root: JSONObject, attempt: RemoteHTTPAttempt) throws -> [OpenAITurnDelta] {
       let emissions = accumulator.ingestNonStreamingJSON(root, streamExtension: &streamExtension)
+      try throwIfAccumulatedError(attempt: attempt)
+      return Self.mapEmissions(emissions)
+    }
+
+    private func throwIfAccumulatedError(attempt: RemoteHTTPAttempt) throws {
       if let errorPayload = accumulator.wireErrorPayload {
         throw attempt.decodeEmbeddedError(from: errorPayload)
       }
-      return Self.mapEmissions(emissions)
+      if let interrupted = accumulator.interruptedMessage {
+        throw RemoteModelError.responseInterrupted(message: interrupted)
+      }
     }
 
     func finalize(
