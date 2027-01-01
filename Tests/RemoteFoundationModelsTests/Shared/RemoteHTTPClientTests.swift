@@ -621,6 +621,10 @@ struct RemoteHTTPClientTests {
         #"{"error":{"code":"invalid_request_error","message":"https://example.test/v1?key=12345 maximum context length is 8192 tokens, requested 9000"}}"#,
       ),
       (
+        WireErrorFamily.openAI,
+        #"{"error":{"code":"invalid_request_error","message":"The input token count (9000) exceeds the maximum number of tokens allowed (8192)"}}"#,
+      ),
+      (
         WireErrorFamily.gemini,
         #"{"error":{"code":"invalid_request","message":"The input token count (9000) exceeds the maximum number of tokens allowed (8192)"}}"#,
       ),
@@ -938,7 +942,7 @@ struct RemoteHTTPClientTests {
         == .remote(
           .incompatibleEndpoint(statusCode: nil, providerCode: "unimplemented", message: "Feature unavailable"))
     )
-    for guardrailCode in ["image_recitation", "language", "image_other"] {
+    for guardrailCode in ["image_recitation", "image_other"] {
       let blocked = RemoteHTTPClient.decodeEmbeddedError(
         from: try JSONObject.parse(#"{"error":{"code":"\#(guardrailCode)","message":"Blocked"}}"#),
         now: fixedNow,
@@ -949,6 +953,15 @@ struct RemoteHTTPClientTests {
           == .guardrailViolation(statusCode: nil, providerCode: guardrailCode, message: "Blocked")
       )
     }
+    let unsupportedLanguage = RemoteHTTPClient.decodeEmbeddedError(
+      from: try JSONObject.parse(#"{"error":{"code":"language","message":"Unsupported language"}}"#),
+      now: fixedNow,
+      errorFamily: .gemini,
+    )
+    #expect(
+      unsupportedLanguage.classification
+        == .remote(.providerError(providerCode: "language", message: "Unsupported language"))
+    )
 
     // 2b. Real HTTP 500 or explicit numeric 500 with "api_error" remains retryable serverError(500)
     let http500APIErrorTransport = StubHTTPTransport([

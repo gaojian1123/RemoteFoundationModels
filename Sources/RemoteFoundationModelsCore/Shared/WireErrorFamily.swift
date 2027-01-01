@@ -32,7 +32,7 @@ extension WireErrorFamily {
     let forbiddenCodes: Set<String>
     let rateLimitCodes: Set<String>
     let contextCodes: Set<String>
-    let contextMessageFragments: [String]
+    let contextMessageAlternatives: [[String]]
     let guardrailCodes: Set<String>
     let timeoutCodes: Set<String>
     let incompatibleEndpointCodes: Set<String>
@@ -57,7 +57,10 @@ extension WireErrorFamily {
       forbiddenCodes: ["forbidden", "permission_denied"],
       rateLimitCodes: ["rate_limit_exceeded", "too_many_requests"],
       contextCodes: ["context_length_exceeded", "string_above_max_length"],
-      contextMessageFragments: ["maximum context length"],
+      contextMessageAlternatives: [
+        ["maximum context length"],
+        ["input token count", "exceeds the maximum number of tokens"],
+      ],
       guardrailCodes: ["content_filter", "content_policy_violation"],
       timeoutCodes: ["timeout", "deadline_exceeded"],
       incompatibleEndpointCodes: ["not_found", "model_not_found"],
@@ -79,9 +82,9 @@ extension WireErrorFamily {
       forbiddenCodes: ["permission_denied"],
       rateLimitCodes: ["rate_limit_exceeded", "too_many_requests"],
       contextCodes: ["context_length_exceeded"],
-      contextMessageFragments: ["input token count", "exceeds the maximum number of tokens"],
+      contextMessageAlternatives: [["input token count", "exceeds the maximum number of tokens"]],
       guardrailCodes: [
-        "safety", "recitation", "language", "prohibited_content", "spii", "blocklist",
+        "safety", "recitation", "prohibited_content", "spii", "blocklist",
         "image_safety", "image_prohibited_content", "image_recitation", "image_other", "content_blocked",
       ],
       timeoutCodes: ["deadline_exceeded", "timeout"],
@@ -293,9 +296,9 @@ extension WireErrorFamily {
         providerCode: effectiveCode, message: message,
       )
     }
-    // 5. Context window exceeded (retains one minimal prose check + integer extraction required by FoundationModels).
+    // 5. Context window exceeded (retains minimal prose checks + integer extraction required by FoundationModels).
     if !loweredCodes.isDisjoint(with: rules.contextCodes)
-      || rules.contextMessageFragments.allSatisfy(loweredMessage.contains)
+      || rules.contextMessageAlternatives.contains(where: { $0.allSatisfy(loweredMessage.contains) })
     {
       let (contextSize, tokenCount) = Self.parseContextTokens(from: loweredMessage)
       return .contextSizeExceeded(
