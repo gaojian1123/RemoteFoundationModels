@@ -197,7 +197,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
   /// Model identifier at the remote endpoint.
   public let id: String
   let endpoint: GeminiEndpoint
-  /// Features and file inputs, defaulting to `ModelSupport.geminiInteractions`.
+  /// Features, file inputs, and data outputs, defaulting to `ModelSupport.geminiInteractions`.
   public let support: ModelSupport
   /// Server-executed hosted tools authorized for this model.
   public let hostedTools: [HostedTool]

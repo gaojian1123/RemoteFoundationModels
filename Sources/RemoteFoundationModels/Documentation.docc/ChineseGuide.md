@@ -104,7 +104,9 @@ let chat = endpoint.chatModel(id: modelID, support: support)
 
 `supportsDataAttachmentType(_:)` 只根据本地声明和编码能力判断，不探测服务器。图像由 ``ModelSupport/capabilities`` 中的 `.vision` 控制，在 `configure` 闭包中通过 `@dynamicMemberLookup` 转发的 `$0.imageEncoding`（对应 `options.imageEncoding`）只决定如何编码。
 
-工具返回的附件也要符合消息角色的要求。Chat Completions 的工具结果只能包含文本（包括用 `.utf8Text` 声明的文本文件）。Responses 和 Gemini Interactions 还可以接收模型支持的图像及已声明的文档。详见[图像与文件附件](doc:ImageAndFileAttachments)。
+工具返回的附件也要符合消息角色的要求。Chat Completions 的工具结果只能包含文本（包括用 `.utf8Text` 声明的文本文件）。Responses 和 Gemini Interactions 还可以接收模型支持的图像及已声明的文档和音频。详见[图像与文件附件](doc:ImageAndFileAttachments)。
+
+模型生成的图片、音频、引用和托管工具结果通过 `Transcript.DataEntry` 交付。``ModelSupport/dataOutputs`` 声明模型可以交付哪些类型，不会授权托管工具，也不决定这一轮要生成什么。详见[数据输出与托管工具](doc:DataEntriesAndHostedTools)。
 
 ## 判断失败后是否重试
 
@@ -112,6 +114,8 @@ let chat = endpoint.chatModel(id: modelID, support: support)
 
 - **返回值或工具参数不符合约束**：遇到 `GeneratedContent.ParsingError` 时，先检查输入和 `@Guide`，例如订单数量是否超出允许范围。
 - **收到 HTTP 429**：推理时，临时限流和配额耗尽都可能返回这个状态码。临时限流可以按策略退避重试；遇到 `RemoteModelError.quotaExceeded` 则需要先处理额度问题。
+- **传输失败**：推理时，临时断网等 `RemoteModelError.networkUnavailable` 错误可以按策略重试。`RemoteModelError.transportFailure` 不会自动重试，应先检查 TLS、证书或自定义传输实现。
+- **服务端返回错误但没有失败状态码**：即使 HTTP 请求成功，响应正文或流式事件也可能包含错误。无法归入已知类别且没有对应 HTTP 错误状态码时，适配器会抛出 `RemoteModelError.providerError`。此时 `statusCode` 为 `nil`，不会自动重试。
 - **流式响应中断**：一旦调用方收到文本、推理、数据输出或工具调用（或发起有副作用的托管容器执行），适配器就不再自动重试。不要无条件重发整轮请求，以免重复输出或重复执行工具。
 
 如果应用要自行管理重试，在模型工厂的 `configure` 闭包中设置 `$0.execution.retryPolicy = .disabled`（``RemoteModelConfiguration`` 通过 `@dynamicMemberLookup` 将协议 `options` 的可变属性直接转发到 `$0`，并可在同一闭包中设置 `$0.tokenUsageObserver`）。模型发现使用独立的重试策略，可用 `try await endpoint.listModels(retryPolicy: .disabled)` 关闭。详见[错误处理与重试](doc:ErrorHandlingAndRetries)。

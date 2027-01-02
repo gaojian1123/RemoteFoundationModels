@@ -19,7 +19,7 @@ Apple `FoundationModels` adapters for official OpenAI and Google Gemini inferenc
 
 `RemoteFoundationModels` bridges Apple's OS 27 `FoundationModels` (`LanguageModel` and `LanguageModelExecutor`) to official OpenAI and Google Gemini inference APIs—as well as OpenRouter, DeepSeek, Ollama, vLLM, and custom OpenAI-compatible gateways—across iOS, macOS, tvOS, visionOS, and watchOS without importing `UIKit` or `AppKit`.
 
-Three concrete, non-generic protocol adapters conform directly to `LanguageModel` and plug into `LanguageModelSession` for text streaming, tool calling, `@Generable` structured output, reasoning, and native image attachments. On OS 27.2+, each adapter provides a file input preset that includes UTF-8 text files and PDFs. Pass ``ModelSupport`` to customize it for your model and endpoint.
+Three concrete, non-generic protocol adapters conform directly to `LanguageModel` and plug into `LanguageModelSession` for text streaming, tool calling, `@Generable` structured output, reasoning, and native image attachments. On OS 27.2+ with the Xcode 27.2+ SDK, each adapter's ``ModelSupport`` preset declares file inputs (including UTF-8 text and PDF) and data outputs. See <doc:DataEntriesAndHostedTools> for the media, citations, and hosted-tool results each adapter can deliver.
 
 - ``OpenAIResponsesModel`` for the official OpenAI Responses API, OpenRouter Responses, DeepSeek, Ollama, vLLM, and compatible stateless Responses gateways.
 - ``OpenAIChatCompletionsModel`` for the official OpenAI Chat Completions API, OpenRouter Chat, DeepSeek, Ollama, vLLM, and compatible Chat gateways.
@@ -200,6 +200,9 @@ let routed = openRouter.responsesModel(
 - ``ModelSupport/DataOutput``
 - ``ModelSupport/ImageOutputFormat``
 - ``ModelSupport/AudioOutputFormat``
+- ``UniformTypeIdentifiers/UTType/remoteLinearPCM``
+- ``UniformTypeIdentifiers/UTType/remoteResponseCitations``
+- ``UniformTypeIdentifiers/UTType/remoteHostedToolOutput``
 
 ### Image, Audio, and File Attachments
 

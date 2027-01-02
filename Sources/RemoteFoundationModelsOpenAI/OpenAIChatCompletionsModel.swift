@@ -55,7 +55,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
   /// Model identifier at the remote endpoint.
   public let id: String
   let endpoint: OpenAIEndpoint
-  /// Features and file inputs, defaulting to `ModelSupport.openAIChatCompletions`.
+  /// Features, file inputs, and data outputs, defaulting to `ModelSupport.openAIChatCompletions`.
   public let support: ModelSupport
   /// Chat Completions protocol options.
   public let options: Options

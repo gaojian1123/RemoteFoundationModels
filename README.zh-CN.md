@@ -23,13 +23,15 @@
 
 **环境要求**：Swift 6.4+ · Xcode 27.0+（tvOS 需 27.3+）· iOS 27.0+ · macOS 27.0+ · tvOS 27.0+ · visionOS 27.0+ · watchOS 27.0+
 
-**Xcode**：打开 **File → Add Package Dependencies...**，输入 `https://github.com/gaojian1123/RemoteFoundationModels.git`，选择 **Branch**（`main`），将 `RemoteFoundationModels` 添加到你的目标。
+部署目标与构建所用的 SDK 是两个不同的要求。Xcode 27.0 的 tvOS SDK 将 `FoundationModels.Transcript` 标为不可用。要为 tvOS 27.0 构建，请使用 Xcode 27.3 或更高版本。
+
+**Xcode**：打开 **File → Add Package Dependencies...**，输入 `https://github.com/gaojian1123/RemoteFoundationModels.git`，选择 **Up to Next Minor Version**，起始版本填 `0.16.0`，将 `RemoteFoundationModels` 添加到你的目标。
 
 **Swift Package Manager**：在 `Package.swift` 中添加包依赖并链接 `RemoteFoundationModels`：
 
 ```swift
 dependencies: [
-  .package(url: "https://github.com/gaojian1123/RemoteFoundationModels.git", branch: "main"),
+  .package(url: "https://github.com/gaojian1123/RemoteFoundationModels.git", .upToNextMinor(from: "0.16.0")),
 ],
 targets: [
   .target(
@@ -41,7 +43,7 @@ targets: [
 ]
 ```
 
-本页示例基于 `main`，可能使用尚未发布的 API。安装[正式版](https://github.com/gaojian1123/RemoteFoundationModels/releases)时，请参考对应标签下的 README。`1.0` 之前的次版本可能包含破坏性变更，建议选择 **Up to Next Minor Version**，或将 `branch: "main"` 换成 `.upToNextMinor(from: "<版本号>")`。
+这个范围会接收 `0.16.x` 的修复，不会自动升级到可能包含破坏性变更的 `0.17.0`。跨次版本升级前，请先查看[发布说明](https://github.com/gaojian1123/RemoteFoundationModels/releases)。`1.0.0` 发布后，在 Xcode 中选择 **Up to Next Major Version**，或在 SwiftPM 中使用 `from: "1.0.0"`，即可接收兼容的 `1.x` 更新。
 
 ## 快速开始
 

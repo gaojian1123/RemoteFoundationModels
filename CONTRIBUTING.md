@@ -54,9 +54,26 @@ To run only the fast cross-platform static guardrails (including self-tests) and
 
 Individual stages can also be run with `--self-test`, `--test`, `--release`, `--docc`, or `--platforms` (pass `--clean` to clear cached Xcode derived data under `.build/xcode-check`).
 
+For public reference docs, inspect the page in `RemoteFoundationModels.doccarchive`, not just the defining module's archive. Re-exported symbols can lose their source comments in the public symbol graph. If the public page lacks an abstract, add a [DocC documentation extension](Sources/RemoteFoundationModels/Documentation.docc/OpenAIResponsesModel-support.md) in the public catalog and verify the rendered page.
+
 On pull requests and pushes to `main`, CI skips macOS when changes are limited to root-level Markdown files, Markdown files under `docs/`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/*.yml`, or `.github/instructions/**/*.instructions.md`. If all changes are under `Sources/RemoteFoundationModels/Documentation.docc/`, macOS runs only `./scripts/check.sh --docc`. All other changes, including mixed or unclassified changes, run the full suite.
 
 Scheduled and manual runs always use the full suite. The PR label check runs independently.
+
+### Public API compatibility
+
+After full verification, CI compares the macOS Swift API with GitHub's latest stable release. Release candidates don't move this baseline. The check reports source breaks against `0.x` and fails on them from the first stable `1.0.0` baseline onward. A missing tag, build failure, or unreadable module fails the check in either mode.
+
+To rehearse the `1.x` gate locally, fetch the release tag and use `--strict`:
+
+```bash
+git fetch origin tag 0.16.0
+python3 scripts/check-api.py --strict 0.16.0
+```
+
+The script builds both revisions with the same Xcode toolchain and passes every target in the released library product to `swift-api-digester`, including the modules re-exported by `RemoteFoundationModels`. It checks source declarations, not binary compatibility, behavior, or APIs exclusive to other platforms. Review those separately.
+
+For `1.0.0-rc.1`, run the strict comparison against the latest `0.x` release and try the candidate from a consuming app before freezing the API. Mark the candidate as a **pre-release** on GitHub. Switch both README installation examples to `from: "1.0.0"` and **Up to Next Major Version** for the stable release, not the candidate.
 
 ### Live smoke tests
 
@@ -74,6 +91,16 @@ RFM_LIVE_TESTS=1 swift test --filter GeminiLiveSmokeTests
 
 # OS 27.2+: synthetic text on Chat; synthetic text and a bundled DOCX on Responses and Interactions
 RFM_LIVE_TESTS=1 swift test --filter FileAttachmentLiveTests
+
+# Opt-in media checks (OS and Xcode 27.2+). Run each separately; generation and search can incur charges.
+RFM_LIVE_TESTS=1 swift test --filter DataEntryLiveTests/liveResponsesImageGenerationAndEdit
+RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_RESPONSES_AUDIO_MODEL="gpt-6.3-astra" swift test --filter DataEntryLiveTests/liveResponsesAudioInput
+RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_AUDIO_MODEL="gpt-audio-1.5" swift test --filter DataEntryLiveTests/liveOpenAIAudioOutputAndInputRoundTrip
+RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_PCM_MODEL="gpt-audio-1.5" swift test --filter DataEntryLiveTests/liveChatStreamingAudio
+RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_SEARCH_MODEL="gpt-5-search-api" swift test --filter DataEntryLiveTests/liveChatWebSearch
+RFM_LIVE_TESTS=1 swift test --filter DataEntryLiveTests/liveGeminiTTSAndAudioInput
+RFM_LIVE_TESTS=1 RFM_LIVE_GEMINI_IMAGE_MODEL="gemini-3.1-flash-image" swift test --filter DataEntryLiveTests/liveGeminiImageGenerationAndStatelessEdit
+RFM_LIVE_TESTS=1 RFM_LIVE_GEMINI_GROUNDING_MODEL="gemini-3.1-flash-lite" swift test --filter DataEntryLiveTests/liveGeminiGrounding
 
 # A single stateless Responses prompt on a third-party or local gateway
 RFM_LIVE_TESTS=1 \
@@ -106,6 +133,8 @@ RFM_LIVE_TESTS=1 RFM_LIVE_VLLM_MODEL="Qwen/Qwen3-8B" swift test --filter VLLMLiv
 - **OpenAI**: The default model is `gpt-6-luna`. Set `RFM_LIVE_OPENAI_MODEL` to override it. Smoke and structured output tests allow 1,024 output tokens on the default model and 16 on other models. Set `RFM_LIVE_OPENAI_BASE_URL` to the full API prefix, including `/v1` if required. The `OpenAILiveSmokeTests` filter excludes the structured output and file attachment suites.
 - **Gemini**: Override the model with `RFM_LIVE_GEMINI_MODEL` and the service root or proxy prefix with `RFM_LIVE_GEMINI_BASE_URL`. Omit the API version; the endpoint appends it.
 - **File attachments**: The suite checks for reference codes that appear only in the synthetic files. It makes one request per configured adapter, with retries and Gemini continuations disabled and up to 1,024 output tokens. It doesn't read personal files.
+- **Responses images**: The default follow-up describes the generated PNG. Set `RFM_LIVE_OPENAI_IMAGE_EDIT=1` to request a second, billable image using a transparent center mask instead. The test checks that the image bytes change, not the visual result.
+- **Audio and grounding**: Responses sends a synthetic tone in two separate prompts (WAV and raw PCM). Chat's WAV round-trip and PCM16 streaming tests are independent. Gemini grounding runs Google Search, URL context, and Maps separately. Chat web search and Gemini Google Search require a URL citation that resolves to a nonempty UTF-8 span. A skipped or quota-blocked case is not evidence of endpoint support.
 - **Responses gateway**: Both `RFM_LIVE_RESPONSES_BASE_URL` (full API prefix) and `RFM_LIVE_RESPONSES_MODEL` are required. Set `RFM_LIVE_RESPONSES_API_KEY` only if the gateway needs authentication. A missing or blank key selects `.none`; the suite never falls back to `RFM_LIVE_OPENAI_API_KEY`.
 - **OpenRouter (`RemoteFoundationModelsOpenAICompatibleTests/Live`)**: Requires `RFM_LIVE_OPENROUTER_API_KEY`. Optional overrides: `RFM_LIVE_OPENROUTER_MODEL` (default `openai/gpt-4o-mini`), `RFM_LIVE_OPENROUTER_FALLBACK_MODEL` (default `google/gemini-2.5-flash`), `RFM_LIVE_OPENROUTER_PROVIDER` (sets `order`/`only` slugs in the full 13-field `provider` test), `RFM_LIVE_OPENROUTER_REGION` (`global` | `eu` | `us`), `RFM_LIVE_OPENROUTER_BASE_URL` (custom proxy prefix), `RFM_LIVE_OPENROUTER_REFERER`, `RFM_LIVE_OPENROUTER_TITLE`, `RFM_LIVE_OPENROUTER_REASONING_MODEL` (enables the pinned `:nitro` multi-turn `reasoning_details` tool replay check), and `RFM_LIVE_OPENROUTER_FAILOVER_PRIMARY_MODEL` (enables the cross-model `models` failover check; set to a valid model ID that fails for your key/region so the test verifies failover to `RFM_LIVE_OPENROUTER_FALLBACK_MODEL`).
 - **DeepSeek (`RemoteFoundationModelsOpenAICompatibleTests/Live`)**: Requires `RFM_LIVE_DEEPSEEK_API_KEY`. Optional overrides: `RFM_LIVE_DEEPSEEK_BASE_URL` (default `https://api.deepseek.com`), `RFM_LIVE_DEEPSEEK_MODEL` (default `deepseek-flash`), `RFM_LIVE_DEEPSEEK_REASONER_MODEL` (default `deepseek-flash`), and `RFM_LIVE_DEEPSEEK_RUN_RESPONSES=1` (enables the DeepSeek Responses `reasoning_text` tool loop check).
@@ -114,11 +143,13 @@ RFM_LIVE_TESTS=1 RFM_LIVE_VLLM_MODEL="Qwen/Qwen3-8B" swift test --filter VLLMLiv
 
 ## Versioning & API Stability
 
-`RemoteFoundationModels` follows [Semantic Versioning](https://semver.org/) and is currently in pre-`1.0` (`0.x`) development:
+`RemoteFoundationModels` follows [Semantic Versioning](https://semver.org/). Compare changes against the latest published release, including documented behavior and public Swift signatures.
 
-- **Minor releases (`0.x.0`)** may introduce breaking public API changes as the surface is refined. Prefer clean, cohesive APIs over keeping compatibility shims or deprecated aliases, and label breaking pull requests with `breaking-change` so [.github/release.yml](.github/release.yml) groups them under **Breaking Changes** in release notes.
-- **Patch releases (`0.x.y`)** remain source-compatible (bug fixes, documentation, and internal improvements).
-- Starting with `1.0.0`, breaking public API changes will require a new major version.
+- **Patch releases** preserve source compatibility and fix bugs without changing the public contract.
+- **Before `1.0.0`**, minor releases may introduce breaking changes. Prefer a cohesive API over temporary compatibility shims.
+- **Starting with `1.0.0`**, minor releases may add compatible functionality. Keep existing call sites working. When replacing a public declaration, retain and deprecate it with `@available(*, deprecated, renamed: "...")` or a `message:` pointing to the replacement. Reserve removal and other breaking changes for the next major release.
+
+Label breaking pull requests `breaking-change` so [.github/release.yml](.github/release.yml) lists them under **Breaking Changes**. The label does not override the compatibility rules above.
 
 ## License
 

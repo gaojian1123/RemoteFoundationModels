@@ -68,7 +68,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
   /// Model identifier at the remote endpoint.
   public let id: String
   let endpoint: OpenAIEndpoint
-  /// Features and file inputs, defaulting to `ModelSupport.openAIResponses`.
+  /// Features, file inputs, and data outputs, defaulting to `ModelSupport.openAIResponses`.
   public let support: ModelSupport
   /// Server-executed hosted tools authorized for this model.
   public let hostedTools: [HostedTool]

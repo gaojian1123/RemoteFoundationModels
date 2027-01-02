@@ -1,7 +1,10 @@
 #if canImport(FoundationModels, _version: 2.1.14)
+  import CoreGraphics
   import Foundation
   import FoundationModels
+  import ImageIO
   import RemoteFoundationModels
+  import RemoteFoundationModelsTestSupport
   import Testing
   import UniformTypeIdentifiers
 
@@ -20,6 +23,21 @@
     private static func envModel(_ key: String) -> String? {
       let raw = (ProcessInfo.processInfo.environment[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       return raw.isEmpty ? nil : raw
+    }
+
+    @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
+    private func requireURLCitation(in entries: some Sequence<Transcript.Entry>, text: String) throws {
+      var foundSpan = false
+      for case .data(let entry) in entries where entry.contentType == .remoteResponseCitations {
+        for citation in try ResponseCitations(entry).citations {
+          guard case .url = citation.kind else { continue }
+          if citation.utf8StartIndex == nil, citation.utf8EndIndex == nil { continue }
+          let validSpan = citation.range(in: text)?.isEmpty == false
+          try #require(validSpan, "Invalid UTF-8 range in a URL citation")
+          foundSpan = true
+        }
+      }
+      #expect(foundSpan, "Expected at least one URL citation with a UTF-8 range")
     }
 
     // MARK: - OpenAI Responses
@@ -115,34 +133,66 @@
       #expect(hasPairedMarker)
     }
 
+    private func centerMaskPNG() throws -> Data {
+      let context = try #require(
+        CGContext(
+          data: nil, width: 1024, height: 1024, bitsPerComponent: 8, bytesPerRow: 0,
+          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue,
+        ))
+      context.fill(CGRect(x: 0, y: 0, width: 1024, height: 1024))
+      context.clear(CGRect(x: 128, y: 128, width: 768, height: 768))
+      let data = NSMutableData()
+      let destination = try #require(CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
+      CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+      try #require(CGImageDestinationFinalize(destination))
+      return data as Data
+    }
+
     @Test(
-      "Live Responses progressive image_generation and stateless follow-up via Attachment(generatedImage)",
+      "Live Responses image generation and stateless reuse with optional masked editing",
       .enabled(if: OpenAILiveSmokeEnvironment.isEnabled),
     )
     func liveResponsesImageGenerationAndEdit() async throws {
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
 
-      let model = try OpenAILiveSmokeEnvironment.endpoint.responsesModel(
+      let edit = ProcessInfo.processInfo.environment["RFM_LIVE_OPENAI_IMAGE_EDIT"] == "1"
+      let endpoint = try OpenAILiveSmokeEnvironment.endpoint(transport: StatelessLiveTransport())
+      let model = endpoint.responsesModel(
         id: OpenAILiveSmokeEnvironment.modelID,
         hostedTools: [
           .imageGeneration(.init(size: "1024x1024", quality: .low, outputFormat: .png, partialImages: 1))
         ],
-      ) { $0.execution = execution }
+      ) {
+        $0.execution = execution
+        if edit { $0.imageEncoding = .losslessPNG }
+      }
       let session = LanguageModelSession(model: model)
       let first = try await session.respond(
         to: "Generate a simple minimalist red circle icon on a white background.",
         metadata: OpenAIResponsesModel.TurnControls(toolChoice: .hostedTool(.imageGeneration)).requestMetadata,
       )
 
-      let firstImages = try first.transcriptEntries.compactMap { entry -> GeneratedImage? in
-        guard case .data(let d) = entry, d.contentType.conforms(to: .image) else { return nil }
-        return try GeneratedImage(d)
-      }
-      let generated = try #require(firstImages.first)
-      #expect(generated.isPartial == false)
-      #expect(generated.data.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+      #expect(first.usage.input.totalTokenCount > 0)
+      let generated = try finalPNG(in: first.transcriptEntries)
 
-      // Stateless follow-up reusing the generated image explicitly via Attachment(generated).
+      if edit {
+        let controls = OpenAIResponsesModel.TurnControls(
+          toolChoice: .hostedTool(.imageGeneration), imageGenerationMask: .pngData(try centerMaskPNG()),
+        )
+        let edited = try await session.respond(metadata: controls.requestMetadata) {
+          "Replace the red circle in the center with a blue square. Keep the white background."
+          Attachment(generated)
+        }
+        let result = try finalPNG(in: edited.transcriptEntries)
+        if let action = result.action {
+          let isEdit = action == "edit"
+          #expect(isEdit, "Expected an image edit action")
+        }
+        let changed = result.data != generated.data
+        #expect(changed, "The masked edit returned the original image")
+        return
+      }
+
       let described = try await session.respond(
         options: GenerationOptions(maximumResponseTokens: 1024),
         metadata: OpenAIResponsesModel.TurnControls(disabledHostedTools: [.imageGeneration]).requestMetadata,
@@ -151,6 +201,49 @@
         Attachment(generated)
       }
       #expect(!described.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
+    private func finalPNG(in entries: some Sequence<Transcript.Entry>) throws -> GeneratedImage {
+      let images = try entries.compactMap { entry -> GeneratedImage? in
+        guard case .data(let data) = entry, data.contentType.conforms(to: .image) else { return nil }
+        return try GeneratedImage(data)
+      }
+      try #require(images.count == 1)
+      let image = try #require(images.first)
+      try #require(!image.isPartial)
+      try #require(image.contentType == .png)
+      try #require(image.data.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+      return image
+    }
+
+    @Test(
+      "Live Responses accepts a synthetic tone as WAV or raw PCM",
+      .enabled(if: OpenAILiveSmokeEnvironment.isEnabled && envModel("RFM_LIVE_OPENAI_RESPONSES_AUDIO_MODEL") != nil),
+      arguments: [ModelSupport.AudioInputFormat.wav, .linearPCM],
+    )
+    func liveResponsesAudioInput(format: ModelSupport.AudioInputFormat) async throws {
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      let modelID = try #require(Self.envModel("RFM_LIVE_OPENAI_RESPONSES_AUDIO_MODEL"))
+      let endpoint = try OpenAILiveSmokeEnvironment.endpoint(transport: StatelessLiveTransport())
+      let model = endpoint.responsesModel(id: modelID) { $0.execution = execution }
+      let rate = 16_000
+      let samples = (0..<rate).map { i in
+        Int16(8_000 * sin(2 * .pi * 440 * Double(i) / Double(rate))).littleEndian
+      }
+      let pcm = samples.withUnsafeBytes { Data($0) }
+      let audio = GeneratedAudio(contentType: .remoteLinearPCM, data: pcm, sampleRate: rate)
+      let attachment =
+        format == .wav
+        ? Attachment(data: try audio.wavData(), contentType: .wav)
+        : Attachment(linearPCMData: pcm, sampleRate: rate)
+      let response = try await LanguageModelSession(model: model).respond {
+        "Classify the audio as speech, tone or silence. Reply with just one word."
+        attachment
+      }
+      let answer = response.content.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+      let recognizedTone = answer.lowercased() == "tone"
+      #expect(recognizedTone, "Expected the synthetic tone to be recognized")
     }
 
     // MARK: - OpenAI Chat Completions Audio & Search (opt-in model env overrides)
@@ -175,7 +268,7 @@
       let generatedAudio = try #require(
         spoken.transcriptEntries.compactMap { entry -> GeneratedAudio? in
           guard case .data(let d) = entry, d.contentType.conforms(to: .audio) else { return nil }
-          return try? GeneratedAudio(d)
+          return try GeneratedAudio(d)
         }.first
       )
       #expect(generatedAudio.contentType == .wav)
@@ -186,7 +279,51 @@
         "Transcribe the exact words spoken in this audio clip."
         Attachment(generatedAudio)
       }
-      #expect(chatHeard.content.lowercased().contains("cedar"))
+      let recognizedMarker = chatHeard.content.lowercased().contains("cedar")
+      #expect(recognizedMarker, "WAV round-trip lost the spoken marker")
+    }
+
+    private struct StreamingChatTransport: HTTPTransport {
+      func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+        let body = try TestJSON.parse(try #require(request.body))
+        try #require(body["stream"] == .bool(true))
+        try #require(body["audio"]?["format"] == .string("pcm16"))
+        let response = try await HTTPTransports.shared.send(request)
+        if (200..<300).contains(response.statusCode) {
+          #expect(response.headers["Content-Type"]?.lowercased().hasPrefix("text/event-stream") == true)
+        }
+        return response
+      }
+    }
+
+    @Test(
+      "Live Chat PCM16 audio streams into one entry and a spoken transcript",
+      .enabled(if: OpenAILiveSmokeEnvironment.isEnabled && envModel("RFM_LIVE_OPENAI_PCM_MODEL") != nil),
+    )
+    func liveChatStreamingAudio() async throws {
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      let id = try #require(Self.envModel("RFM_LIVE_OPENAI_PCM_MODEL"))
+      let endpoint = try OpenAILiveSmokeEnvironment.endpoint(transport: StreamingChatTransport())
+      let model = endpoint.chatModel(id: id) { $0.execution = execution }
+      let controls = OpenAIChatCompletionsModel.TurnControls(audio: .set(.init(voice: "alloy", format: .pcm16)))
+      let spoken = try await LanguageModelSession(model: model).respond(
+        to: "Say only these two words out loud: hello cedar",
+        options: GenerationOptions(maximumResponseTokens: 256),
+        metadata: controls.requestMetadata,
+      )
+      let clips = try spoken.transcriptEntries.compactMap { entry -> GeneratedAudio? in
+        guard case .data(let data) = entry, data.contentType == .remoteLinearPCM else { return nil }
+        return try GeneratedAudio(data)
+      }
+      try #require(clips.count == 1)
+      let clip = try #require(clips.first)
+      #expect(!clip.data.isEmpty && clip.data.count.isMultiple(of: 2))
+      #expect(clip.bitsPerSample == 16)
+      let transcript = try #require(clip.transcript)
+      let recognizedMarker = transcript.lowercased().contains("cedar")
+      let includesTranscript = spoken.content.contains(transcript)
+      #expect(recognizedMarker, "PCM16 transcript lost the spoken marker")
+      #expect(includesTranscript, "Response text did not include the spoken transcript")
     }
 
     @Test(
@@ -202,13 +339,55 @@
         $0.webSearch = .init(searchContextSize: .low)
       }
       let response = try await LanguageModelSession(model: model).respond(
-        to: "What is the official website URL for the Swift programming language? Answer in one sentence.",
+        to: "Search the web for the official Swift website. Cite the source inline in one sentence.",
         options: GenerationOptions(maximumResponseTokens: 256),
       )
       #expect(!response.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      try requireURLCitation(in: response.transcriptEntries, text: response.content)
     }
 
     // MARK: - Gemini Interactions
+
+    @Test(
+      "Live Gemini grounding delivers the requested tool result",
+      .enabled(if: GeminiLiveSmokeEnv.isEnabled && envModel("RFM_LIVE_GEMINI_GROUNDING_MODEL") != nil),
+      arguments: [GeminiInteractionsModel.HostedTool.googleSearch(), .urlContext, .googleMaps()],
+    )
+    func liveGeminiGrounding(tool: GeminiInteractionsModel.HostedTool) async throws {
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      let id = try #require(Self.envModel("RFM_LIVE_GEMINI_GROUNDING_MODEL"))
+      let prompt: String
+      switch tool {
+      case .googleSearch:
+        prompt = "Use Google Search for the latest Swift release on swift.org. Cite the source inline."
+      case .urlContext: prompt = "Use URL context to summarize https://www.swift.org/ in one sentence."
+      case .googleMaps: prompt = "Use Google Maps to find the Eiffel Tower in Paris and give its address."
+      default:
+        Issue.record("Expected a grounding tool")
+        return
+      }
+      let model = try Self.geminiEndpoint().interactionsModel(id: id, hostedTools: [tool]) {
+        $0.execution = execution
+        $0.thinkingSummaries = .none
+        $0.maxContinuations = 0
+      }
+      let response = try await LanguageModelSession(model: model).respond(to: Prompt(prompt))
+      var foundResult = false
+      for case .data(let entry) in response.transcriptEntries where entry.contentType == .remoteHostedToolOutput {
+        let output = try HostedToolOutput(entry)
+        try #require(!output.isError)
+        switch (tool, output.kind) {
+        case (.googleSearch, .webSearch(let search)) where !search.sources.isEmpty: foundResult = true
+        case (.urlContext, .urlContext(let context)) where !context.entries.isEmpty: foundResult = true
+        case (.googleMaps, .googleMaps(let maps)) where !maps.places.isEmpty: foundResult = true
+        default: break
+        }
+      }
+      #expect(foundResult, "Expected a populated result for the selected grounding tool")
+      if case .googleSearch = tool {
+        try requireURLCitation(in: response.transcriptEntries, text: response.content)
+      }
+    }
 
     @Test(
       "Live Gemini pure-audio TTS streaming and inline WAV audio input round-trip",
@@ -314,7 +493,10 @@
         guard case .data(let d) = entry, d.contentType.conforms(to: .image) else { return nil }
         return try GeneratedImage(d)
       }
-      #expect(!images2.isEmpty)
+      let img2 = try #require(images2.first)
+      #expect(!img2.data.isEmpty)
+      let changed = img2.data != img1.data
+      #expect(changed, "The follow-up returned the original image")
     }
   }
 #endif
