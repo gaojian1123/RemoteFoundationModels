@@ -1798,6 +1798,7 @@ struct OpenAIHostedToolsAndMediaTests {
       .webSearch(.init(wireType: "image_generation", includesSources: false)),
       .webSearch(.init(wireType: "function")),
       .webSearch(.init(wireType: "tool_search", includesSources: false)),
+      .webSearch(.init(wireType: "local_shell", includesSources: false)),
       .webSearch(.init(allowedDomains: ["example.org", "  "])),
       .webSearch(.init(blockedDomains: [""])),
       .webSearch(.init(allowedDomains: oversized)),

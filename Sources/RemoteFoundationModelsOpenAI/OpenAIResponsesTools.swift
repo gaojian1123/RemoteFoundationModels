@@ -427,7 +427,7 @@ extension OpenAIResponsesModel {
       private static let otherToolTypes = Set(HostedToolKind.allCases.filter { $0 != .webSearch }.map(\.rawValue))
         .union([
           "function", "custom", "namespace", "tool_search", "computer", "computer_use_preview",
-          "mcp", "clock", "programmatic_tool_calling", "apply_patch", "video_read",
+          "mcp", "clock", "programmatic_tool_calling", "apply_patch", "video_read", "local_shell",
         ])
 
       func validate() throws {
