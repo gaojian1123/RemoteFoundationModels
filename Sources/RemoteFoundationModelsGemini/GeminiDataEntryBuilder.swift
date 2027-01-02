@@ -193,14 +193,13 @@ final class GeminiPendingModelOutput {
     return true
   }
 
-  // A declaration may arrive after the first bytes, and the header itself can span deltas.
+  // Apply the PCM default only after every delta has had a chance to declare the format.
   func finalizedAudio() -> (data: Data, format: ModelSupport.AudioOutputFormat, mimeType: String)? {
     guard let data = audioBuffer.finalize() else { return nil }
     switch audioFormat {
     case .unspecified:
       return (data, .linearPCM, "audio/pcm")
     case .resolved(let format, let mimeType):
-      guard data.isEmpty || format.hasCompatibleHeader(data) else { return nil }
       return (data, format, mimeType)
     case .invalid:
       return nil

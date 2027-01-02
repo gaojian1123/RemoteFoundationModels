@@ -180,7 +180,7 @@ public struct GeneratedImage: Sendable, Hashable {
 
   /// Stable identifier of the underlying transcript data entry.
   public var id: String
-  /// Standard image `UTType` describing ``data``.
+  /// Standard image `UTType` based on the declared format, not a guarantee that ``data`` can be displayed.
   public var contentType: UTType
   /// Verbatim encoded image bytes.
   public var data: Data
@@ -324,7 +324,7 @@ public struct GeneratedAudio: Sendable, Hashable {
 
   /// Stable identifier of the underlying transcript data entry.
   public var id: String
-  /// Standard audio `UTType` or ``linearPCMContentType`` describing ``data``.
+  /// Declared audio `UTType` or ``linearPCMContentType``, not a guarantee that ``data`` can be played.
   public var contentType: UTType
   /// Verbatim encoded or raw PCM audio bytes.
   public var data: Data

@@ -249,20 +249,23 @@ one. If the entire entry omits the format, it defaults to linear PCM. Gemini pre
 declared sample rate and channel count across chunks and delivers `audio/ogg_opus` as Ogg Opus.
 For replay, Gemini keeps the first explicit Opus `codec` or `codecs` parameter even if it
 arrives on a later chunk. It doesn't add a codec parameter when none was supplied.
-Before delivery, Gemini checks the assembled bytes using the same container signatures as
-[audio attachments](doc:ImageAndFileAttachments#Audio-inputs-and-generated-media-reuse-OS-272+).
-WAV, Ogg Opus, and FLAC require their respective signatures. MP3, AAC, and M4A may lack a
-recognizable signature, but an identified container must be compatible with the declaration.
-For example, an MP4 header is compatible with M4A and AAC declarations, but ADIF is compatible
-only with AAC. The adapter does not decode
-audio or infer a missing MIME type from the bytes. An explicit non-Opus Ogg codec is unsupported.
+
+The generated image or audio `contentType` reflects the protocol's format declaration or
+default, not an inspection of the file header. The adapter doesn't verify that the bytes can
+be displayed or played. For example, if Gemini labels WAV bytes as `audio/mpeg`, you receive
+the original bytes with content type `.mp3`. An explicit non-Opus Ogg codec is unsupported.
 Unsupported formats and conflicting audio formats, sample rates, or channel counts within one entry
 throw ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)``. An unsupported
 Responses preview is not published. If the stream completes with usage, the adapter reports it
-before throwing the format error. Premature EOF instead reports an interrupted response without
+before throwing a media error. Premature EOF instead reports an interrupted response without
 publishing provisional usage or routing metadata.
 
 ### Stateless multi-turn media replay and reuse
+
+Gemini's automatic media replay preserves the model's original bytes. Explicitly creating
+an `Attachment` from generated media instead creates a new input subject to the destination's
+[image encoding and audio attachment checks](doc:ImageAndFileAttachments). A generated image
+may be re-encoded, and mislabeled audio may be rejected before dispatch.
 
 - **Gemini Interactions (`store: false`)**: Replays same-origin historical `model_output` media steps by reading bytes directly from `Transcript.DataEntry.content` without duplicating multi-megabyte media inside response metadata. Control replay with ``GeminiInteractionsModel/Options/mediaReplay`` (default `.allTurns`).
 - **OpenAI Responses (`store: false`)**: Does not fabricate synthetic `user` messages from historical assistant images. Reuse any generated image or audio explicitly on a later turn—including across dialects—with `Attachment(generatedImage)` or `Attachment(generatedAudio)`:

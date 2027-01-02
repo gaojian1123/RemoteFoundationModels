@@ -154,25 +154,6 @@ extension ModelSupport {
   }
 }
 
-extension ModelSupport.AudioOutputFormat {
-  /// Check fixed container signatures without guessing the format of an untyped stream.
-  package func hasCompatibleHeader(_ data: Data) -> Bool {
-    let format: ModelSupport.AudioInputFormat
-    switch self {
-    case .wav: format = .wav
-    case .opus: format = .opus
-    case .flac: format = .flac
-    case .mp3: format = .mp3
-    case .aac: format = .aac
-    case .m4a: format = .m4a
-    case .linearPCM: return true
-    }
-    let header = AudioHeader(data)
-    if header == .unknown { return self == .mp3 || self == .aac || self == .m4a }
-    return header.matches(format)
-  }
-}
-
 /// An inline audio payload ready for dialect-specific wire serialization.
 package struct InlineAudio: Sendable, Equatable {
   package let format: ModelSupport.AudioInputFormat

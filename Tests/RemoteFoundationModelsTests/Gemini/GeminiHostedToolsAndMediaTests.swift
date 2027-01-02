@@ -265,7 +265,6 @@ struct GeminiHostedToolsAndMediaTests {
         #"{"type":"model_output","content":[{"type":"audio","mime_type":"audio/alaw","data":"AQIDBA=="}]}"#,
         #"{"type":"model_output","content":[{"type":"audio","mime_type":"audio/mulaw","data":"AQIDBA=="}]}"#,
         #"{"type":"model_output","content":[{"type":"audio","mime_type":"audio/ogg; codecs=speex","data":"T2dnUw=="}]}"#,
-        #"{"type":"model_output","content":[{"type":"audio","mime_type":"audio/flac","data":"AQIDBA=="}]}"#,
       ]
       for step in steps {
         let usage = Mutex<[Int]>([])
@@ -416,8 +415,6 @@ struct GeminiHostedToolsAndMediaTests {
       }
     }
 
-    private static let m4aHeader = Data([0, 0, 0, 16]) + Data("ftypM4A ".utf8) + Data(count: 4)
-
     private static func audioWithLateFormat(_ first: Data, _ last: Data, mimeType: String?) -> StubHTTPResponse {
       let field = mimeType.map { #","mime_type":"\#($0)""# } ?? #","mime_type":null"#
       let sse = """
@@ -433,49 +430,51 @@ struct GeminiHostedToolsAndMediaTests {
       return .stream(statusCode: 201, chunks: [Data(sse.utf8)])
     }
 
-    @Test("Gemini rejects a mismatched late audio label and still reports completed usage")
-    func conflictingAudioHeader() async throws {
-      let prefix = Data([1, 0, 2, 0])
-      let waveHeader = Data("RIFF0000WAVE".utf8)
-      for (first, last, mime) in [
-        (prefix, waveHeader, "audio/wav"), (prefix, Data("OggS".utf8), "audio/ogg_opus"),
-        (waveHeader, prefix, "audio/mp4"), (waveHeader, prefix, "audio/mpeg"), (waveHeader, prefix, "audio/aac"),
-        (Self.m4aHeader.prefix(2), Self.m4aHeader.dropFirst(2), "audio/mp3"),
-        (Data("AD".utf8), Data("IF".utf8), "audio/mpeg"), (Data("AD".utf8), Data("IF".utf8), "audio/mp4"),
-      ] {
-        let usage = Mutex<[Int]>([])
-        let transport = StubHTTPTransport([Self.audioWithLateFormat(first, last, mimeType: mime)])
-        let model = RemoteEndpoint.gemini(authentication: .none, transport: transport).interactionsModel(id: "m") {
-          $0.responseFormats = [.audio]
-          $0.tokenUsageObserver = { value in usage.withLock { $0.append(value.inputTokens) } }
-        }
-        await #expect {
-          _ = try await LanguageModelSession(model: model).respond(to: "Speak")
-        } throws: { error in
-          guard case RemoteModelError.incompatibleEndpoint(201, _, _) = error else { return false }
-          return true
-        }
-        #expect(usage.withLock { $0 } == [7])
-        #expect(transport.recordedRequests.count == 1)
+    @Test("Gemini replays declared audio verbatim but checks its header when explicitly attached")
+    func audioReplayVersusAttachment() async throws {
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      let wav = try GeneratedAudio(contentType: .remoteLinearPCM, data: Data([1, 0, 2, 0])).wavData()
+      let transport = StubHTTPTransport([
+        Self.audioWithLateFormat(wav.prefix(12), wav.dropFirst(12), mimeType: "audio/mpeg"),
+        try .sseFixture(named: "gemini-text-streaming.sse"),
+      ])
+      let model = RemoteEndpoint.gemini(authentication: .none, transport: transport).interactionsModel(id: "m")
+      let session = LanguageModelSession(model: model)
+      let result = try await session.respond(to: "Speak")
+      let entry = try #require(
+        result.transcriptEntries.compactMap { entry -> Transcript.DataEntry? in
+          if case .data(let data) = entry { return data }
+          return nil
+        }.first)
+      let audio = try GeneratedAudio(entry)
+      #expect(audio.contentType == .mp3)
+      #expect(audio.data == wav)
+      try await session.respond(to: "Repeat")
+      let request = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+      let replay = try #require(request["input"]?[1]?["content"]?[0])
+      #expect(replay["mime_type"] == .string("audio/mpeg"))
+      #expect(replay["data"] == .string(wav.base64EncodedString()))
+
+      await #expect(throws: LanguageModelError.self) {
+        try await LanguageModelSession(model: model).respond { Attachment(audio) }
       }
+      #expect(transport.recordedRequests.count == 2)
     }
 
-    @Test("Gemini permits a late format across a split header and defaults only fully untyped audio to PCM")
+    @Test("Gemini maps late declarations without requiring or inferring a container header")
     func lateAudioFormat() async throws {
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
-      let pcm = Data([1, 0, 2, 0])
-      let wav = try GeneratedAudio(contentType: .remoteLinearPCM, data: pcm).wavData()
-      let cases: [(Data, String?, UTType)] = [
-        (wav, "audio/wav", .wav),
-        (Data("OggS".utf8), "audio/ogg_opus", try #require(UTType("org.xiph.ogg-audio"))),
-        (Data("fLaC".utf8), "audio/flac", try #require(UTType("org.xiph.flac"))),
-        (Self.m4aHeader, "audio/mp4", .mpeg4Audio),
-        (Self.m4aHeader, "audio/aac", try #require(UTType("public.aac-audio"))),
-        (Data("ADIF".utf8), "audio/aac", try #require(UTType("public.aac-audio"))),
-        (pcm, "audio/l16", .remoteLinearPCM),
-        (pcm, nil, .remoteLinearPCM),
+      let bytes = Data("OggS".utf8)
+      let cases: [(String?, UTType)] = [
+        ("audio/wav", .wav),
+        ("audio/ogg_opus", try #require(UTType("org.xiph.ogg-audio"))),
+        ("audio/flac", try #require(UTType("org.xiph.flac"))),
+        ("audio/mp4", .mpeg4Audio),
+        ("audio/aac", try #require(UTType("public.aac-audio"))),
+        ("audio/l16", .remoteLinearPCM),
+        (nil, .remoteLinearPCM),
       ]
-      for (bytes, mime, expectedType) in cases {
+      for (mime, expectedType) in cases {
         let transport = StubHTTPTransport([
           Self.audioWithLateFormat(bytes.prefix(2), bytes.dropFirst(2), mimeType: mime),
           try .sseFixture(named: "gemini-text-streaming.sse"),

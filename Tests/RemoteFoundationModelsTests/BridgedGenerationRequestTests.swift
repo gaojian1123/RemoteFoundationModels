@@ -916,31 +916,25 @@ struct BridgedGenerationRequestTests {
 
   // MARK: - Audio header compatibility
 
-  private static let audioHeaders: [(Data, Set<ModelSupport.AudioInputFormat>, Set<ModelSupport.AudioOutputFormat>)] = [
-    (Data("RIFF0000WAVE".utf8), [.wav], [.wav]),
-    (Data("OggS".utf8), [.ogg, .opus], [.opus]),
-    (Data("fLaC".utf8), [.flac], [.flac]),
-    (Data([0, 0, 0, 16]) + Data("ftypM4A ".utf8), [.m4a, .aac], [.m4a, .aac]),
-    (Data("ADIF".utf8), [.aac], [.aac]),
-    (Data("FORM0000AIFF".utf8), [.aiff], []),
-    (Data("FORM0000AIFC".utf8), [.aiff], []),
-    (Data([0x1A, 0x45, 0xDF, 0xA3]), [.webm], []),
-    (Data("ID3".utf8), [.mp3], [.mp3, .aac, .m4a]),
-    (Data([0xFF, 0xE3]), [.mp3], [.mp3, .aac, .m4a]),
-    (Data([0xFF, 0xF1]), [.mp3, .aac], [.mp3, .aac, .m4a]),
-    (Data([1, 0, 2, 0]), [], [.mp3, .aac, .m4a]),
+  private static let audioHeaders: [(Data, Set<ModelSupport.AudioInputFormat>)] = [
+    (Data("RIFF0000WAVE".utf8), [.wav]),
+    (Data("OggS".utf8), [.ogg, .opus]),
+    (Data("fLaC".utf8), [.flac]),
+    (Data([0, 0, 0, 16]) + Data("ftypM4A ".utf8), [.m4a, .aac]),
+    (Data("ADIF".utf8), [.aac]),
+    (Data("FORM0000AIFF".utf8), [.aiff]),
+    (Data("FORM0000AIFC".utf8), [.aiff]),
+    (Data([0x1A, 0x45, 0xDF, 0xA3]), [.webm]),
+    (Data("ID3".utf8), [.mp3]),
+    (Data([0xFF, 0xE3]), [.mp3]),
+    (Data([0xFF, 0xF1]), [.mp3, .aac]),
+    (Data([1, 0, 2, 0]), []),
   ]
 
-  @Test("Audio attachments require evidence; output rejects definite container conflicts", arguments: audioHeaders)
-  func audioHeaderCompatibility(
-    _ bytes: Data, inputs: Set<ModelSupport.AudioInputFormat>, outputs: Set<ModelSupport.AudioOutputFormat>,
-  ) {
+  @Test("Encoded audio attachments require a compatible header", arguments: audioHeaders)
+  func audioHeaderCompatibility(_ bytes: Data, inputs: Set<ModelSupport.AudioInputFormat>) {
     let inputMatches = ModelSupport.AudioInputFormat.allCases.filter { $0 != .linearPCM && $0.hasValidHeader(bytes) }
-    let outputMatches = ModelSupport.AudioOutputFormat.allCases.filter {
-      $0 != .linearPCM && $0.hasCompatibleHeader(bytes)
-    }
     #expect(Set(inputMatches) == inputs)
-    #expect(Set(outputMatches) == outputs)
   }
 
   // MARK: - OS 27.2 DataAttachment & supportsDataAttachmentType
