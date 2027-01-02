@@ -569,9 +569,9 @@ final class GeminiStreamTranslator {
       }
 
     case .modelOutput(let output):
-      guard let audioFormat = output.audioFormat else {
+      guard let audio = output.finalizedAudio() else {
         stepValidationError = RemoteModelError.incompatibleEndpoint(
-          statusCode: sink.responseStatusCode, message: "Unsupported or conflicting Gemini audio format.",
+          statusCode: sink.responseStatusCode, message: "Unsupported or conflicting Gemini audio format or header.",
         )
         return
       }
@@ -613,22 +613,21 @@ final class GeminiStreamTranslator {
         }
       }
 
-      let finalizedAudio = output.finalizedAudioBytes()
-      var emittedAudioEntryID: String?
-      if !finalizedAudio.isEmpty {
+      var audioReplay: (entryID: String, mimeType: String)?
+      if !audio.data.isEmpty {
         let audioEntryID = "\(turnID)_audio_\(globalIndex)"
         if let entry = GeminiDataEntryBuilder.makeAudioEntry(
           id: audioEntryID,
-          data: finalizedAudio,
-          format: audioFormat,
-          mimeType: output.audioMimeType ?? "audio/pcm",
+          data: audio.data,
+          format: audio.format,
+          mimeType: audio.mimeType,
           sampleRate: output.audioSampleRate,
           channels: output.audioChannels,
           extraBlockFields: output.audioExtra,
           replayContext: standaloneMediaReplay,
         ) {
           guard try await emitFinalMedia(entry) else { return }
-          emittedAudioEntryID = audioEntryID
+          audioReplay = (audioEntryID, audio.mimeType)
         }
       }
 
@@ -649,7 +648,7 @@ final class GeminiStreamTranslator {
         var verbatim = output.rawStep
         verbatim["type"] = .string("model_output")
         let orderedBlocks = output.buildOrderedReplayBlocks(
-          imageEntryIDs: imageEntryIDs, audioEntryID: emittedAudioEntryID,
+          imageEntryIDs: imageEntryIDs, audio: audioReplay,
         )
         if !orderedBlocks.isEmpty {
           verbatim["content"] = .array(orderedBlocks)

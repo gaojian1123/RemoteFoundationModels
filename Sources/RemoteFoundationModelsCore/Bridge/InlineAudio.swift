@@ -134,6 +134,18 @@ extension ModelSupport {
   }
 }
 
+extension ModelSupport.AudioOutputFormat {
+  /// Check fixed container signatures without guessing the format of an untyped stream.
+  package func hasCompatibleHeader(_ data: Data) -> Bool {
+    switch self {
+    case .wav: ModelSupport.AudioInputFormat.wav.hasValidHeader(data)
+    case .opus: ModelSupport.AudioInputFormat.ogg.hasValidHeader(data)
+    case .flac: ModelSupport.AudioInputFormat.flac.hasValidHeader(data)
+    case .mp3, .aac, .m4a, .linearPCM: true
+    }
+  }
+}
+
 /// An inline audio payload ready for dialect-specific wire serialization.
 package struct InlineAudio: Sendable, Equatable {
   package let format: ModelSupport.AudioInputFormat

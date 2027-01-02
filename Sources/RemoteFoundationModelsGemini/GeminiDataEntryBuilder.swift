@@ -15,6 +15,12 @@ final class GeminiPendingModelOutput {
     case audio
   }
 
+  private enum AudioFormatState {
+    case unspecified
+    case resolved(ModelSupport.AudioOutputFormat, mimeType: String)
+    case invalid
+  }
+
   let entryID: String
   let globalIndex: Int
   var rawStep: JSONObject
@@ -22,9 +28,8 @@ final class GeminiPendingModelOutput {
   var seededAnnotations: [JSONValue] = []
   var deltaAnnotations: [JSONValue] = []
   var images: [(data: Data, mimeType: JSONValue, extra: JSONObject)] = []
-  var audioBuffer = Base64AudioBuffer()
-  var audioMimeType: String?
-  private(set) var audioFormat: ModelSupport.AudioOutputFormat? = .linearPCM
+  private var audioBuffer = Base64AudioBuffer()
+  private var audioFormat: AudioFormatState = .unspecified
   var audioSampleRate: Int?
   var audioChannels: Int?
   var audioExtra = JSONObject()
@@ -115,8 +120,9 @@ final class GeminiPendingModelOutput {
   }
 
   func ingestAudioBlock(_ block: JSONObject) {
-    guard audioFormat != nil, mergeAudioFormat(block) else {
-      audioFormat = nil
+    if case .invalid = audioFormat { return }
+    guard mergeAudioFormat(block) else {
+      audioFormat = .invalid
       return
     }
     for (key, value) in block where key != "type" && key != "data" && key != "mime_type" && !value.isNull {
@@ -133,20 +139,23 @@ final class GeminiPendingModelOutput {
 
   // One entry has one layout. Later deltas may fill in missing parameters but cannot replace them.
   private func mergeAudioFormat(_ block: JSONObject) -> Bool {
+    var replayMIME: String?
     func merge(_ value: Int?, into stored: inout Int?, parameter: Substring? = nil) -> Bool {
       guard let value, value > 0 else { return false }
       if let stored { return stored == value }
       stored = value
-      if let parameter { audioMimeType?.append(";\(parameter)") }
+      if let parameter { replayMIME?.append(";\(parameter)") }
       return true
     }
 
     if let field = block["mime_type"], !field.isNull {
       guard let mime = field.stringValue,
-        let format = ModelSupport.AudioOutputFormat.resolve(wireFormatOrMIME: mime),
-        audioMimeType == nil || audioFormat == format
+        let format = ModelSupport.AudioOutputFormat.resolve(wireFormatOrMIME: mime)
       else { return false }
-      audioFormat = format
+      if case .resolved(let previous, let originalMIME) = audioFormat {
+        guard previous == format else { return false }
+        replayMIME = originalMIME
+      }
       for part in mime.split(separator: ";").dropFirst() {
         let pair = part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
         let key = pair[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -163,7 +172,7 @@ final class GeminiPendingModelOutput {
           guard merge(Int(value), into: &audioChannels, parameter: part) else { return false }
         }
       }
-      if audioMimeType == nil { audioMimeType = mime }
+      audioFormat = .resolved(format, mimeType: replayMIME ?? mime)
     }
     if let rate = block["sample_rate"], !rate.isNull, !merge(rate.intValue, into: &audioSampleRate) { return false }
     if let channels = block["channels"], !channels.isNull, !merge(channels.intValue, into: &audioChannels) {
@@ -172,7 +181,21 @@ final class GeminiPendingModelOutput {
     return true
   }
 
-  func buildOrderedReplayBlocks(imageEntryIDs: [String], audioEntryID: String?) -> [JSONValue] {
+  // A declaration may arrive after the first bytes, and the header itself can span deltas.
+  func finalizedAudio() -> (data: Data, format: ModelSupport.AudioOutputFormat, mimeType: String)? {
+    switch audioFormat {
+    case .unspecified:
+      return (audioBuffer.finalize(), .linearPCM, "audio/pcm")
+    case .resolved(let format, let mimeType):
+      let data = audioBuffer.finalize()
+      guard data.isEmpty || format.hasCompatibleHeader(data) else { return nil }
+      return (data, format, mimeType)
+    case .invalid:
+      return nil
+    }
+  }
+
+  func buildOrderedReplayBlocks(imageEntryIDs: [String], audio: (entryID: String, mimeType: String)?) -> [JSONValue] {
     var result: [JSONValue] = []
     result.reserveCapacity(orderedBlocks.count)
     for slot in orderedBlocks {
@@ -194,19 +217,15 @@ final class GeminiPendingModelOutput {
         obj[GeminiMediaStepMetadata.inlineImageEntryRefKey] = .string(imageEntryIDs[idx])
         result.append(.object(obj))
       case .audio:
-        guard let audioEntryID else { continue }
+        guard let audio else { continue }
         var obj = audioExtra
         obj["type"] = .string("audio")
-        obj["mime_type"] = .string(audioMimeType ?? "audio/pcm")
-        obj[GeminiMediaStepMetadata.inlineImageEntryRefKey] = .string(audioEntryID)
+        obj["mime_type"] = .string(audio.mimeType)
+        obj[GeminiMediaStepMetadata.inlineImageEntryRefKey] = .string(audio.entryID)
         result.append(.object(obj))
       }
     }
     return result
-  }
-
-  func finalizedAudioBytes() -> Data {
-    audioBuffer.finalize()
   }
 }
 

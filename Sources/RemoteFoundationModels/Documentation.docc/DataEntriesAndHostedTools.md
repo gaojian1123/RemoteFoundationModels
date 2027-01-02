@@ -238,9 +238,12 @@ that accept custom sizes can receive values such as `"1536x864"`.
 
 The adapters preserve the original media bytes, not transcoded copies. If the response omits the
 format or sends `null`, Responses uses the requested image format (PNG by default), and Gemini
-uses PNG for images and linear PCM for audio when no chunk specifies a format. Gemini preserves
-the declared sample rate and channel count across chunks and delivers `audio/ogg_opus` as Ogg Opus.
-An explicit non-Opus Ogg codec is unsupported.
+uses PNG for images. Gemini buffers audio without assuming an encoding until a chunk declares
+one. If the entire entry omits the format, it defaults to linear PCM. Gemini preserves the
+declared sample rate and channel count across chunks and delivers `audio/ogg_opus` as Ogg Opus.
+It checks the assembled bytes for a matching WAV, Ogg, or FLAC signature before delivery, without
+guessing the format from the bytes or decoding the audio. A conflicting header or an explicit
+non-Opus Ogg codec is unsupported.
 Unsupported formats and conflicting audio formats, sample rates, or channel counts within one entry
 throw ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)``. An unsupported
 Responses preview is not published. If the stream completes with usage, the adapter reports it

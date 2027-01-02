@@ -265,6 +265,7 @@ struct GeminiHostedToolsAndMediaTests {
         #"{"type":"model_output","content":[{"type":"audio","mime_type":"audio/alaw","data":"AQIDBA=="}]}"#,
         #"{"type":"model_output","content":[{"type":"audio","mime_type":"audio/mulaw","data":"AQIDBA=="}]}"#,
         #"{"type":"model_output","content":[{"type":"audio","mime_type":"audio/ogg; codecs=speex","data":"T2dnUw=="}]}"#,
+        #"{"type":"model_output","content":[{"type":"audio","mime_type":"audio/flac","data":"AQIDBA=="}]}"#,
       ]
       for step in steps {
         let usage = Mutex<[Int]>([])
@@ -344,6 +345,80 @@ struct GeminiHostedToolsAndMediaTests {
           return true
         }
         #expect(usage.withLock { $0 } == [7])
+      }
+    }
+
+    private static func audioWithLateFormat(_ first: Data, _ last: Data, mimeType: String?) -> StubHTTPResponse {
+      let field = mimeType.map { #","mime_type":"\#($0)""# } ?? #","mime_type":null"#
+      let sse = """
+        data: {"event_type":"step.delta","index":0,"delta":{"type":"audio","data":"\(first.base64EncodedString())"}}
+
+        data: {"event_type":"step.delta","index":0,"delta":{"type":"audio","data":"\(last.base64EncodedString())"\(field)}}
+
+        data: {"event_type":"step.stop","index":0}
+
+        data: {"event_type":"interaction.completed","interaction":{"status":"completed","usage":{"total_input_tokens":7}}}
+
+        """
+      return .stream(statusCode: 201, chunks: [Data(sse.utf8)])
+    }
+
+    @Test("Gemini rejects a mismatched late WAV or Ogg label and still reports completed usage")
+    func conflictingAudioHeader() async throws {
+      let prefix = Data([1, 0, 2, 0])
+      for (mime, bytes) in [("audio/wav", Data("RIFF0000WAVE".utf8)), ("audio/ogg_opus", Data("OggS".utf8))] {
+        let usage = Mutex<[Int]>([])
+        let transport = StubHTTPTransport([Self.audioWithLateFormat(prefix, bytes, mimeType: mime)])
+        let model = RemoteEndpoint.gemini(authentication: .none, transport: transport).interactionsModel(id: "m") {
+          $0.responseFormats = [.audio]
+          $0.tokenUsageObserver = { value in usage.withLock { $0.append(value.inputTokens) } }
+        }
+        await #expect {
+          _ = try await LanguageModelSession(model: model).respond(to: "Speak")
+        } throws: { error in
+          guard case RemoteModelError.incompatibleEndpoint(201, _, _) = error else { return false }
+          return true
+        }
+        #expect(usage.withLock { $0 } == [7])
+        #expect(transport.recordedRequests.count == 1)
+      }
+    }
+
+    @Test("Gemini permits a late format across a split header and defaults only fully untyped audio to PCM")
+    func lateAudioFormat() async throws {
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      let pcm = Data([1, 0, 2, 0])
+      let wav = try GeneratedAudio(contentType: .remoteLinearPCM, data: pcm).wavData()
+      let cases: [(Data, String?, UTType)] = [
+        (wav, "audio/wav", .wav),
+        (Data("OggS".utf8), "audio/ogg_opus", try #require(UTType("org.xiph.ogg-audio"))),
+        (Data("fLaC".utf8), "audio/flac", try #require(UTType("org.xiph.flac"))),
+        (pcm, "audio/l16", .remoteLinearPCM),
+        (pcm, nil, .remoteLinearPCM),
+      ]
+      for (bytes, mime, expectedType) in cases {
+        let transport = StubHTTPTransport([
+          Self.audioWithLateFormat(bytes.prefix(2), bytes.dropFirst(2), mimeType: mime),
+          try .sseFixture(named: "gemini-text-streaming.sse"),
+        ])
+        let model = RemoteEndpoint.gemini(authentication: .none, transport: transport).interactionsModel(id: "m") {
+          $0.responseFormats = [.audio]
+        }
+        let session = LanguageModelSession(model: model)
+        let result = try await session.respond(to: "Speak")
+        let entries = result.transcriptEntries.compactMap { entry -> Transcript.DataEntry? in
+          if case .data(let data) = entry { return data }
+          return nil
+        }
+        try #require(entries.count == 1)
+        let audio = try GeneratedAudio(entries[0])
+        #expect(audio.contentType == expectedType)
+        #expect(audio.data == bytes)
+        try await session.respond(to: "Repeat")
+        let request = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+        let replay = try #require(request["input"]?[1]?["content"]?[0])
+        #expect(replay["mime_type"] == .string(mime ?? "audio/pcm"))
+        #expect(replay["data"] == .string(bytes.base64EncodedString()))
       }
     }
 
