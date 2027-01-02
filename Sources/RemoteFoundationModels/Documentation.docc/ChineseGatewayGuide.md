@@ -44,7 +44,7 @@ let model = openRouter.responsesModel(
 
 - **模型发现**：在同一个 `openRouter` 端点上可调用 `try await openRouter.listModels()`（`GET .../models`）或 `try await openRouter.listUserModels()`（按当前账号供应商偏好过滤的 `GET .../models/user`），均不会附带仅限推理的路由字段。
 - **路由变体与动态路由器**：``OpenRouter/RoutingVariant``（`.nitro`、`.floor`、`.exacto` 及 `RoutingVariant.applying(_:to:)`）与 ``OpenRouter/Router``（`.auto`、`.free` 及 `.with(_:)`）可安全拼接模型标识符，不会破坏已有的 `:free` 后缀。
-- **跨模型回退校验**：``OpenRouter/Options/fallbackModels`` 会先将主 `id` 发送在 `model` 中，再把非空的备用模型列表序列化为 OpenRouter 的 `models` 数组。空数组或空白模型 ID 会在认证与网络请求前抛出 ``RemoteModelError/invalidConfiguration(message:)``。
+- **路由和回退参数**：主模型 `id` 放在 `model` 中。``OpenRouter/Options/fallbackModels`` 为 `nil` 时省略 `models`，传入 `[]` 时发送 `"models": []`。只有非空的备用列表才会触发跨模型回退的回放限制。`provider` 同样区分 `nil` 与 `.init()`，后者发送 `{}`。显式设置的空列表、空价格或百分位对象会原样发送。模型和供应商标识符不会自动去除首尾空白；空白标识符会在认证前抛出 ``RemoteModelError/invalidConfiguration(message:)``。
 - **单次解析元数据观察**：``OpenRouter/ResponseMetadataObserver`` 保存在模型实例上（不进入无密钥的 `Executor.Configuration`），在单次 SSE 或非流式解析中提取费用、实际供应商和实际服务模型；在 `OpenRouterEndpoint.responsesModel(...)` 的 `configure` 闭包中设置 `responseMetadataObserver` 时会自动附带 `X-OpenRouter-Metadata: enabled`（不影响 `listModels()`，且尊重 `extraHeaders` 中的显式覆盖）。即使后续本地 Schema 校验抛出 `GeneratedContent.ParsingError`，回调仍会触发（失败或取消的尝试不触发）。
 - **推理回放与实际服务模型源隔离**：``OpenRouter/Options/reasoningReplay`` 默认 `.automatic`。固定单一模型时，Chat Completions 会合并流式 `reasoning_details` 并过滤未签名的 `anthropic-claude-v1` / `google-gemini-v1` 条目后同源回放；启用 `fallbackModels` 或 `openrouter/auto`、`openrouter/free` 时，推荐保持 `.automatic` 以默认关闭跨轮不透明推理签名回放（因为发包前无法预知当次请求是否发生服务端跨模型回退），同时按实际 `servedModelID` 记录规范源以阻止历史异源签名重放。
 

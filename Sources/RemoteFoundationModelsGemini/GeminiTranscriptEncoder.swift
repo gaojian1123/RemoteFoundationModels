@@ -28,7 +28,7 @@ enum GeminiTranscriptEncoder {
     expectedOrigin: String,
   ) throws -> EncodedRequest {
     let options = configuration.options
-    let turnControls = try GeminiInteractionsModel.TurnControls.decode(from: bridged.requestMetadata)
+    let turnControls = try GeminiInteractionsModel.TurnControls.decode(from: bridged.requestMetadata) ?? .init()
 
     var authorizedHosted: [GeminiInteractionsModel.HostedToolKind: GeminiInteractionsModel.HostedTool] = [:]
     var orderedAuthorizedKinds: [GeminiInteractionsModel.HostedToolKind] = []
@@ -37,36 +37,32 @@ enum GeminiTranscriptEncoder {
       orderedAuthorizedKinds.append(tool.kind)
     }
 
-    if let turnControls {
-      for disabled in turnControls.disabledHostedTools where authorizedHosted[disabled] == nil {
-        throw RemoteModelError.invalidRequest(
-          message: "TurnControls disabled unauthorized Gemini hosted tool '\(disabled.rawValue)'."
-        )
-      }
-      if let requestedFormats = turnControls.responseFormats {
-        guard !requestedFormats.isEmpty else {
-          throw RemoteModelError.invalidRequest(
-            message: "TurnControls.responseFormats must not be empty when specified."
-          )
-        }
-        let authorizedModalities = Set(options.responseFormats.map(\.modalityTag))
-        for format in requestedFormats {
-          try format.validateImageSize(asRequestError: true)
-          if !format.isText, !authorizedModalities.contains(format.modalityTag) {
-            throw RemoteModelError.invalidRequest(
-              message: "TurnControls.responseFormats requested unauthorized modality '\(format.modalityTag)'."
-            )
-          }
-        }
+    for disabled in turnControls.disabledHostedTools where authorizedHosted[disabled] == nil {
+      throw RemoteModelError.invalidRequest(
+        message: "TurnControls disabled unauthorized Gemini hosted tool '\(disabled.rawValue)'."
+      )
+    }
+    if case .set(let formats) = turnControls.responseFormats {
+      for format in formats {
+        try format.validate(for: configuration.apiVersion, asRequestError: true)
       }
     }
+    let effectiveFormats = turnControls.responseFormats.resolved(over: options.responseFormats)
+    let allowsSpeech = effectiveFormats?.contains(.audio) ?? (schemas.output == nil)
+    if case .set(let speech) = turnControls.speechConfig {
+      guard allowsSpeech else {
+        throw RemoteModelError.invalidRequest(message: "TurnControls.speechConfig conflicts with non-audio output.")
+      }
+      try speech.validate(asRequestError: true)
+    }
+    let speechConfig = allowsSpeech ? turnControls.speechConfig.resolved(over: options.speechConfig) : nil
 
     let explicitMode = bridged.options.explicitToolCallingMode
     let activeHostedTools: [GeminiInteractionsModel.HostedTool]
     if explicitMode == .disallowed {
       activeHostedTools = []
     } else {
-      let disabled = turnControls?.disabledHostedTools ?? []
+      let disabled = turnControls.disabledHostedTools
       activeHostedTools = orderedAuthorizedKinds.compactMap { kind in
         disabled.contains(kind) ? nil : authorizedHosted[kind]
       }
@@ -80,10 +76,9 @@ enum GeminiTranscriptEncoder {
 
     let resolvedToolChoice = try resolveToolChoice(
       explicitMode: explicitMode,
-      turnChoice: turnControls?.toolChoice,
+      turnChoice: turnControls.toolChoice,
       enabledFunctions: Set(schemas.tools.map(\.name)),
       activeHostedKinds: Set(activeHostedTools.map(\.kind)),
-      disabledHostedKinds: turnControls?.disabledHostedTools ?? [],
     )
 
     var steps: [JSONObject] = []
@@ -170,7 +165,6 @@ enum GeminiTranscriptEncoder {
       }
     }
 
-    let effectiveFormats = turnControls?.responseFormats ?? options.responseFormats
     let generationConfig = buildGenerationConfig(
       requestOptions: bridged.options,
       options: options,
@@ -179,6 +173,7 @@ enum GeminiTranscriptEncoder {
       hasActiveHostedTools: !activeHostedTools.isEmpty,
       resolvedToolChoice: resolvedToolChoice,
       effectiveFormats: effectiveFormats,
+      speechConfig: speechConfig,
     )
     if !generationConfig.isEmpty {
       body["generation_config"] = .object(generationConfig)
@@ -211,14 +206,18 @@ enum GeminiTranscriptEncoder {
   }
 
   private static func resolveToolChoice(
-    explicitMode: GenerationOptions.ToolCallingMode.Kind?,
+    explicitMode: BridgedGenerationRequest.ToolCallingMode?,
     turnChoice: GeminiInteractionsModel.TurnControls.ToolChoice?,
     enabledFunctions: Set<String>,
     activeHostedKinds: Set<GeminiInteractionsModel.HostedToolKind>,
-    disabledHostedKinds: Set<GeminiInteractionsModel.HostedToolKind>,
   ) throws -> GeminiInteractionsModel.TurnControls.ToolChoice? {
+    if explicitMode == .required || turnChoice == .any, enabledFunctions.isEmpty, activeHostedKinds.isEmpty {
+      throw RemoteModelError.invalidRequest(
+        message: "Required tool calling needs at least one enabled local or hosted tool."
+      )
+    }
     if let turnChoice {
-      let choiceMode: GenerationOptions.ToolCallingMode.Kind? =
+      let choiceMode: BridgedGenerationRequest.ToolCallingMode? =
         switch turnChoice {
         case .disallowed: .disallowed
         case .any, .allowedTools(mode: .any, _): .required
@@ -235,16 +234,21 @@ enum GeminiTranscriptEncoder {
             message: "TurnControls.toolChoice (.allowedTools) requires at least one tool name."
           )
         }
-        let validNames = enabledFunctions.union(activeHostedKinds.map(\.rawValue))
-        for name in names where !validNames.contains(name) {
-          throw RemoteModelError.invalidRequest(
-            message: "TurnControls.toolChoice (.allowedTools) references an unenabled or unauthorized tool."
-          )
+        let hostedNames = Set(activeHostedKinds.map(\.rawValue))
+        for name in names {
+          let local = enabledFunctions.contains(name)
+          let hosted = hostedNames.contains(name)
+          guard local || hosted else {
+            throw RemoteModelError.invalidRequest(
+              message: "TurnControls.toolChoice (.allowedTools) references an unenabled or unauthorized tool."
+            )
+          }
+          if local && hosted {
+            throw RemoteModelError.invalidRequest(
+              message: "TurnControls.toolChoice (.allowedTools) names both a local function and an active hosted tool."
+            )
+          }
         }
-      } else if case .any = turnChoice, enabledFunctions.isEmpty && activeHostedKinds.isEmpty {
-        throw RemoteModelError.invalidRequest(
-          message: "TurnControls.toolChoice (.any) requires at least one active tool."
-        )
       }
       return turnChoice
     }
@@ -253,26 +257,18 @@ enum GeminiTranscriptEncoder {
     case .disallowed:
       return nil
     case .required:
-      if !disabledHostedKinds.isEmpty && enabledFunctions.isEmpty && activeHostedKinds.isEmpty {
-        throw RemoteModelError.invalidRequest(
-          message:
-            "TurnControls.disabledHostedTools leaves no active tools for GenerationOptions.toolCallingMode (.required)."
-        )
-      }
-      return enabledFunctions.isEmpty && activeHostedKinds.isEmpty ? nil : .any
+      return .any
     case .allowed, nil:
       // Combining local functions with hosted tools omits `tool_choice` so Gemini applies `"validated"`.
       if !enabledFunctions.isEmpty && !activeHostedKinds.isEmpty {
         return nil
       }
       return enabledFunctions.isEmpty ? nil : .auto
-    @unknown default:
-      return nil
     }
   }
 
   private static func encodeResponseFormat(
-    effectiveFormats: [GeminiInteractionsModel.ResponseFormat],
+    effectiveFormats: [GeminiInteractionsModel.ResponseFormat]?,
     outputSchema: PreparedGenerationSchema?,
   ) throws -> JSONValue? {
     if let outputSchema {
@@ -281,7 +277,7 @@ enum GeminiTranscriptEncoder {
         ("mime_type", .string("application/json")),
         ("schema", .object(outputSchema.wireSchema)),
       ])
-      guard !effectiveFormats.isEmpty else {
+      guard let effectiveFormats else {
         return .object(schemaObj)
       }
       guard effectiveFormats.contains(where: \.isText) else {
@@ -295,7 +291,7 @@ enum GeminiTranscriptEncoder {
       return encoded.count == 1 ? encoded[0] : .array(encoded)
     }
 
-    guard !effectiveFormats.isEmpty else { return nil }
+    guard let effectiveFormats else { return nil }
     let encoded = effectiveFormats.map { JSONValue.object($0.encodeWire()) }
     return encoded.count == 1 ? encoded[0] : .array(encoded)
   }
@@ -639,7 +635,7 @@ enum GeminiTranscriptEncoder {
           ("mime_type", .string(encodedImage.mimeType)),
         ])
         if let resolution = imageResolution {
-          imageBlock["resolution"] = .string(resolution.trimmedRawValue)
+          imageBlock["resolution"] = .string(resolution.rawValue)
         }
         return .object(imageBlock)
       },
@@ -675,7 +671,8 @@ enum GeminiTranscriptEncoder {
     hasFunctions: Bool,
     hasActiveHostedTools: Bool,
     resolvedToolChoice: GeminiInteractionsModel.TurnControls.ToolChoice?,
-    effectiveFormats: [GeminiInteractionsModel.ResponseFormat],
+    effectiveFormats: [GeminiInteractionsModel.ResponseFormat]?,
+    speechConfig: GeminiInteractionsModel.SpeechConfig?,
   ) -> JSONObject {
     var config = JSONObject()
 
@@ -683,7 +680,7 @@ enum GeminiTranscriptEncoder {
       config["thinking_level"] = .string(thinkingLevel)
     }
 
-    let isAudioOnly = !effectiveFormats.isEmpty && effectiveFormats.allSatisfy { $0.modalityTag == "audio" }
+    let isAudioOnly = effectiveFormats.map { !$0.isEmpty && $0.allSatisfy { $0 == .audio } } ?? false
     if supportsReasoning && !isAudioOnly {
       config["thinking_summaries"] = .string(options.thinkingSummaries.rawValue)
     }
@@ -692,9 +689,7 @@ enum GeminiTranscriptEncoder {
       config["max_output_tokens"] = .integer(Int64(maxTokens))
     }
 
-    if let speechConfig = options.speechConfig,
-      effectiveFormats.isEmpty || effectiveFormats.contains(where: { $0.modalityTag == "audio" })
-    {
+    if let speechConfig {
       config["speech_config"] = speechConfig.encodeWire()
     }
 

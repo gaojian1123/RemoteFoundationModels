@@ -1,6 +1,8 @@
 public import Foundation
 public import FoundationModels
+import ImageIO
 public import RemoteFoundationModelsCore
+import UniformTypeIdentifiers
 
 extension OpenAIResponsesModel {
   /// Identifier of a server-executed hosted tool category supported by OpenAI Responses.
@@ -10,6 +12,8 @@ extension OpenAIResponsesModel {
     case imageGeneration = "image_generation"
     /// Hosted web search tool (`web_search`).
     case webSearch = "web_search"
+    /// Legacy hosted web search preview (`web_search_preview`).
+    case webSearchPreview = "web_search_preview"
     /// Hosted code interpreter container tool (`code_interpreter`).
     case codeInterpreter = "code_interpreter"
     /// Hosted vector-store file search tool (`file_search`).
@@ -25,29 +29,17 @@ extension OpenAIResponsesModel {
   /// for local Swift `Tool` implementations.
   @nonexhaustive
   public enum HostedTool: Sendable, Hashable {
-    /// Extensible memory tier identifier for an auto-provisioned hosted container (`code_interpreter` or `shell`).
-    public struct ContainerMemoryLimit: RawRepresentable, ExpressibleByStringLiteral, Sendable, Hashable, Codable {
-      /// Wire container memory tier string (for example `"4g"`).
-      public let rawValue: String
-
-      /// Creates a container memory limit from its wire string.
-      public init(rawValue: String) {
-        self.rawValue = rawValue
-      }
-
-      /// Creates a container memory limit from a string literal.
-      public init(stringLiteral value: String) {
-        self.rawValue = value
-      }
-
+    /// Memory tier for an auto-provisioned hosted container (`code_interpreter` or `shell`).
+    @nonexhaustive
+    public enum ContainerMemoryLimit: String, Sendable, Hashable, Codable {
       /// 1 GiB container memory (`"1g"`).
-      public static let oneGB = Self(rawValue: "1g")
+      case oneGB = "1g"
       /// 4 GiB container memory (`"4g"`).
-      public static let fourGB = Self(rawValue: "4g")
+      case fourGB = "4g"
       /// 16 GiB container memory (`"16g"`).
-      public static let sixteenGB = Self(rawValue: "16g")
+      case sixteenGB = "16g"
       /// 64 GiB container memory (`"64g"`).
-      public static let sixtyFourGB = Self(rawValue: "64g")
+      case sixtyFourGB = "64g"
     }
 
     /// Keyless outbound network policy for an auto-provisioned hosted container (`code_interpreter` or `shell`).
@@ -96,33 +88,21 @@ extension OpenAIResponsesModel {
         case edit
       }
 
-      /// Extensible image rendering quality tier identifier.
-      public struct Quality: RawRepresentable, ExpressibleByStringLiteral, Sendable, Hashable, Codable {
-        /// Wire quality string (for example `"high"` or `"auto"`).
-        public let rawValue: String
-
-        /// Creates an image quality tier from its wire string.
-        public init(rawValue: String) {
-          self.rawValue = rawValue
-        }
-
-        /// Creates an image quality tier from a string literal.
-        public init(stringLiteral value: String) {
-          self.rawValue = value
-        }
-
+      /// Rendering quality requested from the image model.
+      @nonexhaustive
+      public enum Quality: String, Sendable, Hashable, Codable {
         /// Server-selected quality (`"auto"`).
-        public static let auto = Self(rawValue: "auto")
+        case auto
         /// Low quality (`"low"`).
-        public static let low = Self(rawValue: "low")
+        case low
         /// Medium quality (`"medium"`).
-        public static let medium = Self(rawValue: "medium")
+        case medium
         /// High quality (`"high"`).
-        public static let high = Self(rawValue: "high")
+        case high
         /// Extra-high quality (`"xhigh"`).
-        public static let xhigh = Self(rawValue: "xhigh")
+        case xhigh
         /// Maximum quality (`"max"`).
-        public static let max = Self(rawValue: "max")
+        case max
       }
 
       /// Background transparency policy.
@@ -161,35 +141,33 @@ extension OpenAIResponsesModel {
         case high
       }
 
-      /// Optional underlying image model override.
+      /// Optional nonblank image model override.
       public var model: String?
       /// Requested action (`auto`, `generate`, or `edit`).
       public var action: Action?
-      /// Requested image dimensions string (for example `"1024x1024"` or `"auto"`).
+      /// Requested nonblank image dimensions string (for example `"1024x1024"` or `"auto"`).
       public var size: String?
       /// Requested rendering quality tier.
       public var quality: Quality?
       /// Requested background transparency mode.
       public var background: Background?
       /// Requested image format (`png`, `webp`, `jpeg`, `gif`, or `svg`).
+      ///
+      /// GIF excludes custom compression, progressive previews, and per-turn image masks.
       public var outputFormat: ModelSupport.ImageOutputFormat?
       /// Compression level (`0...100`) for lossy formats.
-      public var outputCompression: Int? {
-        didSet { outputCompression = outputCompression.map { min(max($0, 0), 100) } }
-      }
+      public var outputCompression: Int?
       /// Content moderation policy.
       public var moderation: Moderation?
       /// Number of progressive preview images (`0...3`) emitted before the final image.
-      public var partialImages: Int? {
-        didSet { partialImages = partialImages.map { min(max($0, 0), 3) } }
-      }
+      public var partialImages: Int?
       /// Optional legacy input-image fidelity hint.
       public var inputFidelity: InputFidelity?
       /// Optional rendering complexity tier.
       public var complexity: Complexity?
-      /// Optional frame count for animated GIF outputs.
+      /// Optional frame count (`2...16`) for GIF output only.
       public var frameCount: Int?
-      /// Optional frame duration in milliseconds for animated GIF outputs.
+      /// Optional frame duration in milliseconds (`20...2000`) for GIF output only.
       public var frameDurationMs: Int?
 
       /// Creates an OpenAI Responses `image_generation` hosted tool configuration.
@@ -214,9 +192,9 @@ extension OpenAIResponsesModel {
         self.quality = quality
         self.background = background
         self.outputFormat = outputFormat
-        self.outputCompression = outputCompression.map { min(max($0, 0), 100) }
+        self.outputCompression = outputCompression
         self.moderation = moderation
-        self.partialImages = partialImages.map { min(max($0, 0), 3) }
+        self.partialImages = partialImages
         self.inputFidelity = inputFidelity
         self.complexity = complexity
         self.frameCount = frameCount
@@ -224,16 +202,49 @@ extension OpenAIResponsesModel {
       }
 
       func validate() throws {
-        try quality?.requireNonBlankRawValue(message: "ImageGeneration.quality must not be empty.")
+        if let model, model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          throw RemoteModelError.invalidConfiguration(message: "ImageGeneration.model must not be blank.")
+        }
+        if let size, size.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          throw RemoteModelError.invalidConfiguration(message: "ImageGeneration.size must not be blank.")
+        }
+        if background == .transparent, let outputFormat, outputFormat != .png, outputFormat != .webp {
+          throw RemoteModelError.invalidConfiguration(message: "Transparent backgrounds require PNG or WebP output.")
+        }
+        if let outputCompression, !(0...100).contains(outputCompression) {
+          throw RemoteModelError.invalidConfiguration(message: "ImageGeneration.outputCompression must be in 0...100.")
+        }
+        if let partialImages, !(0...3).contains(partialImages) {
+          throw RemoteModelError.invalidConfiguration(message: "ImageGeneration.partialImages must be in 0...3.")
+        }
+        guard outputFormat == .gif else {
+          if frameCount != nil || frameDurationMs != nil {
+            throw RemoteModelError.invalidConfiguration(
+              message: "ImageGeneration.frameCount and frameDurationMs require GIF output."
+            )
+          }
+          return
+        }
+        if let frameCount, !(2...16).contains(frameCount) {
+          throw RemoteModelError.invalidConfiguration(message: "ImageGeneration.frameCount must be in 2...16.")
+        }
+        if let frameDurationMs, !(20...2000).contains(frameDurationMs) {
+          throw RemoteModelError.invalidConfiguration(message: "ImageGeneration.frameDurationMs must be in 20...2000.")
+        }
+        if outputCompression != nil || (partialImages ?? 0) > 0 {
+          throw RemoteModelError.invalidConfiguration(
+            message: "GIF output does not support outputCompression or positive partialImages."
+          )
+        }
       }
 
-      func encodeWire(mask: TurnControls.ImageMask?) -> JSONObject {
+      func encodeWire(mask: JSONObject?) -> JSONObject {
         var obj = JSONObject()
         obj["type"] = .string("image_generation")
-        if let model, !model.isEmpty { obj["model"] = .string(model) }
+        if let model { obj["model"] = .string(model) }
         if let action { obj["action"] = .string(action.rawValue) }
-        if let size, !size.isEmpty { obj["size"] = .string(size) }
-        if let quality { obj["quality"] = .string(quality.trimmedRawValue) }
+        if let size { obj["size"] = .string(size) }
+        if let quality { obj["quality"] = .string(quality.rawValue) }
         if let background { obj["background"] = .string(background.rawValue) }
         if let outputFormat { obj["output_format"] = .string(outputFormat.rawValue) }
         if let outputCompression { obj["output_compression"] = .integer(Int64(outputCompression)) }
@@ -243,39 +254,20 @@ extension OpenAIResponsesModel {
         if let complexity { obj["complexity"] = .string(complexity.rawValue) }
         if let frameCount { obj["frame_count"] = .integer(Int64(frameCount)) }
         if let frameDurationMs { obj["frame_duration_ms"] = .integer(Int64(frameDurationMs)) }
-        if let mask {
-          switch mask {
-          case .fileID(let id):
-            obj["input_image_mask"] = .object(["file_id": .string(id)])
-          case .pngData(let data):
-            obj["input_image_mask"] = .object([
-              "image_url": .string("data:image/png;base64,\(data.base64EncodedString())")
-            ])
-          }
-        }
+        if let mask { obj["input_image_mask"] = .object(mask) }
         return obj
       }
     }
 
-    /// Hosted web search (`type: "web_search"` or custom wire type).
+    /// Standard Responses web search, including domain filters and image search.
     public struct WebSearch: Sendable, Hashable {
-      /// Extensible wire tool type string sent in `tools[]`.
-      public struct WireType: RawRepresentable, ExpressibleByStringLiteral, Sendable, Hashable, Codable {
-        /// Wire tool type string (for example `"web_search"`).
-        public let rawValue: String
-
-        /// Creates a web search wire type from its wire string.
-        public init(rawValue: String) {
-          self.rawValue = rawValue
-        }
-
-        /// Creates a web search wire type from a string literal.
-        public init(stringLiteral value: String) {
-          self.rawValue = value
-        }
-
-        /// Current GA web search tool (`"web_search"`).
-        public static let webSearch = Self(rawValue: "web_search")
+      /// Standard web search versions supported by the adapter.
+      @nonexhaustive
+      public enum WireType: String, Sendable, Hashable, Codable {
+        /// Current standard web search tool.
+        case webSearch = "web_search"
+        /// Standard web search snapshot dated August 26, 2025.
+        case webSearch20250826 = "web_search_2025_08_26"
       }
 
       /// Search context size hint.
@@ -325,30 +317,32 @@ extension OpenAIResponsesModel {
           }
         }
 
-        func encodeWire() -> JSONObject? {
+        func encodeWire() -> JSONObject {
           var obj = JSONObject()
           if let maxResults { obj["max_results"] = .integer(Int64(maxResults)) }
           if let caption { obj["caption"] = .bool(caption) }
-          return obj.isEmpty ? nil : obj
+          return obj
         }
       }
 
       /// Approximate user location hint for localized search results.
       public typealias UserLocation = RemoteFoundationModelsOpenAI.UserLocation
 
-      /// Wire type identifier sent to the Responses endpoint (default `.webSearch`).
+      /// Standard web search version (default `.webSearch`).
       public var wireType: WireType
       /// Whether live web access is enabled (`external_web_access`).
       public var externalWebAccess: Bool?
-      /// Domain allowlist (`filters.allowed_domains`).
+      /// Domain allowlist (`filters.allowed_domains`), up to 100 entries for `web_search`.
+      /// `nil` omits the field; `[]` sends an empty array.
       public var allowedDomains: [String]?
-      /// Domain blocklist (`filters.blocked_domains`).
+      /// Domain blocklist (`filters.blocked_domains`), up to 100 entries for `web_search`.
+      /// `nil` omits the field; `[]` sends an empty array.
       public var blockedDomains: [String]?
       /// Search context size hint.
       public var searchContextSize: SearchContextSize?
       /// Approximate user location for localized search.
       public var userLocation: UserLocation?
-      /// Requested search result content types.
+      /// Requested search result content types; must be nonempty when specified.
       public var searchContentTypes: [SearchContentType]?
       /// Image-specific search settings (`image_settings`).
       public var imageSettings: ImageSettings?
@@ -391,38 +385,112 @@ extension OpenAIResponsesModel {
       }
 
       var effectiveIncludesResults: Bool {
-        includesResults ?? (searchContentTypes?.contains(.image) == true || imageSettings?.encodeWire() != nil)
+        includesResults
+          ?? (searchContentTypes?.contains(.image) == true
+            || imageSettings?.maxResults != nil || imageSettings?.caption != nil)
       }
 
       func validate() throws {
-        try wireType.requireNonBlankRawValue(message: "WebSearch.wireType must not be empty.")
+        if searchContentTypes?.isEmpty == true {
+          throw RemoteModelError.invalidConfiguration(
+            message: "WebSearch.searchContentTypes must contain at least one content type."
+          )
+        }
+        for (name, domains) in [("allowedDomains", allowedDomains), ("blockedDomains", blockedDomains)] {
+          guard let domains else { continue }
+          if domains.count > 100 {
+            throw RemoteModelError.invalidConfiguration(message: "WebSearch.\(name) supports at most 100 domains.")
+          }
+          for domain in domains {
+            let normalized = domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if normalized.isEmpty {
+              throw RemoteModelError.invalidConfiguration(message: "WebSearch.\(name) must not contain blank entries.")
+            }
+            if normalized.hasPrefix("http://") || normalized.hasPrefix("https://") {
+              throw RemoteModelError.invalidConfiguration(
+                message: "WebSearch.\(name) must omit HTTP and HTTPS prefixes.")
+            }
+          }
+        }
         try imageSettings?.validate()
       }
 
       func encodeWire() -> JSONObject {
-        var obj = JSONObject([("type", .string(wireType.trimmedRawValue))])
+        var obj = HostedTool.searchFields(
+          type: wireType.rawValue, contextSize: searchContextSize, location: userLocation,
+        )
         if let externalWebAccess { obj["external_web_access"] = .bool(externalWebAccess) }
         var filters = JSONObject()
-        if let allowedDomains, !allowedDomains.isEmpty {
+        if let allowedDomains {
           filters["allowed_domains"] = .array(allowedDomains.map(JSONValue.string))
         }
-        if let blockedDomains, !blockedDomains.isEmpty {
+        if let blockedDomains {
           filters["blocked_domains"] = .array(blockedDomains.map(JSONValue.string))
         }
         if !filters.isEmpty { obj["filters"] = .object(filters) }
-        if let searchContextSize { obj["search_context_size"] = .string(searchContextSize.rawValue) }
-        if let userLocation { obj["user_location"] = .object(userLocation.responsesWireObject) }
-        if let searchContentTypes, !searchContentTypes.isEmpty {
+        if let searchContentTypes {
           obj["search_content_types"] = .array(searchContentTypes.map { .string($0.rawValue) })
         }
-        if let imageSettingsObj = imageSettings?.encodeWire() {
-          obj["image_settings"] = .object(imageSettingsObj)
-        }
+        if let imageSettings { obj["image_settings"] = .object(imageSettings.encodeWire()) }
         if let returnTokenBudget {
           obj["return_token_budget"] = .string(returnTokenBudget.rawValue)
         }
         return obj
       }
+    }
+
+    /// Legacy Responses web search preview.
+    ///
+    /// Use ``WebSearch`` for new integrations.
+    public struct WebSearchPreview: Sendable, Hashable {
+      /// Preview web search versions supported by the adapter.
+      @nonexhaustive
+      public enum WireType: String, Sendable, Hashable, Codable {
+        /// Current preview web search tool.
+        case webSearchPreview = "web_search_preview"
+        /// Preview web search snapshot dated March 11, 2025.
+        case webSearchPreview20250311 = "web_search_preview_2025_03_11"
+      }
+
+      /// Search context size hint shared with standard web search.
+      public typealias SearchContextSize = WebSearch.SearchContextSize
+      /// Approximate user location hint for localized search results.
+      public typealias UserLocation = RemoteFoundationModelsOpenAI.UserLocation
+
+      /// Preview web search version (default `.webSearchPreview`).
+      public var wireType: WireType
+      /// Search context size hint.
+      public var searchContextSize: SearchContextSize?
+      /// Approximate user location for localized search.
+      public var userLocation: UserLocation?
+      /// Add `"web_search_call.action.sources"` to the response `include` list (default `true`).
+      public var includesSources: Bool
+      /// Add `"web_search_call.results"` to the response `include` list (default `false`).
+      public var includesResults: Bool
+
+      /// Creates a preview search configuration without standard-only search parameters.
+      public init(
+        wireType: WireType = .webSearchPreview,
+        searchContextSize: SearchContextSize? = nil,
+        userLocation: UserLocation? = nil,
+        includesSources: Bool = true,
+        includesResults: Bool = false,
+      ) {
+        self.wireType = wireType
+        self.searchContextSize = searchContextSize
+        self.userLocation = userLocation
+        self.includesSources = includesSources
+        self.includesResults = includesResults
+      }
+    }
+
+    private static func searchFields(
+      type: String, contextSize: WebSearch.SearchContextSize?, location: UserLocation?,
+    ) -> JSONObject {
+      var obj = JSONObject([("type", .string(type))])
+      if let contextSize { obj["search_context_size"] = .string(contextSize.rawValue) }
+      if let location { obj["user_location"] = .object(location.responsesWireObject) }
+      return obj
     }
 
     /// Hosted code interpreter (`type: "code_interpreter"`).
@@ -431,8 +499,10 @@ extension OpenAIResponsesModel {
       @nonexhaustive
       public enum Container: Sendable, Hashable {
         /// Provision an automatic container with optional preloaded files, memory tier, and network policy.
+        ///
+        /// `fileIDs` accepts up to 50 file identifiers. `nil` omits `file_ids`; `[]` sends an empty array.
         case auto(
-          fileIDs: [String] = [],
+          fileIDs: [String]? = nil,
           memoryLimit: ContainerMemoryLimit? = nil,
           networkPolicy: ContainerNetworkPolicy? = nil,
         )
@@ -453,10 +523,9 @@ extension OpenAIResponsesModel {
 
       func validate() throws {
         switch container {
-        case .auto(let fileIDs, let memoryLimit, let networkPolicy):
+        case .auto(let fileIDs, _, let networkPolicy):
           try OpenAIResponsesModel.HostedTool.validateAutoContainer(
             fileIDs: fileIDs,
-            memoryLimit: memoryLimit,
             networkPolicy: networkPolicy,
             toolLabel: "CodeInterpreter",
           )
@@ -517,7 +586,7 @@ extension OpenAIResponsesModel {
               ("type", .string("skill_reference")),
               ("skill_id", .string(skillID)),
             ])
-            if let version, !version.isEmpty {
+            if let version {
               obj["version"] = .string(version)
             }
             return obj
@@ -529,11 +598,14 @@ extension OpenAIResponsesModel {
       @nonexhaustive
       public enum Environment: Sendable, Hashable {
         /// Provision an automatic container (`type: "container_auto"`).
+        ///
+        /// Supply up to 50 file identifiers and 200 skill references. For each list independently,
+        /// `nil` omits the field and `[]` sends an empty array.
         case auto(
-          fileIDs: [String] = [],
+          fileIDs: [String]? = nil,
           memoryLimit: ContainerMemoryLimit? = nil,
           networkPolicy: ContainerNetworkPolicy? = nil,
-          skills: [Skill] = [],
+          skills: [Skill]? = nil,
         )
         /// Reuse an existing container created via `/v1/containers` (`type: "container_reference"`).
         case existing(String)
@@ -549,15 +621,19 @@ extension OpenAIResponsesModel {
 
       func validate() throws {
         switch environment {
-        case .auto(let fileIDs, let memoryLimit, let networkPolicy, let skills):
+        case .auto(let fileIDs, _, let networkPolicy, let skills):
           try OpenAIResponsesModel.HostedTool.validateAutoContainer(
             fileIDs: fileIDs,
-            memoryLimit: memoryLimit,
             networkPolicy: networkPolicy,
             toolLabel: "Shell",
           )
-          for skill in skills {
-            try skill.validate()
+          if let skills {
+            guard skills.count <= 200 else {
+              throw RemoteModelError.invalidConfiguration(message: "Shell supports at most 200 skills.")
+            }
+            for skill in skills {
+              try skill.validate()
+            }
           }
         case .existing(let id):
           try OpenAIResponsesModel.HostedTool.validateContainerID(id, toolLabel: "Shell")
@@ -574,7 +650,7 @@ extension OpenAIResponsesModel {
             memoryLimit: memoryLimit,
             networkPolicy: networkPolicy,
           )
-          if !skills.isEmpty {
+          if let skills {
             obj["skills"] = .array(skills.map { .object($0.encodeWire()) })
           }
           envObj = obj
@@ -593,8 +669,10 @@ extension OpenAIResponsesModel {
 
     /// Authorize hosted image generation.
     case imageGeneration(ImageGeneration = .init())
-    /// Authorize hosted web search.
+    /// Authorize standard web search.
     case webSearch(WebSearch = .init())
+    /// Authorize legacy web search preview independently of standard web search.
+    case webSearchPreview(WebSearchPreview = .init())
     /// Authorize hosted code interpreter execution.
     case codeInterpreter(CodeInterpreter = .init())
     /// Authorize hosted vector-store file search.
@@ -607,6 +685,7 @@ extension OpenAIResponsesModel {
       switch self {
       case .imageGeneration: .imageGeneration
       case .webSearch: .webSearch
+      case .webSearchPreview: .webSearchPreview
       case .codeInterpreter: .codeInterpreter
       case .fileSearch: .fileSearch
       case .shell: .shell
@@ -615,23 +694,27 @@ extension OpenAIResponsesModel {
 
     var forcedWireType: String {
       switch self {
-      case .imageGeneration: "image_generation"
-      case .webSearch(let config): config.wireType.trimmedRawValue
-      case .codeInterpreter: "code_interpreter"
-      case .fileSearch: "file_search"
-      case .shell: "shell"
+      case .webSearch(let config): config.wireType.rawValue
+      case .webSearchPreview(let config): config.wireType.rawValue
+      case .imageGeneration, .codeInterpreter, .fileSearch, .shell: kind.rawValue
       }
     }
 
     var autoIncludeSelectors: [String] {
+      func searchSelectors(sources: Bool, results: Bool) -> [String] {
+        var selectors: [String] = []
+        if sources { selectors.append("web_search_call.action.sources") }
+        if results { selectors.append("web_search_call.results") }
+        return selectors
+      }
+
       switch self {
       case .imageGeneration, .shell:
         return []
       case .webSearch(let config):
-        var selectors: [String] = []
-        if config.includesSources { selectors.append("web_search_call.action.sources") }
-        if config.effectiveIncludesResults { selectors.append("web_search_call.results") }
-        return selectors
+        return searchSelectors(sources: config.includesSources, results: config.effectiveIncludesResults)
+      case .webSearchPreview(let config):
+        return searchSelectors(sources: config.includesSources, results: config.includesResults)
       case .codeInterpreter(let config):
         return config.includesOutputs ? ["code_interpreter_call.outputs"] : []
       case .fileSearch(let config):
@@ -657,7 +740,7 @@ extension OpenAIResponsesModel {
           if case .allowlist = networkPolicy { return true }
           return false
         }
-      case .imageGeneration, .webSearch, .fileSearch:
+      case .imageGeneration, .webSearch, .webSearchPreview, .fileSearch:
         return false
       }
     }
@@ -668,6 +751,8 @@ extension OpenAIResponsesModel {
         try config.validate()
       case .webSearch(let config):
         try config.validate()
+      case .webSearchPreview:
+        break
       case .codeInterpreter(let config):
         try config.validate()
       case .fileSearch(let config):
@@ -677,12 +762,16 @@ extension OpenAIResponsesModel {
       }
     }
 
-    func encodeWire(imageGenerationMask: TurnControls.ImageMask?) -> JSONObject {
+    func encodeWire(imageGenerationMask: JSONObject?) -> JSONObject {
       switch self {
       case .imageGeneration(let config):
         config.encodeWire(mask: imageGenerationMask)
       case .webSearch(let config):
         config.encodeWire()
+      case .webSearchPreview(let config):
+        Self.searchFields(
+          type: config.wireType.rawValue, contextSize: config.searchContextSize, location: config.userLocation,
+        )
       case .codeInterpreter(let config):
         config.encodeWire()
       case .fileSearch(let config):
@@ -693,17 +782,20 @@ extension OpenAIResponsesModel {
     }
 
     static func validateAutoContainer(
-      fileIDs: [String],
-      memoryLimit: ContainerMemoryLimit?,
+      fileIDs: [String]?,
       networkPolicy: ContainerNetworkPolicy?,
       toolLabel: String,
     ) throws {
-      guard fileIDs.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
-        throw RemoteModelError.invalidConfiguration(
-          message: "\(toolLabel) container fileIDs must not contain empty values."
-        )
+      if let fileIDs {
+        guard fileIDs.count <= 50 else {
+          throw RemoteModelError.invalidConfiguration(message: "\(toolLabel) supports at most 50 fileIDs.")
+        }
+        guard fileIDs.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+          throw RemoteModelError.invalidConfiguration(
+            message: "\(toolLabel) container fileIDs must not contain empty values."
+          )
+        }
       }
-      try memoryLimit?.requireNonBlankRawValue(message: "\(toolLabel) container memoryLimit must not be empty.")
       try networkPolicy?.validate()
     }
 
@@ -717,16 +809,16 @@ extension OpenAIResponsesModel {
 
     static func encodeAutoContainer(
       type: String,
-      fileIDs: [String],
+      fileIDs: [String]?,
       memoryLimit: ContainerMemoryLimit?,
       networkPolicy: ContainerNetworkPolicy?,
     ) -> JSONObject {
       var obj = JSONObject([("type", .string(type))])
-      if !fileIDs.isEmpty {
+      if let fileIDs {
         obj["file_ids"] = .array(fileIDs.map(JSONValue.string))
       }
       if let memoryLimit {
-        obj["memory_limit"] = .string(memoryLimit.trimmedRawValue)
+        obj["memory_limit"] = .string(memoryLimit.rawValue)
       }
       if let networkPolicy {
         obj["network_policy"] = .object(networkPolicy.encodeWire())
@@ -783,17 +875,57 @@ extension OpenAIResponsesModel {
     /// Per-turn mask for hosted `image_generation` editing (`input_image_mask`).
     @nonexhaustive
     public enum ImageMask: Sendable, Hashable, Codable {
-      /// Uploaded OpenAI file identifier.
+      /// Nonblank uploaded OpenAI file identifier.
       case fileID(String)
-      /// Raw PNG mask bytes encoded inline as a data URI.
+      /// Raw PNG mask bytes with an alpha channel, encoded inline as a data URI.
+      ///
+      /// The first input image must also be PNG and match the mask's pixel dimensions after encoding.
       case pngData(Data)
+
+      func encodeWire(for input: EncodedImage) throws -> JSONObject {
+        let byteLimit = 50_000_000
+        guard input.data.count < byteLimit else {
+          throw RemoteModelError.invalidRequest(
+            message: "The first encoded image must be smaller than 50 MB for editing.")
+        }
+        switch self {
+        case .fileID(let id):
+          guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw RemoteModelError.invalidRequest(message: "imageGenerationMask requires a nonblank file ID.")
+          }
+          return ["file_id": .string(id)]
+        case .pngData(let data):
+          guard data.count < byteLimit else {
+            throw RemoteModelError.invalidRequest(message: "imageGenerationMask must be smaller than 50 MB.")
+          }
+          guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+            CGImageSourceGetType(source) as String? == UTType.png.identifier,
+            CGImageSourceGetStatus(source) == .statusComplete,
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+            properties[kCGImagePropertyHasAlpha as String] as? Bool == true
+          else {
+            throw RemoteModelError.invalidRequest(message: "imageGenerationMask requires a PNG with an alpha channel.")
+          }
+          guard input.mimeType == "image/png",
+            properties[kCGImagePropertyPixelWidth as String] as? Int == input.pixelWidth,
+            properties[kCGImagePropertyPixelHeight as String] as? Int == input.pixelHeight
+          else {
+            throw RemoteModelError.invalidRequest(
+              message: "The first encoded input image must be a PNG matching the mask's pixel dimensions."
+            )
+          }
+          return ["image_url": .string("data:image/png;base64,\(data.base64EncodedString())")]
+        }
+      }
     }
 
     /// Explicit per-turn `tool_choice`, or `nil` to follow `GenerationOptions.toolCallingMode`.
     public var toolChoice: ToolChoice?
     /// Authorized hosted tools to exclude from this turn's `tools` list.
     public var disabledHostedTools: Set<HostedToolKind>
-    /// Optional per-turn image-editing mask (requires `.imageGeneration` to be authorized and active).
+    /// Optional editing mask requiring `.imageGeneration` to be active and permitted by ``toolChoice``.
+    ///
+    /// Provide an input image and use the automatic or edit action.
     public var imageGenerationMask: ImageMask?
 
     /// Creates per-turn Responses controls.

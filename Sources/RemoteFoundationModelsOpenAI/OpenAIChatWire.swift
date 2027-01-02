@@ -198,6 +198,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
   }
 
   private let isStructuredOutput: Bool
+  private let expectsAudio: Bool
   private(set) var answerText: String = ""
   private(set) var refusalText: String = ""
   private(set) var finishReason: String?
@@ -211,6 +212,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
   private(set) var audioID: String?
   private(set) var audioExpiresAt: Int64?
   private(set) var audioTranscript: String = ""
+  private(set) var hasUnexpectedAudio = false
   private var audioBuffer = Base64AudioBuffer()
   private var seenExplicitContent = false
   private var pendingRawContent = ""
@@ -220,12 +222,21 @@ struct OpenAIChatSSEAccumulator: Sendable {
   private var pendingChoice = false
   private static let pendingChoiceMessage = "Chat Completions ended with a pending choice."
 
-  func finalizedAudioBytes() -> Data {
+  func finalizedAudioBytes() -> Data? {
     audioBuffer.finalize()
   }
 
-  init(isStructuredOutput: Bool = false) {
+  var incompleteReason: String? {
+    finishReason == "length" || finishReason == "incomplete" ? finishReason : nil
+  }
+
+  var hasUnfinishedAudio: Bool {
+    incompleteReason != nil && audioBuffer.hasData
+  }
+
+  init(isStructuredOutput: Bool, expectsAudio: Bool) {
     self.isStructuredOutput = isStructuredOutput
+    self.expectsAudio = expectsAudio
   }
 
   mutating func process(
@@ -252,14 +263,13 @@ struct OpenAIChatSSEAccumulator: Sendable {
   }
 
   var allowsTerminalFlush: Bool {
-    guard wireErrorPayload == nil, interruptedMessage == nil, finishReason != "content_filter",
+    guard wireErrorPayload == nil, interruptedMessage == nil, !hasUnexpectedAudio, audioBuffer.canFinalize,
+      finishReason != "content_filter",
       extensionInterruptedReason == nil
     else {
       return false
     }
-    if finishReason == "length" || finishReason == "incomplete",
-      isStructuredOutput || !toolCallAssembler.isEmpty
-    {
+    if incompleteReason != nil, isStructuredOutput || !toolCallAssembler.isEmpty || audioBuffer.hasData {
       return false
     }
     return true
@@ -416,7 +426,18 @@ struct OpenAIChatSSEAccumulator: Sendable {
   }
 
   private mutating func ingestAudioAndAnnotations(from delta: JSONObject, into emissions: inout [Emission]) {
+    if let rawAnnotations = delta["annotations"]?.arrayValue, !rawAnnotations.isEmpty {
+      annotations.append(contentsOf: rawAnnotations)
+    }
+
     if let audioObj = delta["audio"]?.objectValue {
+      guard expectsAudio else {
+        // Do not publish the transcript or guess an encoding. Keep reading for terminal usage.
+        if audioObj["data"]?.stringValue?.isEmpty == false || audioObj["transcript"]?.stringValue?.isEmpty == false {
+          hasUnexpectedAudio = true
+        }
+        return
+      }
       if let id = audioObj["id"]?.stringValue, !id.isEmpty {
         audioID = id
       }
@@ -427,9 +448,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
       {
         audioExpiresAt = exact
       }
-      if let chunk = audioObj["data"]?.stringValue, !chunk.isEmpty {
-        audioBuffer.append(chunk)
-      }
+      audioBuffer.append(audioObj["data"])
       if let transcriptChunk = audioObj["transcript"]?.stringValue, !transcriptChunk.isEmpty {
         audioTranscript += transcriptChunk
         if !seenExplicitContent {
@@ -437,10 +456,6 @@ struct OpenAIChatSSEAccumulator: Sendable {
           emissions.append(.textDelta(transcriptChunk))
         }
       }
-    }
-
-    if let rawAnnotations = delta["annotations"]?.arrayValue, !rawAnnotations.isEmpty {
-      annotations.append(contentsOf: rawAnnotations)
     }
   }
 }

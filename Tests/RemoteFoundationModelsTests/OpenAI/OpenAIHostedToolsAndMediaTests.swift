@@ -4,6 +4,7 @@ import FoundationModels
 import ImageIO
 import RemoteFoundationModels
 import RemoteFoundationModelsTestSupport
+import Synchronization
 import Testing
 import UniformTypeIdentifiers
 
@@ -21,21 +22,25 @@ private struct WeatherLookupTool: Tool {
 
 @Suite("OpenAI Hosted Tools, Multimodal Outputs & TurnControls")
 struct OpenAIHostedToolsAndMediaTests {
-  #if canImport(FoundationModels, _version: 2.1.14)
-    private static func tinyPNGData() -> Data {
-      let colorSpace = CGColorSpaceCreateDeviceRGB()
-      let ctx = CGContext(
-        data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
-        space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue,
-      )!
-      let image = ctx.makeImage()!
-      let data = NSMutableData()
-      let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)!
-      CGImageDestinationAddImage(dest, image, nil)
-      CGImageDestinationFinalize(dest)
-      return data as Data
-    }
+  private static func tinyImage(alpha: CGImageAlphaInfo = .premultipliedLast) -> CGImage {
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let ctx = CGContext(
+      data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
+      space: colorSpace, bitmapInfo: alpha.rawValue,
+    )!
+    return ctx.makeImage()!
+  }
 
+  private static func tinyPNGData(alpha: CGImageAlphaInfo = .premultipliedLast) -> Data {
+    let image = tinyImage(alpha: alpha)
+    let data = NSMutableData()
+    let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(dest, image, nil)
+    CGImageDestinationFinalize(dest)
+    return data as Data
+  }
+
+  #if canImport(FoundationModels, _version: 2.1.14)
     private static func sampleWAVData() -> Data {
       var data = Data()
       data.append(contentsOf: "RIFF".utf8)
@@ -47,8 +52,97 @@ struct OpenAIHostedToolsAndMediaTests {
       data.append(contentsOf: [4, 0, 0, 0, 1, 0, 2, 0])
       return data
     }
+  #endif
 
-    // MARK: - OpenAI Responses
+  // MARK: - OpenAI Responses
+
+  @Test(
+    "An invalid image preview defers its error until completed usage has been reported",
+    arguments: [
+      #""partial_image_b64":"AQIDBA==","output_format":"unknown""#,
+      #""partial_image_b64":"AQ!ID","output_format":"png""#,
+      #""partial_image_b64":"AQID====","output_format":"png""#,
+      #""partial_image_b64":"QUJ=","output_format":"png""#,
+    ],
+  )
+  func unsupportedPreviewUsage(fields: String) async throws {
+    let sse = """
+      data: {"type":"response.image_generation_call.partial_image","output_index":0,"item_id":"ig",\(fields)}
+
+      data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":7,"output_tokens":11},"output":[{"type":"image_generation_call","id":"ig","status":"completed","result":"AQIDBA==","output_format":"png"}]}}
+
+      """
+    let usage = Mutex<[Int]>([])
+    let transport = StubHTTPTransport([.stream(statusCode: 201, chunks: [Data(sse.utf8)])])
+    let model = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+      .responsesModel(id: "m", hostedTools: [.imageGeneration(.init(partialImages: 1))]) {
+        $0.tokenUsageObserver = { value in usage.withLock { $0.append(value.totalTokens) } }
+      }
+    await #expect {
+      _ = try await LanguageModelSession(model: model).respond(to: "Draw")
+    } throws: { error in
+      guard case RemoteModelError.incompatibleEndpoint(201, _, _) = error else { return false }
+      return true
+    }
+    #expect(usage.withLock { $0 } == [18])
+    #expect(transport.recordedRequests.count == 1)
+  }
+
+  @Test(
+    "Responses distinguishes corrupt from missing final image data even with text",
+    arguments: ["\"AQ!ID\"", "\"!!!!\"", "null"],
+  )
+  func invalidFinalImage(result: String) async throws {
+    let payload = """
+      {"status":"completed","output":[
+        {"type":"message","content":[{"type":"output_text","text":"Here"}]},
+        {"type":"image_generation_call","status":"completed","result":\(result)}
+      ],"usage":{"input_tokens":7}}
+      """
+    let usage = Mutex<[Int]>([])
+    let transport = StubHTTPTransport([.json(statusCode: 201, body: payload)])
+    let model = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+      .responsesModel(id: "m", hostedTools: [.imageGeneration(.init())]) {
+        $0.tokenUsageObserver = { value in usage.withLock { $0.append(value.inputTokens) } }
+      }
+    await #expect {
+      _ = try await LanguageModelSession(model: model).respond(to: "Draw")
+    } throws: { error in
+      switch error {
+      case RemoteModelError.responseInterrupted: result == "null"
+      case RemoteModelError.incompatibleEndpoint(201, _, _): result != "null"
+      default: false
+      }
+    }
+    #expect(usage.withLock { $0 } == [7])
+  }
+
+  #if canImport(FoundationModels, _version: 2.1.14)
+    @Test("Responses rejects unknown final image formats, falling back only for absent formats")
+    func responsesImageFormat() async throws {
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      func session(_ response: StubHTTPResponse) -> LanguageModelSession {
+        let model = RemoteEndpoint.openAI(authentication: .none, transport: StubHTTPTransport([response]))
+          .responsesModel(id: "m", hostedTools: [.imageGeneration(.init(outputFormat: .jpeg))])
+        return LanguageModelSession(model: model)
+      }
+      let final =
+        #"{"status":"completed","output":[{"type":"image_generation_call","result":"AQIDBA==","output_format":"unknown"}]}"#
+      await #expect {
+        _ = try await session(.json(body: final)).respond(to: "Draw")
+      } throws: { error in
+        guard case RemoteModelError.incompatibleEndpoint(200, _, _) = error else { return false }
+        return true
+      }
+      let fallback =
+        #"{"status":"completed","output":[{"type":"image_generation_call","result":"AQIDBA==","output_format":null}]}"#
+      let result = try await session(.json(body: fallback)).respond(to: "Draw")
+      #expect(
+        result.transcriptEntries.contains { entry in
+          if case .data(let data) = entry { return data.contentType == .jpeg }
+          return false
+        })
+    }
 
     @Test(
       "Responses progressive partial images update in place, pure-media turn succeeds with usage, and explicit Attachment reuses image"
@@ -136,6 +230,7 @@ struct OpenAIHostedToolsAndMediaTests {
       let body1 = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
       #expect(body1["tool_choice"]?["type"] == .string("image_generation"))
       #expect(body1["tools"]?[0]?["partial_images"] == .integer(1))
+      #expect(body1["tools"]?[0]?["quality"] == .string("high"))
 
       let body2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
       let inputs2 = try #require(body2["input"]?.arrayValue)
@@ -438,7 +533,7 @@ struct OpenAIHostedToolsAndMediaTests {
 
       try await sessionDefault.respond(
         to: "Follow up",
-        metadata: OpenAIChatCompletionsModel.TurnControls(disablesAudio: true).requestMetadata,
+        metadata: OpenAIChatCompletionsModel.TurnControls(audio: .omit).requestMetadata,
       )
       let req1 = try TestJSON.parse(try #require(transportDefault.recordedRequests[0].body))
       #expect(req1["modalities"] == .array([.string("text"), .string("audio")]))
@@ -454,17 +549,31 @@ struct OpenAIHostedToolsAndMediaTests {
       #expect(req2["messages"]?[1]?["content"] == .string("Hello world!"))
       #expect(req2["messages"]?[1]?["audio"] == nil)
 
-      // 1b. `.pcm16` audio streams (`stream: true` + `stream_options`).
+      // 1b. A one-turn PCM override changes both streaming and decoded metadata.
       let pcmTransport = StubHTTPTransport([.stream(chunks: [Data(audioSSE.utf8)])])
       let pcmModel = RemoteEndpoint.openAI(authentication: .none, transport: pcmTransport).chatModel(
         id: "gpt-audio-1.5",
-        configure: { $0.options = .init(audio: .init(voice: "alloy", format: .pcm16)) },
+        configure: { $0.audio = .init(voice: "alloy", format: .wav) },
       )
-      let pcmResp = try await LanguageModelSession(model: pcmModel).respond(to: "Stream PCM")
+      let pcmControls = OpenAIChatCompletionsModel.TurnControls(audio: .set(.init(voice: "nova", format: .pcm16)))
+      let pcmResp = try await LanguageModelSession(model: pcmModel).respond(
+        to: "Stream PCM", metadata: pcmControls.requestMetadata,
+      )
       #expect(pcmResp.content == "Hello world!")
       let pcmReq = try TestJSON.parse(try #require(pcmTransport.recordedRequests[0].body))
       #expect(pcmReq["stream"] == .bool(true))
       #expect(pcmReq["stream_options"]?["include_usage"] == .bool(true))
+      #expect(pcmReq["audio"]?["format"] == .string("pcm16"))
+      #expect(pcmReq["audio"]?["voice"] == .string("nova"))
+      let pcmEntry = try #require(
+        pcmResp.transcriptEntries.compactMap { entry -> Transcript.DataEntry? in
+          if case .data(let data) = entry { return data }
+          return nil
+        }.first)
+      let pcm = try GeneratedAudio(pcmEntry)
+      #expect(pcm.contentType == .remoteLinearPCM)
+      #expect(pcm.voice == "nova")
+      #expect(pcm.bitsPerSample == 16)
 
       // 2. `.serverIDWhenUnexpired` replays `audio: { id: "audio_abc" }` while unexpired.
       let transportID = StubHTTPTransport([.json(statusCode: 200, body: unaryWavJSON), turn2SSE])
@@ -714,7 +823,43 @@ struct OpenAIHostedToolsAndMediaTests {
       #expect(chatCit.citations.count == 1)
       #expect(chatCit.citations[0].utf8Range == nil)
     }
+  #endif
 
+  @Test(
+    "Chat distinguishes truncated audio from corrupt data despite a valid prefix and transcript",
+    arguments: [
+      ("stop", "B"), ("stop", "AQ!ID"), ("stop", "AA=A"), ("stop", "AQ="), ("stop", "QUJ"), ("stop", "QR"),
+      ("length", "B"), ("length", "AQID"), ("incomplete", "QUJ"),
+    ],
+  )
+  func invalidChatAudio(reason: String, tail: String) async throws {
+    let sse = """
+      data: {"choices":[{"delta":{"audio":{"data":"AQID","transcript":"Hello"}}}]}
+
+      data: {"choices":[{"delta":{"audio":{"data":"\(tail)"}},"finish_reason":"\(reason)"}],"usage":{"prompt_tokens":7}}
+
+      data: [DONE]
+
+      """
+    let usage = Mutex<[Int]>([])
+    let transport = StubHTTPTransport([.stream(chunks: [Data(sse.utf8)])])
+    let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).chatModel(id: "m") {
+      $0.audio = .init(voice: "alloy", format: .pcm16)
+      $0.tokenUsageObserver = { value in usage.withLock { $0.append(value.inputTokens) } }
+    }
+    await #expect {
+      _ = try await LanguageModelSession(model: model).respond(to: "Speak")
+    } throws: { error in
+      switch error {
+      case RemoteModelError.responseInterrupted: reason != "stop"
+      case RemoteModelError.incompatibleEndpoint(200, _, _): reason == "stop"
+      default: false
+      }
+    }
+    #expect(usage.withLock { $0 } == [7])
+  }
+
+  #if canImport(FoundationModels, _version: 2.1.14)
     @Test("Chat unaligned streaming Base64 audio and expired/cross-origin audioReplay fallback work cleanly")
     func chatUnalignedBase64AndExpiredAudioReplay() async throws {
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
@@ -773,6 +918,172 @@ struct OpenAIHostedToolsAndMediaTests {
       #expect(req3["messages"]?[1]?["audio"] == nil)
     }
   #endif
+
+  @Test("Chat resolves audio and search independently, replacing whole values for just one turn")
+  func chatOptionOverrides() async throws {
+    typealias Chat = OpenAIChatCompletionsModel
+    let ok = StubHTTPResponse.json(body: #"{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]}"#)
+    let transport = StubHTTPTransport(Array(repeating: ok, count: 4))
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let model = endpoint.chatModel(id: "m") {
+      $0.audio = .init(voice: "alloy", format: .mp3)
+      $0.webSearch = .init(searchContextSize: .high, userLocation: .init(city: "Tokyo"))
+    }
+    let session = LanguageModelSession(model: model)
+    let search = Chat.TurnControls(audio: .omit, webSearch: .set(.init(searchContextSize: .low)))
+    try await session.respond(to: "Search", metadata: search.requestMetadata)
+    let speak = Chat.TurnControls(audio: .set(.init(voice: "nova")), webSearch: .omit)
+    try await session.respond(to: "Speak", metadata: speak.requestMetadata)
+    try await session.respond(to: "Defaults", metadata: Chat.TurnControls().requestMetadata)
+    let enable = Chat.TurnControls(audio: .set(.init(voice: "echo")), webSearch: .set(.init()))
+    try await LanguageModelSession(model: endpoint.compatibleChatModel(id: "m")).respond(
+      to: "Enable", metadata: enable.requestMetadata,
+    )
+
+    let bodies = try transport.recordedRequests.map { try TestJSON.parse(try #require($0.body)) }
+    try #require(bodies.count == 4)
+    #expect(bodies[0]["audio"] == nil)
+    #expect(bodies[0]["modalities"] == nil)
+    #expect(bodies[0]["stream"] == .bool(true))
+    #expect(bodies[0]["web_search_options"] == .object(["search_context_size": .string("low")]))
+    #expect(bodies[1]["audio"] == .object(["voice": .string("nova"), "format": .string("wav")]))
+    #expect(bodies[1]["web_search_options"] == nil)
+    #expect(bodies[2]["audio"]?["format"] == .string("mp3"))
+    #expect(bodies[2]["web_search_options"]?["user_location"]?["approximate"]?["city"] == .string("Tokyo"))
+    #expect(bodies[3]["stream"] == .bool(false))
+    #expect(bodies[3]["audio"]?["voice"] == .string("echo"))
+    #expect(bodies[3]["web_search_options"] == .object([:]))
+  }
+
+  @Test("Native required mode accepts hosted-only turns after narrowing the tool list")
+  func requiredHostedTools() async throws {
+    let transport = StubHTTPTransport([
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
+      try .sseFixture(named: "gemini-text-streaming.sse"),
+    ])
+    let responses = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+      .responsesModel(id: "m", hostedTools: [.imageGeneration(), .webSearch()])
+    let gemini = RemoteEndpoint.gemini(authentication: .none, transport: transport)
+      .interactionsModel(id: "m", hostedTools: [.googleSearch(), .urlContext])
+    let required = GenerationOptions(toolCallingMode: .required)
+    try await LanguageModelSession(model: responses).respond(
+      to: "Search", options: required,
+      metadata: OpenAIResponsesModel.TurnControls(disabledHostedTools: [.imageGeneration]).requestMetadata,
+    )
+    try await LanguageModelSession(model: gemini).respond(
+      to: "Search", options: required,
+      metadata: GeminiInteractionsModel.TurnControls(disabledHostedTools: [.urlContext]).requestMetadata,
+    )
+    let bodies = try transport.recordedRequests.map { try TestJSON.parse(try #require($0.body)) }
+    try #require(bodies.count == 2)
+    #expect(bodies[0]["tool_choice"] == .string("required"))
+    #expect(bodies[0]["tools"]?[0]?["type"] == .string("web_search"))
+    #expect(bodies[1]["generation_config"]?["tool_choice"] == .string("any"))
+    #expect(bodies[1]["tools"]?[0]?["type"] == .string("google_search"))
+  }
+
+  @Test("Invalid or excluded Responses editing masks fail before credential lookup")
+  func invalidImageMasks() async throws {
+    typealias Controls = OpenAIResponsesModel.TurnControls
+    let transport = StubHTTPTransport()
+    let model = RemoteEndpoint.openAI(
+      authentication: .apiKey {
+        Issue.record("An invalid or excluded mask must fail before authentication")
+        throw CancellationError()
+      },
+      transport: transport,
+    ).responsesModel(id: "m", hostedTools: [.imageGeneration(), .webSearch()]) {
+      $0.imageEncoding = .losslessPNG
+    }
+    let choices: [Controls.ToolChoice] = [
+      .hostedTool(.webSearch), .function("get_weather"),
+      .allowedTools(mode: .auto, tools: [.hostedTool(.webSearch), .function("get_weather")]),
+    ]
+    let excluded = choices.map { Controls(toolChoice: $0, imageGenerationMask: .fileID("mask")) }
+    let invalid: [Controls.ImageMask] = [
+      .fileID(" \n"), .pngData(Data()), .pngData(Data([0xFF, 0xD8, 0xFF])),
+      .pngData(Self.tinyPNGData(alpha: .noneSkipLast)),
+    ]
+    let input = Self.tinyImage()
+    for controls in excluded + invalid.map({ Controls(imageGenerationMask: $0) }) {
+      await #expect {
+        _ = try await LanguageModelSession(model: model, tools: [WeatherLookupTool()]).respond(
+          metadata: controls.requestMetadata
+        ) {
+          "Edit"
+          Attachment(input)
+        }
+      } throws: { error in
+        guard case RemoteModelError.invalidRequest = error else { return false }
+        return true
+      }
+    }
+    #expect(transport.recordedRequests.isEmpty)
+  }
+
+  @Test("Inline masks must match the first input after image encoding")
+  func maskMatchesEncodedImage() async throws {
+    let endpoint = RemoteEndpoint.openAI(
+      authentication: .apiKey {
+        Issue.record("A mismatched mask must fail before authentication")
+        throw CancellationError()
+      },
+      transport: StubHTTPTransport(),
+    )
+    let input = Self.tinyImage()
+    let mask = OpenAIResponsesModel.TurnControls(imageGenerationMask: .pngData(Self.tinyPNGData()))
+    let cases: [(ImageEncoding, OpenAIResponsesModel.HostedTool.ImageGeneration.Action, Bool)] = [
+      (.default, .edit, true), (.init(format: .png, maxLongEdge: 1), .edit, true),
+      (.losslessPNG, .generate, true), (.losslessPNG, .auto, false),
+    ]
+    for (encoding, action, attachInput) in cases {
+      let model = endpoint.responsesModel(id: "m", hostedTools: [.imageGeneration(.init(action: action))]) {
+        $0.imageEncoding = encoding
+      }
+      await #expect {
+        _ = try await LanguageModelSession(model: model).respond(metadata: mask.requestMetadata) {
+          "Edit"
+          if attachInput { Attachment(input) }
+        }
+      } throws: { error in
+        guard case RemoteModelError.invalidRequest = error else { return false }
+        return true
+      }
+    }
+  }
+
+  @Test("Unrequested Chat audio is not labeled with a default voice or format")
+  func unrequestedChatAudio() async throws {
+    let payload =
+      #"{"choices":[{"message":{"audio":{"data":"AQIDBA==","transcript":"audio"}},"finish_reason":"stop"}],"usage":{"prompt_tokens":7}}"#
+    let sse = """
+      data: {"choices":[{"delta":{"audio":{"data":"AQIDBA==","transcript":"audio"}},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """
+    let transport = StubHTTPTransport([.json(statusCode: 201, body: payload), .stream(chunks: [Data(sse.utf8)])])
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let usage = Mutex<[Int]>([])
+    let configured = endpoint.chatModel(id: "m") {
+      $0.audio = .init(voice: "alloy", format: .mp3)
+      $0.tokenUsageObserver = { value in usage.withLock { $0.append(value.inputTokens) } }
+    }
+    let omit = OpenAIChatCompletionsModel.TurnControls(audio: .omit)
+    await #expect {
+      _ = try await LanguageModelSession(model: configured).respond(to: "Text", metadata: omit.requestMetadata)
+    } throws: { error in
+      guard case RemoteModelError.incompatibleEndpoint(201, _, _) = error else { return false }
+      return true
+    }
+    #expect(usage.withLock { $0 } == [7])
+    await #expect {
+      _ = try await LanguageModelSession(model: endpoint.chatModel(id: "m")).respond(to: "Text")
+    } throws: { error in
+      guard case RemoteModelError.incompatibleEndpoint(200, _, _) = error else { return false }
+      return true
+    }
+  }
 
   @Test("OpenAI Responses and Chat TurnControls validate conflicts and encode function/allowedTools on OS 27.0+")
   func openAITurnControlsOS270Coverage() async throws {
@@ -1251,7 +1562,7 @@ struct OpenAIHostedToolsAndMediaTests {
             maxNumResults: 5,
             filters: filter,
             rankingOptions: .init(
-              ranker: "default-2024-11-15",
+              ranker: .default20241115,
               scoreThreshold: 0.45,
               hybridSearch: .init(embeddingWeight: 0.7, textWeight: 0.3),
             ),
@@ -1320,6 +1631,7 @@ struct OpenAIHostedToolsAndMediaTests {
 
     // Verify code_interpreter network_policy wire field.
     let ciTool = try #require(body["tools"]?[2])
+    #expect(ciTool["container"]?["file_ids"] == .array([.string("file_data")]))
     #expect(ciTool["container"]?["memory_limit"] == .string("16g"))
     #expect(ciTool["container"]?["network_policy"]?["type"] == .string("disabled"))
 
@@ -1398,7 +1710,7 @@ struct OpenAIHostedToolsAndMediaTests {
     let forceBody = try TestJSON.parse(try #require(transport.recordedRequests[2].body))
     #expect(forceBody["include"] == .array([.string("web_search_call.results")]))
 
-    // Empty ImageSettings() emits no image_settings field and does not auto-add web_search_call.results.
+    // An empty settings object does not itself request additional results.
     let emptyImageSettingsModel = RemoteEndpoint.openAI(authentication: .none, transport: transport).responsesModel(
       id: "gpt-6.3-astra",
       hostedTools: [.webSearch(.init(imageSettings: .init()))],
@@ -1406,39 +1718,7 @@ struct OpenAIHostedToolsAndMediaTests {
     try await LanguageModelSession(model: emptyImageSettingsModel).respond(to: "Plain text search")
     let emptyImageBody = try TestJSON.parse(try #require(transport.recordedRequests[3].body))
     #expect(emptyImageBody["include"] == .array([.string("web_search_call.action.sources")]))
-    #expect(emptyImageBody["tools"]?[0]?["image_settings"] == nil)
-
-    // RankingOptions enforces the documented 0.0...1.0 clamp on scoreThreshold at init and mutation.
-    var clampedRanking = OpenAIResponsesModel.HostedTool.FileSearch.RankingOptions(
-      ranker: .auto, scoreThreshold: 1.5,
-    )
-    #expect(clampedRanking.scoreThreshold == 1.0)
-    clampedRanking.scoreThreshold = -0.5
-    #expect(clampedRanking.scoreThreshold == 0.0)
-
-    // Open RawRepresentable wire structs support custom string literals and single-string Codable.
-    let customWireType: OpenAIResponsesModel.HostedTool.WebSearch.WireType = "web_search_2026_01_01"
-    let customRanker: OpenAIResponsesModel.HostedTool.FileSearch.Ranker = "default-2024-11-15"
-    let customMemory: OpenAIResponsesModel.HostedTool.ContainerMemoryLimit = "128g"
-    let customQuality: OpenAIResponsesModel.HostedTool.ImageGeneration.Quality = "ultra"
-    let encoder = JSONEncoder()
-    let decoder = JSONDecoder()
-    #expect(
-      try decoder.decode(
-        OpenAIResponsesModel.HostedTool.WebSearch.WireType.self, from: encoder.encode(customWireType),
-      ) == customWireType)
-    #expect(
-      try decoder.decode(
-        OpenAIResponsesModel.HostedTool.FileSearch.Ranker.self, from: encoder.encode(customRanker),
-      ) == customRanker)
-    #expect(
-      try decoder.decode(
-        OpenAIResponsesModel.HostedTool.ContainerMemoryLimit.self, from: encoder.encode(customMemory),
-      ) == customMemory)
-    #expect(
-      try decoder.decode(
-        OpenAIResponsesModel.HostedTool.ImageGeneration.Quality.self, from: encoder.encode(customQuality),
-      ) == customQuality)
+    #expect(emptyImageBody["tools"]?[0]?["image_settings"] == .object([:]))
 
     // Shared UserLocation and FileSearchAttributeValue are identical across nested typealiases.
     let sharedLocation = UserLocation(city: "Tokyo", country: "JP")
@@ -1450,6 +1730,253 @@ struct OpenAIHostedToolsAndMediaTests {
     if #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) {
       let outputAttr: HostedToolOutput.FileSearch.AttributeValue = responsesAttr
       #expect(outputAttr == sharedAttr)
+    }
+  }
+
+  @Test("Responses preserves each automatic container list independently, including explicit empty arrays")
+  func containerListPresence() async throws {
+    let response = try StubHTTPResponse.sseFixture(named: "openai-responses-basic-stream.sse")
+    let transport = StubHTTPTransport(Array(repeating: response, count: 3))
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let defaults = endpoint.responsesModel(id: "m", hostedTools: [.codeInterpreter(), .shell()])
+    let files = endpoint.responsesModel(
+      id: "m",
+      hostedTools: [
+        .codeInterpreter(.init(container: .auto(fileIDs: []))),
+        .shell(.init(environment: .auto(fileIDs: []))),
+      ],
+    )
+    let skills = endpoint.responsesModel(
+      id: "m", hostedTools: [.codeInterpreter(), .shell(.init(environment: .auto(skills: [])))],
+    )
+    let models = [defaults, files, skills]
+    #expect(Set(models.map(\.executorConfiguration)).count == 3)
+    for model in models {
+      try await LanguageModelSession(model: model).respond(to: "Run")
+    }
+    let bodies = try transport.recordedRequests.map { try TestJSON.parse(try #require($0.body)) }
+    try #require(bodies.count == 3)
+    #expect(bodies[0]["tools"]?[0]?["container"] == .object(["type": .string("auto")]))
+    #expect(bodies[0]["tools"]?[1]?["environment"] == .object(["type": .string("container_auto")]))
+    #expect(bodies[1]["tools"]?[0]?["container"]?["file_ids"] == .array([]))
+    #expect(bodies[1]["tools"]?[1]?["environment"]?["file_ids"] == .array([]))
+    #expect(bodies[1]["tools"]?[1]?["environment"]?["skills"] == nil)
+    #expect(bodies[2]["tools"]?[1]?["environment"]?["file_ids"] == nil)
+    #expect(bodies[2]["tools"]?[1]?["environment"]?["skills"] == .array([]))
+  }
+
+  @Test("Responses validates automatic container resource limits without truncating the lists")
+  func containerListLimits() throws {
+    typealias HostedTool = OpenAIResponsesModel.HostedTool
+    let endpoint = RemoteEndpoint.openAI(authentication: .none)
+    let files = (0..<50).map { "file_\($0)" }
+    let skills = (0..<200).map { HostedTool.Shell.Skill.reference(skillID: "skill_\($0)") }
+    let atLimit = endpoint.responsesModel(
+      id: "m",
+      hostedTools: [
+        .codeInterpreter(.init(container: .auto(fileIDs: files))),
+        .shell(.init(environment: .auto(fileIDs: files, skills: skills))),
+      ],
+    )
+    _ = try OpenAIResponsesModel.Executor(configuration: atLimit.executorConfiguration)
+    let invalid: [HostedTool] = [
+      .codeInterpreter(.init(container: .auto(fileIDs: files + ["extra"]))),
+      .shell(.init(environment: .auto(fileIDs: files + ["extra"]))),
+      .shell(.init(environment: .auto(skills: skills + [.reference(skillID: "extra")]))),
+    ]
+    for tool in invalid {
+      let model = endpoint.responsesModel(id: "m", hostedTools: [tool])
+      #expect {
+        _ = try OpenAIResponsesModel.Executor(configuration: model.executorConfiguration)
+      } throws: { error in
+        guard case RemoteModelError.invalidConfiguration = error else { return false }
+        return true
+      }
+    }
+  }
+
+  @Test("Responses rejects unknown container tiers, image quality and file search rankers")
+  func unknownHostedToolSettings() {
+    typealias Tool = OpenAIResponsesModel.HostedTool
+    #expect(Tool.ContainerMemoryLimit(rawValue: "4gb") == nil)
+    #expect(Tool.ImageGeneration.Quality(rawValue: "ultra") == nil)
+    #expect(Tool.FileSearch.Ranker(rawValue: "autoo") == nil)
+  }
+
+  @Test("Responses search versions cannot name other tools or cross search families")
+  func searchWireTypes() throws {
+    typealias Standard = OpenAIResponsesModel.HostedTool.WebSearch.WireType
+    typealias Preview = OpenAIResponsesModel.HostedTool.WebSearchPreview.WireType
+    let decoder = JSONDecoder()
+    for name in [
+      "local_shell", "image_generation", "function", "tool_search", "custom_search", "web_search_2099_01_01",
+    ] {
+      #expect(Standard(rawValue: name) == nil)
+      #expect(Preview(rawValue: name) == nil)
+    }
+    let standard = try JSONEncoder().encode(Standard.webSearch20250826)
+    let preview = try JSONEncoder().encode(Preview.webSearchPreview20250311)
+    #expect(throws: DecodingError.self) { try decoder.decode(Standard.self, from: preview) }
+    #expect(throws: DecodingError.self) { try decoder.decode(Preview.self, from: standard) }
+  }
+
+  @Test("Responses selects and disables standard and preview search independently, preserving pinned versions")
+  func searchToolSelection() async throws {
+    typealias Controls = OpenAIResponsesModel.TurnControls
+    let response = try StubHTTPResponse.sseFixture(named: "openai-responses-basic-stream.sse")
+    let transport = StubHTTPTransport(Array(repeating: response, count: 3))
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let model = endpoint.responsesModel(
+      id: "m",
+      hostedTools: [
+        .webSearch(.init(wireType: .webSearch20250826, allowedDomains: [], includesSources: false)),
+        .webSearchPreview(
+          .init(wireType: .webSearchPreview20250311, searchContextSize: .low, userLocation: .init(city: "Tokyo"))),
+      ],
+    )
+    let session = LanguageModelSession(model: model)
+    let preview = Controls(toolChoice: .hostedTool(.webSearchPreview), disabledHostedTools: [.webSearch])
+    try await session.respond(to: "Preview only", metadata: preview.requestMetadata)
+    let standard = Controls(
+      toolChoice: .allowedTools(mode: .auto, tools: [.hostedTool(.webSearch)]),
+      disabledHostedTools: [.webSearchPreview],
+    )
+    try await session.respond(to: "Standard only", metadata: standard.requestMetadata)
+    let previewOnly = endpoint.responsesModel(id: "m", hostedTools: [.webSearchPreview()])
+    try await LanguageModelSession(model: previewOnly).respond(to: "Default preview")
+    await #expect {
+      _ = try await LanguageModelSession(model: previewOnly).respond(
+        to: "Unauthorized", metadata: Controls(toolChoice: .hostedTool(.webSearch)).requestMetadata,
+      )
+    } throws: { error in
+      guard case RemoteModelError.invalidRequest = error else { return false }
+      return true
+    }
+
+    let bodies = try transport.recordedRequests.map { try TestJSON.parse(try #require($0.body)) }
+    try #require(bodies.count == 3)
+    #expect(
+      bodies[0]["tools"]?.arrayValue == [
+        .object([
+          "type": .string("web_search_preview_2025_03_11"),
+          "search_context_size": .string("low"),
+          "user_location": .object(["type": .string("approximate"), "city": .string("Tokyo")]),
+        ])
+      ])
+    #expect(bodies[0]["tool_choice"] == .object(["type": .string("web_search_preview_2025_03_11")]))
+    #expect(bodies[0]["include"] == .array([.string("web_search_call.action.sources")]))
+    #expect(
+      bodies[1]["tools"]?.arrayValue == [
+        .object(["type": .string("web_search_2025_08_26"), "filters": .object(["allowed_domains": .array([])])])
+      ])
+    #expect(bodies[1]["tool_choice"]?["tools"]?[0]?["type"] == .string("web_search_2025_08_26"))
+    #expect(bodies[1]["include"] == nil)
+    #expect(bodies[2]["tools"]?.arrayValue == [.object(["type": .string("web_search_preview")])])
+  }
+
+  @Test("Responses preserves explicit empty search filters and nested options, but omits nil fields")
+  func searchParameterPresence() async throws {
+    let response = try StubHTTPResponse.sseFixture(named: "openai-responses-basic-stream.sse")
+    let transport = StubHTTPTransport(Array(repeating: response, count: 4))
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let searches: [OpenAIResponsesModel.HostedTool.WebSearch] = [
+      .init(), .init(allowedDomains: []), .init(blockedDomains: []),
+      .init(allowedDomains: [], blockedDomains: [], userLocation: .init(city: "", region: " West ")),
+    ]
+    for search in searches {
+      let model = endpoint.responsesModel(
+        id: "m",
+        hostedTools: [
+          .webSearch(search), .fileSearch(.init(vectorStoreIDs: ["vs"], rankingOptions: .init())),
+        ],
+      )
+      try await LanguageModelSession(model: model).respond(to: "Search")
+    }
+    let bodies = try transport.recordedRequests.map { try TestJSON.parse(try #require($0.body)) }
+    try #require(bodies.count == 4)
+    #expect(bodies[0]["tools"]?[0]?["filters"] == nil)
+    #expect(bodies[0]["tools"]?[0]?["image_settings"] == nil)
+    #expect(bodies[0]["tools"]?[1]?["ranking_options"] == .object([:]))
+    #expect(bodies[1]["tools"]?[0]?["filters"] == .object(["allowed_domains": .array([])]))
+    #expect(bodies[2]["tools"]?[0]?["filters"] == .object(["blocked_domains": .array([])]))
+    #expect(
+      bodies[3]["tools"]?[0]?["filters"] == .object(["allowed_domains": .array([]), "blocked_domains": .array([])]))
+    #expect(bodies[3]["tools"]?[0]?["user_location"]?["city"] == .string(""))
+    #expect(bodies[3]["tools"]?[0]?["user_location"]?["region"] == .string(" West "))
+  }
+
+  @Test("Chat rejects a blank voice at executor creation", arguments: ["", " \n\t"])
+  func blankAudioVoice(_ voice: String) {
+    let model = RemoteEndpoint.openAI(authentication: .none).chatModel(id: "m") { $0.audio = .init(voice: voice) }
+    #expect {
+      _ = try OpenAIChatCompletionsModel.Executor(configuration: model.executorConfiguration)
+    } throws: { error in
+      guard case RemoteModelError.invalidConfiguration = error else { return false }
+      return true
+    }
+  }
+
+  @Test("Responses validates domain filters, image settings and GIF limits at executor creation")
+  func responsesImageAndSearchConfiguration() throws {
+    let endpoint = RemoteEndpoint.openAI(authentication: .none)
+    let domains = (0..<100).map { "d\($0).example.org" }
+    let oversized = domains + ["extra.example.org"]
+    var ranking = OpenAIResponsesModel.HostedTool.FileSearch.RankingOptions(scoreThreshold: 0)
+    ranking.scoreThreshold = -.infinity
+    let invalid: [OpenAIResponsesModel.HostedTool] = [
+      .webSearch(.init(searchContentTypes: [])),
+      .webSearch(.init(allowedDomains: ["example.org", "  "])),
+      .webSearch(.init(blockedDomains: [""])),
+      .webSearch(.init(allowedDomains: oversized)),
+      .webSearch(.init(blockedDomains: oversized)),
+      .webSearch(.init(allowedDomains: ["https://example.org/"])),
+      .webSearch(.init(wireType: .webSearch20250826, blockedDomains: ["HTTP://example.org"])),
+      .fileSearch(.init(vectorStoreIDs: ["vs"], maxNumResults: 0)),
+      .fileSearch(.init(vectorStoreIDs: ["vs"], maxNumResults: 51)),
+      .fileSearch(.init(vectorStoreIDs: ["vs"], rankingOptions: ranking)),
+      .fileSearch(.init(vectorStoreIDs: ["vs"], rankingOptions: .init(scoreThreshold: .nan))),
+      .fileSearch(.init(vectorStoreIDs: ["vs"], rankingOptions: .init(scoreThreshold: 1.01))),
+      .imageGeneration(.init(outputCompression: -1)),
+      .imageGeneration(.init(outputCompression: 101)),
+      .imageGeneration(.init(partialImages: -1)),
+      .imageGeneration(.init(partialImages: 4)),
+      .imageGeneration(.init(model: "\n")),
+      .imageGeneration(.init(background: .transparent, outputFormat: .jpeg)),
+      .imageGeneration(.init(size: "")),
+      .imageGeneration(.init(frameCount: 2)),
+      .imageGeneration(.init(outputFormat: .png, frameDurationMs: 100)),
+      .imageGeneration(.init(outputFormat: .gif, frameCount: 1)),
+      .imageGeneration(.init(outputFormat: .gif, frameCount: 17)),
+      .imageGeneration(.init(outputFormat: .gif, frameDurationMs: 19)),
+      .imageGeneration(.init(outputFormat: .gif, frameDurationMs: 2001)),
+      .imageGeneration(.init(outputFormat: .gif, outputCompression: 0)),
+      .imageGeneration(.init(outputFormat: .gif, partialImages: 1)),
+    ]
+    for tool in invalid {
+      let model = endpoint.responsesModel(id: "m", hostedTools: [tool])
+      #expect {
+        _ = try OpenAIResponsesModel.Executor(configuration: model.executorConfiguration)
+      } throws: { error in
+        guard case RemoteModelError.invalidConfiguration = error else { return false }
+        return true
+      }
+    }
+    for search in [
+      OpenAIResponsesModel.HostedTool.WebSearch(allowedDomains: domains), .init(blockedDomains: domains),
+    ] {
+      let model = endpoint.responsesModel(id: "m", hostedTools: [.webSearch(search)])
+      _ = try OpenAIResponsesModel.Executor(configuration: model.executorConfiguration)
+    }
+    for (count, duration) in [(2, 20), (16, 2000)] {
+      let model = endpoint.responsesModel(
+        id: "m",
+        hostedTools: [
+          .webSearch(.init(blockedDomains: [])),
+          .imageGeneration(
+            .init(size: "auto", outputFormat: .gif, partialImages: 0, frameCount: count, frameDurationMs: duration)),
+        ],
+      )
+      _ = try OpenAIResponsesModel.Executor(configuration: model.executorConfiguration)
     }
   }
 
@@ -1568,26 +2095,9 @@ struct OpenAIHostedToolsAndMediaTests {
         id: "gpt-6.3-astra",
         hostedTools: [.webSearch(), .webSearch()],
       ),
-      // Blank open RawRepresentable wire strings
       endpoint.responsesModel(
         id: "gpt-6.3-astra",
-        hostedTools: [.webSearch(.init(wireType: "  "))],
-      ),
-      endpoint.responsesModel(
-        id: "gpt-6.3-astra",
-        hostedTools: [.fileSearch(.init(vectorStoreIDs: ["vs_1"], rankingOptions: .init(ranker: "")))],
-      ),
-      endpoint.responsesModel(
-        id: "gpt-6.3-astra",
-        hostedTools: [.codeInterpreter(.init(container: .auto(memoryLimit: " ")))],
-      ),
-      endpoint.responsesModel(
-        id: "gpt-6.3-astra",
-        hostedTools: [.shell(.init(environment: .auto(memoryLimit: "\t")))],
-      ),
-      endpoint.responsesModel(
-        id: "gpt-6.3-astra",
-        hostedTools: [.imageGeneration(.init(quality: "  "))],
+        hostedTools: [.webSearchPreview(), .webSearchPreview(.init(wireType: .webSearchPreview20250311))],
       ),
     ]
 
@@ -1616,6 +2126,16 @@ struct OpenAIHostedToolsAndMediaTests {
       Issue.record("Expected invalidRequest")
     } catch RemoteModelError.invalidRequest {
       // expected
+    }
+
+    let gifModel = endpoint.responsesModel(id: "m", hostedTools: [.imageGeneration(.init(outputFormat: .gif))])
+    await #expect {
+      _ = try await LanguageModelSession(model: gifModel).respond(
+        to: "Edit", metadata: OpenAIResponsesModel.TurnControls(imageGenerationMask: .fileID("mask")).requestMetadata,
+      )
+    } throws: { error in
+      guard case RemoteModelError.invalidRequest = error else { return false }
+      return true
     }
 
     #expect(transport.recordedRequests.isEmpty)

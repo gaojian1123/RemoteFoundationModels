@@ -1,6 +1,47 @@
 package import Foundation
 import UniformTypeIdentifiers
 
+/// A container signature can rule out a declaration, but it cannot identify the codec on its own.
+private enum AudioHeader {
+  case wave, ogg, flac, mp4, adif, aiff, webm, unknown
+
+  init(_ data: Data) {
+    let bytes = data.prefix(12)
+    if bytes.starts(with: "RIFF".utf8), bytes.dropFirst(8).starts(with: "WAVE".utf8) {
+      self = .wave
+    } else if bytes.starts(with: "OggS".utf8) {
+      self = .ogg
+    } else if bytes.starts(with: "fLaC".utf8) {
+      self = .flac
+    } else if bytes.starts(with: "ADIF".utf8) {
+      self = .adif
+    } else if bytes.starts(with: "FORM".utf8),
+      bytes.dropFirst(8).starts(with: "AIFF".utf8) || bytes.dropFirst(8).starts(with: "AIFC".utf8)
+    {
+      self = .aiff
+    } else if bytes.starts(with: [0x1A, 0x45, 0xDF, 0xA3]) {
+      self = .webm
+    } else if bytes.dropFirst(4).starts(with: "ftyp".utf8) {
+      self = .mp4
+    } else {
+      self = .unknown
+    }
+  }
+
+  func matches(_ format: ModelSupport.AudioInputFormat) -> Bool {
+    switch self {
+    case .wave: format == .wav
+    case .ogg: format == .ogg || format == .opus
+    case .flac: format == .flac
+    case .mp4: format == .m4a || format == .aac
+    case .adif: format == .aac
+    case .aiff: format == .aiff
+    case .webm: format == .webm
+    case .unknown: false
+    }
+  }
+}
+
 extension ModelSupport {
   /// An audio format the adapter can encode inline in prompts or tool results on OS 27.2+.
   @nonexhaustive
@@ -101,35 +142,14 @@ extension ModelSupport {
     /// Lightweight container magic/alignment check without unpacking or transcoding the audio bytes.
     func hasValidHeader(_ data: Data) -> Bool {
       guard !data.isEmpty else { return false }
-      let bytes = [UInt8](data.prefix(12))
-      switch self {
-      case .wav:
-        return bytes.count >= 12
-          && bytes[0...3] == [0x52, 0x49, 0x46, 0x46]
-          && bytes[8...11] == [0x57, 0x41, 0x56, 0x45]
-      case .flac:
-        return bytes.count >= 4 && bytes[0...3] == [0x66, 0x4C, 0x61, 0x43]
-      case .ogg, .opus:
-        return bytes.count >= 4 && bytes[0...3] == [0x4F, 0x67, 0x67, 0x53]
-      case .aiff:
-        return bytes.count >= 12
-          && bytes[0...3] == [0x46, 0x4F, 0x52, 0x4D]
-          && (bytes[8...11] == [0x41, 0x49, 0x46, 0x46] || bytes[8...11] == [0x41, 0x49, 0x46, 0x43])
-      case .webm:
-        return bytes.count >= 4 && bytes[0...3] == [0x1A, 0x45, 0xDF, 0xA3]
-      case .m4a:
-        return bytes.count >= 8 && bytes[4...7] == [0x66, 0x74, 0x79, 0x70]
-      case .mp3:
-        if bytes.count >= 3 && bytes[0...2] == [0x49, 0x44, 0x33] { return true }
-        return bytes.count >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0
-      case .aac:
-        if bytes.count >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xF0) == 0xF0 { return true }
-        // Accept MP4/ADIF-wrapped AAC streams as well.
-        if bytes.count >= 4 && bytes[0...3] == [0x41, 0x44, 0x49, 0x46] { return true }
-        return bytes.count >= 8 && bytes[4...7] == [0x66, 0x74, 0x79, 0x70]
-      case .linearPCM:
-        return data.count >= 2 && data.count.isMultiple(of: 2)
-      }
+      if self == .linearPCM { return data.count.isMultiple(of: 2) }
+      let header = AudioHeader(data)
+      if header != .unknown { return header.matches(self) }
+
+      // ID3 and overlapping frame sync prefixes are input hints, not definitive container signatures.
+      if self == .mp3, data.starts(with: "ID3".utf8) { return true }
+      guard data.first == 0xFF, let second = data.dropFirst().first else { return false }
+      return (self == .mp3 && second & 0xE0 == 0xE0) || (self == .aac && second & 0xF0 == 0xF0)
     }
   }
 }
@@ -161,62 +181,47 @@ package struct InlineAudio: Sendable, Equatable {
 /// so independently padded frames split across chunk boundaries never truncate) and pads any
 /// trailing 2- or 3-byte unpadded carry on `finalize()`.
 package struct Base64AudioBuffer: Sendable {
-  private var decoded = Data()
+  private var decoded: Data? = Data()
   private var carry: [UInt8] = []
+  package private(set) var hasData = false
 
   package init() {}
 
-  package mutating func append(_ chunk: String) {
-    guard !chunk.isEmpty else { return }
-    var batch = carry
-    carry.removeAll(keepingCapacity: true)
-    batch.reserveCapacity(batch.count + chunk.utf8.count)
-
-    for byte in chunk.utf8 where Self.isBase64ASCII(byte) {
-      batch.append(byte)
+  package mutating func append(_ field: JSONValue?) {
+    guard decoded != nil, let field, !field.isNull else { return }
+    guard let chunk = field.stringValue else {
+      decoded = nil
+      return
     }
+    guard !chunk.isEmpty else { return }
+    hasData = true
+    var batch = carry
+    batch.append(contentsOf: chunk.utf8)
 
     var start = 0
-    var cursor = 0
     let completeEnd = (batch.count / 4) * 4
-    while cursor < completeEnd {
-      let groupEnd = cursor + 4
-      let endsWithPadding = batch[groupEnd - 1] == 0x3D
-      if endsWithPadding {
-        if let bytes = Data(base64Encoded: Data(batch[start..<groupEnd])) {
-          decoded.append(bytes)
-        }
-        start = groupEnd
+    for end in stride(from: 4, through: completeEnd, by: 4) where end == completeEnd || batch[end - 1] == 0x3D {
+      guard let bytes = Data(base64Media: batch[start..<end]) else {
+        decoded = nil
+        return
       }
-      cursor = groupEnd
+      decoded?.append(bytes)
+      start = end
     }
-    if start < completeEnd, let bytes = Data(base64Encoded: Data(batch[start..<completeEnd])) {
-      decoded.append(bytes)
-    }
-    if completeEnd < batch.count {
-      carry.append(contentsOf: batch[completeEnd...])
-    }
+    carry = Array(batch[completeEnd...])
   }
 
-  package func finalize() -> Data {
-    guard !carry.isEmpty else { return decoded }
-    var combined = decoded
-    if carry.count == 2 || carry.count == 3 {
-      var padded = carry
-      padded.append(contentsOf: repeatElement(UInt8(0x3D), count: 4 - carry.count))
-      if let tail = Data(base64Encoded: Data(padded)) {
-        combined.append(tail)
-      }
-    }
-    return combined
+  private var decodedTail: Data? {
+    if carry.isEmpty { return Data() }
+    guard carry.count >= 2, !carry.contains(0x3D) else { return nil }
+    return Data(base64Media: carry + Array(repeating: 0x3D, count: 4 - carry.count))
   }
 
-  private static func isBase64ASCII(_ byte: UInt8) -> Bool {
-    (byte >= 0x41 && byte <= 0x5A)
-      || (byte >= 0x61 && byte <= 0x7A)
-      || (byte >= 0x30 && byte <= 0x39)
-      || byte == 0x2B
-      || byte == 0x2F
-      || byte == 0x3D
+  package var canFinalize: Bool { decoded != nil && decodedTail != nil }
+
+  package func finalize() -> Data? {
+    guard var decoded, let tail = decodedTail else { return nil }
+    if !tail.isEmpty { decoded.append(tail) }
+    return decoded
   }
 }

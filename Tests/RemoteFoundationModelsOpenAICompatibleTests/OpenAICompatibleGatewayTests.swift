@@ -334,6 +334,26 @@ struct OpenAICompatibleGatewayTests {
     #expect(transport.recordedRequests.count == 1)
   }
 
+  @Test("Explicit compatible dialects preserve finite gateway-specific sampling values")
+  func gatewaySampling() async throws {
+    let transport = StubHTTPTransport([
+      .json(body: #"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#),
+      .json(body: #"{"status":"completed","output_text":"ok"}"#),
+    ])
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    for session in [
+      LanguageModelSession(model: endpoint.compatibleChatModel(id: "m")),
+      LanguageModelSession(model: endpoint.compatibleResponsesModel(id: "m")),
+    ] {
+      try await session.respond(to: "Hi", options: .init(temperature: 2.5))
+    }
+    try #require(transport.recordedRequests.count == 2)
+    for request in transport.recordedRequests {
+      let body = try TestJSON.parse(try #require(request.body))
+      #expect(body["temperature"] == .double(2.5))
+    }
+  }
+
   @Test("Per-turn conflicts throw RemoteModelError.invalidRequest before authentication or HTTP dispatch")
   func perTurnConflictsThrowInvalidRequestBeforeAuth() async throws {
     let authCalls = Mutex<Int>(0)

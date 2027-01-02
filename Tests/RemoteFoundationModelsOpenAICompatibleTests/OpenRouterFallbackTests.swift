@@ -51,7 +51,7 @@ struct OpenRouterFallbackTests {
     #expect(responsesReply.content == "Models responses")
 
     let expectedModels: TestJSON = .array([
-      .string("anthropic/claude-sonnet-4"),
+      .string(" anthropic/claude-sonnet-4 "),
       .string("openai/gpt-5.2:nitro"),
       .string("google/gemini-2.5-pro"),
       .string("deepseek/deepseek-v3:exacto"),
@@ -67,7 +67,28 @@ struct OpenRouterFallbackTests {
     }
   }
 
-  @Test("Pre-flight validation rejects empty and blank fallbackModels and blank model IDs before auth or HTTP")
+  @Test("An explicit empty provider and fallback list survive on Chat and Responses")
+  func emptyRoutingFields() async throws {
+    let transport = StubHTTPTransport([
+      try .sseFixture(named: "openai-chat-basic-stream.sse"),
+      try .sseFixture(named: "openai-responses-basic-stream.sse"),
+    ])
+    let endpoint = RemoteEndpoint.openRouter(authentication: .none, transport: transport)
+    let options = OpenRouter.Options(provider: .init(), fallbackModels: [])
+    let chat = endpoint.chatModel(id: "m") { $0.openRouter = options }
+    let responses = endpoint.responsesModel(id: "m") { $0.openRouter = options }
+    try await LanguageModelSession(model: chat).respond(to: "Hi")
+    try await LanguageModelSession(model: responses).respond(to: "Hi")
+    try #require(transport.recordedRequests.count == 2)
+    for request in transport.recordedRequests {
+      let body = try TestJSON.parse(try #require(request.body))
+      #expect(body["provider"] == .object([:]))
+      #expect(body["models"] == .array([]))
+      #expect(body["model"] == .string("m"))
+    }
+  }
+
+  @Test("Pre-flight validation rejects blank fallback model identifiers and blank model IDs before auth or HTTP")
   func preFlightFallbackValidationBeforeAuthAndHTTP() async throws {
     let authCalls = Mutex<Int>(0)
     let transport = StubHTTPTransport([])
@@ -80,10 +101,6 @@ struct OpenRouterFallbackTests {
     )
 
     let invalidConfigs: [(id: String, options: OpenRouter.Options)] = [
-      (
-        "anthropic/claude-sonnet-4",
-        .init(fallbackModels: []),
-      ),
       (
         "anthropic/claude-sonnet-4",
         .init(fallbackModels: ["openai/gpt-5.2", "   "]),

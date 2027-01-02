@@ -201,7 +201,6 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
     private var accumulator: OpenAIResponsesSSEAccumulator
     private var streamExtension: (any OpenAIStreamExtension)?
     private let structuredEntryKey: String?
-    private let defaultImageFormat: ModelSupport.ImageOutputFormat
     private let suppressesCitationOffsets: Bool
 
     var isTerminal: Bool {
@@ -225,7 +224,6 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       )
       self.streamExtension = streamExtension
       structuredEntryKey = output == nil ? nil : "resp_structured"
-      self.defaultImageFormat = defaultImageFormat
       self.suppressesCitationOffsets = suppressesCitationOffsets || output?.usesEnvelope == true
     }
 
@@ -233,7 +231,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       let emissions = accumulator.process(event: event, streamExtension: &streamExtension)
       if accumulator.hasObservedContainerToolActivity { attempt.markCommitted() }
       try throwIfAccumulatedError(attempt: attempt)
-      return mapEmissions(emissions)
+      return accumulator.hasInvalidImage ? [] : mapEmissions(emissions)
     }
 
     mutating func finishSSE() -> [OpenAITurnDelta] {
@@ -244,7 +242,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       let emissions = accumulator.ingestNonStreamingJSON(root, streamExtension: &streamExtension)
       if accumulator.hasObservedContainerToolActivity { attempt.markCommitted() }
       try throwIfAccumulatedError(attempt: attempt)
-      return mapEmissions(emissions)
+      return accumulator.hasInvalidImage ? [] : mapEmissions(emissions)
     }
 
     private func throwIfAccumulatedError(attempt: RemoteHTTPAttempt) throws {
@@ -394,10 +392,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         }
       }
 
-      var dataEntries = OpenAIResponsesDataEntryBuilder.makeHostedToolEntries(
-        from: hostedItems,
-        defaultImageFormat: defaultImageFormat,
-      )
+      var dataEntries = OpenAIResponsesDataEntryBuilder.makeHostedToolEntries(from: hostedItems)
 
       if let citationTargetKey = structuredEntryKey ?? (accumulator.hasRewrittenSnapshotText ? "resp_ext" : nil) {
         let combinedAnnotations = records.flatMap(\.annotations)
@@ -436,6 +431,8 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         toolCalls: toolCalls,
         messages: messages,
         dataEntries: dataEntries,
+        mediaCorruptionDetail: accumulator.hasInvalidImage
+          ? "Invalid Responses image data or format." : nil,
         hasUnfinishedMedia: accumulator.hasUnfinishedImageGeneration,
         refusalText: refusals.isEmpty ? nil : refusals.joined(separator: " "),
         isContentFiltered: accumulator.incompleteReason == "content_filter",

@@ -29,25 +29,19 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
 
     /// Creates and validates an executor from a model's opaque configuration.
     ///
-    /// - Throws: `RemoteModelError.invalidConfiguration(message:)` if the model ID or API version
-    ///   is blank, `options.functionCallArguments == .streaming` is requested on a non-`v1beta`
-    ///   endpoint, `options.imageResolution` or `options.responseFormats` carries a blank wire
-    ///   value, or `hostedTools` contains duplicate kinds or invalid tool parameters.
+    /// - Throws: `RemoteModelError.invalidConfiguration(message:)` if the model ID is blank,
+    ///   the API version does not support the requested image format or function argument streaming,
+    ///   the speech configuration is invalid, or `hostedTools` contains duplicate kinds or invalid parameters.
     public init(configuration: Configuration) throws {
       try EndpointURLResolver.validate(modelID: configuration.id)
-      let trimmedVersion = try configuration.apiVersion.validatedPathSegment()
-      if configuration.options.functionCallArguments == .streaming,
-        trimmedVersion != GeminiAPIVersion.v1beta.rawValue
-      {
+      if configuration.options.functionCallArguments == .streaming, configuration.apiVersion != .v1beta {
         throw RemoteModelError.invalidConfiguration(
           message: "Gemini function argument streaming requires a v1beta Gemini endpoint."
         )
       }
-      try configuration.options.imageResolution?.requireNonBlankRawValue(
-        message: "GeminiInteractionsModel.Options.imageResolution must not be empty."
-      )
-      for format in configuration.options.responseFormats {
-        try format.validateImageSize()
+      try configuration.options.speechConfig?.validate()
+      for format in configuration.options.responseFormats ?? [] {
+        try format.validate(for: configuration.apiVersion)
       }
       var seenHostedKinds: Set<HostedToolKind> = []
       for tool in configuration.hostedTools {

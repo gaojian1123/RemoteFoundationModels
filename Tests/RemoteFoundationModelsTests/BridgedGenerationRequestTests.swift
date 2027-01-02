@@ -558,15 +558,13 @@ struct BridgedGenerationRequestTests {
 
   // MARK: - Options Normalization
 
-  @Test("Normalizes ContextOptions reasoning levels and omits missing or blank values")
+  @Test("Maps standard reasoning levels and preserves custom effort identifiers verbatim")
   func normalizesReasoningEffort() throws {
     let cases: [(ContextOptions.ReasoningLevel?, String?)] = [
       (.light, "low"),
       (.moderate, "medium"),
       (.deep, "high"),
-      (.custom("  minimal \n\t "), "minimal"),
-      (.custom("   \n "), nil),
-      (.custom(""), nil),
+      (.custom("  minimal \n\t "), "  minimal \n\t "),
       (nil, nil),
     ]
 
@@ -577,22 +575,20 @@ struct BridgedGenerationRequestTests {
     }
   }
 
-  @Test("Normalizes tool choices, activeTools, sampling folding, maximumResponseTokens, and schema")
+  @Test("Preserves explicit tool policy independently of local tools, sampling, token limits and schema")
   func normalizesToolsSamplingAndSchema() throws {
     let tool = makeToolDefinition()
 
-    // Empty tools -> .none even when mode is .required.
+    // A hosted tool may still satisfy the requirement.
     let noToolsReq = makeRequest(
       entries: [],
       tools: [],
       generationOptions: GenerationOptions(toolCallingMode: .required),
     )
     let noToolsOpts = try BridgedGenerationRequest.Options(request: noToolsReq)
-    #expect(noToolsOpts.toolChoice == .none)
-    #expect(noToolsOpts.hasActiveTools == false)
-    #expect(noToolsOpts.activeTools == nil)
+    #expect(noToolsOpts.explicitToolCallingMode == .required)
+    #expect(noToolsOpts.effectiveTools.isEmpty)
 
-    // Tools + .disallowed -> .none.
     let disallowedReq = makeRequest(
       entries: [],
       tools: [tool],
@@ -600,19 +596,19 @@ struct BridgedGenerationRequestTests {
     )
     let disallowedOpts = try BridgedGenerationRequest.Options(request: disallowedReq)
     #expect(disallowedOpts.effectiveTools.isEmpty)
-    #expect(disallowedOpts.toolChoice == .none)
-    #expect(disallowedOpts.hasActiveTools == false)
-    #expect(disallowedOpts.activeTools == nil)
+    #expect(disallowedOpts.explicitToolCallingMode == .disallowed)
 
-    // Tools + nil mode -> .allowed.
     let defaultModeReq = makeRequest(entries: [], tools: [tool])
     let defaultModeOpts = try BridgedGenerationRequest.Options(request: defaultModeReq)
-    #expect(defaultModeOpts.toolChoice == .allowed)
-    #expect(defaultModeOpts.hasActiveTools == true)
-    #expect(defaultModeOpts.activeTools?.choice == .allowed)
-    #expect(defaultModeOpts.activeTools?.definitions.map(\.name) == ["lookup"])
+    #expect(defaultModeOpts.explicitToolCallingMode == nil)
+    #expect(defaultModeOpts.effectiveTools.map(\.name) == ["lookup"])
 
-    // Tools + .required -> .required.
+    let allowed = try BridgedGenerationRequest.Options(
+      request: makeRequest(entries: [], tools: [tool], generationOptions: .init(toolCallingMode: .allowed))
+    )
+    #expect(allowed.explicitToolCallingMode == .allowed)
+    #expect(allowed.effectiveTools.map(\.name) == ["lookup"])
+
     let requiredReq = makeRequest(
       entries: [],
       tools: [tool],
@@ -626,8 +622,8 @@ struct BridgedGenerationRequestTests {
     )
     let bridgedRequired = try BridgedGenerationRequest(requiredReq)
     #expect(bridgedRequired.schema != nil)
-    #expect(bridgedRequired.options.toolChoice == .required)
-    #expect(bridgedRequired.options.activeTools?.choice == .required)
+    #expect(bridgedRequired.options.explicitToolCallingMode == .required)
+    #expect(bridgedRequired.options.effectiveTools.map(\.name) == ["lookup"])
     #expect(bridgedRequired.options.maximumResponseTokens == 512)
     #expect(
       bridgedRequired.options.sampling
@@ -916,6 +912,29 @@ struct BridgedGenerationRequestTests {
         }
       }
     }
+  }
+
+  // MARK: - Audio header compatibility
+
+  private static let audioHeaders: [(Data, Set<ModelSupport.AudioInputFormat>)] = [
+    (Data("RIFF0000WAVE".utf8), [.wav]),
+    (Data("OggS".utf8), [.ogg, .opus]),
+    (Data("fLaC".utf8), [.flac]),
+    (Data([0, 0, 0, 16]) + Data("ftypM4A ".utf8), [.m4a, .aac]),
+    (Data("ADIF".utf8), [.aac]),
+    (Data("FORM0000AIFF".utf8), [.aiff]),
+    (Data("FORM0000AIFC".utf8), [.aiff]),
+    (Data([0x1A, 0x45, 0xDF, 0xA3]), [.webm]),
+    (Data("ID3".utf8), [.mp3]),
+    (Data([0xFF, 0xE3]), [.mp3]),
+    (Data([0xFF, 0xF1]), [.mp3, .aac]),
+    (Data([1, 0, 2, 0]), []),
+  ]
+
+  @Test("Encoded audio attachments require a compatible header", arguments: audioHeaders)
+  func audioHeaderCompatibility(_ bytes: Data, inputs: Set<ModelSupport.AudioInputFormat>) {
+    let inputMatches = ModelSupport.AudioInputFormat.allCases.filter { $0 != .linearPCM && $0.hasValidHeader(bytes) }
+    #expect(Set(inputMatches) == inputs)
   }
 
   // MARK: - OS 27.2 DataAttachment & supportsDataAttachmentType

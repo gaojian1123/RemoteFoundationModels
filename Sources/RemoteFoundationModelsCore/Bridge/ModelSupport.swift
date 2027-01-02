@@ -6,6 +6,10 @@ package import UniformTypeIdentifiers
 /// Each adapter uses its protocol preset when you omit `support`, including for custom
 /// endpoints. Passing a value replaces the entire preset. Model discovery never changes it.
 public struct ModelSupport: Sendable, Hashable {
+  private static func baseMediaType(_ raw: String) -> String {
+    raw.prefix { $0 != ";" }.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  }
+
   /// How a non-image file is presented to the model on OS 27.2 or later.
   @nonexhaustive
   public enum FileInput: Sendable, Hashable {
@@ -44,9 +48,7 @@ public struct ModelSupport: Sendable, Hashable {
 
     /// Resolves a provider format name or MIME type into a known image output format.
     package static func resolve(wireFormatOrMIME raw: String) -> Self? {
-      let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-      let base = normalized.split(separator: ";", maxSplits: 1).first.map(String.init) ?? normalized
-      switch base {
+      switch ModelSupport.baseMediaType(raw) {
       case "png", "image/png": return .png
       case "jpeg", "jpg", "image/jpeg", "image/jpg": return .jpeg
       case "webp", "image/webp": return .webp
@@ -100,13 +102,11 @@ public struct ModelSupport: Sendable, Hashable {
 
     /// Resolves a provider format name or MIME type into a known audio output format.
     package static func resolve(wireFormatOrMIME raw: String) -> Self? {
-      let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-      let base = normalized.split(separator: ";", maxSplits: 1).first.map(String.init) ?? normalized
-      switch base {
+      switch ModelSupport.baseMediaType(raw) {
       case "wav", "audio/wav", "audio/x-wav", "audio/wave": return .wav
       case "mp3", "mpeg", "audio/mpeg", "audio/mp3": return .mp3
       case "flac", "audio/flac", "audio/x-flac": return .flac
-      case "opus", "ogg", "audio/opus", "audio/ogg": return .opus
+      case "opus", "ogg", "audio/opus", "audio/ogg", "audio/ogg_opus": return .opus
       case "aac", "audio/aac", "audio/x-aac": return .aac
       case "m4a", "mp4", "audio/mp4", "audio/m4a", "audio/x-m4a": return .m4a
       case "pcm", "pcm16", "l16", "audio/pcm", "audio/l16": return .linearPCM

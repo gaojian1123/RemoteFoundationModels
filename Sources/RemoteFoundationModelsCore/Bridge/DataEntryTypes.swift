@@ -100,23 +100,12 @@ package enum TurnControlsCoding {
   }
 
   package static func validateToolChoiceCompatibility(
-    explicitMode: GenerationOptions.ToolCallingMode.Kind?,
-    choiceMode: GenerationOptions.ToolCallingMode.Kind?,
+    explicitMode: BridgedGenerationRequest.ToolCallingMode?,
+    choiceMode: BridgedGenerationRequest.ToolCallingMode?,
   ) throws {
     guard let explicitMode, explicitMode != choiceMode else { return }
-    let label: String
-    switch explicitMode {
-    case .disallowed:
-      label = ".disallowed"
-    case .required:
-      label = ".required"
-    case .allowed:
-      label = ".allowed"
-    @unknown default:
-      return
-    }
     throw RemoteModelError.invalidRequest(
-      message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (\(label))."
+      message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (.\(explicitMode.rawValue))."
     )
   }
 }
@@ -125,13 +114,14 @@ package enum TurnControlsCoding {
 /// allowing the package to keep its OS 27.0 minimum deployment target.
 package struct CapturedDataEntry: Sendable, Equatable {
   package let id: String
-  package let contentTypeIdentifier: String
+  /// `nil` for an explicitly unsupported wire format, so delivery fails with the attempt's HTTP status.
+  package let contentTypeIdentifier: String?
   package let content: Data
   package let metadataJSON: String
 
   package init(
     id: String,
-    contentTypeIdentifier: String,
+    contentTypeIdentifier: String?,
     content: Data,
     metadataJSON: String = "{}",
   ) {
@@ -153,6 +143,7 @@ package struct CapturedDataEntry: Sendable, Equatable {
 
   @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
   package var resolvedContentType: UTType? {
+    guard let contentTypeIdentifier else { return nil }
     switch contentTypeIdentifier {
     case UTType.remoteLinearPCM.identifier:
       return .remoteLinearPCM
@@ -189,7 +180,7 @@ public struct GeneratedImage: Sendable, Hashable {
 
   /// Stable identifier of the underlying transcript data entry.
   public var id: String
-  /// Standard image `UTType` describing ``data``.
+  /// Standard image `UTType` based on the declared format, not a guarantee that ``data`` can be displayed.
   public var contentType: UTType
   /// Verbatim encoded image bytes.
   public var data: Data
@@ -333,7 +324,7 @@ public struct GeneratedAudio: Sendable, Hashable {
 
   /// Stable identifier of the underlying transcript data entry.
   public var id: String
-  /// Standard audio `UTType` or ``linearPCMContentType`` describing ``data``.
+  /// Declared audio `UTType` or ``linearPCMContentType``, not a guarantee that ``data`` can be played.
   public var contentType: UTType
   /// Verbatim encoded or raw PCM audio bytes.
   public var data: Data
@@ -723,6 +714,16 @@ package enum DataEntryMetadataCodec {
 }
 
 extension Data {
+  /// Check only the last quartet for padding that Foundation would silently discard.
+  package init?(base64Media bytes: some BidirectionalCollection<UInt8>) {
+    guard !bytes.isEmpty, bytes.count.isMultiple(of: 4) else { return nil }
+    self.init(base64Encoded: Data(bytes))
+    if let padding = bytes.firstIndex(of: 0x3D) {
+      let count = bytes[padding...].count
+      guard count <= 2, suffix(3 - count).base64EncodedData().elementsEqual(bytes.suffix(4)) else { return nil }
+    }
+  }
+
   fileprivate mutating func appendLittleEndian<T: FixedWidthInteger>(_ value: T) {
     var le = value.littleEndian
     Swift.withUnsafeBytes(of: &le) { append(contentsOf: $0) }

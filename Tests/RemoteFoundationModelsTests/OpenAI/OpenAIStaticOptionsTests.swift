@@ -80,6 +80,12 @@ struct OpenAIStaticOptionsTests {
       (.init(samplingMode: .random(top: 40)), "top-K"),
       (.init(samplingMode: .random(top: 40, seed: 42)), "top-K"),
       (.init(samplingMode: .random(probabilityThreshold: 0.9, seed: chat ? UInt64.max : 42)), "seed"),
+      (.init(temperature: .nan), "temperature"),
+      (.init(temperature: -0.1), "temperature"),
+      (.init(temperature: 3), "temperature"),
+      (.init(samplingMode: .random(probabilityThreshold: .infinity)), "probability"),
+      (.init(samplingMode: .random(probabilityThreshold: -0.1)), "probability"),
+      (.init(samplingMode: .random(probabilityThreshold: 1.5)), "probability"),
     ]
     let lookups = Mutex(0)
     let response = try StubHTTPResponse.sseFixture(

@@ -85,7 +85,7 @@ A non-text output format requested directly through a **Wire Protocol Dialect**'
 _Avoid_: Media tool, output tool
 
 **Turn Controls**:
-Per-turn policy overrides passed through native request metadata to select among already authorized **Hosted Tools**, local tools, or **Native Output Modalities** without expanding authorization.
+Settings for one **Inference Turn** that can inherit, omit, or replace request defaults or narrow tool selection. Requesting a different **Native Output Modality** does not authorize additional **Hosted Tools** or local tools.
 _Avoid_: Dynamic tools, per-turn authorization, runtime tool injection
 
 **Reasoning Replay Scope**:

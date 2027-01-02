@@ -83,89 +83,55 @@ struct GeminiInteractionsConfigurationTests {
     #expect(transport.recordedRequests.isEmpty)
   }
 
-  @Test("Open Gemini wire structs, FileSearch, and duplicate hosted tools validate eagerly in endpoint/Executor.init")
-  func openWireStructsAndEagerExecutorValidation() async throws {
-    // 1. Custom GeminiAPIVersion string literal works, whitespace normalizes consistently, and invalid segments are rejected.
-    let customProxy = try #require(URL(string: "https://proxy.example.test"))
-    let customVersionEndpoint: RemoteEndpoint<GeminiAPI> = try RemoteEndpoint.gemini(
-      baseURL: customProxy,
-      apiVersion: "v1alpha",
-      authentication: .none,
-    )
-    #expect(customVersionEndpoint.apiVersion == "v1alpha")
-    #expect(
-      customVersionEndpoint.interactionsModel(id: "m").endpointURL.absoluteString
-        == "https://proxy.example.test/v1alpha/interactions")
-
-    let paddedEndpoint = RemoteEndpoint.gemini(apiVersion: " v1beta ", authentication: .none)
-    let canonicalEndpoint = RemoteEndpoint.gemini(apiVersion: .v1beta, authentication: .none)
-    #expect(paddedEndpoint.apiVersion == .v1beta)
-    #expect(paddedEndpoint.interactionsModel(id: "m").apiVersion == .v1beta)
-    #expect(
-      paddedEndpoint.interactionsModel(id: "m").executorConfiguration
-        == canonicalEndpoint.interactionsModel(id: "m").executorConfiguration)
-
-    let invalidVersions = [
-      "", "   \n", ".", "..", "../../tenant-b/v1", "../\u{0301}tenant-b",
-      "v1beta/models", "v1/\u{0301}models", "v1\\evil", "v1?a=1", "v1#frag", "v1 beta", "v1\u{0000}a",
+  @Test("Maps and speech reject invalid static values without restricting voice names")
+  func mediaAndMapsConfiguration() throws {
+    let endpoint = RemoteEndpoint.gemini(authentication: .none)
+    let invalid: [GeminiInteractionsModel] = [
+      endpoint.interactionsModel(id: "m", hostedTools: [.googleMaps(.init(latitude: .nan))]),
+      endpoint.interactionsModel(id: "m", hostedTools: [.googleMaps(.init(longitude: .infinity))]),
+      endpoint.interactionsModel(id: "m", hostedTools: [.googleMaps(.init(latitude: -90.1))]),
+      endpoint.interactionsModel(id: "m", hostedTools: [.googleMaps(.init(longitude: 180.1))]),
+      endpoint.interactionsModel(id: "m") { $0.speechConfig = .voices([.init(voice: "Kore"), .init(voice: "\n")]) },
+      endpoint.interactionsModel(id: "m") { $0.speechConfig = .speakers([.init(speaker: "", voice: "Kore")]) },
+      endpoint.interactionsModel(id: "m") { $0.speechConfig = .speakers([.init(speaker: "Joe", voice: " ")]) },
     ]
-    for badVersion in invalidVersions {
-      do {
-        _ = try RemoteEndpoint.gemini(
-          baseURL: customProxy,
-          apiVersion: GeminiAPIVersion(rawValue: badVersion),
-          authentication: .none,
-        )
-        Issue.record("Expected invalidConfiguration for GeminiAPIVersion '\(badVersion)' with baseURL")
-      } catch RemoteModelError.invalidConfiguration {
-        // expected
+    for model in invalid {
+      #expect {
+        _ = try GeminiInteractionsModel.Executor(configuration: model.executorConfiguration)
+      } throws: { error in
+        guard case RemoteModelError.invalidConfiguration = error else { return false }
+        return true
       }
-
-      // Non-throwing built-in overload never crashes and fails cleanly on listModels and Executor.init.
-      let transport = StubHTTPTransport()
-      let builtInInvalid = RemoteEndpoint.gemini(
-        apiVersion: GeminiAPIVersion(rawValue: badVersion),
-        authentication: .none,
-        transport: transport,
-      )
-      do {
-        _ = try await builtInInvalid.listModels()
-        Issue.record("Expected invalidConfiguration on listModels for GeminiAPIVersion '\(badVersion)'")
-      } catch RemoteModelError.invalidConfiguration {
-        // expected
-      }
-      do {
-        _ = try GeminiInteractionsModel.Executor(
-          configuration: builtInInvalid.interactionsModel(id: "m").executorConfiguration
-        )
-        Issue.record("Expected invalidConfiguration on Executor.init for GeminiAPIVersion '\(badVersion)'")
-      } catch RemoteModelError.invalidConfiguration {
-        // expected
-      }
-      #expect(transport.recordedRequests.isEmpty)
     }
+    for location in [
+      GeminiInteractionsModel.HostedTool.GoogleMaps(latitude: -90, longitude: 180),
+      .init(latitude: 90, longitude: -180), .init(latitude: 0), .init(longitude: 0),
+    ] {
+      let model = endpoint.interactionsModel(id: "m", hostedTools: [.googleMaps(location)]) {
+        $0.speechConfig = .speakers([.init(speaker: "Joe", voice: "custom-voice")])
+      }
+      _ = try GeminiInteractionsModel.Executor(configuration: model.executorConfiguration)
+    }
+  }
 
-    // 2. Open RawRepresentable wire structs round-trip single-string Codable and support custom literals.
-    let encoder = JSONEncoder()
+  @Test("Gemini rejects unknown versions and unsupported image settings when decoding")
+  func unknownWireValues() throws {
     let decoder = JSONDecoder()
-    let customVer: GeminiAPIVersion = "v1alpha"
-    let customRes: GeminiInteractionsModel.ImageResolution = "super_high"
-    let customSize: GeminiInteractionsModel.ResponseFormat.ImageSize = "16K"
-    #expect(try decoder.decode(GeminiAPIVersion.self, from: encoder.encode(customVer)) == customVer)
-    #expect(
-      try decoder.decode(GeminiInteractionsModel.ImageResolution.self, from: encoder.encode(customRes)) == customRes)
-    #expect(
-      try decoder.decode(GeminiInteractionsModel.ResponseFormat.ImageSize.self, from: encoder.encode(customSize))
-        == customSize)
-    #expect(GeminiInteractionsModel.Options.default.imageResolution == nil)
+    for version in ["v1alpha", " v1beta ", "../v1", "v1beta/models"] {
+      #expect(GeminiAPIVersion(rawValue: version) == nil)
+    }
+    #expect(GeminiInteractionsModel.ImageResolution(rawValue: "super_high") == nil)
+    for json in [#"{"mimeType":"image/custom"}"#, #"{"aspectRatio":"16x9"}"#, #"{"imageSize":"16K"}"#] {
+      #expect(throws: DecodingError.self) {
+        try decoder.decode(GeminiInteractionsModel.ResponseFormat.ImageConfig.self, from: Data(json.utf8))
+      }
+    }
+  }
 
-    // 3. Static validation in GeminiInteractionsModel.Executor.init rejects invalid options and hostedTools.
+  @Test("File search and duplicate hosted tools fail at executor creation")
+  func eagerHostedToolValidation() throws {
     let endpoint = RemoteEndpoint.gemini(authentication: .none, transport: StubHTTPTransport())
     let invalidModels: [GeminiInteractionsModel] = [
-      endpoint.interactionsModel(id: "m") { $0.imageResolution = "  " },
-      endpoint.interactionsModel(id: "m") {
-        $0.responseFormats = [.image(.init(imageSize: " "))]
-      },
       endpoint.interactionsModel(id: "m", hostedTools: [.googleSearch(), .googleSearch()]),
       endpoint.interactionsModel(id: "m", hostedTools: [.fileSearch(.init(fileSearchStoreNames: []))]),
       endpoint.interactionsModel(
@@ -186,27 +152,62 @@ struct GeminiInteractionsConfigurationTests {
         // expected
       }
     }
+  }
 
-    // 4. Per-turn blank imageSize in TurnControls.responseFormats fails with invalidRequest before auth.
+  @Test("Gemini v1 rejects beta-only image options for both defaults and turn overrides before authentication")
+  func betaOnlyImageFormats() async throws {
     let failAuth = RemoteAuthentication.apiKey {
-      Issue.record("Invalid per-turn imageSize must fail before auth")
+      Issue.record("Invalid image format must fail before auth")
       throw CancellationError()
     }
-    let imageModel = RemoteEndpoint.gemini(authentication: failAuth, transport: StubHTTPTransport())
-      .interactionsModel(id: "m") {
-        $0.responseFormats = [.text, .image()]
+    let endpoint = RemoteEndpoint.gemini(apiVersion: .v1, authentication: failAuth, transport: StubHTTPTransport())
+    for config in [GeminiInteractionsModel.ResponseFormat.ImageConfig(imageSize: .size8K), .init(mimeType: .png)] {
+      let formats: [GeminiInteractionsModel.ResponseFormat] = [.text, .image(config)]
+      let model = endpoint.interactionsModel(id: "m") { $0.responseFormats = formats }
+      #expect {
+        _ = try GeminiInteractionsModel.Executor(configuration: model.executorConfiguration)
+      } throws: { error in
+        guard case RemoteModelError.invalidConfiguration = error else { return false }
+        return true
       }
-    do {
-      try await LanguageModelSession(model: imageModel).respond(
-        to: "Draw",
-        metadata: GeminiInteractionsModel.TurnControls(
-          responseFormats: [.image(.init(imageSize: "   "))]
-        ).requestMetadata,
-      )
-      Issue.record("Expected invalidRequest for blank per-turn imageSize")
-    } catch RemoteModelError.invalidRequest {
-      // expected
+      let controls = GeminiInteractionsModel.TurnControls(responseFormats: .set(formats))
+      await #expect {
+        _ = try await LanguageModelSession(model: endpoint.interactionsModel(id: "m")).respond(
+          to: "Draw", metadata: controls.requestMetadata,
+        )
+      } throws: { error in
+        guard case RemoteModelError.invalidRequest = error else { return false }
+        return true
+      }
     }
+  }
+
+  @Test("Gemini preserves typed output image settings on v1 and v1beta")
+  func typedImageFormats() async throws {
+    let response = try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse")
+    let transport = StubHTTPTransport([response, response])
+    let stable = RemoteEndpoint.gemini(apiVersion: .v1, authentication: .none, transport: transport)
+      .interactionsModel(id: "m") {
+        $0.responseFormats = [.image(.init(aspectRatio: .ratio16x9, imageSize: .size4K, mimeType: .jpeg))]
+      }
+    try await LanguageModelSession(model: stable).respond(to: "Draw")
+    let beta = RemoteEndpoint.gemini(authentication: .none, transport: transport).interactionsModel(id: "m")
+    let controls = GeminiInteractionsModel.TurnControls(
+      responseFormats: .set([.image(.init(aspectRatio: .ratio1x8, imageSize: .size8K, mimeType: .png))])
+    )
+    try await LanguageModelSession(model: beta).respond(to: "Draw", metadata: controls.requestMetadata)
+    let formats = try transport.recordedRequests.map { try TestJSON.parse(try #require($0.body))["response_format"] }
+    #expect(
+      formats == [
+        .object([
+          "type": .string("image"), "aspect_ratio": .string("16:9"), "image_size": .string("4K"),
+          "mime_type": .string("image/jpeg"),
+        ]),
+        .object([
+          "type": .string("image"), "aspect_ratio": .string("1:8"), "image_size": .string("8K"),
+          "mime_type": .string("image/png"),
+        ]),
+      ])
   }
 
   @Test("Executor identity includes the version, model and options but not runtime access")

@@ -46,6 +46,63 @@ private struct ReadmeWeatherTool: Tool {
 
 @Suite("Single-import public interface")
 struct PublicAPISurfaceTests {
+  @Test("Invalid voice and speech overrides fail before credential lookup")
+  func invalidTurnOverrides() async throws {
+    let auth = RemoteAuthentication.apiKey {
+      Issue.record("Invalid overrides must fail before authentication")
+      throw CancellationError()
+    }
+    let chat = RemoteEndpoint.openAI(authentication: auth, transport: ConsumerTransport()).chatModel(id: "m")
+    let audio = OpenAIChatCompletionsModel.TurnControls(audio: .set(.init(voice: " \t")))
+    await #expect {
+      _ = try await LanguageModelSession(model: chat).respond(to: "Speak", metadata: audio.requestMetadata)
+    } throws: { error in
+      guard case RemoteModelError.invalidRequest = error else { return false }
+      return true
+    }
+
+    let gemini = RemoteEndpoint.gemini(authentication: auth, transport: ConsumerTransport()).interactionsModel(id: "m")
+    {
+      $0.responseFormats = [.text]
+    }
+    let invalid: [GeminiInteractionsModel.TurnControls] = [
+      .init(speechConfig: .set(.voices([.init(voice: "Kore")]))),
+      .init(responseFormats: .set([.audio]), speechConfig: .set(.voices([.init(voice: "")]))),
+      .init(responseFormats: .set([.audio]), speechConfig: .set(.speakers([.init(speaker: "\n", voice: "Puck")]))),
+    ]
+    for controls in invalid {
+      await #expect {
+        _ = try await LanguageModelSession(model: gemini).respond(to: "Speak", metadata: controls.requestMetadata)
+      } throws: { error in
+        guard case RemoteModelError.invalidRequest = error else { return false }
+        return true
+      }
+    }
+  }
+
+  @Test("Native required tool mode rejects turns without local or hosted tools before authentication")
+  func requiredToolWithoutTools() async throws {
+    let auth = RemoteAuthentication.apiKey {
+      Issue.record("An impossible tool requirement must fail before authentication")
+      throw CancellationError()
+    }
+    let openAI = RemoteEndpoint.openAI(authentication: auth, transport: ConsumerTransport())
+    let gemini = RemoteEndpoint.gemini(authentication: auth, transport: ConsumerTransport())
+    let sessions = [
+      LanguageModelSession(model: openAI.chatModel(id: "m")),
+      LanguageModelSession(model: openAI.responsesModel(id: "m")),
+      LanguageModelSession(model: gemini.interactionsModel(id: "m")),
+    ]
+    for session in sessions {
+      await #expect {
+        _ = try await session.respond(to: "Use a tool", options: .init(toolCallingMode: .required))
+      } throws: { error in
+        guard case RemoteModelError.invalidRequest = error else { return false }
+        return true
+      }
+    }
+  }
+
   @Test("A send-only transport supplies a catalog whose identifiers work across endpoint model factories")
   func consumerTransport() async throws {
     func discover<API: OpenAICompatibleAPI>(

@@ -125,6 +125,7 @@ let routed = openRouter.responsesModel(
 
 - ``ExecutionPolicy``
 - ``ReasoningReplayScope``
+- ``TurnOverride``
 
 ### OpenAI Options
 

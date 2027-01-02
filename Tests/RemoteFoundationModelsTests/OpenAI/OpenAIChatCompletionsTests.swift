@@ -322,32 +322,33 @@ struct OpenAIChatCompletionsTests {
     }
   }
 
-  @Test("Trims whitespace-only custom reasoningLevel and omits reasoning_effort from request body")
-  func trimsCustomReasoningLevelWhitespace() async throws {
+  @Test("Chat rejects blank custom reasoning effort and preserves nonblank values")
+  func customReasoningLevel() async throws {
     let okSSE = """
       data: {"choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}]}
 
       data: [DONE]
 
       """
-    let transport = StubHTTPTransport([
-      .stream(chunks: [Data(okSSE.utf8)]),
-      .stream(chunks: [Data(okSSE.utf8)]),
-    ])
+    let transport = StubHTTPTransport([.stream(chunks: [Data(okSSE.utf8)])])
     let model = RemoteEndpoint.openAI(authentication: .apiKey("sk-test"), transport: transport).chatModel(
       id: "gpt-5.2"
     )
     let session = LanguageModelSession(model: model)
-    try await session.respond(to: "Blank effort", contextOptions: ContextOptions(reasoningLevel: .custom("  ")))
+    await #expect {
+      _ = try await session.respond(to: "Blank effort", contextOptions: ContextOptions(reasoningLevel: .custom("  ")))
+    } throws: { error in
+      guard case RemoteModelError.invalidRequest = error else { return false }
+      return true
+    }
+    try #require(transport.recordedRequests.isEmpty)
     try await session.respond(
-      to: "Trimmed effort",
+      to: "Custom effort",
       contextOptions: ContextOptions(reasoningLevel: .custom("  high  ")),
     )
 
-    let req1 = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
-    let req2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
-    #expect(req1["reasoning_effort"] == nil)
-    #expect(req2["reasoning_effort"] == .string("high"))
+    let request = try TestJSON.parse(try #require(transport.recordedRequests.first?.body))
+    #expect(request["reasoning_effort"] == .string("  high  "))
   }
 
   @Test("Ignores explicit null error field on successful streaming and unary Chat Completions payloads")

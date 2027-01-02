@@ -7,24 +7,22 @@ extension OpenAIChatCompletionsModel {
 
   static func buildRequest(
     context: OpenAIRequestBuildContext,
-    configuration: Executor.Configuration,
+    dialect: Dialect,
   ) throws -> OpenAIBuiltRequest {
-    let options = configuration.options
+    let options = dialect.options
     let bridged = context.bridged
-    let turnControls = try TurnControls.decode(from: bridged.requestMetadata)
 
     let explicitMode = bridged.options.explicitToolCallingMode
     let effectiveChoice = try resolveToolChoice(
       explicitMode: explicitMode,
-      turnChoice: turnControls?.toolChoice,
+      turnChoice: dialect.toolChoice,
       enabledFunctions: Set(context.preparedSchemas.tools.map(\.name)),
     )
 
     var body = JSONObject()
-    body["model"] = .string(configuration.id)
+    body["model"] = .string(dialect.id)
 
-    let activeAudio = turnControls?.disablesAudio == true ? nil : options.audio
-    if let audio = activeAudio {
+    if let audio = options.audio {
       body["modalities"] = .array([.string("text"), .string("audio")])
       body["audio"] = .object([
         "voice": .string(audio.voice),
@@ -32,7 +30,7 @@ extension OpenAIChatCompletionsModel {
       ])
     }
 
-    if let webSearch = options.webSearch, turnControls?.disablesWebSearch != true {
+    if let webSearch = options.webSearch {
       body["web_search_options"] = .object(webSearch.encodeWire())
     }
 
@@ -62,12 +60,12 @@ extension OpenAIChatCompletionsModel {
       origin: context.origin,
       audioReplay: options.audioReplay,
       jsonObjectInstruction: jsonObjectInstruction,
-      wireExtension: configuration.wireExtension,
+      wireExtension: dialect.wireExtension,
     )
     body["messages"] = .array(messages)
 
     // Chat Completions streaming audio supports only `pcm16`; container formats require unary delivery.
-    let streamsResponse = activeAudio == nil || activeAudio?.format == .pcm16
+    let streamsResponse = options.audio == nil || options.audio?.format == .pcm16
     body["stream"] = .bool(streamsResponse)
 
     if streamsResponse {
@@ -90,7 +88,6 @@ extension OpenAIChatCompletionsModel {
       body["seed"] = .integer(seed)
     }
 
-    // Reasoning effort (whitespace-trimmed by `BridgedGenerationRequest`)
     if let effort = bridged.options.reasoningEffort {
       body["reasoning_effort"] = .string(effort)
     }
@@ -141,12 +138,15 @@ extension OpenAIChatCompletionsModel {
   }
 
   private static func resolveToolChoice(
-    explicitMode: GenerationOptions.ToolCallingMode.Kind?,
+    explicitMode: BridgedGenerationRequest.ToolCallingMode?,
     turnChoice: TurnControls.ToolChoice?,
     enabledFunctions: Set<String>,
   ) throws -> TurnControls.ToolChoice {
+    if enabledFunctions.isEmpty, explicitMode == .required || turnChoice == .required {
+      throw RemoteModelError.invalidRequest(message: "Required tool calling needs at least one enabled function tool.")
+    }
     if let turnChoice {
-      let choiceMode: GenerationOptions.ToolCallingMode.Kind =
+      let choiceMode: BridgedGenerationRequest.ToolCallingMode =
         switch turnChoice {
         case .disallowed: .disallowed
         case .required, .function, .allowedTools(mode: .required, _): .required
@@ -155,14 +155,8 @@ extension OpenAIChatCompletionsModel {
       try TurnControlsCoding.validateToolChoiceCompatibility(explicitMode: explicitMode, choiceMode: choiceMode)
 
       switch turnChoice {
-      case .auto, .disallowed:
+      case .auto, .disallowed, .required:
         break
-      case .required:
-        guard !enabledFunctions.isEmpty else {
-          throw RemoteModelError.invalidRequest(
-            message: "TurnControls.toolChoice (.required) requires at least one enabled function tool."
-          )
-        }
       case .function(let name):
         guard enabledFunctions.contains(name) else {
           throw RemoteModelError.invalidRequest(
@@ -190,8 +184,6 @@ extension OpenAIChatCompletionsModel {
     case .required:
       return .required
     case .allowed, nil:
-      return .auto
-    @unknown default:
       return .auto
     }
   }

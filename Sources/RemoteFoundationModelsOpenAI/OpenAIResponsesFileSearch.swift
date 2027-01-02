@@ -143,23 +143,13 @@ extension OpenAIResponsesModel.HostedTool {
       }
     }
 
-    /// Extensible ranker algorithm identifier used for file search result scoring.
-    public struct Ranker: RawRepresentable, ExpressibleByStringLiteral, Sendable, Hashable, Codable {
-      /// Wire ranker string (for example `"auto"`).
-      public let rawValue: String
-
-      /// Creates a ranker identifier from its wire string.
-      public init(rawValue: String) {
-        self.rawValue = rawValue
-      }
-
-      /// Creates a ranker identifier from a string literal.
-      public init(stringLiteral value: String) {
-        self.rawValue = value
-      }
-
+    /// Ranking algorithm for file search results.
+    @nonexhaustive
+    public enum Ranker: String, Sendable, Hashable, Codable {
       /// Automatic server-selected ranker (`"auto"`).
-      public static let auto = Self(rawValue: "auto")
+      case auto
+      /// Default ranker snapshot dated November 15, 2024.
+      case default20241115 = "default-2024-11-15"
     }
 
     /// Reciprocal rank fusion weights balancing semantic embeddings and sparse keyword search.
@@ -199,9 +189,7 @@ extension OpenAIResponsesModel.HostedTool {
       /// Ranker algorithm (`ranker`), if specified.
       public var ranker: Ranker?
       /// Minimum ranking score threshold (`0.0...1.0`), if specified.
-      public var scoreThreshold: Double? {
-        didSet { scoreThreshold = scoreThreshold.map { $0.clampedUnitInterval(default: 0.0) } }
-      }
+      public var scoreThreshold: Double?
       /// Hybrid semantic/keyword fusion weights (`hybrid_search`), if specified.
       public var hybridSearch: HybridSearch?
 
@@ -212,32 +200,33 @@ extension OpenAIResponsesModel.HostedTool {
         hybridSearch: HybridSearch? = nil,
       ) {
         self.ranker = ranker
-        self.scoreThreshold = scoreThreshold.map { $0.clampedUnitInterval(default: 0.0) }
+        self.scoreThreshold = scoreThreshold
         self.hybridSearch = hybridSearch
       }
 
       func validate() throws {
-        try ranker?.requireNonBlankRawValue(message: "FileSearch rankingOptions.ranker must not be empty.")
+        if let scoreThreshold, !scoreThreshold.isFinite || !(0...1).contains(scoreThreshold) {
+          throw RemoteModelError.invalidConfiguration(
+            message: "FileSearch rankingOptions.scoreThreshold must be in 0...1.")
+        }
         try hybridSearch?.validate()
       }
 
-      func encodeWire() -> JSONObject? {
+      func encodeWire() -> JSONObject {
         var obj = JSONObject()
         if let ranker {
-          obj["ranker"] = .string(ranker.trimmedRawValue)
+          obj["ranker"] = .string(ranker.rawValue)
         }
         if let scoreThreshold { obj["score_threshold"] = .double(scoreThreshold) }
         if let hybridSearch { obj["hybrid_search"] = .object(hybridSearch.encodeWire()) }
-        return obj.isEmpty ? nil : obj
+        return obj
       }
     }
 
     /// Vector store identifiers to search.
     public var vectorStoreIDs: [String]
     /// Maximum number of results to retrieve (`1...50`), if specified.
-    public var maxNumResults: Int? {
-      didSet { maxNumResults = maxNumResults.map { min(max($0, 1), 50) } }
-    }
+    public var maxNumResults: Int?
     /// Optional attribute comparison or compound filter (`filters`).
     public var filters: Filter?
     /// Optional ranking algorithm, score threshold, and hybrid search weights (`ranking_options`).
@@ -254,7 +243,7 @@ extension OpenAIResponsesModel.HostedTool {
       includesResults: Bool = true,
     ) {
       self.vectorStoreIDs = vectorStoreIDs
-      self.maxNumResults = maxNumResults.map { min(max($0, 1), 50) }
+      self.maxNumResults = maxNumResults
       self.filters = filters
       self.rankingOptions = rankingOptions
       self.includesResults = includesResults
@@ -268,6 +257,9 @@ extension OpenAIResponsesModel.HostedTool {
           message: "FileSearch requires at least one non-empty vectorStoreID."
         )
       }
+      if let maxNumResults, !(1...50).contains(maxNumResults) {
+        throw RemoteModelError.invalidConfiguration(message: "FileSearch.maxNumResults must be in 1...50.")
+      }
       try filters?.validate()
       try rankingOptions?.validate()
     }
@@ -279,8 +271,8 @@ extension OpenAIResponsesModel.HostedTool {
       ])
       if let maxNumResults { obj["max_num_results"] = .integer(Int64(maxNumResults)) }
       if let filters { obj["filters"] = .object(filters.encodeWire()) }
-      if let rankingObj = rankingOptions?.encodeWire() {
-        obj["ranking_options"] = .object(rankingObj)
+      if let rankingOptions {
+        obj["ranking_options"] = .object(rankingOptions.encodeWire())
       }
       return obj
     }

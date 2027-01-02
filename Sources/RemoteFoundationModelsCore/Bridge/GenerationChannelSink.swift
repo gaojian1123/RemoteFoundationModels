@@ -189,13 +189,10 @@ package final class GenerationChannelSink: Sendable {
         return
       }
       guard let contentType = entry.resolvedContentType else {
-        if isFinalMedia {
-          throw RemoteModelError.incompatibleEndpoint(
-            statusCode: responseStatusCode,
-            message: "Unsupported media content type for transcript data entry.",
-          )
-        }
-        return
+        throw RemoteModelError.incompatibleEndpoint(
+          statusCode: responseStatusCode,
+          message: "Unsupported media content type for transcript data entry.",
+        )
       }
       let metadata = (try? GeneratedContent(json: entry.metadataJSON)) ?? GeneratedContent(properties: [:])
       try await send(

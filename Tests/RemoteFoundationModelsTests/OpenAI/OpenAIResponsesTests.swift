@@ -1376,8 +1376,8 @@ struct OpenAIResponsesTests {
     }
   }
 
-  @Test("Trims whitespace-only custom reasoningLevel and omits reasoning field from request body")
-  func trimsCustomReasoningLevelWhitespace() async throws {
+  @Test("Responses distinguishes omitted and explicit custom reasoning effort")
+  func customReasoningLevel() async throws {
     let fixture = try Fixtures.loadData(named: "openai-responses-basic-stream.sse")
     let transport = StubHTTPTransport([
       .stream(chunks: [fixture]),
@@ -1387,16 +1387,16 @@ struct OpenAIResponsesTests {
       id: "gpt-5.2"
     )
     let session = LanguageModelSession(model: model)
-    try await session.respond(to: "Blank effort", contextOptions: ContextOptions(reasoningLevel: .custom("  \t ")))
+    try await session.respond(to: "No effort specified")
     try await session.respond(
-      to: "Trimmed effort",
+      to: "Custom effort",
       contextOptions: ContextOptions(reasoningLevel: .custom("  xhigh  ")),
     )
 
     let req1 = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
     let req2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
     #expect(req1["reasoning"] == nil)
-    #expect(req2["reasoning"]?["effort"] == .string("xhigh"))
+    #expect(req2["reasoning"]?["effort"] == .string("  xhigh  "))
   }
 
   @Test("Strips URL userinfo credentials before persisting rfm.origin into transcript metadata")
