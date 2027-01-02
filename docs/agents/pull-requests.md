@@ -1,11 +1,11 @@
 # Pull requests
 
-## Pre-`1.0` (`0.x`) API evolution
+## Public API compatibility
 
-- Allow breaking redesigns in minor releases (`CONTRIBUTING.md`).
+- Apply [the versioning policy](../../CONTRIBUTING.md#versioning--api-stability) for the target release. From `1.0.0` on, preserve existing call sites throughout the major series and deprecate replaced declarations.
+- For pre-1.0 minor releases, omit temporary shims, deprecated aliases, and migration guides unless explicitly requested.
 - Update callers, tests, examples, READMEs, and DocC together so every surface documents only the current API.
-- Keep old-to-new mappings, migration notes, compatibility shims, and deprecated aliases out unless the user explicitly asks for them.
-- Label breaking PRs `breaking-change`.
+- Label breaking PRs `breaking-change` and describe the affected call sites in **Merge Danger**.
 
 ## PR descriptions
 

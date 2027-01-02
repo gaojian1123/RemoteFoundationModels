@@ -54,6 +54,8 @@ To run only the fast cross-platform static guardrails (including self-tests) and
 
 Individual stages can also be run with `--self-test`, `--test`, `--release`, `--docc`, or `--platforms` (pass `--clean` to clear cached Xcode derived data under `.build/xcode-check`).
 
+For public reference docs, inspect the page in `RemoteFoundationModels.doccarchive`, not just the defining module's archive. Re-exported symbols can lose their source comments in the public symbol graph. If the public page lacks an abstract, add a [DocC documentation extension](Sources/RemoteFoundationModels/Documentation.docc/OpenAIResponsesModel-support.md) in the public catalog and verify the rendered page.
+
 On pull requests and pushes to `main`, CI skips macOS when changes are limited to root-level Markdown files, Markdown files under `docs/`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/*.yml`, or `.github/instructions/**/*.instructions.md`. If all changes are under `Sources/RemoteFoundationModels/Documentation.docc/`, macOS runs only `./scripts/check.sh --docc`. All other changes, including mixed or unclassified changes, run the full suite.
 
 Scheduled and manual runs always use the full suite. The PR label check runs independently.
@@ -74,6 +76,12 @@ RFM_LIVE_TESTS=1 swift test --filter GeminiLiveSmokeTests
 
 # OS 27.2+: synthetic text on Chat; synthetic text and a bundled DOCX on Responses and Interactions
 RFM_LIVE_TESTS=1 swift test --filter FileAttachmentLiveTests
+
+# Opt-in media checks (OS and Xcode 27.2+). Run each separately; generation and search can incur charges.
+RFM_LIVE_TESTS=1 swift test --filter DataEntryLiveTests/liveResponsesImageGenerationAndEdit
+RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_AUDIO_MODEL="gpt-audio-1.5" swift test --filter DataEntryLiveTests/liveOpenAIAudioOutputAndInputRoundTrip
+RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_SEARCH_MODEL="gpt-5-search-api" swift test --filter DataEntryLiveTests/liveChatWebSearch
+RFM_LIVE_TESTS=1 RFM_LIVE_GEMINI_IMAGE_MODEL="gemini-3.1-flash-image" swift test --filter DataEntryLiveTests/liveGeminiImageGenerationAndStatelessEdit
 
 # A single stateless Responses prompt on a third-party or local gateway
 RFM_LIVE_TESTS=1 \
@@ -114,11 +122,13 @@ RFM_LIVE_TESTS=1 RFM_LIVE_VLLM_MODEL="Qwen/Qwen3-8B" swift test --filter VLLMLiv
 
 ## Versioning & API Stability
 
-`RemoteFoundationModels` follows [Semantic Versioning](https://semver.org/) and is currently in pre-`1.0` (`0.x`) development:
+`RemoteFoundationModels` follows [Semantic Versioning](https://semver.org/). Compare changes against the latest published release, including documented behavior and public Swift signatures.
 
-- **Minor releases (`0.x.0`)** may introduce breaking public API changes as the surface is refined. Prefer clean, cohesive APIs over keeping compatibility shims or deprecated aliases, and label breaking pull requests with `breaking-change` so [.github/release.yml](.github/release.yml) groups them under **Breaking Changes** in release notes.
-- **Patch releases (`0.x.y`)** remain source-compatible (bug fixes, documentation, and internal improvements).
-- Starting with `1.0.0`, breaking public API changes will require a new major version.
+- **Patch releases** preserve source compatibility and fix bugs without changing the public contract.
+- **Before `1.0.0`**, minor releases may introduce breaking changes. Prefer a cohesive API over temporary compatibility shims.
+- **Starting with `1.0.0`**, minor releases may add compatible functionality. Keep existing call sites working. When replacing a public declaration, retain and deprecate it with `@available(*, deprecated, renamed: "...")` or a `message:` pointing to the replacement. Reserve removal and other breaking changes for the next major release.
+
+Label breaking pull requests `breaking-change` so [.github/release.yml](.github/release.yml) lists them under **Breaking Changes**. The label does not override the compatibility rules above.
 
 ## License
 

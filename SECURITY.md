@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Only the latest `0.x` minor release of `RemoteFoundationModels` receives security fixes.
+Only the minor series containing the [latest release](https://github.com/gaojian1123/RemoteFoundationModels/releases/latest) receives security fixes. Older minor and major series do not receive backports.
 
 ## Reporting a Vulnerability
 

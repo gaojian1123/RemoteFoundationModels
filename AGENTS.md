@@ -13,5 +13,5 @@
 - **Architecture, invariants, toolchain, or transport seams** → read [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/adr/](docs/adr/) before editing.
 - **Naming domain concepts, options, or protocol terms** → consult [GLOSSARY.md](GLOSSARY.md) and [docs/agents/domain.md](docs/agents/domain.md).
 - **Reviewing diffs or code quality** → apply every rule in [CODING_STANDARDS.md](CODING_STANDARDS.md).
-- **Opening or updating a PR (template, release labels, `0.x` API docs)** → follow [docs/agents/pull-requests.md](docs/agents/pull-requests.md).
+- **Opening or updating a PR (template, release labels, API compatibility)** → follow [docs/agents/pull-requests.md](docs/agents/pull-requests.md).
 - **Filing or updating GitHub issues, specs, or tickets** → follow [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md) and [docs/agents/triage-labels.md](docs/agents/triage-labels.md).

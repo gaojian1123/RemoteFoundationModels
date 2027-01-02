@@ -24,8 +24,8 @@ Before recommending design changes or new public API, verify the suggestion pres
 - **Schema-driven `Structured Output Envelope`** (ADR 0006): Unwrapping is determined by the requested schema, never by inspecting response JSON shape.
 - **Diagnostics & replay boundaries** (`CODING_STANDARDS.md` §3, `docs/adr/`): Enforce the documented boundary between credential- and content-free library diagnostics and persisted transcript replay metadata (including signed-thought handling) rather than proposing ad-hoc redaction or retention rules.
 
-## Pre-`1.0` (`0.x`) Policy & Review Scope
+## Public API Compatibility & Review Scope
 
-- **Breaking changes**: During `0.x`, breaking public API redesigns are intentional (`CONTRIBUTING.md`). Flag unintended or undocumented breaking changes (including defaulted initializer parameter signature changes) so the PR carries the `breaking-change` label, and verify callers, tests, READMEs, and DocC match the current API.
-- **No legacy shims or migration guides**: Do not request backwards-compatibility shims, deprecated aliases, dual-format legacy deserializers, or old-to-new migration notes unless the PR explicitly adds them.
+- **Breaking changes**: Apply the target release's compatibility rules in `CONTRIBUTING.md`. Check existing call sites, including initializer references and exhaustive switches. Starting with `1.0.0`, flag incompatible changes within the same major version even if a replacement exists. Verify breaking PRs carry `breaking-change` and that callers, tests, READMEs, and DocC agree.
+- **Deprecations**: For compatible replacements in `1.x` and later, check that the old declaration still works and its deprecation directs callers to the replacement. For intentional pre-1.0 minor redesigns, avoid requesting temporary shims.
 - **Stay in scope and skip mechanical checks**: Limit suggestions to behavior introduced or altered by the PR rather than requesting rewrites of untouched public contracts. Skip rules enforced mechanically by `./scripts/check.sh` (Swift formatting, 800 effective-LOC limit, `package` declarations, `UIKit`/`AppKit` imports, `@testable` allowlist, DocC warnings), and avoid speculating about compiler warnings on older toolchains without concrete evidence.

@@ -23,13 +23,15 @@ Each adapter conforms to `FoundationModels.LanguageModel` and supports streaming
 
 **Requirements:** Swift 6.4+ · Xcode 27.0+ (27.3+ for tvOS) · iOS 27.0+ · macOS 27.0+ · tvOS 27.0+ · visionOS 27.0+ · watchOS 27.0+
 
-**Xcode:** Choose **File → Add Package Dependencies...**, enter `https://github.com/gaojian1123/RemoteFoundationModels.git`, select **Branch** (`main`), and add `RemoteFoundationModels` to your target.
+The deployment target and build SDK are separate. The tvOS SDK in Xcode 27.0 marks `FoundationModels.Transcript` unavailable. Use Xcode 27.3 or later to build for tvOS 27.0.
+
+**Xcode:** Choose **File → Add Package Dependencies...**, enter `https://github.com/gaojian1123/RemoteFoundationModels.git`, select **Up to Next Minor Version** starting at `0.16.0`, and add `RemoteFoundationModels` to your target.
 
 **Swift Package Manager:** Add the package and link `RemoteFoundationModels` in `Package.swift`:
 
 ```swift
 dependencies: [
-  .package(url: "https://github.com/gaojian1123/RemoteFoundationModels.git", branch: "main"),
+  .package(url: "https://github.com/gaojian1123/RemoteFoundationModels.git", .upToNextMinor(from: "0.16.0")),
 ],
 targets: [
   .target(
@@ -41,7 +43,7 @@ targets: [
 ]
 ```
 
-These examples track `main` and may use unreleased APIs. For a [release](https://github.com/gaojian1123/RemoteFoundationModels/releases), follow the README at its tag. Before `1.0`, minor releases can break source compatibility, so choose **Up to Next Minor Version** or replace `branch: "main"` with `.upToNextMinor(from: "<version>")`.
+This range accepts `0.16.x` fixes without opting into a potentially breaking `0.17.0`. Check the [release notes](https://github.com/gaojian1123/RemoteFoundationModels/releases) before changing minor versions. Once `1.0.0` is published, use **Up to Next Major Version** in Xcode or `from: "1.0.0"` in SwiftPM to accept compatible `1.x` updates.
 
 ## Quick Start
 
