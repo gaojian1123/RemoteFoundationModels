@@ -76,9 +76,6 @@ final class GeminiStreamTranslator {
     let metadata: GeneratedContent?
   }
   private var pendingToolCalls: [PendingToolCall] = []
-  // A stopped step can have a partial audio tail before the interaction reports truncation.
-  private struct UnfinishedAudio: Error {}
-
   // A step can fail validation before the interaction reports its billable usage.
   private var stepValidationError: (any Error)?
 
@@ -158,11 +155,46 @@ final class GeminiStreamTranslator {
     _ events: AsyncThrowingStream<SSEEvent, any Error>,
     attempt: RemoteHTTPAttempt,
   ) async throws -> HopOutcome {
+    // A final step.stop doesn't rule out truncation. Keep that audio in activeSteps
+    // until the interaction reports its status or another step proves it wasn't last.
+    var stoppedAudio: Int?
+    func flushStoppedAudio() async throws {
+      guard let index = stoppedAudio else { return }
+      stoppedAudio = nil
+      try await handleStepStop(index: index)
+    }
+
     for try await sseEvent in events {
       try Task.checkCancellation()
-      if let outcome = try await handleSSEEvent(sseEvent, attempt: attempt) {
-        // interaction.completed commits this hop. A later disconnect must not replay it.
-        return outcome
+      let wireEvent: GeminiInteractionsWireEvent
+      do {
+        wireEvent = try GeminiInteractionsWireEvent.parse(from: sseEvent)
+      } catch {
+        throw RemoteModelError.responseInterrupted(
+          message: "Failed to parse Gemini Interactions SSE event: \(error.localizedDescription)"
+        )
+      }
+
+      switch wireEvent {
+      case .interactionCreated, .interactionStatusUpdate, .done, .unknown:
+        continue
+      case .stepStart(let index, let step):
+        try await flushStoppedAudio()
+        try await handleStepStart(index: index, step: step)
+      case .stepDelta(let index, let delta):
+        try await flushStoppedAudio()
+        try await handleStepDelta(index: index, delta: delta)
+      case .stepStop(let index):
+        try await flushStoppedAudio()
+        if case .modelOutput(let output) = activeSteps[index], output.hasAudio {
+          stoppedAudio = index
+        } else {
+          try await handleStepStop(index: index)
+        }
+      case .interactionCompleted(let payload):
+        return try await handleInteractionCompleted(payload, isUnary: false, attempt: attempt)
+      case .error(let payload):
+        throw attempt.decodeEmbeddedError(from: payload)
       }
     }
 
@@ -274,43 +306,6 @@ final class GeminiStreamTranslator {
   }
 
   // MARK: - Wire Event Dispatch
-
-  private func handleSSEEvent(
-    _ sseEvent: SSEEvent,
-    attempt: RemoteHTTPAttempt,
-  ) async throws -> HopOutcome? {
-    let wireEvent: GeminiInteractionsWireEvent
-    do {
-      wireEvent = try GeminiInteractionsWireEvent.parse(from: sseEvent)
-    } catch {
-      throw RemoteModelError.responseInterrupted(
-        message: "Failed to parse Gemini Interactions SSE event: \(error.localizedDescription)"
-      )
-    }
-
-    switch wireEvent {
-    case .interactionCreated, .interactionStatusUpdate, .done, .unknown:
-      return nil
-
-    case .stepStart(let index, let step):
-      try await handleStepStart(index: index, step: step)
-      return nil
-
-    case .stepDelta(let index, let delta):
-      try await handleStepDelta(index: index, delta: delta)
-      return nil
-
-    case .stepStop(let index):
-      try await handleStepStop(index: index)
-      return nil
-
-    case .interactionCompleted(let payload):
-      return try await handleInteractionCompleted(payload, isUnary: false, attempt: attempt)
-
-    case .error(let payload):
-      throw attempt.decodeEmbeddedError(from: payload)
-    }
-  }
 
   private func handleStepStart(index: Int, step: JSONObject) async throws {
     guard stepValidationError == nil else { return }
@@ -572,8 +567,11 @@ final class GeminiStreamTranslator {
       }
 
     case .modelOutput(let output):
-      if output.hasUnfinishedAudio(interactionIncomplete: incomplete) {
-        stepValidationError = UnfinishedAudio()
+      if incomplete, output.hasAudio {
+        if !isStructuredOutput {
+          stepValidationError = RemoteModelError.responseInterrupted(
+            message: "Gemini audio generation did not complete.")
+        }
         return
       }
       guard !output.hasInvalidImageData, let audio = output.finalizedAudio() else {
@@ -806,15 +804,6 @@ final class GeminiStreamTranslator {
     if let usage = GeminiInteractionsUsage(from: interaction["usage"]?.objectValue ?? root["usage"]?.objectValue) {
       accumulatedUsage.formAccumulate(usage)
       hasUsage = true
-    }
-    if stepValidationError is UnfinishedAudio {
-      if incomplete {
-        if isStructuredOutput { return .completed(status: "incomplete") }
-        throw RemoteModelError.responseInterrupted(message: "Gemini audio generation did not complete.")
-      }
-      throw RemoteModelError.incompatibleEndpoint(
-        statusCode: sink.responseStatusCode, message: "Invalid Base64 in Gemini audio.",
-      )
     }
     if let stepValidationError { throw stepValidationError }
     if incomplete { return .completed(status: "incomplete") }

@@ -190,9 +190,7 @@ final class GeminiPendingModelOutput {
     return true
   }
 
-  func hasUnfinishedAudio(interactionIncomplete: Bool) -> Bool {
-    audioBuffer.hasData && (interactionIncomplete || !audioBuffer.canFinalize)
-  }
+  var hasAudio: Bool { audioBuffer.hasData }
 
   // Apply the PCM default only after every delta has had a chance to declare the format.
   func finalizedAudio() -> (data: Data, format: ModelSupport.AudioOutputFormat, mimeType: String)? {

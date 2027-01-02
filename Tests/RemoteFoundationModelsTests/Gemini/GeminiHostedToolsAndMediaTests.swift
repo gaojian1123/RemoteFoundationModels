@@ -311,10 +311,10 @@ struct GeminiHostedToolsAndMediaTests {
     #expect(usage.withLock { $0 } == [7])
   }
 
-  @Test("Incomplete Gemini audio reports interruption after usage", arguments: [true, false])
-  func incompleteAudio(streaming: Bool) async throws {
+  @Test("Incomplete Gemini audio reports interruption after usage", arguments: [true, false], ["AQIDB", "AQIDBAUG"])
+  func incompleteAudio(streaming: Bool, payload: String) async throws {
     let sse = """
-      data: {"event_type":"step.delta","index":0,"delta":{"type":"audio","data":"AQIDB"}}
+      data: {"event_type":"step.delta","index":0,"delta":{"type":"audio","data":"\(payload)"}}
 
       data: {"event_type":"step.stop","index":0}
 
@@ -322,7 +322,7 @@ struct GeminiHostedToolsAndMediaTests {
 
       """
     let body = """
-      {"status":"incomplete","steps":[{"type":"model_output","content":[{"type":"audio","data":"AQID"}]}],"usage":{"total_input_tokens":7}}
+      {"status":"incomplete","steps":[{"type":"model_output","content":[{"type":"audio","data":"\(payload)"}]}],"usage":{"total_input_tokens":7}}
       """
     let transport = StubHTTPTransport([streaming ? .stream(chunks: [Data(sse.utf8)]) : .json(body: body)])
     let usage = Mutex<[Int]>([])
@@ -340,6 +340,34 @@ struct GeminiHostedToolsAndMediaTests {
   }
 
   #if canImport(FoundationModels, _version: 2.1.14)
+    @Test("A completed Gemini audio step stays ahead of later output")
+    func audioBeforeNextStep() async throws {
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      let sse = """
+        data: {"event_type":"step.delta","index":0,"delta":{"type":"audio","data":"AQI="}}
+
+        data: {"event_type":"step.stop","index":0}
+
+        data: {"event_type":"step.delta","index":1,"delta":{"type":"text","text":"Clip"}}
+
+        data: {"event_type":"step.stop","index":1}
+
+        data: {"event_type":"interaction.completed","interaction":{"status":"completed"}}
+
+        """
+      let transport = StubHTTPTransport([.stream(chunks: [Data(sse.utf8)])])
+      let model = RemoteEndpoint.gemini(authentication: .none, transport: transport).interactionsModel(id: "m")
+      let result = try await LanguageModelSession(model: model).respond(to: "Speak")
+      let outputs = result.transcriptEntries.compactMap { entry -> String? in
+        switch entry {
+        case .data(let data): data.content.base64EncodedString()
+        case .response: "text"
+        default: nil
+        }
+      }
+      #expect(outputs == ["AQI=", "text"])
+    }
+
     @Test("Gemini keeps the declared PCM layout across partial metadata and replays it on the next turn")
     func streamedPCMLayout() async throws {
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
