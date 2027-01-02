@@ -1,6 +1,47 @@
 package import Foundation
 import UniformTypeIdentifiers
 
+/// A container signature can rule out a declaration, but it cannot identify the codec on its own.
+private enum AudioHeader {
+  case wave, ogg, flac, mp4, adif, aiff, webm, unknown
+
+  init(_ data: Data) {
+    let bytes = data.prefix(12)
+    if bytes.starts(with: "RIFF".utf8), bytes.dropFirst(8).starts(with: "WAVE".utf8) {
+      self = .wave
+    } else if bytes.starts(with: "OggS".utf8) {
+      self = .ogg
+    } else if bytes.starts(with: "fLaC".utf8) {
+      self = .flac
+    } else if bytes.starts(with: "ADIF".utf8) {
+      self = .adif
+    } else if bytes.starts(with: "FORM".utf8),
+      bytes.dropFirst(8).starts(with: "AIFF".utf8) || bytes.dropFirst(8).starts(with: "AIFC".utf8)
+    {
+      self = .aiff
+    } else if bytes.starts(with: [0x1A, 0x45, 0xDF, 0xA3]) {
+      self = .webm
+    } else if bytes.dropFirst(4).starts(with: "ftyp".utf8) {
+      self = .mp4
+    } else {
+      self = .unknown
+    }
+  }
+
+  func matches(_ format: ModelSupport.AudioInputFormat) -> Bool {
+    switch self {
+    case .wave: format == .wav
+    case .ogg: format == .ogg || format == .opus
+    case .flac: format == .flac
+    case .mp4: format == .m4a || format == .aac
+    case .adif: format == .aac
+    case .aiff: format == .aiff
+    case .webm: format == .webm
+    case .unknown: false
+    }
+  }
+}
+
 extension ModelSupport {
   /// An audio format the adapter can encode inline in prompts or tool results on OS 27.2+.
   @nonexhaustive
@@ -101,35 +142,14 @@ extension ModelSupport {
     /// Lightweight container magic/alignment check without unpacking or transcoding the audio bytes.
     func hasValidHeader(_ data: Data) -> Bool {
       guard !data.isEmpty else { return false }
-      let bytes = [UInt8](data.prefix(12))
-      switch self {
-      case .wav:
-        return bytes.count >= 12
-          && bytes[0...3] == [0x52, 0x49, 0x46, 0x46]
-          && bytes[8...11] == [0x57, 0x41, 0x56, 0x45]
-      case .flac:
-        return bytes.count >= 4 && bytes[0...3] == [0x66, 0x4C, 0x61, 0x43]
-      case .ogg, .opus:
-        return bytes.count >= 4 && bytes[0...3] == [0x4F, 0x67, 0x67, 0x53]
-      case .aiff:
-        return bytes.count >= 12
-          && bytes[0...3] == [0x46, 0x4F, 0x52, 0x4D]
-          && (bytes[8...11] == [0x41, 0x49, 0x46, 0x46] || bytes[8...11] == [0x41, 0x49, 0x46, 0x43])
-      case .webm:
-        return bytes.count >= 4 && bytes[0...3] == [0x1A, 0x45, 0xDF, 0xA3]
-      case .m4a:
-        return bytes.count >= 8 && bytes[4...7] == [0x66, 0x74, 0x79, 0x70]
-      case .mp3:
-        if bytes.count >= 3 && bytes[0...2] == [0x49, 0x44, 0x33] { return true }
-        return bytes.count >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0
-      case .aac:
-        if bytes.count >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xF0) == 0xF0 { return true }
-        // Accept MP4/ADIF-wrapped AAC streams as well.
-        if bytes.count >= 4 && bytes[0...3] == [0x41, 0x44, 0x49, 0x46] { return true }
-        return bytes.count >= 8 && bytes[4...7] == [0x66, 0x74, 0x79, 0x70]
-      case .linearPCM:
-        return data.count >= 2 && data.count.isMultiple(of: 2)
-      }
+      if self == .linearPCM { return data.count.isMultiple(of: 2) }
+      let header = AudioHeader(data)
+      if header != .unknown { return header.matches(self) }
+
+      // ID3 and overlapping frame sync prefixes are input hints, not definitive container signatures.
+      if self == .mp3, data.starts(with: "ID3".utf8) { return true }
+      guard data.first == 0xFF, let second = data.dropFirst().first else { return false }
+      return (self == .mp3 && second & 0xE0 == 0xE0) || (self == .aac && second & 0xF0 == 0xF0)
     }
   }
 }
@@ -137,18 +157,19 @@ extension ModelSupport {
 extension ModelSupport.AudioOutputFormat {
   /// Check fixed container signatures without guessing the format of an untyped stream.
   package func hasCompatibleHeader(_ data: Data) -> Bool {
+    let format: ModelSupport.AudioInputFormat
     switch self {
-    case .wav: ModelSupport.AudioInputFormat.wav.hasValidHeader(data)
-    case .opus: ModelSupport.AudioInputFormat.ogg.hasValidHeader(data)
-    case .flac: ModelSupport.AudioInputFormat.flac.hasValidHeader(data)
-    case .mp3 where ModelSupport.AudioInputFormat.m4a.hasValidHeader(data):
-      // MP4-wrapped AAC is supported, but an MP4 container is not an MP3 stream.
-      false
-    case .mp3, .aac, .m4a:
-      // MPEG audio has no single required prefix. Reject only identifiable foreign containers.
-      ![ModelSupport.AudioInputFormat.wav, .ogg, .flac, .aiff, .webm].contains { $0.hasValidHeader(data) }
-    case .linearPCM: true
+    case .wav: format = .wav
+    case .opus: format = .opus
+    case .flac: format = .flac
+    case .mp3: format = .mp3
+    case .aac: format = .aac
+    case .m4a: format = .m4a
+    case .linearPCM: return true
     }
+    let header = AudioHeader(data)
+    if header == .unknown { return self == .mp3 || self == .aac || self == .m4a }
+    return header.matches(format)
   }
 }
 

@@ -373,6 +373,7 @@ struct GeminiHostedToolsAndMediaTests {
         (prefix, waveHeader, "audio/wav"), (prefix, Data("OggS".utf8), "audio/ogg_opus"),
         (waveHeader, prefix, "audio/mp4"), (waveHeader, prefix, "audio/mpeg"), (waveHeader, prefix, "audio/aac"),
         (Self.m4aHeader.prefix(2), Self.m4aHeader.dropFirst(2), "audio/mp3"),
+        (Data("AD".utf8), Data("IF".utf8), "audio/mpeg"), (Data("AD".utf8), Data("IF".utf8), "audio/mp4"),
       ] {
         let usage = Mutex<[Int]>([])
         let transport = StubHTTPTransport([Self.audioWithLateFormat(first, last, mimeType: mime)])
@@ -402,6 +403,7 @@ struct GeminiHostedToolsAndMediaTests {
         (Data("fLaC".utf8), "audio/flac", try #require(UTType("org.xiph.flac"))),
         (Self.m4aHeader, "audio/mp4", .mpeg4Audio),
         (Self.m4aHeader, "audio/aac", try #require(UTType("public.aac-audio"))),
+        (Data("ADIF".utf8), "audio/aac", try #require(UTType("public.aac-audio"))),
         (pcm, "audio/l16", .remoteLinearPCM),
         (pcm, nil, .remoteLinearPCM),
       ]

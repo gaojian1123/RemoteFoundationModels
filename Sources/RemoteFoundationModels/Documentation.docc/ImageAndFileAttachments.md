@@ -82,6 +82,11 @@ Files must be nonempty. Text must be valid UTF-8 without NUL bytes. PDFs must st
 
 ``ModelSupport/FileInput/audio(_:)`` declares inline audio formats (``ModelSupport/AudioInputFormat``) alongside documents and UTF-8 text files. Pass local audio files with `Attachment(fileURL:)` or `Attachment(data:contentType:)`, pass mono signed 16-bit little-endian PCM with `Attachment(linearPCMData:sampleRate:)`, or reuse previously emitted media entries with `Attachment(generatedImage)` and `Attachment(generatedAudio)` (internal replay metadata is stripped automatically).
 
+Audio attachments require a matching header or a supported MPEG prefix before dispatch.
+An Ogg header is compatible with Ogg and Opus, an MP4 header with M4A and AAC, and an ADIF
+header with AAC only. These checks do not decode audio. Raw PCM has no header; the adapter
+checks sample alignment and metadata instead.
+
 - **OpenAI Chat Completions** encodes `wav` and `mp3` inline as `input_audio` (`data` + `format`) in user prompts only; audio in tool results and unsupported formats fail with `LanguageModelError.unsupportedTranscriptContent` before authentication.
 - **OpenAI Responses** encodes inline audio in prompts and tool results as `input_audio` with `audio_url` (and `format: { type: "audio/pcm", sample_rate }` requiring `8000...48000` Hz for linear PCM).
 - **Gemini Interactions** encodes inline audio in prompts and tool results as `{ type: "audio", data, mime_type }`.

@@ -241,9 +241,13 @@ format or sends `null`, Responses uses the requested image format (PNG by defaul
 uses PNG for images. Gemini buffers audio without assuming an encoding until a chunk declares
 one. If the entire entry omits the format, it defaults to linear PCM. Gemini preserves the
 declared sample rate and channel count across chunks and delivers `audio/ogg_opus` as Ogg Opus.
-Before delivery, Gemini checks WAV, Ogg, and FLAC signatures on the assembled bytes. For MP3, AAC,
-and M4A it rejects recognizable conflicting containers, such as WAV. These checks do not decode
-audio or infer an omitted format. A conflicting header or an explicit non-Opus Ogg codec is unsupported.
+Before delivery, Gemini checks the assembled bytes using the same container signatures as
+[audio attachments](doc:ImageAndFileAttachments#Audio-inputs-and-generated-media-reuse-OS-272+).
+WAV, Ogg Opus, and FLAC require their respective signatures. MP3, AAC, and M4A may lack a
+recognizable signature, but an identified container must be compatible with the declaration.
+For example, an MP4 header is compatible with M4A and AAC declarations, but ADIF is compatible
+only with AAC. The adapter does not decode
+audio or infer a missing MIME type from the bytes. An explicit non-Opus Ogg codec is unsupported.
 Unsupported formats and conflicting audio formats, sample rates, or channel counts within one entry
 throw ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)``. An unsupported
 Responses preview is not published. If the stream completes with usage, the adapter reports it
