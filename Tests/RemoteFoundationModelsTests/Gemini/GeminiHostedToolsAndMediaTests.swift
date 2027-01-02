@@ -363,12 +363,16 @@ struct GeminiHostedToolsAndMediaTests {
       return .stream(statusCode: 201, chunks: [Data(sse.utf8)])
     }
 
-    @Test("Gemini rejects a mismatched late WAV or Ogg label and still reports completed usage")
+    @Test("Gemini rejects a mismatched late audio label and still reports completed usage")
     func conflictingAudioHeader() async throws {
       let prefix = Data([1, 0, 2, 0])
-      for (mime, bytes) in [("audio/wav", Data("RIFF0000WAVE".utf8)), ("audio/ogg_opus", Data("OggS".utf8))] {
+      let waveHeader = Data("RIFF0000WAVE".utf8)
+      for (first, last, mime) in [
+        (prefix, waveHeader, "audio/wav"), (prefix, Data("OggS".utf8), "audio/ogg_opus"),
+        (waveHeader, prefix, "audio/mp4"), (waveHeader, prefix, "audio/mpeg"), (waveHeader, prefix, "audio/aac"),
+      ] {
         let usage = Mutex<[Int]>([])
-        let transport = StubHTTPTransport([Self.audioWithLateFormat(prefix, bytes, mimeType: mime)])
+        let transport = StubHTTPTransport([Self.audioWithLateFormat(first, last, mimeType: mime)])
         let model = RemoteEndpoint.gemini(authentication: .none, transport: transport).interactionsModel(id: "m") {
           $0.responseFormats = [.audio]
           $0.tokenUsageObserver = { value in usage.withLock { $0.append(value.inputTokens) } }
@@ -393,6 +397,7 @@ struct GeminiHostedToolsAndMediaTests {
         (wav, "audio/wav", .wav),
         (Data("OggS".utf8), "audio/ogg_opus", try #require(UTType("org.xiph.ogg-audio"))),
         (Data("fLaC".utf8), "audio/flac", try #require(UTType("org.xiph.flac"))),
+        (Data([0, 0, 0, 16]) + Data("ftypM4A ".utf8) + Data(count: 4), "audio/mp4", .mpeg4Audio),
         (pcm, "audio/l16", .remoteLinearPCM),
         (pcm, nil, .remoteLinearPCM),
       ]
