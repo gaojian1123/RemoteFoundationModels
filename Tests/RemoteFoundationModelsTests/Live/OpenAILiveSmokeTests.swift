@@ -27,7 +27,11 @@ enum OpenAILiveSmokeEnvironment {
   }
 
   static var endpoint: OpenAIEndpoint {
-    get throws { try RemoteEndpoint.openAI(baseURL: baseURL, authentication: .apiKey(apiKey)) }
+    get throws { try endpoint(transport: HTTPTransports.shared) }
+  }
+
+  static func endpoint(transport: any HTTPTransport) throws -> OpenAIEndpoint {
+    try RemoteEndpoint.openAI(baseURL: baseURL, authentication: .apiKey(apiKey), transport: transport)
   }
 
   private static let defaultModelID = "gpt-6-luna"

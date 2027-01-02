@@ -79,9 +79,13 @@ RFM_LIVE_TESTS=1 swift test --filter FileAttachmentLiveTests
 
 # Opt-in media checks (OS and Xcode 27.2+). Run each separately; generation and search can incur charges.
 RFM_LIVE_TESTS=1 swift test --filter DataEntryLiveTests/liveResponsesImageGenerationAndEdit
+RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_RESPONSES_AUDIO_MODEL="gpt-6.3-astra" swift test --filter DataEntryLiveTests/liveResponsesAudioInput
 RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_AUDIO_MODEL="gpt-audio-1.5" swift test --filter DataEntryLiveTests/liveOpenAIAudioOutputAndInputRoundTrip
+RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_AUDIO_MODEL="gpt-audio-1.5" swift test --filter DataEntryLiveTests/liveChatStreamingAudio
 RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_SEARCH_MODEL="gpt-5-search-api" swift test --filter DataEntryLiveTests/liveChatWebSearch
+RFM_LIVE_TESTS=1 swift test --filter DataEntryLiveTests/liveGeminiTTSAndAudioInput
 RFM_LIVE_TESTS=1 RFM_LIVE_GEMINI_IMAGE_MODEL="gemini-3.1-flash-image" swift test --filter DataEntryLiveTests/liveGeminiImageGenerationAndStatelessEdit
+RFM_LIVE_TESTS=1 RFM_LIVE_GEMINI_GROUNDING_MODEL="gemini-3.1-flash-lite" swift test --filter DataEntryLiveTests/liveGeminiGrounding
 
 # A single stateless Responses prompt on a third-party or local gateway
 RFM_LIVE_TESTS=1 \
@@ -114,6 +118,8 @@ RFM_LIVE_TESTS=1 RFM_LIVE_VLLM_MODEL="Qwen/Qwen3-8B" swift test --filter VLLMLiv
 - **OpenAI**: The default model is `gpt-6-luna`. Set `RFM_LIVE_OPENAI_MODEL` to override it. Smoke and structured output tests allow 1,024 output tokens on the default model and 16 on other models. Set `RFM_LIVE_OPENAI_BASE_URL` to the full API prefix, including `/v1` if required. The `OpenAILiveSmokeTests` filter excludes the structured output and file attachment suites.
 - **Gemini**: Override the model with `RFM_LIVE_GEMINI_MODEL` and the service root or proxy prefix with `RFM_LIVE_GEMINI_BASE_URL`. Omit the API version; the endpoint appends it.
 - **File attachments**: The suite checks for reference codes that appear only in the synthetic files. It makes one request per configured adapter, with retries and Gemini continuations disabled and up to 1,024 output tokens. It doesn't read personal files.
+- **Responses images**: The default follow-up describes the generated PNG. Set `RFM_LIVE_OPENAI_IMAGE_EDIT=1` to request a second, billable image using a transparent center mask instead. The test checks that the image bytes change, not the visual result.
+- **Audio and grounding**: Responses sends a synthetic tone in two separate prompts (WAV and raw PCM). Chat's WAV round-trip and PCM16 streaming tests are independent. Gemini grounding runs Google Search, URL context, and Maps separately. Chat web search and Gemini Google Search require a URL citation that resolves to a nonempty UTF-8 span. A skipped or quota-blocked case is not evidence of endpoint support.
 - **Responses gateway**: Both `RFM_LIVE_RESPONSES_BASE_URL` (full API prefix) and `RFM_LIVE_RESPONSES_MODEL` are required. Set `RFM_LIVE_RESPONSES_API_KEY` only if the gateway needs authentication. A missing or blank key selects `.none`; the suite never falls back to `RFM_LIVE_OPENAI_API_KEY`.
 - **OpenRouter (`RemoteFoundationModelsOpenAICompatibleTests/Live`)**: Requires `RFM_LIVE_OPENROUTER_API_KEY`. Optional overrides: `RFM_LIVE_OPENROUTER_MODEL` (default `openai/gpt-4o-mini`), `RFM_LIVE_OPENROUTER_FALLBACK_MODEL` (default `google/gemini-2.5-flash`), `RFM_LIVE_OPENROUTER_PROVIDER` (sets `order`/`only` slugs in the full 13-field `provider` test), `RFM_LIVE_OPENROUTER_REGION` (`global` | `eu` | `us`), `RFM_LIVE_OPENROUTER_BASE_URL` (custom proxy prefix), `RFM_LIVE_OPENROUTER_REFERER`, `RFM_LIVE_OPENROUTER_TITLE`, `RFM_LIVE_OPENROUTER_REASONING_MODEL` (enables the pinned `:nitro` multi-turn `reasoning_details` tool replay check), and `RFM_LIVE_OPENROUTER_FAILOVER_PRIMARY_MODEL` (enables the cross-model `models` failover check; set to a valid model ID that fails for your key/region so the test verifies failover to `RFM_LIVE_OPENROUTER_FALLBACK_MODEL`).
 - **DeepSeek (`RemoteFoundationModelsOpenAICompatibleTests/Live`)**: Requires `RFM_LIVE_DEEPSEEK_API_KEY`. Optional overrides: `RFM_LIVE_DEEPSEEK_BASE_URL` (default `https://api.deepseek.com`), `RFM_LIVE_DEEPSEEK_MODEL` (default `deepseek-flash`), `RFM_LIVE_DEEPSEEK_REASONER_MODEL` (default `deepseek-flash`), and `RFM_LIVE_DEEPSEEK_RUN_RESPONSES=1` (enables the DeepSeek Responses `reasoning_text` tool loop check).
