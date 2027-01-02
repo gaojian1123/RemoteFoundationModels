@@ -317,6 +317,45 @@ struct GeminiHostedToolsAndMediaTests {
       #expect(request["input"]?[1]?["content"]?[0]?["mime_type"] == .string(#"audio/l16 ;rate="16000";channels=2"#))
     }
 
+    @Test(
+      "Gemini replays the first explicit Opus declaration once, even when it arrives late", arguments: [false, true],)
+    func streamedOpusReplay(mixed: Bool) async throws {
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      let text = mixed ? #"data: {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"Clip"}}"# : ""
+      for (first, next) in [
+        ("audio/ogg;v=1", "audio/ogg; codecs=opus"), ("audio/ogg;v=1; codecs=opus;codec=opus", "audio/ogg"),
+      ] {
+        let sse = """
+          \(text)
+
+          data: {"event_type":"step.delta","index":0,"delta":{"type":"audio","mime_type":"\(first)","data":"T2dnUw=="}}
+
+          data: {"event_type":"step.delta","index":0,"delta":{"type":"audio","mime_type":"\(next)","data":"AAI="}}
+
+          data: {"event_type":"step.delta","index":0,"delta":{"type":"audio","mime_type":"audio/ogg;CODEC=\\"Opus\\";rate=48000;channels=2"}}
+
+          data: {"event_type":"interaction.completed","interaction":{"status":"completed"}}
+
+          """
+        let reply = try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse")
+        let transport = StubHTTPTransport([.stream(chunks: [Data(sse.utf8)]), reply, reply])
+        let endpoint = RemoteEndpoint.gemini(authentication: .none, transport: transport)
+        let session = LanguageModelSession(model: endpoint.interactionsModel(id: "m"))
+        try await session.respond(to: "Speak")
+        try await session.respond(to: "Repeat")
+        let request = try TestJSON.parse(try #require(transport.recordedRequests.last?.body))
+        let blocks = try #require(request["input"]?[1]?["content"]?.arrayValue)
+        let audio = try #require(blocks.last)
+        #expect(audio["mime_type"] == .string("audio/ogg;v=1; codecs=opus;rate=48000;channels=2"))
+        #expect(audio["data"] == .string("T2dnUwAC"))
+
+        let disabled = endpoint.interactionsModel(id: "m") { $0.mediaReplay = .disabled }
+        try await LanguageModelSession(model: disabled, transcript: session.transcript).respond(to: "Summarize")
+        let body = String(decoding: try #require(transport.recordedRequests.last?.body), as: UTF8.self)
+        #expect(!body.contains("T2dnUwAC"))
+      }
+    }
+
     @Test("Gemini rejects incompatible audio chunks and still reports completed usage")
     func conflictingPCMLayout() async throws {
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
@@ -463,9 +502,12 @@ struct GeminiHostedToolsAndMediaTests {
       #expect(audio.data == Data([0x4F, 0x67, 0x67, 0x53, 0, 2]))
       #expect(audio.bitsPerSample == nil)
       try await session(firstMIME: "audio/ogg; codecs=opus", lastMIME: nil).respond(to: "Opus")
-      for firstMIME in ["audio/unknown", "audio/ogg_opus"] {
+      for (firstMIME, lastMIME) in [
+        ("audio/unknown", "audio/l16"), ("audio/ogg_opus", "audio/l16"),
+        ("audio/ogg;codec=opus", "audio/ogg;codecs=speex"),
+      ] {
         await #expect {
-          _ = try await session(firstMIME: firstMIME, lastMIME: "audio/l16").respond(to: "Conflicting")
+          _ = try await session(firstMIME: firstMIME, lastMIME: lastMIME).respond(to: "Conflicting")
         } throws: { error in
           guard case RemoteModelError.incompatibleEndpoint(200, _, _) = error else { return false }
           return true

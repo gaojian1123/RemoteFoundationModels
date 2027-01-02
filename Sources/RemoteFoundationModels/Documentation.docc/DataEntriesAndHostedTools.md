@@ -241,6 +241,8 @@ format or sends `null`, Responses uses the requested image format (PNG by defaul
 uses PNG for images. Gemini buffers audio without assuming an encoding until a chunk declares
 one. If the entire entry omits the format, it defaults to linear PCM. Gemini preserves the
 declared sample rate and channel count across chunks and delivers `audio/ogg_opus` as Ogg Opus.
+For replay, Gemini keeps the first explicit Opus `codec` or `codecs` parameter even if it
+arrives on a later chunk. It doesn't add a codec parameter when none was supplied.
 Before delivery, Gemini checks the assembled bytes using the same container signatures as
 [audio attachments](doc:ImageAndFileAttachments#Audio-inputs-and-generated-media-reuse-OS-272+).
 WAV, Ogg Opus, and FLAC require their respective signatures. MP3, AAC, and M4A may lack a

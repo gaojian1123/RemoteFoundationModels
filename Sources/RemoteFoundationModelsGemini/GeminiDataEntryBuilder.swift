@@ -30,6 +30,7 @@ final class GeminiPendingModelOutput {
   var images: [(data: Data, mimeType: JSONValue, extra: JSONObject)] = []
   private var audioBuffer = Base64AudioBuffer()
   private var audioFormat: AudioFormatState = .unspecified
+  private var replayedAudioParameters: Set<String> = []
   var audioSampleRate: Int?
   var audioChannels: Int?
   var audioExtra = JSONObject()
@@ -139,12 +140,10 @@ final class GeminiPendingModelOutput {
 
   // One entry has one layout. Later deltas may fill in missing parameters but cannot replace them.
   private func mergeAudioFormat(_ block: JSONObject) -> Bool {
-    var replayMIME: String?
-    func merge(_ value: Int?, into stored: inout Int?, parameter: Substring? = nil) -> Bool {
+    func merge(_ value: Int?, into stored: inout Int?) -> Bool {
       guard let value, value > 0 else { return false }
       if let stored { return stored == value }
       stored = value
-      if let parameter { replayMIME?.append(";\(parameter)") }
       return true
     }
 
@@ -152,27 +151,39 @@ final class GeminiPendingModelOutput {
       guard let mime = field.stringValue,
         let format = ModelSupport.AudioOutputFormat.resolve(wireFormatOrMIME: mime)
       else { return false }
+      var replayMIME: String
+      let firstDeclaration: Bool
       if case .resolved(let previous, let originalMIME) = audioFormat {
         guard previous == format else { return false }
+        firstDeclaration = false
         replayMIME = originalMIME
+      } else {
+        firstDeclaration = true
+        replayMIME = String(mime.prefix { $0 != ";" })
       }
-      for part in mime.split(separator: ";").dropFirst() {
+      for part in mime.split(separator: ";", omittingEmptySubsequences: false).dropFirst() {
         let pair = part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
         let key = pair[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isOpusCodec = format == .opus && (key == "codecs" || key == "codec")
-        guard key == "rate" || key == "channels" || isOpusCodec else { continue }
+        guard key == "rate" || key == "channels" || isOpusCodec else {
+          if firstDeclaration { replayMIME.append(";\(part)") }
+          continue
+        }
         guard pair.count == 2 else { return false }
         let raw = pair[1].trimmingCharacters(in: .whitespacesAndNewlines)
         let value = raw.first == "\"" && raw.last == "\"" ? raw.dropFirst().dropLast() : raw[...]
         if isOpusCodec {
           guard value.lowercased() == "opus" else { return false }
         } else if key == "rate" {
-          guard merge(Int(value), into: &audioSampleRate, parameter: part) else { return false }
+          guard merge(Int(value), into: &audioSampleRate) else { return false }
         } else {
-          guard merge(Int(value), into: &audioChannels, parameter: part) else { return false }
+          guard merge(Int(value), into: &audioChannels) else { return false }
+        }
+        if replayedAudioParameters.insert(isOpusCodec ? "codecs" : key).inserted {
+          replayMIME.append(";\(part)")
         }
       }
-      audioFormat = .resolved(format, mimeType: replayMIME ?? mime)
+      audioFormat = .resolved(format, mimeType: replayMIME)
     }
     if let rate = block["sample_rate"], !rate.isNull, !merge(rate.intValue, into: &audioSampleRate) { return false }
     if let channels = block["channels"], !channels.isNull, !merge(channels.intValue, into: &audioChannels) {
