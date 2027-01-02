@@ -200,62 +200,45 @@ package struct InlineAudio: Sendable, Equatable {
 /// so independently padded frames split across chunk boundaries never truncate) and pads any
 /// trailing 2- or 3-byte unpadded carry on `finalize()`.
 package struct Base64AudioBuffer: Sendable {
-  private var decoded = Data()
+  private var decoded: Data? = Data()
   private var carry: [UInt8] = []
 
   package init() {}
 
-  package mutating func append(_ chunk: String) {
+  package mutating func append(_ field: JSONValue?) {
+    guard decoded != nil, let field, !field.isNull else { return }
+    guard let chunk = field.stringValue else {
+      decoded = nil
+      return
+    }
     guard !chunk.isEmpty else { return }
     var batch = carry
-    carry.removeAll(keepingCapacity: true)
-    batch.reserveCapacity(batch.count + chunk.utf8.count)
-
-    for byte in chunk.utf8 where Self.isBase64ASCII(byte) {
-      batch.append(byte)
-    }
+    batch.append(contentsOf: chunk.utf8)
 
     var start = 0
-    var cursor = 0
     let completeEnd = (batch.count / 4) * 4
-    while cursor < completeEnd {
-      let groupEnd = cursor + 4
-      let endsWithPadding = batch[groupEnd - 1] == 0x3D
-      if endsWithPadding {
-        if let bytes = Data(base64Encoded: Data(batch[start..<groupEnd])) {
-          decoded.append(bytes)
-        }
-        start = groupEnd
+    for end in stride(from: 4, through: completeEnd, by: 4) where end == completeEnd || batch[end - 1] == 0x3D {
+      guard let bytes = Data(base64Media: batch[start..<end]) else {
+        decoded = nil
+        return
       }
-      cursor = groupEnd
+      decoded?.append(bytes)
+      start = end
     }
-    if start < completeEnd, let bytes = Data(base64Encoded: Data(batch[start..<completeEnd])) {
-      decoded.append(bytes)
-    }
-    if completeEnd < batch.count {
-      carry.append(contentsOf: batch[completeEnd...])
-    }
+    carry = Array(batch[completeEnd...])
   }
 
-  package func finalize() -> Data {
-    guard !carry.isEmpty else { return decoded }
-    var combined = decoded
-    if carry.count == 2 || carry.count == 3 {
-      var padded = carry
-      padded.append(contentsOf: repeatElement(UInt8(0x3D), count: 4 - carry.count))
-      if let tail = Data(base64Encoded: Data(padded)) {
-        combined.append(tail)
-      }
-    }
-    return combined
+  private var decodedTail: Data? {
+    if carry.isEmpty { return Data() }
+    guard carry.count >= 2, !carry.contains(0x3D) else { return nil }
+    return Data(base64Media: carry + Array(repeating: 0x3D, count: 4 - carry.count))
   }
 
-  private static func isBase64ASCII(_ byte: UInt8) -> Bool {
-    (byte >= 0x41 && byte <= 0x5A)
-      || (byte >= 0x61 && byte <= 0x7A)
-      || (byte >= 0x30 && byte <= 0x39)
-      || byte == 0x2B
-      || byte == 0x2F
-      || byte == 0x3D
+  package var canFinalize: Bool { decoded != nil && decodedTail != nil }
+
+  package func finalize() -> Data? {
+    guard var decoded, let tail = decodedTail else { return nil }
+    if !tail.isEmpty { decoded.append(tail) }
+    return decoded
   }
 }

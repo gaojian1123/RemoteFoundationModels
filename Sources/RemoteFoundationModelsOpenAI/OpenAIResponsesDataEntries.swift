@@ -23,9 +23,7 @@ enum OpenAIResponsesDataEntryBuilder {
     quality: String?,
     background: String?,
   ) -> CapturedDataEntry? {
-    guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters), !data.isEmpty else {
-      return nil
-    }
+    guard let data = Data(base64Media: base64.utf8) else { return nil }
     let format = imageFormat(outputFormat, fallback: fallbackFormat)
     var meta = JSONObject([
       ("isPartial", .bool(true)),
@@ -48,8 +46,7 @@ enum OpenAIResponsesDataEntryBuilder {
     item: JSONObject,
     fallbackFormat: ModelSupport.ImageOutputFormat,
   ) -> CapturedDataEntry? {
-    guard let base64 = item["result"]?.stringValue, !base64.isEmpty,
-      let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters), !data.isEmpty
+    guard let base64 = item["result"]?.stringValue, let data = Data(base64Media: base64.utf8)
     else {
       return nil
     }
@@ -139,8 +136,7 @@ enum OpenAIResponsesDataEntryBuilder {
   }
 
   static func makeHostedToolEntries(
-    from hostedItems: [OpenAIResponsesSSEAccumulator.DecodedHostedToolItem],
-    defaultImageFormat: ModelSupport.ImageOutputFormat,
+    from hostedItems: [OpenAIResponsesSSEAccumulator.DecodedHostedToolItem]
   ) -> [OpenAINormalizedDataEntry] {
     let (pairedOutputForCall, consumedOutputs) = shellCallPairIndices(in: hostedItems)
 
@@ -149,11 +145,7 @@ enum OpenAIResponsesDataEntryBuilder {
       if consumedOutputs.contains(index) { continue }
       switch hosted.type {
       case "image_generation_call":
-        if let imageEntry = makeCompletedImage(
-          outputIndex: hosted.outputIndex,
-          item: hosted.item,
-          fallbackFormat: defaultImageFormat,
-        ) {
+        if let imageEntry = hosted.completedImage {
           entries.append(.init(entryKey: "img_\(hosted.outputIndex)", entry: imageEntry, isFinalMedia: true))
         }
       case "shell_call":

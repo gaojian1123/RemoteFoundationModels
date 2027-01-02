@@ -231,7 +231,10 @@ struct GeminiInteractionsStreamingTests {
 
   @Test(
     "Premature EOF takes precedence over deferred Gemini media validation",
-    arguments: [#"{"type":"text","text":"Partial"}"#, #"{"type":"audio","mime_type":"audio/alaw","data":"AQIDBA=="}"#],
+    arguments: [
+      #"{"type":"text","text":"Partial"}"#, #"{"type":"audio","mime_type":"audio/alaw","data":"AQIDBA=="}"#,
+      #"{"type":"image","data":"AQ!ID"}"#, #"{"type":"audio","data":"AQIDB"}"#,
+    ],
   )
   func throwsResponseInterruptedOnPrematureEOF(delta: String) async throws {
     let prematureSSE = """

@@ -28,6 +28,7 @@ final class GeminiPendingModelOutput {
   var seededAnnotations: [JSONValue] = []
   var deltaAnnotations: [JSONValue] = []
   var images: [(data: Data, mimeType: JSONValue, extra: JSONObject)] = []
+  private(set) var hasInvalidImageData = false
   private var audioBuffer = Base64AudioBuffer()
   private var audioFormat: AudioFormatState = .unspecified
   private var replayedAudioParameters: Set<String> = []
@@ -107,9 +108,11 @@ final class GeminiPendingModelOutput {
   }
 
   func ingestImageBlock(_ block: JSONObject) {
-    guard let b64 = block["data"]?.stringValue, !b64.isEmpty,
-      let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters), !data.isEmpty
-    else { return }
+    guard let field = block["data"], !field.isNull else { return }
+    guard let b64 = field.stringValue, let data = Data(base64Media: b64.utf8) else {
+      hasInvalidImageData = true
+      return
+    }
     let mimeType = GeminiDataEntryBuilder.imageMIMEType(block["mime_type"])
     var extra = JSONObject()
     for (key, value) in block where key != "type" && key != "data" && key != "mime_type" && !value.isNull {
@@ -129,12 +132,10 @@ final class GeminiPendingModelOutput {
     for (key, value) in block where key != "type" && key != "data" && key != "mime_type" && !value.isNull {
       audioExtra[key] = value
     }
-    if let b64 = block["data"]?.stringValue, !b64.isEmpty {
-      audioBuffer.append(b64)
-      if !recordedAudioSlot {
-        recordedAudioSlot = true
-        orderedBlocks.append(.audio)
-      }
+    audioBuffer.append(block["data"])
+    if !recordedAudioSlot, block["data"]?.stringValue?.isEmpty == false {
+      recordedAudioSlot = true
+      orderedBlocks.append(.audio)
     }
   }
 
@@ -194,11 +195,11 @@ final class GeminiPendingModelOutput {
 
   // A declaration may arrive after the first bytes, and the header itself can span deltas.
   func finalizedAudio() -> (data: Data, format: ModelSupport.AudioOutputFormat, mimeType: String)? {
+    guard let data = audioBuffer.finalize() else { return nil }
     switch audioFormat {
     case .unspecified:
-      return (audioBuffer.finalize(), .linearPCM, "audio/pcm")
+      return (data, .linearPCM, "audio/pcm")
     case .resolved(let format, let mimeType):
-      let data = audioBuffer.finalize()
       guard data.isEmpty || format.hasCompatibleHeader(data) else { return nil }
       return (data, format, mimeType)
     case .invalid:
@@ -430,7 +431,7 @@ enum GeminiDataEntryBuilder {
     resultStep: (at: Int, step: JSONObject)?,
     canonicalOrigin: String,
     turnID: String,
-  ) -> (entry: CapturedDataEntry?, inlineImages: [CapturedDataEntry]) {
+  ) -> (entry: CapturedDataEntry?, inlineImages: [CapturedDataEntry])? {
     let call = callStep?.step
     let result = resultStep?.step
 
@@ -449,17 +450,17 @@ enum GeminiDataEntryBuilder {
           case "text":
             if let text = block["text"]?.stringValue, !text.isEmpty { logs.append(text) }
           case "image":
-            if let b64 = block["data"]?.stringValue,
-              let bytes = Data(base64Encoded: b64, options: .ignoreUnknownCharacters),
-              let image = makeImageEntry(
-                id: "\(entryID)_image_\(index)",
-                data: bytes,
-                mimeType: imageMIMEType(block["mime_type"]),
-                source: "code_execution",
-                extraBlockFields: JSONObject(),
-                replayContext: nil,
-              )
-            {
+            if let field = block["data"], !field.isNull {
+              guard let b64 = field.stringValue, let bytes = Data(base64Media: b64.utf8),
+                let image = makeImageEntry(
+                  id: "\(entryID)_image_\(index)",
+                  data: bytes,
+                  mimeType: imageMIMEType(block["mime_type"]),
+                  source: "code_execution",
+                  extraBlockFields: JSONObject(),
+                  replayContext: nil,
+                )
+              else { return nil }
               inlineImages.append(image)
               block["data"] = nil
               block[GeminiMediaStepMetadata.inlineImageEntryRefKey] = .string(image.id)

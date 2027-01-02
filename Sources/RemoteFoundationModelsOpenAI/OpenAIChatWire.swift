@@ -222,7 +222,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
   private var pendingChoice = false
   private static let pendingChoiceMessage = "Chat Completions ended with a pending choice."
 
-  func finalizedAudioBytes() -> Data {
+  func finalizedAudioBytes() -> Data? {
     audioBuffer.finalize()
   }
 
@@ -255,7 +255,8 @@ struct OpenAIChatSSEAccumulator: Sendable {
   }
 
   var allowsTerminalFlush: Bool {
-    guard wireErrorPayload == nil, interruptedMessage == nil, !hasUnexpectedAudio, finishReason != "content_filter",
+    guard wireErrorPayload == nil, interruptedMessage == nil, !hasUnexpectedAudio, audioBuffer.canFinalize,
+      finishReason != "content_filter",
       extensionInterruptedReason == nil
     else {
       return false
@@ -441,9 +442,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
       {
         audioExpiresAt = exact
       }
-      if let chunk = audioObj["data"]?.stringValue, !chunk.isEmpty {
-        audioBuffer.append(chunk)
-      }
+      audioBuffer.append(audioObj["data"])
       if let transcriptChunk = audioObj["transcript"]?.stringValue, !transcriptChunk.isEmpty {
         audioTranscript += transcriptChunk
         if !seenExplicitContent {

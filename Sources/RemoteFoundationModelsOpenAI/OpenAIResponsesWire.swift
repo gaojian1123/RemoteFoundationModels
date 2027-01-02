@@ -32,6 +32,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     var outputIndex: Int
     var type: String
     var item: JSONObject
+    var completedImage: CapturedDataEntry?
   }
 
   enum Emission: Sendable, Equatable {
@@ -69,7 +70,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     var codeText: String = ""
     var shellCommands: [Int: String] = [:]
     var shellOutputChunks: [Int: StreamedShellOutput] = [:]
-    var emittedPartialImage = false
+    var completedImage: CapturedDataEntry?
     var streamedAnnotations: [JSONValue] = []
     var doneItem: JSONObject?
     var emittedTextBytes = 0
@@ -143,7 +144,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   var fallbackOutputText: String = ""
   private(set) var seenCompleted: Bool = false
   private(set) var seenDoneSentinel: Bool = false
-  private(set) var hasUnsupportedImagePreview = false
+  private(set) var hasInvalidImage = false
   var hasObservedContainerToolActivity: Bool = false
   private(set) var incompleteReason: String?
   var wireErrorPayload: JSONObject?
@@ -361,33 +362,29 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
       var slot = itemsByIndex[outputIndex] ?? ItemSlot(outputIndex: outputIndex, type: "image_generation_call")
       if slot.type.isEmpty { slot.type = "image_generation_call" }
       if slot.status == nil { slot.status = "generating" }
-      slot.emittedPartialImage = true
       if let itemID = obj["item_id"]?.stringValue, !itemID.isEmpty {
         slot.itemID = itemID
         indexByItemID[itemID] = outputIndex
       }
       itemsByIndex[outputIndex] = slot
-      guard let b64 = obj["partial_image_b64"]?.stringValue, !b64.isEmpty else { return [] }
-      let partialIndex = obj["partial_image_index"]?.intValue ?? 0
-      if let entry = OpenAIResponsesDataEntryBuilder.makePartialImage(
-        outputIndex: outputIndex,
-        itemID: slot.itemID,
-        partialIndex: partialIndex,
-        base64: b64,
-        outputFormat: obj["output_format"],
-        fallbackFormat: defaultImageFormat,
-        size: obj["size"]?.stringValue,
-        quality: obj["quality"]?.stringValue,
-        background: obj["background"]?.stringValue,
-      ) {
-        guard entry.contentTypeIdentifier != nil else {
-          // Keep reading for terminal usage without publishing the invalid preview.
-          hasUnsupportedImagePreview = true
-          return []
-        }
-        return [.partialImage(entryKey: slot.imageEntryKey, entry: entry)]
+      guard let b64 = obj["partial_image_b64"]?.stringValue,
+        let entry = OpenAIResponsesDataEntryBuilder.makePartialImage(
+          outputIndex: outputIndex,
+          itemID: slot.itemID,
+          partialIndex: obj["partial_image_index"]?.intValue ?? 0,
+          base64: b64,
+          outputFormat: obj["output_format"],
+          fallbackFormat: defaultImageFormat,
+          size: obj["size"]?.stringValue,
+          quality: obj["quality"]?.stringValue,
+          background: obj["background"]?.stringValue,
+        ), entry.contentTypeIdentifier != nil
+      else {
+        // Keep reading for terminal usage without publishing the invalid preview.
+        hasInvalidImage = true
+        return []
       }
-      return []
+      return [.partialImage(entryKey: slot.imageEntryKey, entry: entry)]
 
     case "response.image_generation_call.in_progress",
       "response.image_generation_call.generating",
@@ -505,7 +502,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
   var allowsTerminalFlush: Bool {
     guard wireErrorPayload == nil, interruptedMessage == nil, incompleteReason != "content_filter",
-      !hasUnsupportedImagePreview, !hasUnfinishedImageGeneration
+      !hasInvalidImage, !hasUnfinishedImageGeneration
     else {
       return false
     }
@@ -574,6 +571,21 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
     let emissions = backfillOutput(
       from: response, capturesToolCalls: capturesToolCalls, toolCallDeltas: &toolCallDeltas,
     )
+    // Decode once from the merged terminal snapshot, before flushing buffered extension output.
+    for slot in itemsByIndex.values where slot.type == "image_generation_call" {
+      guard slot.status == nil || slot.status == "completed",
+        let item = slot.doneItem, item["result"]?.isNull == false
+      else { continue }
+      guard
+        let image = OpenAIResponsesDataEntryBuilder.makeCompletedImage(
+          outputIndex: slot.outputIndex, item: item, fallbackFormat: defaultImageFormat,
+        ), image.contentTypeIdentifier != nil
+      else {
+        hasInvalidImage = true
+        break
+      }
+      itemsByIndex[slot.outputIndex]?.completedImage = image
+    }
     if incompleteEvent || statuses.contains("incomplete") {
       incompleteReason =
         response["incomplete_details"]?["reason"]?.stringValue
@@ -745,7 +757,9 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
             item["output"] = .array(outputs)
           }
         }
-        return DecodedHostedToolItem(outputIndex: slot.outputIndex, type: slot.type, item: item)
+        return DecodedHostedToolItem(
+          outputIndex: slot.outputIndex, type: slot.type, item: item, completedImage: slot.completedImage,
+        )
       default:
         return nil
       }
@@ -755,9 +769,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   var hasUnfinishedImageGeneration: Bool {
     itemsByIndex.values.contains { slot in
       guard slot.type == "image_generation_call" else { return false }
-      let hasFinalResult = slot.doneItem?["result"]?.stringValue?.isEmpty == false
-      if slot.status != nil && slot.status != "completed" { return true }
-      return slot.emittedPartialImage && !hasFinalResult
+      return slot.completedImage == nil
     }
   }
 

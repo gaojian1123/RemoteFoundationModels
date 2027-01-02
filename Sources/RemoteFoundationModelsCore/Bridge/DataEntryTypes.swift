@@ -714,6 +714,16 @@ package enum DataEntryMetadataCodec {
 }
 
 extension Data {
+  /// Foundation accepts some misplaced or excessive padding even without `.ignoreUnknownCharacters`.
+  package init?(base64Media bytes: some Collection<UInt8>) {
+    guard !bytes.isEmpty, bytes.count.isMultiple(of: 4) else { return nil }
+    if let padding = bytes.firstIndex(of: 0x3D) {
+      let suffix = bytes[padding...]
+      guard suffix.count <= 2, suffix.allSatisfy({ $0 == 0x3D }) else { return nil }
+    }
+    self.init(base64Encoded: Data(bytes))
+  }
+
   fileprivate mutating func appendLittleEndian<T: FixedWidthInteger>(_ value: T) {
     var le = value.littleEndian
     Swift.withUnsafeBytes(of: &le) { append(contentsOf: $0) }

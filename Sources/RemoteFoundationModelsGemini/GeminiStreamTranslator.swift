@@ -222,7 +222,7 @@ final class GeminiStreamTranslator {
         resultStep: nil,
         canonicalOrigin: canonicalOrigin,
         turnID: turnID,
-      ).entry {
+      )?.entry {
         try await sink.updateDataEntry(entry, entryID: entryID)
       }
     }
@@ -569,9 +569,9 @@ final class GeminiStreamTranslator {
       }
 
     case .modelOutput(let output):
-      guard let audio = output.finalizedAudio() else {
+      guard !output.hasInvalidImageData, let audio = output.finalizedAudio() else {
         stepValidationError = RemoteModelError.incompatibleEndpoint(
-          statusCode: sink.responseStatusCode, message: "Unsupported or conflicting Gemini audio format or header.",
+          statusCode: sink.responseStatusCode, message: "Invalid Gemini media data or conflicting audio format.",
         )
         return
       }
@@ -717,14 +717,21 @@ final class GeminiStreamTranslator {
       let callID = rawStep["call_id"]?.stringValue
       let matchedCall = callID.flatMap { pendingHostedCalls.removeValue(forKey: $0) }
       let entryID = "\(turnID)_hosted_\(globalIndex)"
-      let built = GeminiDataEntryBuilder.makeHostedToolOutput(
-        entryID: entryID,
-        toolKind: toolKind,
-        callStep: matchedCall.map { (at: $0.at, step: $0.step) },
-        resultStep: (at: globalIndex, step: rawStep),
-        canonicalOrigin: canonicalOrigin,
-        turnID: turnID,
-      )
+      guard
+        let built = GeminiDataEntryBuilder.makeHostedToolOutput(
+          entryID: entryID,
+          toolKind: toolKind,
+          callStep: matchedCall.map { (at: $0.at, step: $0.step) },
+          resultStep: (at: globalIndex, step: rawStep),
+          canonicalOrigin: canonicalOrigin,
+          turnID: turnID,
+        )
+      else {
+        stepValidationError = RemoteModelError.incompatibleEndpoint(
+          statusCode: sink.responseStatusCode, message: "Invalid Base64 in Gemini code execution image.",
+        )
+        return
+      }
       guard built.inlineImages.allSatisfy(validateImageFormat) else { return }
       if let entry = built.entry {
         try await sink.updateDataEntry(entry, entryID: entryID)

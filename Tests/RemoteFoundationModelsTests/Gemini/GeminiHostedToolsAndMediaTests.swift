@@ -285,6 +285,34 @@ struct GeminiHostedToolsAndMediaTests {
       }
     }
 
+    @Test(
+      "Gemini rejects malformed inline media despite accompanying text or a tool image URL",
+      arguments: [
+        #"{"type":"model_output","content":[{"type":"image","data":"AQ!ID"}]}"#,
+        #"{"type":"code_execution_result","call_id":"c","result":[{"type":"image","data":"!!!!","url":"https://example.com/plot"}]}"#,
+        #"{"type":"model_output","content":[{"type":"audio","data":"AQID"},{"type":"audio","data":"B"}]}"#,
+        #"{"type":"model_output","content":[{"type":"audio","data":"AA=A"},{"type":"audio","data":"AQID"}]}"#,
+      ],
+    )
+    func invalidInlineMedia(step: String) async throws {
+      let payload = """
+        {"status":"completed","steps":[{"type":"model_output","text":"Here"},\(step)],"usage":{"total_input_tokens":7}}
+        """
+      let usage = Mutex<[Int]>([])
+      let transport = StubHTTPTransport([.json(statusCode: 201, body: payload)])
+      let model = RemoteEndpoint.gemini(authentication: .none, transport: transport)
+        .interactionsModel(id: "m", hostedTools: [.codeExecution]) {
+          $0.tokenUsageObserver = { value in usage.withLock { $0.append(value.inputTokens) } }
+        }
+      await #expect {
+        _ = try await LanguageModelSession(model: model).respond(to: "Media")
+      } throws: { error in
+        guard case RemoteModelError.incompatibleEndpoint(201, _, _) = error else { return false }
+        return true
+      }
+      #expect(usage.withLock { $0 } == [7])
+    }
+
     @Test("Gemini keeps the declared PCM layout across partial metadata and replays it on the next turn")
     func streamedPCMLayout() async throws {
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
@@ -318,7 +346,8 @@ struct GeminiHostedToolsAndMediaTests {
     }
 
     @Test(
-      "Gemini replays the first explicit Opus declaration once, even when it arrives late", arguments: [false, true],)
+      "Gemini replays the first explicit Opus declaration once, even when it arrives late", arguments: [false, true],
+    )
     func streamedOpusReplay(mixed: Bool) async throws {
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let text = mixed ? #"data: {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"Clip"}}"# : ""

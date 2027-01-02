@@ -55,11 +55,18 @@ struct OpenAIHostedToolsAndMediaTests {
 
     // MARK: - OpenAI Responses
 
-    @Test("An unsupported image preview defers its error until completed usage has been reported")
-    func unsupportedPreviewUsage() async throws {
+    @Test(
+      "An invalid image preview defers its error until completed usage has been reported",
+      arguments: [
+        #""partial_image_b64":"AQIDBA==","output_format":"unknown""#,
+        #""partial_image_b64":"AQ!ID","output_format":"png""#,
+        #""partial_image_b64":"AQID====","output_format":"png""#,
+      ],
+    )
+    func unsupportedPreviewUsage(fields: String) async throws {
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
       let sse = """
-        data: {"type":"response.image_generation_call.partial_image","output_index":0,"item_id":"ig","partial_image_b64":"AQIDBA==","output_format":"unknown"}
+        data: {"type":"response.image_generation_call.partial_image","output_index":0,"item_id":"ig",\(fields)}
 
         data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":7,"output_tokens":11},"output":[{"type":"image_generation_call","id":"ig","status":"completed","result":"AQIDBA==","output_format":"png"}]}}
 
@@ -78,6 +85,36 @@ struct OpenAIHostedToolsAndMediaTests {
       }
       #expect(usage.withLock { $0 } == [18])
       #expect(transport.recordedRequests.count == 1)
+    }
+
+    @Test(
+      "Responses distinguishes corrupt from missing final image data even with text",
+      arguments: ["\"AQ!ID\"", "\"!!!!\"", "null"],
+    )
+    func invalidFinalImage(result: String) async throws {
+      guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
+      let payload = """
+        {"status":"completed","output":[
+          {"type":"message","content":[{"type":"output_text","text":"Here"}]},
+          {"type":"image_generation_call","status":"completed","result":\(result)}
+        ],"usage":{"input_tokens":7}}
+        """
+      let usage = Mutex<[Int]>([])
+      let transport = StubHTTPTransport([.json(statusCode: 201, body: payload)])
+      let model = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+        .responsesModel(id: "m", hostedTools: [.imageGeneration(.init())]) {
+          $0.tokenUsageObserver = { value in usage.withLock { $0.append(value.inputTokens) } }
+        }
+      await #expect {
+        _ = try await LanguageModelSession(model: model).respond(to: "Draw")
+      } throws: { error in
+        switch error {
+        case RemoteModelError.responseInterrupted: result == "null"
+        case RemoteModelError.incompatibleEndpoint(201, _, _): result != "null"
+        default: false
+        }
+      }
+      #expect(usage.withLock { $0 } == [7])
     }
 
     @Test("Responses rejects unknown final image formats, falling back only for absent formats")
@@ -784,6 +821,33 @@ struct OpenAIHostedToolsAndMediaTests {
       )
       #expect(chatCit.citations.count == 1)
       #expect(chatCit.citations[0].utf8Range == nil)
+    }
+
+    @Test(
+      "Corrupt Chat audio cannot be hidden by a valid prefix or transcript", arguments: ["B", "AQ!ID", "AA=A", "AQ="],
+    )
+    func invalidChatAudio(tail: String) async throws {
+      let sse = """
+        data: {"choices":[{"delta":{"audio":{"data":"AQID","transcript":"Hello"}}}]}
+
+        data: {"choices":[{"delta":{"audio":{"data":"\(tail)"}},"finish_reason":"stop"}],"usage":{"prompt_tokens":7}}
+
+        data: [DONE]
+
+        """
+      let usage = Mutex<[Int]>([])
+      let transport = StubHTTPTransport([.stream(chunks: [Data(sse.utf8)])])
+      let model = RemoteEndpoint.openAI(authentication: .none, transport: transport).chatModel(id: "m") {
+        $0.audio = .init(voice: "alloy", format: .pcm16)
+        $0.tokenUsageObserver = { value in usage.withLock { $0.append(value.inputTokens) } }
+      }
+      await #expect {
+        _ = try await LanguageModelSession(model: model).respond(to: "Speak")
+      } throws: { error in
+        guard case RemoteModelError.incompatibleEndpoint(200, _, _) = error else { return false }
+        return true
+      }
+      #expect(usage.withLock { $0 } == [7])
     }
 
     @Test("Chat unaligned streaming Base64 audio and expired/cross-origin audioReplay fallback work cleanly")
