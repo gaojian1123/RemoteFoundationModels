@@ -60,6 +60,21 @@ On pull requests and pushes to `main`, CI skips macOS when changes are limited t
 
 Scheduled and manual runs always use the full suite. The PR label check runs independently.
 
+### Public API compatibility
+
+After full verification, CI compares the macOS Swift API with GitHub's latest stable release. Release candidates don't move this baseline. The check reports source breaks against `0.x` and fails on them from the first stable `1.0.0` baseline onward. A missing tag, build failure, or unreadable module fails the check in either mode.
+
+To rehearse the `1.x` gate locally, fetch the release tag and use `--strict`:
+
+```bash
+git fetch origin tag 0.16.0
+python3 scripts/check-api.py --strict 0.16.0
+```
+
+The script builds both revisions with the same Xcode toolchain and passes every target in the released library product to `swift-api-digester`, including the modules re-exported by `RemoteFoundationModels`. It checks source declarations, not binary compatibility, behavior, or APIs exclusive to other platforms. Review those separately.
+
+For `1.0.0-rc.1`, run the strict comparison against the latest `0.x` release and try the candidate from a consuming app before freezing the API. Mark the candidate as a **pre-release** on GitHub. Switch both README installation examples to `from: "1.0.0"` and **Up to Next Major Version** for the stable release, not the candidate.
+
 ### Live smoke tests
 
 The [live suites](Tests/RemoteFoundationModelsTests/Live/) use `.tags(.liveNetwork)` and run only when `RFM_LIVE_TESTS=1` and the required settings are present. They make real requests and may incur charges. For OpenAI or Gemini, set `RFM_LIVE_OPENAI_API_KEY` or `RFM_LIVE_GEMINI_API_KEY` in your environment, respectively.

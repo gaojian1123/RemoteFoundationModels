@@ -97,6 +97,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Select latest Xcode (>= 27.3)
         run: |
           set -euo pipefail
@@ -166,3 +169,12 @@ jobs:
       - name: Run full verification suite (lint, swift-format, offline tests, release build, Apple platform test builds, DocC)
         if: needs.changes.result != 'success' || needs.changes.outputs.mode != 'docc'
         run: ./scripts/check.sh
+      - name: Compare public Swift API with the latest stable release
+        if: needs.changes.result != 'success' || needs.changes.outputs.mode != 'docc'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          unset GH_TOKEN
+          python3 scripts/check-api.py "$tag"
