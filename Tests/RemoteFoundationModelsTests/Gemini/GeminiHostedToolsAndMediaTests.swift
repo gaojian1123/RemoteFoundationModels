@@ -348,6 +348,8 @@ struct GeminiHostedToolsAndMediaTests {
       }
     }
 
+    private static let m4aHeader = Data([0, 0, 0, 16]) + Data("ftypM4A ".utf8) + Data(count: 4)
+
     private static func audioWithLateFormat(_ first: Data, _ last: Data, mimeType: String?) -> StubHTTPResponse {
       let field = mimeType.map { #","mime_type":"\#($0)""# } ?? #","mime_type":null"#
       let sse = """
@@ -370,6 +372,7 @@ struct GeminiHostedToolsAndMediaTests {
       for (first, last, mime) in [
         (prefix, waveHeader, "audio/wav"), (prefix, Data("OggS".utf8), "audio/ogg_opus"),
         (waveHeader, prefix, "audio/mp4"), (waveHeader, prefix, "audio/mpeg"), (waveHeader, prefix, "audio/aac"),
+        (Self.m4aHeader.prefix(2), Self.m4aHeader.dropFirst(2), "audio/mp3"),
       ] {
         let usage = Mutex<[Int]>([])
         let transport = StubHTTPTransport([Self.audioWithLateFormat(first, last, mimeType: mime)])
@@ -397,7 +400,8 @@ struct GeminiHostedToolsAndMediaTests {
         (wav, "audio/wav", .wav),
         (Data("OggS".utf8), "audio/ogg_opus", try #require(UTType("org.xiph.ogg-audio"))),
         (Data("fLaC".utf8), "audio/flac", try #require(UTType("org.xiph.flac"))),
-        (Data([0, 0, 0, 16]) + Data("ftypM4A ".utf8) + Data(count: 4), "audio/mp4", .mpeg4Audio),
+        (Self.m4aHeader, "audio/mp4", .mpeg4Audio),
+        (Self.m4aHeader, "audio/aac", try #require(UTType("public.aac-audio"))),
         (pcm, "audio/l16", .remoteLinearPCM),
         (pcm, nil, .remoteLinearPCM),
       ]

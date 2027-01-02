@@ -141,6 +141,9 @@ extension ModelSupport.AudioOutputFormat {
     case .wav: ModelSupport.AudioInputFormat.wav.hasValidHeader(data)
     case .opus: ModelSupport.AudioInputFormat.ogg.hasValidHeader(data)
     case .flac: ModelSupport.AudioInputFormat.flac.hasValidHeader(data)
+    case .mp3 where ModelSupport.AudioInputFormat.m4a.hasValidHeader(data):
+      // MP4-wrapped AAC is supported, but an MP4 container is not an MP3 stream.
+      false
     case .mp3, .aac, .m4a:
       // MPEG audio has no single required prefix. Reject only identifiable foreign containers.
       ![ModelSupport.AudioInputFormat.wav, .ogg, .flac, .aiff, .webm].contains { $0.hasValidHeader(data) }
