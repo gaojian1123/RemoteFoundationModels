@@ -143,6 +143,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
   var fallbackOutputText: String = ""
   private(set) var seenCompleted: Bool = false
   private(set) var seenDoneSentinel: Bool = false
+  private(set) var hasUnsupportedImagePreview = false
   var hasObservedContainerToolActivity: Bool = false
   private(set) var incompleteReason: String?
   var wireErrorPayload: JSONObject?
@@ -373,12 +374,17 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
         itemID: slot.itemID,
         partialIndex: partialIndex,
         base64: b64,
-        outputFormat: obj["output_format"]?.stringValue,
+        outputFormat: obj["output_format"],
         fallbackFormat: defaultImageFormat,
         size: obj["size"]?.stringValue,
         quality: obj["quality"]?.stringValue,
         background: obj["background"]?.stringValue,
       ) {
+        guard entry.contentTypeIdentifier != nil else {
+          // Keep reading for terminal usage without publishing the invalid preview.
+          hasUnsupportedImagePreview = true
+          return []
+        }
         return [.partialImage(entryKey: slot.imageEntryKey, entry: entry)]
       }
       return []
@@ -499,7 +505,7 @@ struct OpenAIResponsesSSEAccumulator: Sendable {
 
   var allowsTerminalFlush: Bool {
     guard wireErrorPayload == nil, interruptedMessage == nil, incompleteReason != "content_filter",
-      !hasUnfinishedImageGeneration
+      !hasUnsupportedImagePreview, !hasUnfinishedImageGeneration
     else {
       return false
     }

@@ -1,5 +1,23 @@
 import Foundation
 
+/// How a single inference turn uses an optional model setting.
+public enum TurnOverride<Value: Sendable & Hashable & Codable>: Sendable, Hashable, Codable {
+  /// Use the model's default value, if any.
+  case inherit
+  /// Ignore the model default and leave the optional setting unspecified for this turn.
+  case omit
+  /// Replace the entire setting for this turn, without merging it with the default.
+  case set(Value)
+
+  package func resolved(over defaultValue: Value?) -> Value? {
+    switch self {
+    case .inherit: defaultValue
+    case .omit: nil
+    case .set(let value): value
+    }
+  }
+}
+
 /// Request, event and pre-commit retry budgets for remote inference.
 public struct ExecutionPolicy: Sendable, Hashable, Codable {
   /// Timeout passed to the transport for each HTTP request, clamped to zero or greater.
@@ -56,7 +74,7 @@ extension Duration {
 extension Double {
   /// Clamps a finite value into `0.0...1.0` (canonicalizing `-0.0` to `0.0`), falling back to
   /// `defaultValue` when non-finite (`NaN` / `±Infinity`).
-  package func clampedUnitInterval(default defaultValue: Double) -> Double {
+  func clampedUnitInterval(default defaultValue: Double) -> Double {
     guard isFinite else { return defaultValue }
     let clamped = min(max(0.0, self), 1.0)
     return clamped == 0.0 ? 0.0 : clamped

@@ -25,9 +25,10 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
     /// Creates and validates an executor from a model's opaque configuration.
     ///
     /// - Throws: `RemoteModelError.invalidConfiguration(message:)` if
-    ///   ``OpenAIChatCompletionsModel/id`` is empty or whitespace-only.
+    ///   the model identifier or configured audio voice is blank, or gateway options are invalid.
     public init(configuration: Configuration) throws {
       try EndpointURLResolver.validate(modelID: configuration.id)
+      try configuration.options.audio?.validate()
       try configuration.wireExtension?.base.validateConfiguration(modelID: configuration.id)
       self.configuration = configuration
     }
@@ -40,7 +41,14 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       model: OpenAIChatCompletionsModel,
       streamingInto channel: LanguageModelExecutorGenerationChannel,
     ) async throws {
-      try await model.turnDriver(using: configuration).execute(request: request, streamingInto: channel)
+      try Task.checkCancellation()
+      let controls = try TurnControls.decode(from: request.metadata) ?? .init()
+      if case .set(let audio) = controls.audio {
+        try audio.validate(asRequestError: true)
+      }
+      try await model.turnDriver(using: configuration, controls: controls).execute(
+        request: request, streamingInto: channel,
+      )
     }
   }
 
@@ -118,8 +126,13 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
 
   // MARK: - Protocol Dialect & Turn Driver
 
-  func turnDriver(using configuration: Executor.Configuration) -> OpenAITurnDriver<Dialect> {
-    let options = configuration.options
+  private func turnDriver(using configuration: Executor.Configuration, controls: TurnControls) -> OpenAITurnDriver<
+    Dialect
+  > {
+    // The encoder and every retry's decoder must use the same per-turn voice and format.
+    var options = configuration.options
+    options.audio = controls.audio.resolved(over: options.audio)
+    options.webSearch = controls.webSearch.resolved(over: options.webSearch)
     return OpenAITurnDriver(
       configuration: OpenAITurnDriverConfiguration(
         executorURL: configuration.executorURL,
@@ -136,27 +149,33 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
         wireExtension: configuration.wireExtension,
         responseMetadataObserver: responseMetadataObserver,
       ),
-      dialect: Dialect(configuration: configuration),
+      dialect: Dialect(
+        id: configuration.id, options: options, toolChoice: controls.toolChoice,
+        wireExtension: configuration.wireExtension,
+      ),
     )
   }
 
   struct Dialect: OpenAIProtocolDialect {
     static let supportsToolMedia = false
     static let audioInputPolicy = BridgedGenerationRequest.AudioInputPolicy.openAIChat
-    let configuration: Executor.Configuration
+    let id: String
+    let options: Options
+    let toolChoice: TurnControls.ToolChoice?
+    let wireExtension: AnyOpenAICompatibleExtension?
 
     var protocolID: String { "chat_completions" }
     var roundPrefixTag: String { "c" }
 
     func buildRequest(context: OpenAIRequestBuildContext) throws -> OpenAIBuiltRequest {
-      try OpenAIChatCompletionsModel.buildRequest(context: context, configuration: configuration)
+      try OpenAIChatCompletionsModel.buildRequest(context: context, dialect: self)
     }
 
     func makeTurnDecoder(output: PreparedGenerationSchema?) -> TurnDecoder {
       TurnDecoder(
-        requestedAudio: configuration.options.audio,
+        requestedAudio: options.audio,
         suppressesCitationOffsets: output != nil,
-        streamExtension: configuration.wireExtension?.base.makeStreamExtension(wireProtocol: .chatCompletions),
+        streamExtension: wireExtension?.base.makeStreamExtension(wireProtocol: .chatCompletions),
       )
     }
   }
@@ -181,7 +200,9 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       suppressesCitationOffsets: Bool = false,
       streamExtension: (any OpenAIStreamExtension)? = nil,
     ) {
-      self.accumulator = OpenAIChatSSEAccumulator(isStructuredOutput: suppressesCitationOffsets)
+      self.accumulator = OpenAIChatSSEAccumulator(
+        isStructuredOutput: suppressesCitationOffsets, expectsAudio: requestedAudio != nil,
+      )
       self.streamExtension = streamExtension
       self.requestedAudio = requestedAudio
       self.suppressesCitationOffsets = suppressesCitationOffsets
@@ -280,8 +301,8 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
 
       var dataEntries: [OpenAINormalizedDataEntry] = []
       let audioBytes = accumulator.finalizedAudioBytes()
-      if !audioBytes.isEmpty {
-        let format = requestedAudio?.format.outputFormat ?? .wav
+      if let requestedAudio, !audioBytes.isEmpty {
+        let format = requestedAudio.format.outputFormat
         var meta = JSONObject([
           (OpenAIReplayMetadata.origin, .string(effectiveOrigin)),
           (OpenAIReplayMetadata.wireKind, .string("chat_audio")),
@@ -295,9 +316,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
         if let expiresAt = accumulator.audioExpiresAt {
           meta["expiresAt"] = .integer(expiresAt)
         }
-        if let voice = requestedAudio?.voice, !voice.isEmpty {
-          meta["voice"] = .string(voice)
-        }
+        meta["voice"] = .string(requestedAudio.voice)
         if format == .linearPCM {
           meta["sampleRate"] = .integer(24_000)
           meta["channels"] = .integer(1)
@@ -330,6 +349,8 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
         toolCalls: toolCalls,
         messages: [.init(entryKey: "response", text: accumulator.answerText)],
         dataEntries: dataEntries,
+        mediaCorruptionDetail: accumulator.hasUnexpectedAudio
+          ? "Chat Completions returned audio without a requested audio format." : nil,
         refusalText: accumulator.refusalText.isEmpty ? nil : accumulator.refusalText,
         isContentFiltered: accumulator.finishReason == "content_filter",
         interruptedReason: accumulator.extensionInterruptedReason ?? extResult?.interruptedReason,

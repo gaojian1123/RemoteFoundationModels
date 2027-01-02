@@ -279,6 +279,28 @@ struct OpenRouterResponseMetadataAndErrorsTests {
     #expect(recordedMetas[3] == .init(billedCost: 0.00074, provider: "Google", servedModelID: "google/gemini-2.5-pro"))
   }
 
+  @Test("An interrupted preview stream never publishes provisional usage or routing metadata")
+  func interruptedImagePreview() async throws {
+    let stream = """
+      data: {"type":"response.created","response":{"status":"in_progress","model":"partial/model","usage":{"input_tokens":7}}}
+
+      data: {"type":"response.image_generation_call.partial_image","output_index":0,"partial_image_b64":"AQIDBA==","output_format":"unknown"}
+
+      """
+    let transport = StubHTTPTransport([.stream(chunks: [Data(stream.utf8)])])
+    let model = RemoteEndpoint.openRouter(authentication: .none, transport: transport)
+      .responsesModel(id: "test/model", hostedTools: [.imageGeneration(.init(partialImages: 1))]) {
+        $0.tokenUsageObserver = { _ in Issue.record("Usage is not final") }
+        $0.responseMetadataObserver = { _ in Issue.record("Metadata is not final") }
+      }
+    await #expect {
+      _ = try await LanguageModelSession(model: model).respond(to: "Draw")
+    } throws: { error in
+      guard case RemoteModelError.responseInterrupted = error else { return false }
+      return true
+    }
+  }
+
   @Test("Failed and cancelled responses are excluded from usage and response metadata across retries")
   func excludesFailedAndCancelledResponsesFromObservers() async throws {
     let failedAttemptSSE = """

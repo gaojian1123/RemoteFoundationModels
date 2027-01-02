@@ -558,15 +558,13 @@ struct BridgedGenerationRequestTests {
 
   // MARK: - Options Normalization
 
-  @Test("Normalizes ContextOptions reasoning levels and omits missing or blank values")
+  @Test("Maps standard reasoning levels and preserves custom effort identifiers verbatim")
   func normalizesReasoningEffort() throws {
     let cases: [(ContextOptions.ReasoningLevel?, String?)] = [
       (.light, "low"),
       (.moderate, "medium"),
       (.deep, "high"),
-      (.custom("  minimal \n\t "), "minimal"),
-      (.custom("   \n "), nil),
-      (.custom(""), nil),
+      (.custom("  minimal \n\t "), "  minimal \n\t "),
       (nil, nil),
     ]
 

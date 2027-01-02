@@ -21,9 +21,10 @@ final class GeminiPendingModelOutput {
   var text: String
   var seededAnnotations: [JSONValue] = []
   var deltaAnnotations: [JSONValue] = []
-  var images: [(data: Data, mimeType: String, extra: JSONObject)] = []
+  var images: [(data: Data, mimeType: JSONValue, extra: JSONObject)] = []
   var audioBuffer = Base64AudioBuffer()
   var audioMimeType: String?
+  private(set) var audioFormat: ModelSupport.AudioOutputFormat? = .linearPCM
   var audioSampleRate: Int?
   var audioChannels: Int?
   var audioExtra = JSONObject()
@@ -103,7 +104,7 @@ final class GeminiPendingModelOutput {
     guard let b64 = block["data"]?.stringValue, !b64.isEmpty,
       let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters), !data.isEmpty
     else { return }
-    let mimeType = block["mime_type"]?.stringValue ?? "image/png"
+    let mimeType = GeminiDataEntryBuilder.imageMIMEType(block["mime_type"])
     var extra = JSONObject()
     for (key, value) in block where key != "type" && key != "data" && key != "mime_type" && !value.isNull {
       extra[key] = value
@@ -114,14 +115,9 @@ final class GeminiPendingModelOutput {
   }
 
   func ingestAudioBlock(_ block: JSONObject) {
-    if let mime = block["mime_type"]?.stringValue, !mime.isEmpty {
-      audioMimeType = mime
-    }
-    if let rate = block["sample_rate"]?.intValue {
-      audioSampleRate = rate
-    }
-    if let channels = block["channels"]?.intValue {
-      audioChannels = channels
+    guard audioFormat != nil, mergeAudioFormat(block) else {
+      audioFormat = nil
+      return
     }
     for (key, value) in block where key != "type" && key != "data" && key != "mime_type" && !value.isNull {
       audioExtra[key] = value
@@ -133,6 +129,47 @@ final class GeminiPendingModelOutput {
         orderedBlocks.append(.audio)
       }
     }
+  }
+
+  // One entry has one layout. Later deltas may fill in missing parameters but cannot replace them.
+  private func mergeAudioFormat(_ block: JSONObject) -> Bool {
+    func merge(_ value: Int?, into stored: inout Int?, parameter: Substring? = nil) -> Bool {
+      guard let value, value > 0 else { return false }
+      if let stored { return stored == value }
+      stored = value
+      if let parameter { audioMimeType?.append(";\(parameter)") }
+      return true
+    }
+
+    if let field = block["mime_type"], !field.isNull {
+      guard let mime = field.stringValue,
+        let format = ModelSupport.AudioOutputFormat.resolve(wireFormatOrMIME: mime),
+        audioMimeType == nil || audioFormat == format
+      else { return false }
+      audioFormat = format
+      for part in mime.split(separator: ";").dropFirst() {
+        let pair = part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+        let key = pair[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isOpusCodec = format == .opus && (key == "codecs" || key == "codec")
+        guard key == "rate" || key == "channels" || isOpusCodec else { continue }
+        guard pair.count == 2 else { return false }
+        let raw = pair[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = raw.first == "\"" && raw.last == "\"" ? raw.dropFirst().dropLast() : raw[...]
+        if isOpusCodec {
+          guard value.lowercased() == "opus" else { return false }
+        } else if key == "rate" {
+          guard merge(Int(value), into: &audioSampleRate, parameter: part) else { return false }
+        } else {
+          guard merge(Int(value), into: &audioChannels, parameter: part) else { return false }
+        }
+      }
+      if audioMimeType == nil { audioMimeType = mime }
+    }
+    if let rate = block["sample_rate"], !rate.isNull, !merge(rate.intValue, into: &audioSampleRate) { return false }
+    if let channels = block["channels"], !channels.isNull, !merge(channels.intValue, into: &audioChannels) {
+      return false
+    }
+    return true
   }
 
   func buildOrderedReplayBlocks(imageEntryIDs: [String], audioEntryID: String?) -> [JSONValue] {
@@ -153,7 +190,7 @@ final class GeminiPendingModelOutput {
         guard images.indices.contains(idx), imageEntryIDs.indices.contains(idx) else { continue }
         var obj = images[idx].extra
         obj["type"] = .string("image")
-        obj["mime_type"] = .string(images[idx].mimeType)
+        obj["mime_type"] = images[idx].mimeType
         obj[GeminiMediaStepMetadata.inlineImageEntryRefKey] = .string(imageEntryIDs[idx])
         result.append(.object(obj))
       case .audio:
@@ -212,16 +249,22 @@ enum GeminiDataEntryBuilder {
       }
     }
   }
+
+  static func imageMIMEType(_ mime: JSONValue?) -> JSONValue {
+    guard let mime, !mime.isNull else { return .string("image/png") }
+    return mime
+  }
+
   static func makeImageEntry(
     id: String,
     data: Data,
-    mimeType: String,
+    mimeType: JSONValue,
     source: String,
     extraBlockFields: JSONObject,
     replayContext: (origin: String, turnID: String, globalIndex: Int)?,
   ) -> CapturedDataEntry? {
     guard !data.isEmpty else { return nil }
-    let format = ModelSupport.ImageOutputFormat.resolve(wireFormatOrMIME: mimeType) ?? .png
+    let format = mimeType.stringValue.flatMap(ModelSupport.ImageOutputFormat.resolve(wireFormatOrMIME:))
     var meta = JSONObject([("source", .string(source))])
     if let replayContext {
       var replay = JSONObject([
@@ -229,7 +272,7 @@ enum GeminiDataEntryBuilder {
         ("turn", .string(replayContext.turnID)),
         ("at", .integer(Int64(replayContext.globalIndex))),
         ("block_type", .string("image")),
-        ("mime_type", .string(mimeType)),
+        ("mime_type", mimeType),
       ])
       if !extraBlockFields.isEmpty {
         replay["extra"] = .object(extraBlockFields)
@@ -238,7 +281,7 @@ enum GeminiDataEntryBuilder {
     }
     return CapturedDataEntry(
       id: id,
-      contentTypeIdentifier: format.utType.identifier,
+      contentTypeIdentifier: format?.utType.identifier,
       content: data,
       metadataJSON: meta.encodedString(),
     )
@@ -247,6 +290,7 @@ enum GeminiDataEntryBuilder {
   static func makeAudioEntry(
     id: String,
     data: Data,
+    format: ModelSupport.AudioOutputFormat,
     mimeType: String,
     sampleRate: Int?,
     channels: Int?,
@@ -254,9 +298,7 @@ enum GeminiDataEntryBuilder {
     replayContext: (origin: String, turnID: String, globalIndex: Int)?,
   ) -> CapturedDataEntry? {
     guard !data.isEmpty else { return nil }
-    let format = ModelSupport.AudioOutputFormat.resolve(wireFormatOrMIME: mimeType) ?? .linearPCM
-    let parsedRate = sampleRate ?? parseRateParameter(from: mimeType)
-    let resolvedRate = format == .linearPCM ? (parsedRate ?? 24_000) : parsedRate
+    let resolvedRate = format == .linearPCM ? (sampleRate ?? 24_000) : sampleRate
     let resolvedChannels = format == .linearPCM ? (channels ?? 1) : channels
 
     var meta = JSONObject()
@@ -358,16 +400,56 @@ enum GeminiDataEntryBuilder {
     resultStep: (at: Int, step: JSONObject)?,
     canonicalOrigin: String,
     turnID: String,
-  ) -> (entry: CapturedDataEntry, inlineImages: [CapturedDataEntry])? {
-    guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return nil }
-
+  ) -> (entry: CapturedDataEntry?, inlineImages: [CapturedDataEntry]) {
     let call = callStep?.step
     let result = resultStep?.step
-    let callID = call?["id"]?.stringValue ?? result?["call_id"]?.stringValue
-    let isError = result?["is_error"]?.boolValue ?? false
 
+    // Inline images are final media even on runtimes that cannot represent HostedToolOutput.
     var inlineImages: [CapturedDataEntry] = []
     var sanitizedResultStep = resultStep
+    var logs: [String] = []
+    var imageURLs: [String] = []
+    if toolKind == .codeExecution {
+      if let text = result?["result"]?.stringValue, !text.isEmpty {
+        logs.append(text)
+      } else if var blocks = result?["result"]?.arrayValue {
+        for index in blocks.indices {
+          guard var block = blocks[index].objectValue else { continue }
+          switch block["type"]?.stringValue?.lowercased() {
+          case "text":
+            if let text = block["text"]?.stringValue, !text.isEmpty { logs.append(text) }
+          case "image":
+            if let b64 = block["data"]?.stringValue,
+              let bytes = Data(base64Encoded: b64, options: .ignoreUnknownCharacters),
+              let image = makeImageEntry(
+                id: "\(entryID)_image_\(index)",
+                data: bytes,
+                mimeType: imageMIMEType(block["mime_type"]),
+                source: "code_execution",
+                extraBlockFields: JSONObject(),
+                replayContext: nil,
+              )
+            {
+              inlineImages.append(image)
+              block["data"] = nil
+              block[GeminiMediaStepMetadata.inlineImageEntryRefKey] = .string(image.id)
+              blocks[index] = .object(block)
+            } else if let uri = block["uri"]?.stringValue ?? block["url"]?.stringValue, !uri.isEmpty {
+              imageURLs.append(uri)
+            }
+          default:
+            continue
+          }
+        }
+        sanitizedResultStep?.step["result"] = .array(blocks)
+      }
+    }
+
+    guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else {
+      return (nil, inlineImages)
+    }
+    let callID = call?["id"]?.stringValue ?? result?["call_id"]?.stringValue
+    let isError = result?["is_error"]?.boolValue ?? false
     let kind: HostedToolOutput.Kind
 
     switch toolKind {
@@ -404,52 +486,6 @@ enum GeminiDataEntryBuilder {
 
     case .codeExecution:
       let args = call?["arguments"]?.objectValue
-      var logs: [String] = []
-      var imageURLs: [String] = []
-      if let textResult = result?["result"]?.stringValue, !textResult.isEmpty {
-        logs.append(textResult)
-      } else if let blocks = result?["result"]?.arrayValue {
-        var sanitizedBlocks: [JSONValue] = []
-        sanitizedBlocks.reserveCapacity(blocks.count)
-        for (idx, block) in blocks.enumerated() {
-          let blockType = block["type"]?.stringValue?.lowercased() ?? ""
-          if blockType == "text", let text = block["text"]?.stringValue, !text.isEmpty {
-            logs.append(text)
-            sanitizedBlocks.append(block)
-          } else if blockType == "image" {
-            if let b64 = block["data"]?.stringValue, !b64.isEmpty,
-              let bytes = Data(base64Encoded: b64, options: .ignoreUnknownCharacters), !bytes.isEmpty
-            {
-              let mime = block["mime_type"]?.stringValue ?? "image/png"
-              if let img = makeImageEntry(
-                id: "\(entryID)_image_\(idx)",
-                data: bytes,
-                mimeType: mime,
-                source: "code_execution",
-                extraBlockFields: JSONObject(),
-                replayContext: nil,
-              ) {
-                inlineImages.append(img)
-                // Store a lightweight reference instead of duplicating megabytes of base64 in HostedToolOutput metadata.
-                var refBlock = block.objectValue ?? JSONObject()
-                refBlock["data"] = nil
-                refBlock[GeminiMediaStepMetadata.inlineImageEntryRefKey] = .string(img.id)
-                sanitizedBlocks.append(.object(refBlock))
-                continue
-              }
-            } else if let uri = block["uri"]?.stringValue ?? block["url"]?.stringValue, !uri.isEmpty {
-              imageURLs.append(uri)
-            }
-            sanitizedBlocks.append(block)
-          } else {
-            sanitizedBlocks.append(block)
-          }
-        }
-        if var stepTuple = sanitizedResultStep {
-          stepTuple.step["result"] = .array(sanitizedBlocks)
-          sanitizedResultStep = stepTuple
-        }
-      }
       kind = .codeExecution(
         .init(
           language: args?["language"]?.stringValue,
@@ -534,18 +570,5 @@ enum GeminiDataEntryBuilder {
       metadataJSON: metaObj.encodedString(),
     )
     return (entry: entry, inlineImages: inlineImages)
-  }
-
-  private static func parseRateParameter(from mimeType: String) -> Int? {
-    for part in mimeType.split(separator: ";").dropFirst() {
-      let kv = part.split(separator: "=", maxSplits: 1)
-      if kv.count == 2,
-        kv[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "rate",
-        let parsed = Int(kv[1].trimmingCharacters(in: .whitespacesAndNewlines))
-      {
-        return parsed
-      }
-    }
-    return nil
   }
 }

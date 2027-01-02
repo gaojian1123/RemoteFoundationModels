@@ -1,10 +1,10 @@
 import Foundation
 public import FoundationModels
-import RemoteFoundationModelsCore
+public import RemoteFoundationModelsCore
 
 extension OpenAIChatCompletionsModel {
   /// Native audio output configuration for OpenAI Chat Completions (`modalities: ["text", "audio"]`).
-  public struct AudioOutput: Sendable, Hashable {
+  public struct AudioOutput: Sendable, Hashable, Codable {
     /// Wire audio format requested in `audio.format`.
     public enum Format: String, Sendable, Hashable, Codable, CaseIterable {
       /// RIFF WAVE container (`"wav"`).
@@ -32,7 +32,7 @@ extension OpenAIChatCompletionsModel {
       }
     }
 
-    /// Voice name requested from the endpoint (for example `"alloy"`).
+    /// Nonblank voice name requested from the endpoint (for example `"alloy"`).
     public var voice: String
     /// Encoded or raw PCM output format (default `.wav`).
     public var format: Format
@@ -41,6 +41,14 @@ extension OpenAIChatCompletionsModel {
     public init(voice: String, format: Format = .wav) {
       self.voice = voice
       self.format = format
+    }
+
+    func validate(asRequestError: Bool = false) throws {
+      guard voice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+      let message = "AudioOutput.voice must not be blank."
+      throw asRequestError
+        ? RemoteModelError.invalidRequest(message: message)
+        : RemoteModelError.invalidConfiguration(message: message)
     }
   }
 
@@ -57,7 +65,7 @@ extension OpenAIChatCompletionsModel {
   }
 
   /// Chat Completions `web_search_options` configuration for search-capable models.
-  public struct WebSearchOptions: Sendable, Hashable {
+  public struct WebSearchOptions: Sendable, Hashable, Codable {
     /// Search context size hint.
     public enum SearchContextSize: String, Sendable, Hashable, Codable {
       /// Compact search context.
@@ -121,20 +129,22 @@ extension OpenAIChatCompletionsModel {
 
     /// Explicit per-turn function `tool_choice`, or `nil` to follow `GenerationOptions.toolCallingMode`.
     public var toolChoice: ToolChoice?
-    /// Omit configured ``OpenAIChatCompletionsModel/Options/audio`` for this turn.
-    public var disablesAudio: Bool
-    /// Omit configured ``OpenAIChatCompletionsModel/Options/webSearch`` for this turn.
-    public var disablesWebSearch: Bool
+    /// Inherit, omit, or replace ``OpenAIChatCompletionsModel/Options/audio`` for this turn.
+    public var audio: TurnOverride<AudioOutput>
+    /// Inherit, omit, or replace ``OpenAIChatCompletionsModel/Options/webSearch`` for this turn.
+    ///
+    /// Omitting `web_search_options` does not prevent a search model from searching.
+    public var webSearch: TurnOverride<WebSearchOptions>
 
     /// Creates per-turn Chat Completions controls.
     public init(
       toolChoice: ToolChoice? = nil,
-      disablesAudio: Bool = false,
-      disablesWebSearch: Bool = false,
+      audio: TurnOverride<AudioOutput> = .inherit,
+      webSearch: TurnOverride<WebSearchOptions> = .inherit,
     ) {
       self.toolChoice = toolChoice
-      self.disablesAudio = disablesAudio
-      self.disablesWebSearch = disablesWebSearch
+      self.audio = audio
+      self.webSearch = webSearch
     }
 
     /// Metadata dictionary ready for `LanguageModelSession.respond(..., metadata:)`.

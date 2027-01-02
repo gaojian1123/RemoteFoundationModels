@@ -32,7 +32,7 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
     /// - Throws: `RemoteModelError.invalidConfiguration(message:)` if the model ID or API version
     ///   is blank, `options.functionCallArguments == .streaming` is requested on a non-`v1beta`
     ///   endpoint, `options.imageResolution` or `options.responseFormats` carries a blank wire
-    ///   value, or `hostedTools` contains duplicate kinds or invalid tool parameters.
+    ///   value, the speech configuration is invalid, or `hostedTools` contains duplicate kinds or invalid parameters.
     public init(configuration: Configuration) throws {
       try EndpointURLResolver.validate(modelID: configuration.id)
       let trimmedVersion = try configuration.apiVersion.validatedPathSegment()
@@ -46,8 +46,9 @@ public struct GeminiInteractionsModel: LanguageModel, Sendable {
       try configuration.options.imageResolution?.requireNonBlankRawValue(
         message: "GeminiInteractionsModel.Options.imageResolution must not be empty."
       )
-      for format in configuration.options.responseFormats {
-        try format.validateImageSize()
+      try configuration.options.speechConfig?.validate()
+      for format in configuration.options.responseFormats ?? [] {
+        try format.validate()
       }
       var seenHostedKinds: Set<HostedToolKind> = []
       for tool in configuration.hostedTools {

@@ -233,7 +233,7 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
       let emissions = accumulator.process(event: event, streamExtension: &streamExtension)
       if accumulator.hasObservedContainerToolActivity { attempt.markCommitted() }
       try throwIfAccumulatedError(attempt: attempt)
-      return mapEmissions(emissions)
+      return accumulator.hasUnsupportedImagePreview ? [] : mapEmissions(emissions)
     }
 
     mutating func finishSSE() -> [OpenAITurnDelta] {
@@ -436,6 +436,8 @@ public struct OpenAIResponsesModel: LanguageModel, Sendable {
         toolCalls: toolCalls,
         messages: messages,
         dataEntries: dataEntries,
+        mediaCorruptionDetail: accumulator.hasUnsupportedImagePreview
+          ? "Unsupported Responses image preview format." : nil,
         hasUnfinishedMedia: accumulator.hasUnfinishedImageGeneration,
         refusalText: refusals.isEmpty ? nil : refusals.joined(separator: " "),
         isContentFiltered: accumulator.incompleteReason == "content_filter",

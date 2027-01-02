@@ -164,7 +164,6 @@ final class GeminiStreamTranslator {
     }
 
     try Task.checkCancellation()
-    if let stepValidationError { throw stepValidationError }
     throw RemoteModelError.responseInterrupted(
       message: "Gemini Interactions stream ended before receiving an interaction.completed event."
     )
@@ -216,15 +215,15 @@ final class GeminiStreamTranslator {
     for key in pendingHostedCallOrder {
       guard let call = pendingHostedCalls.removeValue(forKey: key) else { continue }
       let entryID = "\(turnID)_hosted_\(call.at)"
-      if let built = GeminiDataEntryBuilder.makeHostedToolOutput(
+      if let entry = GeminiDataEntryBuilder.makeHostedToolOutput(
         entryID: entryID,
         toolKind: call.toolKind,
         callStep: (at: call.at, step: call.step),
         resultStep: nil,
         canonicalOrigin: canonicalOrigin,
         turnID: turnID,
-      ) {
-        try await sink.updateDataEntry(built.entry, entryID: entryID)
+      ).entry {
+        try await sink.updateDataEntry(entry, entryID: entryID)
       }
     }
     pendingHostedCallOrder.removeAll()
@@ -518,6 +517,32 @@ final class GeminiStreamTranslator {
     }
   }
 
+  private func validateImageFormat(_ image: CapturedDataEntry) -> Bool {
+    guard image.contentTypeIdentifier != nil else {
+      stepValidationError = RemoteModelError.incompatibleEndpoint(
+        statusCode: sink.responseStatusCode, message: "Unsupported Gemini image MIME type.",
+      )
+      return false
+    }
+    return true
+  }
+
+  private func emitFinalMedia(_ entry: CapturedDataEntry) async throws -> Bool {
+    do {
+      try await sink.updateDataEntry(entry, entryID: entry.id, isFinalMedia: true)
+      didEmitFinalMedia = true
+      return true
+    } catch let error as RemoteModelError {
+      switch error {
+      case .unsupportedEnvironment, .incompatibleEndpoint:
+        stepValidationError = error
+        return false
+      default:
+        throw error
+      }
+    }
+  }
+
   private func handleStepStop(index: Int) async throws {
     guard stepValidationError == nil, let step = activeSteps.removeValue(forKey: index) else {
       return
@@ -544,6 +569,12 @@ final class GeminiStreamTranslator {
       }
 
     case .modelOutput(let output):
+      guard let audioFormat = output.audioFormat else {
+        stepValidationError = RemoteModelError.incompatibleEndpoint(
+          statusCode: sink.responseStatusCode, message: "Unsupported or conflicting Gemini audio format.",
+        )
+        return
+      }
       let entryID = output.entryID
       let globalIndex = output.globalIndex
       let text = output.text
@@ -578,8 +609,7 @@ final class GeminiStreamTranslator {
           extraBlockFields: image.extra,
           replayContext: standaloneMediaReplay,
         ) {
-          try await sink.updateDataEntry(entry, entryID: imgEntryID, isFinalMedia: true)
-          didEmitFinalMedia = true
+          guard validateImageFormat(entry), try await emitFinalMedia(entry) else { return }
         }
       }
 
@@ -590,14 +620,14 @@ final class GeminiStreamTranslator {
         if let entry = GeminiDataEntryBuilder.makeAudioEntry(
           id: audioEntryID,
           data: finalizedAudio,
+          format: audioFormat,
           mimeType: output.audioMimeType ?? "audio/pcm",
           sampleRate: output.audioSampleRate,
           channels: output.audioChannels,
           extraBlockFields: output.audioExtra,
           replayContext: standaloneMediaReplay,
         ) {
-          try await sink.updateDataEntry(entry, entryID: audioEntryID, isFinalMedia: true)
-          didEmitFinalMedia = true
+          guard try await emitFinalMedia(entry) else { return }
           emittedAudioEntryID = audioEntryID
         }
       }
@@ -688,19 +718,20 @@ final class GeminiStreamTranslator {
       let callID = rawStep["call_id"]?.stringValue
       let matchedCall = callID.flatMap { pendingHostedCalls.removeValue(forKey: $0) }
       let entryID = "\(turnID)_hosted_\(globalIndex)"
-      if let built = GeminiDataEntryBuilder.makeHostedToolOutput(
+      let built = GeminiDataEntryBuilder.makeHostedToolOutput(
         entryID: entryID,
         toolKind: toolKind,
         callStep: matchedCall.map { (at: $0.at, step: $0.step) },
         resultStep: (at: globalIndex, step: rawStep),
         canonicalOrigin: canonicalOrigin,
         turnID: turnID,
-      ) {
-        try await sink.updateDataEntry(built.entry, entryID: entryID)
-        for inlineImage in built.inlineImages {
-          try await sink.updateDataEntry(inlineImage, entryID: inlineImage.id, isFinalMedia: true)
-          didEmitFinalMedia = true
-        }
+      )
+      guard built.inlineImages.allSatisfy(validateImageFormat) else { return }
+      if let entry = built.entry {
+        try await sink.updateDataEntry(entry, entryID: entryID)
+      }
+      for inlineImage in built.inlineImages {
+        guard try await emitFinalMedia(inlineImage) else { return }
       }
 
     case .unknown:

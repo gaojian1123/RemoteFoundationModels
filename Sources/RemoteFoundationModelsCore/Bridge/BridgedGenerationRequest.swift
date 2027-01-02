@@ -294,10 +294,13 @@ package struct BridgedGenerationRequest: Sendable {
         }
       }
 
-      self.reasoningEffort = request.contextOptions.reasoningLevel.flatMap(
+      self.reasoningEffort = try request.contextOptions.reasoningLevel.map(
         BridgedGenerationRequest.resolveReasoningEffort)
 
       var temperature = request.generationOptions.temperature
+      if let temperature, !temperature.isFinite {
+        throw RemoteModelError.invalidRequest(message: "The sampling temperature must be finite.")
+      }
       var topP: Double?
       var seed: Int64?
       if let samplingMode = request.generationOptions.samplingMode {
@@ -307,6 +310,9 @@ package struct BridgedGenerationRequest: Sendable {
             temperature = 0.0
           }
         case .randomProbabilityThreshold(let threshold, let rawSeed):
+          guard threshold.isFinite else {
+            throw RemoteModelError.invalidRequest(message: "The sampling probability threshold must be finite.")
+          }
           topP = threshold
           if let rawSeed {
             guard let exactSeed = Int64(exactly: rawSeed) else {
@@ -319,7 +325,7 @@ package struct BridgedGenerationRequest: Sendable {
             message: "This adapter doesn't support top-K sampling. Omit samplingMode or use a probability threshold."
           )
         @unknown default:
-          break
+          throw RemoteModelError.invalidRequest(message: "Unsupported sampling mode.")
         }
       }
       self.sampling = Sampling(temperature: temperature, topP: topP, seed: seed)
@@ -528,7 +534,7 @@ package struct BridgedGenerationRequest: Sendable {
     return trimmed.isEmpty ? nil : trimmed
   }
 
-  private static func resolveReasoningEffort(_ requestLevel: ContextOptions.ReasoningLevel) -> String? {
+  private static func resolveReasoningEffort(_ requestLevel: ContextOptions.ReasoningLevel) throws -> String {
     switch requestLevel {
     case .light:
       return "low"
@@ -537,9 +543,12 @@ package struct BridgedGenerationRequest: Sendable {
     case .deep:
       return "high"
     case .custom(let raw):
-      return trimmedNonEmpty(raw)
+      guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        throw RemoteModelError.invalidRequest(message: "Custom reasoning effort must not be blank.")
+      }
+      return raw
     @unknown default:
-      return nil
+      throw RemoteModelError.invalidRequest(message: "Unsupported reasoning level.")
     }
   }
 

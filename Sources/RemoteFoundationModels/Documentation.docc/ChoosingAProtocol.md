@@ -90,6 +90,12 @@ let proxyResponses = proxy.responsesModel(id: responsesID) {
 
 Neither OpenAI protocol supports top-K sampling (`.random(top:seed:)`). Omit `samplingMode` or use `.random(probabilityThreshold: 0.9)` for top-P. Only Chat Completions accepts a seed with top-P, up to `Int64.max`. Both adapters reject unsupported requests with ``RemoteModelError/invalidRequest(message:)`` before credential lookup or HTTP. They don't convert top-K to top-P, drop a seed or clamp it to a different value.
 
+Sampling temperatures and probability thresholds must be finite JSON numbers. The official
+[Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+and [Responses](https://developers.openai.com/api/reference/resources/responses/methods/create)
+adapters also require `temperature` in `0...2` and `top_p` in `0...1`. Individual models may
+impose tighter limits. Explicit gateway dialects leave numeric ranges to the endpoint.
+
 For proxies requiring a custom authentication header, use ``RemoteAuthentication/headers(provider:)``:
 
 ```swift

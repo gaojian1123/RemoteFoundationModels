@@ -229,8 +229,11 @@ struct GeminiInteractionsStreamingTests {
     #expect(response.usage.output.reasoningTokenCount == 8)
   }
 
-  @Test("Throws RemoteModelError.responseInterrupted when stream ends before interaction.completed")
-  func throwsResponseInterruptedOnPrematureEOF() async throws {
+  @Test(
+    "Premature EOF takes precedence over deferred Gemini media validation",
+    arguments: [#"{"type":"text","text":"Partial"}"#, #"{"type":"audio","mime_type":"audio/alaw","data":"AQIDBA=="}"#],
+  )
+  func throwsResponseInterruptedOnPrematureEOF(delta: String) async throws {
     let prematureSSE = """
       event: interaction.created
       data: {"event_type":"interaction.created","interaction":{"id":"int_cut","status":"in_progress"}}
@@ -239,7 +242,9 @@ struct GeminiInteractionsStreamingTests {
       data: {"event_type":"step.start","index":0,"step":{"type":"model_output"}}
 
       event: step.delta
-      data: {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"Partial"}}
+      data: {"event_type":"step.delta","index":0,"delta":\(delta)}
+
+      data: {"event_type":"step.stop","index":0}
 
       data: [DONE]
 

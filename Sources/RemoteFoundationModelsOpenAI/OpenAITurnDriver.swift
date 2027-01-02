@@ -55,6 +55,7 @@ struct OpenAINormalizedTurn: Sendable {
   var toolCalls: [OpenAINormalizedToolCall]
   var messages: [OpenAINormalizedMessage]
   var dataEntries: [OpenAINormalizedDataEntry] = []
+  var mediaCorruptionDetail: String?
   var hasUnfinishedMedia: Bool = false
   var refusalText: String?
   var isContentFiltered: Bool
@@ -166,6 +167,15 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       reasoningScope: effectiveReasoningScope,
       audioPolicy: Dialect.audioInputPolicy,
     )
+    if configuration.wireExtension == nil {
+      let sampling = bridged.options.sampling
+      if let temperature = sampling.temperature, !(0...2).contains(temperature) {
+        throw RemoteModelError.invalidRequest(message: "OpenAI sampling temperature must be in 0...2.")
+      }
+      if let topP = sampling.topP, !(0...1).contains(topP) {
+        throw RemoteModelError.invalidRequest(message: "OpenAI sampling probability threshold must be in 0...1.")
+      }
+    }
 
     // 3. Prepare output and tool JSON Schemas once per turn via resolved schema policy.
     let baseSchemaPolicy = OpenAISchemaPolicy(
@@ -386,6 +396,9 @@ struct OpenAITurnDriver<Dialect: OpenAIProtocolDialect>: Sendable {
       throw RemoteModelError.responseInterrupted(
         message: "Response generation was interrupted (reason: \(reason))."
       )
+    }
+    if let detail = turn.mediaCorruptionDetail {
+      throw RemoteModelError.incompatibleEndpoint(statusCode: sink.responseStatusCode, message: detail)
     }
     if let refusal = turn.refusalText, !refusal.isEmpty, (!hasAnswer && !hasFinalMedia) || !turn.toolCalls.isEmpty {
       throw LanguageModelError.refusal(

@@ -164,7 +164,7 @@ If a Responses gateway supplies aggregate `output_text` but no answer beyond whi
 
 ### Reasoning Continuity, Pruning, and Origin Isolation
 
-`ContextOptions.reasoningLevel` controls effort for this turn (`.light` → `"low"`, `.moderate` → `"medium"`, `.deep` → `"high"`, `.custom(raw)` → trimmed string). It doesn't select which history to replay.
+`ContextOptions.reasoningLevel` controls effort for this turn (`.light` → `"low"`, `.moderate` → `"medium"`, `.deep` → `"high"`). `.custom(raw)` sends the supplied string without trimming. An empty or whitespace-only identifier throws ``RemoteModelError/invalidRequest(message:)``; use `nil` to omit the field. This setting doesn't select which history to replay.
 
 Opaque reasoning can only return to the same credential-free canonical origin (`resolvedEndpoint|protocol|modelID`). Default ports, escape hex case and percent-encoded unreserved characters compare as equivalent. For example, `/%61` and `/a` match, but `%2F` isn't a path separator. Changing the native Gemini version changes the origin.
 

@@ -91,9 +91,13 @@ extension GeminiInteractionsModel {
     }
     /// Opt in to streaming function arguments without changing when a tool may run.
     public var functionCallArguments: FunctionCallArguments
-    /// Native output modalities requested via `response_format` (empty defaults to standard text).
-    public var responseFormats: [ResponseFormat]
-    /// Speech synthesis voice or multi-speaker mapping (`generation_config.speech_config`).
+    /// Default output formats inherited by ``TurnControls/responseFormats``.
+    ///
+    /// These defaults do not restrict which formats a turn can request. `nil` leaves the format
+    /// unspecified or lets a structured request supply its text schema. `[]` sends an empty array.
+    /// Explicit formats must include `.text` for structured output.
+    public var responseFormats: [ResponseFormat]?
+    /// Default speech synthesis voice or speaker mapping, overridable via ``TurnControls/speechConfig``.
     public var speechConfig: SpeechConfig?
     /// Controls same-origin stateless replay of historical `model_output` media steps (default `.allTurns`).
     public var mediaReplay: MediaReplay
@@ -110,7 +114,7 @@ extension GeminiInteractionsModel {
       imageResolution: ImageResolution? = nil,
       maxContinuations: Int = 4,
       functionCallArguments: FunctionCallArguments = .providerDefault,
-      responseFormats: [ResponseFormat] = [],
+      responseFormats: [ResponseFormat]? = nil,
       speechConfig: SpeechConfig? = nil,
       mediaReplay: MediaReplay = .default,
     ) {

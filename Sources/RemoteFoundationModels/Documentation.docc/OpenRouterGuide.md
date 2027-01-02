@@ -41,7 +41,9 @@ Call ``RemoteEndpoint/listModels(requestTimeout:retryPolicy:maxPages:)`` on the 
 
 ### Upstream Provider Routing Preferences
 
-Configure OpenRouter routing, protocol options, and observers inside the single `configure` trailing `inout` closure on ``OpenRouterEndpoint``'s `responsesModel(id:support:hostedTools:configure:)` or `chatModel(id:support:configure:)` factory. The closure receives an ``OpenRouter/ModelConfiguration`` seeded with the dialect's default `Options` and ``OpenRouter/Options/default``: mutable properties on ``OpenRouter/ModelConfiguration/options`` are forwarded directly onto `$0` via `@dynamicMemberLookup` (for example `$0.execution.retryPolicy = .disabled`), while OpenRouter-specific routing, fallback, and replay preferences live under the explicit `$0.openRouter` namespace (``OpenRouter/Options`` / ``OpenRouter/ProviderPreferences``). The `provider` object is serialized only when at least one preference is set:
+Configure OpenRouter routing, protocol options, and observers inside the single `configure` trailing `inout` closure on ``OpenRouterEndpoint``'s `responsesModel(id:support:hostedTools:configure:)` or `chatModel(id:support:configure:)` factory. The closure receives an ``OpenRouter/ModelConfiguration`` seeded with the dialect's default `Options` and ``OpenRouter/Options/default``: mutable properties on ``OpenRouter/ModelConfiguration/options`` are forwarded directly onto `$0` via `@dynamicMemberLookup` (for example `$0.execution.retryPolicy = .disabled`), while OpenRouter-specific routing, fallback, and replay preferences live under the explicit `$0.openRouter` namespace (``OpenRouter/Options`` / ``OpenRouter/ProviderPreferences``).
+
+Leave `provider` as `nil` to omit it. Setting it to `.init()` sends `{}`. Explicitly empty `order`, `only`, `ignore`, and `quantizations` lists send `[]`; empty percentile and price settings send `{}`. Nonblank identifiers are sent without trimming.
 
 ```swift
 let model = global.responsesModel(id: "anthropic/claude-sonnet-4") {
@@ -97,8 +99,8 @@ let failover = global.chatModel(id: "anthropic/claude-sonnet-4") {
 ```
 
 - The model's primary `id` is sent in `model` (tried first), and `fallbackModels` is serialized to OpenRouter's `models` failover array on OpenAI Chat Completions and Responses endpoints.
-- When supplied, `fallbackModels` accepts any non-empty list of non-blank model identifiers.
-- Invalid lists fail locally at executor initialization before authentication or network I/O with ``RemoteModelError/invalidConfiguration(message:)``.
+- `fallbackModels: nil` omits `models`; `fallbackModels: []` sends `"models": []` and does not by itself trigger cross-model replay suppression.
+- Blank model identifiers fail locally at executor initialization before authentication or network I/O with ``RemoteModelError/invalidConfiguration(message:)``.
 
 ### Observing Cost, Upstream Provider, and Served Model
 

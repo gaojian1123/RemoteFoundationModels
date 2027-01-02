@@ -5,12 +5,19 @@ import UniformTypeIdentifiers
 /// Builds OS-27.0-available `CapturedDataEntry` values from decoded OpenAI Responses items,
 /// partial image events, and text annotations.
 enum OpenAIResponsesDataEntryBuilder {
+  private static func imageFormat(
+    _ value: JSONValue?, fallback: ModelSupport.ImageOutputFormat,
+  ) -> ModelSupport.ImageOutputFormat? {
+    guard let value, !value.isNull else { return fallback }
+    return value.stringValue.flatMap(ModelSupport.ImageOutputFormat.resolve(wireFormatOrMIME:))
+  }
+
   static func makePartialImage(
     outputIndex: Int,
     itemID: String?,
     partialIndex: Int,
     base64: String,
-    outputFormat: String?,
+    outputFormat: JSONValue?,
     fallbackFormat: ModelSupport.ImageOutputFormat,
     size: String?,
     quality: String?,
@@ -19,7 +26,7 @@ enum OpenAIResponsesDataEntryBuilder {
     guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters), !data.isEmpty else {
       return nil
     }
-    let format = outputFormat.flatMap(ModelSupport.ImageOutputFormat.resolve(wireFormatOrMIME:)) ?? fallbackFormat
+    let format = imageFormat(outputFormat, fallback: fallbackFormat)
     var meta = JSONObject([
       ("isPartial", .bool(true)),
       ("partialIndex", .integer(Int64(partialIndex))),
@@ -30,7 +37,7 @@ enum OpenAIResponsesDataEntryBuilder {
     if let background, !background.isEmpty { meta["background"] = .string(background) }
     return CapturedDataEntry(
       id: itemID ?? "img_\(outputIndex)",
-      contentTypeIdentifier: format.utType.identifier,
+      contentTypeIdentifier: format?.utType.identifier,
       content: data,
       metadataJSON: meta.encodedString(),
     )
@@ -46,9 +53,7 @@ enum OpenAIResponsesDataEntryBuilder {
     else {
       return nil
     }
-    let format =
-      item["output_format"]?.stringValue.flatMap(ModelSupport.ImageOutputFormat.resolve(wireFormatOrMIME:))
-      ?? fallbackFormat
+    let format = imageFormat(item["output_format"], fallback: fallbackFormat)
     var meta = JSONObject([("source", .string("image_generation"))])
     if let revised = item["revised_prompt"]?.stringValue, !revised.isEmpty {
       meta["revisedPrompt"] = .string(revised)
@@ -61,7 +66,7 @@ enum OpenAIResponsesDataEntryBuilder {
     if let action = item["action"]?.stringValue, !action.isEmpty { meta["action"] = .string(action) }
     return CapturedDataEntry(
       id: item["id"]?.stringValue ?? "img_\(outputIndex)",
-      contentTypeIdentifier: format.utType.identifier,
+      contentTypeIdentifier: format?.utType.identifier,
       content: data,
       metadataJSON: meta.encodedString(),
     )

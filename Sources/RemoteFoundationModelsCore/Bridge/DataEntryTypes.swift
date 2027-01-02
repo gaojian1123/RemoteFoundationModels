@@ -125,13 +125,14 @@ package enum TurnControlsCoding {
 /// allowing the package to keep its OS 27.0 minimum deployment target.
 package struct CapturedDataEntry: Sendable, Equatable {
   package let id: String
-  package let contentTypeIdentifier: String
+  /// `nil` for an explicitly unsupported wire format, so delivery fails with the attempt's HTTP status.
+  package let contentTypeIdentifier: String?
   package let content: Data
   package let metadataJSON: String
 
   package init(
     id: String,
-    contentTypeIdentifier: String,
+    contentTypeIdentifier: String?,
     content: Data,
     metadataJSON: String = "{}",
   ) {
@@ -153,6 +154,7 @@ package struct CapturedDataEntry: Sendable, Equatable {
 
   @available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *)
   package var resolvedContentType: UTType? {
+    guard let contentTypeIdentifier else { return nil }
     switch contentTypeIdentifier {
     case UTType.remoteLinearPCM.identifier:
       return .remoteLinearPCM

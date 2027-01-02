@@ -81,7 +81,7 @@ public enum OpenAIStructuredOutput: Sendable, Hashable {
 }
 
 /// Approximate user location hint for localized OpenAI web search results.
-public struct UserLocation: Sendable, Hashable {
+public struct UserLocation: Sendable, Hashable, Codable {
   /// City name (for example `"Tokyo"`).
   public var city: String?
   /// Two-letter ISO country code (for example `"JP"`).
@@ -122,10 +122,10 @@ public struct UserLocation: Sendable, Hashable {
   }
 
   private func appendFields(to object: inout JSONObject) {
-    if let city, !city.isEmpty { object["city"] = .string(city) }
-    if let country, !country.isEmpty { object["country"] = .string(country) }
-    if let region, !region.isEmpty { object["region"] = .string(region) }
-    if let timezone, !timezone.isEmpty { object["timezone"] = .string(timezone) }
+    if let city { object["city"] = .string(city) }
+    if let country { object["country"] = .string(country) }
+    if let region { object["region"] = .string(region) }
+    if let timezone { object["timezone"] = .string(timezone) }
   }
 }
 
@@ -171,11 +171,11 @@ extension OpenAIChatCompletionsModel {
     public var structuredOutput: OpenAIStructuredOutput
     /// Function parameters, strictness, and parallelism.
     public var tools: OpenAIToolOptions
-    /// Native audio output configuration (`modalities: ["text", "audio"]` + `audio`), or `nil` for text only.
+    /// Default native audio output (`modalities: ["text", "audio"]` + `audio`), or `nil` for text only.
     public var audio: AudioOutput?
     /// Replay policy for historical assistant audio entries (default `.transcriptOnly`).
     public var audioReplay: AudioReplay
-    /// Chat Completions `web_search_options` for search-capable models, or `nil` to omit.
+    /// Default Chat Completions `web_search_options` for search-capable models, or `nil` to omit.
     public var webSearch: WebSearchOptions?
 
     /// Default Chat Completions options.

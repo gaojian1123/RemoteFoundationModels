@@ -59,7 +59,7 @@ struct OpenRouterProviderRoutingTests {
     for index in [0, 1] {
       let body = try TestJSON.parse(try #require(transport.recordedRequests[index].body))
       let provider = try #require(body["provider"]?.objectValue)
-      #expect(provider["order"] == .array([.string("anthropic"), .string("google-vertex/us-east5")]))
+      #expect(provider["order"] == .array([.string(" anthropic "), .string("google-vertex/us-east5")]))
       #expect(provider["allow_fallbacks"] == .bool(false))
       #expect(provider["require_parameters"] == .bool(true))
       #expect(provider["data_collection"] == .string("deny"))
@@ -96,8 +96,8 @@ struct OpenRouterProviderRoutingTests {
     }
   }
 
-  @Test("Supports shorthand string sort, partial object sort, scalar thresholds, and omits empty provider object")
-  func stringSortScalarThresholdsAndEmptyOmission() async throws {
+  @Test("Preserves shorthand and object sort, scalar thresholds, and explicit empty routing fields")
+  func stringSortScalarThresholdsAndEmptyFields() async throws {
     let ok = #"{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]}"#
     let transport = StubHTTPTransport([
       .json(body: ok),
@@ -159,7 +159,15 @@ struct OpenRouterProviderRoutingTests {
     #expect(req4["provider"]?["sort"]?["by"] == .string("custom_metric"))
 
     let req5 = try TestJSON.parse(try #require(transport.recordedRequests[5].body))
-    #expect(req5["provider"] == nil)
+    let provider = try #require(req5["provider"]?.objectValue)
+    #expect(!cases[5].isEmpty)
+    for name in ["order", "only", "ignore", "quantizations"] {
+      #expect(provider[name] == .array([]))
+    }
+    for name in ["preferred_min_throughput", "preferred_max_latency", "max_price"] {
+      #expect(provider[name] == .object([:]))
+    }
+    #expect(provider["allow_fallbacks"] == nil)
 
     // Sort.Strategy supports single-string Codable round-trip.
     let strategy: OpenRouter.ProviderPreferences.Sort.Strategy = "custom_metric"

@@ -1,6 +1,6 @@
 import Foundation
 public import FoundationModels
-import RemoteFoundationModelsCore
+public import RemoteFoundationModelsCore
 
 extension GeminiInteractionsModel {
   /// Identifier of a server-executed hosted tool category supported by Gemini Interactions.
@@ -35,7 +35,7 @@ extension GeminiInteractionsModel {
         case imageSearch = "image_search"
       }
 
-      /// Optional search types filter (`search_types`).
+      /// Optional search types filter (`search_types`), omitted for `nil` and sent as `[]` for an empty array.
       public var searchTypes: [SearchType]?
 
       /// Creates a Google Search hosted tool configuration.
@@ -45,7 +45,7 @@ extension GeminiInteractionsModel {
 
       func encodeWire() -> JSONObject {
         var obj = JSONObject([("type", .string("google_search"))])
-        if let searchTypes, !searchTypes.isEmpty {
+        if let searchTypes {
           obj["search_types"] = .array(searchTypes.map { .string($0.rawValue) })
         }
         return obj
@@ -93,7 +93,7 @@ extension GeminiInteractionsModel {
           ("file_search_store_names", .array(fileSearchStoreNames.map(JSONValue.string))),
         ])
         if let topK { obj["top_k"] = .integer(Int64(topK)) }
-        if let metadataFilter, !metadataFilter.isEmpty {
+        if let metadataFilter {
           obj["metadata_filter"] = .string(metadataFilter)
         }
         return obj
@@ -104,9 +104,9 @@ extension GeminiInteractionsModel {
     public struct GoogleMaps: Sendable, Hashable {
       /// Request Maps widget tokens in grounding results (`enable_widget`).
       public var enableWidget: Bool?
-      /// Optional latitude hint for location-aware grounding.
+      /// Optional latitude in degrees, from -90 through 90.
       public var latitude: Double?
-      /// Optional longitude hint for location-aware grounding.
+      /// Optional longitude in degrees, from -180 through 180.
       public var longitude: Double?
 
       /// Creates a Google Maps hosted tool configuration.
@@ -114,6 +114,15 @@ extension GeminiInteractionsModel {
         self.enableWidget = enableWidget
         self.latitude = latitude
         self.longitude = longitude
+      }
+
+      func validate() throws {
+        if let latitude, !latitude.isFinite || !(-90...90).contains(latitude) {
+          throw RemoteModelError.invalidConfiguration(message: "GoogleMaps.latitude must be in -90...90.")
+        }
+        if let longitude, !longitude.isFinite || !(-180...180).contains(longitude) {
+          throw RemoteModelError.invalidConfiguration(message: "GoogleMaps.longitude must be in -180...180.")
+        }
       }
 
       func encodeWire() -> JSONObject {
@@ -151,7 +160,9 @@ extension GeminiInteractionsModel {
       switch self {
       case .fileSearch(let config):
         try config.validate()
-      case .googleSearch, .urlContext, .codeExecution, .googleMaps:
+      case .googleMaps(let config):
+        try config.validate()
+      case .googleSearch, .urlContext, .codeExecution:
         break
       }
     }
@@ -208,7 +219,7 @@ extension GeminiInteractionsModel {
       public var aspectRatio: String?
       /// Requested resolution tier (`512`, `1K`, `2K`, `4K`, `8K`, or custom wire tier).
       public var imageSize: ImageSize?
-      /// Requested image MIME type (for example `"image/png"` or `"image/jpeg"`).
+      /// Requested nonblank image MIME type (for example `"image/png"` or `"image/jpeg"`).
       public var mimeType: String?
 
       /// Creates a Gemini image output format configuration.
@@ -224,11 +235,11 @@ extension GeminiInteractionsModel {
 
       func encodeWire() -> JSONObject {
         var obj = JSONObject([("type", .string("image"))])
-        if let aspectRatio, !aspectRatio.isEmpty { obj["aspect_ratio"] = .string(aspectRatio) }
+        if let aspectRatio { obj["aspect_ratio"] = .string(aspectRatio) }
         if let imageSize {
-          obj["image_size"] = .string(imageSize.trimmedRawValue)
+          obj["image_size"] = .string(imageSize.rawValue)
         }
-        if let mimeType, !mimeType.isEmpty { obj["mime_type"] = .string(mimeType) }
+        if let mimeType { obj["mime_type"] = .string(mimeType) }
         return obj
       }
     }
@@ -245,24 +256,19 @@ extension GeminiInteractionsModel {
       return false
     }
 
-    var modalityTag: String {
-      switch self {
-      case .text: "text"
-      case .image: "image"
-      case .audio: "audio"
+    func validate(asRequestError: Bool = false) throws {
+      guard case .image(let config) = self else { return }
+      let message: String
+      if let imageSize = config.imageSize, imageSize.trimmedRawValue.isEmpty {
+        message = "Gemini ResponseFormat.ImageConfig.imageSize must not be empty."
+      } else if let mimeType = config.mimeType, mimeType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        message = "Gemini ResponseFormat.ImageConfig.mimeType must not be blank."
+      } else {
+        return
       }
-    }
-
-    func validateImageSize(asRequestError: Bool = false) throws {
-      if case .image(let config) = self,
-        let imageSize = config.imageSize,
-        imageSize.trimmedRawValue.isEmpty
-      {
-        let message = "Gemini ResponseFormat.ImageConfig.imageSize must not be empty."
-        throw asRequestError
-          ? RemoteModelError.invalidRequest(message: message)
-          : RemoteModelError.invalidConfiguration(message: message)
-      }
+      throw asRequestError
+        ? RemoteModelError.invalidRequest(message: message)
+        : RemoteModelError.invalidConfiguration(message: message)
     }
 
     func encodeWire() -> JSONObject {
@@ -279,9 +285,9 @@ extension GeminiInteractionsModel {
 
   /// Speech synthesis configuration serialized into `generation_config.speech_config`.
   @nonexhaustive
-  public enum SpeechConfig: Sendable, Hashable {
+  public enum SpeechConfig: Sendable, Hashable, Codable {
     /// Single voice entry (`{"voice": "...", "language": "..."}`).
-    public struct Voice: Sendable, Hashable {
+    public struct Voice: Sendable, Hashable, Codable {
       /// Gemini TTS voice name (for example `"Kore"` or `"Puck"`).
       public var voice: String
       /// Optional BCP-47 language code (for example `"en-US"`).
@@ -295,7 +301,7 @@ extension GeminiInteractionsModel {
     }
 
     /// Named speaker-to-voice mapping for multi-speaker synthesis.
-    public struct Speaker: Sendable, Hashable {
+    public struct Speaker: Sendable, Hashable, Codable {
       /// Speaker label used in the prompt (for example `"Joe"`).
       public var speaker: String
       /// Gemini TTS voice name assigned to ``speaker``.
@@ -308,10 +314,34 @@ extension GeminiInteractionsModel {
       }
     }
 
-    /// Single or ordered voice configuration (`[{"voice": ..., "language": ...}]`).
+    /// Ordered voice settings (`[{"voice": ..., "language": ...}]`) with nonblank voice names.
     case voices([Voice])
-    /// Multi-speaker mapping (`{"speakers": [{"speaker": ..., "voice": ...}]}`).
+    /// Mappings with nonblank speaker and voice names.
     case speakers([Speaker])
+
+    func validate(asRequestError: Bool = false) throws {
+      let message: String
+      switch self {
+      case .voices(let voices):
+        guard voices.contains(where: { $0.voice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+          return
+        }
+        message = "SpeechConfig.voices requires nonblank voice names."
+      case .speakers(let speakers):
+        guard
+          speakers.contains(where: {
+            $0.speaker.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              || $0.voice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          })
+        else {
+          return
+        }
+        message = "SpeechConfig.speakers requires nonblank speaker and voice names."
+      }
+      throw asRequestError
+        ? RemoteModelError.invalidRequest(message: message)
+        : RemoteModelError.invalidConfiguration(message: message)
+    }
 
     func encodeWire() -> JSONValue {
       switch self {
@@ -319,7 +349,7 @@ extension GeminiInteractionsModel {
         return .array(
           voices.map { entry in
             var obj = JSONObject([("voice", .string(entry.voice))])
-            if let language = entry.language, !language.isEmpty {
+            if let language = entry.language {
               obj["language"] = .string(language)
             }
             return .object(obj)
@@ -384,7 +414,7 @@ extension GeminiInteractionsModel {
       case disallowed
       /// Validated tool calling (`"validated"`).
       case validated
-      /// Restrict tool selection to an explicit allowlist.
+      /// Restrict tool selection to unambiguous names of active local functions or hosted tools.
       case allowedTools(mode: AllowedToolsMode, tools: [String])
     }
 
@@ -392,18 +422,28 @@ extension GeminiInteractionsModel {
     public var toolChoice: ToolChoice?
     /// Authorized hosted tools to exclude for this turn.
     public var disabledHostedTools: Set<HostedToolKind>
-    /// Optional per-turn `response_format` subset; non-text modalities must be authorized in ``Options/responseFormats``.
-    public var responseFormats: [ResponseFormat]?
+    /// Inherit, omit, or replace ``Options/responseFormats`` for this turn.
+    ///
+    /// `.omit` ignores the model defaults but preserves a required structured-output schema.
+    /// `.set([])` sends an empty array for unstructured output. Structured output requires `.text`
+    /// in any explicit selection. Replacements can request new modalities without enabling hosted tools.
+    public var responseFormats: TurnOverride<[ResponseFormat]>
+    /// Inherit, omit, or replace ``Options/speechConfig`` without changing the requested output formats.
+    ///
+    /// An explicit replacement requires audio when a response format is specified.
+    public var speechConfig: TurnOverride<SpeechConfig>
 
     /// Creates per-turn Gemini Interactions controls.
     public init(
       toolChoice: ToolChoice? = nil,
       disabledHostedTools: Set<HostedToolKind> = [],
-      responseFormats: [ResponseFormat]? = nil,
+      responseFormats: TurnOverride<[ResponseFormat]> = .inherit,
+      speechConfig: TurnOverride<SpeechConfig> = .inherit,
     ) {
       self.toolChoice = toolChoice
       self.disabledHostedTools = disabledHostedTools
       self.responseFormats = responseFormats
+      self.speechConfig = speechConfig
     }
 
     /// Metadata dictionary ready for `LanguageModelSession.respond(..., metadata:)`.

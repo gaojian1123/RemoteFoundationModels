@@ -83,6 +83,39 @@ struct GeminiInteractionsConfigurationTests {
     #expect(transport.recordedRequests.isEmpty)
   }
 
+  @Test("Maps, speech and image options reject invalid static values without restricting valid custom values")
+  func mediaAndMapsConfiguration() throws {
+    let endpoint = RemoteEndpoint.gemini(authentication: .none)
+    let invalid: [GeminiInteractionsModel] = [
+      endpoint.interactionsModel(id: "m", hostedTools: [.googleMaps(.init(latitude: .nan))]),
+      endpoint.interactionsModel(id: "m", hostedTools: [.googleMaps(.init(longitude: .infinity))]),
+      endpoint.interactionsModel(id: "m", hostedTools: [.googleMaps(.init(latitude: -90.1))]),
+      endpoint.interactionsModel(id: "m", hostedTools: [.googleMaps(.init(longitude: 180.1))]),
+      endpoint.interactionsModel(id: "m") { $0.speechConfig = .voices([.init(voice: "Kore"), .init(voice: "\n")]) },
+      endpoint.interactionsModel(id: "m") { $0.speechConfig = .speakers([.init(speaker: "", voice: "Kore")]) },
+      endpoint.interactionsModel(id: "m") { $0.speechConfig = .speakers([.init(speaker: "Joe", voice: " ")]) },
+      endpoint.interactionsModel(id: "m") { $0.responseFormats = [.image(.init(mimeType: " \t"))] },
+    ]
+    for model in invalid {
+      #expect {
+        _ = try GeminiInteractionsModel.Executor(configuration: model.executorConfiguration)
+      } throws: { error in
+        guard case RemoteModelError.invalidConfiguration = error else { return false }
+        return true
+      }
+    }
+    for location in [
+      GeminiInteractionsModel.HostedTool.GoogleMaps(latitude: -90, longitude: 180),
+      .init(latitude: 90, longitude: -180), .init(latitude: 0), .init(longitude: 0),
+    ] {
+      let model = endpoint.interactionsModel(id: "m", hostedTools: [.googleMaps(location)]) {
+        $0.speechConfig = .speakers([.init(speaker: "Joe", voice: "custom-voice")])
+        $0.responseFormats = [.image(.init(mimeType: "image/custom"))]
+      }
+      _ = try GeminiInteractionsModel.Executor(configuration: model.executorConfiguration)
+    }
+  }
+
   @Test("Open Gemini wire structs, FileSearch, and duplicate hosted tools validate eagerly in endpoint/Executor.init")
   func openWireStructsAndEagerExecutorValidation() async throws {
     // 1. Custom GeminiAPIVersion string literal works, whitespace normalizes consistently, and invalid segments are rejected.
@@ -187,25 +220,25 @@ struct GeminiInteractionsConfigurationTests {
       }
     }
 
-    // 4. Per-turn blank imageSize in TurnControls.responseFormats fails with invalidRequest before auth.
+    // Per-turn image configuration must fail before authentication.
     let failAuth = RemoteAuthentication.apiKey {
-      Issue.record("Invalid per-turn imageSize must fail before auth")
+      Issue.record("Invalid per-turn image format must fail before auth")
       throw CancellationError()
     }
     let imageModel = RemoteEndpoint.gemini(authentication: failAuth, transport: StubHTTPTransport())
       .interactionsModel(id: "m") {
         $0.responseFormats = [.text, .image()]
       }
-    do {
-      try await LanguageModelSession(model: imageModel).respond(
-        to: "Draw",
-        metadata: GeminiInteractionsModel.TurnControls(
-          responseFormats: [.image(.init(imageSize: "   "))]
-        ).requestMetadata,
-      )
-      Issue.record("Expected invalidRequest for blank per-turn imageSize")
-    } catch RemoteModelError.invalidRequest {
-      // expected
+    for config in [GeminiInteractionsModel.ResponseFormat.ImageConfig(imageSize: "   "), .init(mimeType: "\n")] {
+      await #expect {
+        _ = try await LanguageModelSession(model: imageModel).respond(
+          to: "Draw",
+          metadata: GeminiInteractionsModel.TurnControls(responseFormats: .set([.image(config)])).requestMetadata,
+        )
+      } throws: { error in
+        guard case RemoteModelError.invalidRequest = error else { return false }
+        return true
+      }
     }
   }
 

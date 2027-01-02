@@ -118,13 +118,13 @@ extension OpenRouter {
       }
     }
 
-    func encodedJSONObject() -> JSONObject? {
+    func encodedJSONObject() -> JSONObject {
       var object = JSONObject()
       if let p50 { object["p50"] = openRouterJSONNumber(p50) }
       if let p75 { object["p75"] = openRouterJSONNumber(p75) }
       if let p90 { object["p90"] = openRouterJSONNumber(p90) }
       if let p99 { object["p99"] = openRouterJSONNumber(p99) }
-      return object.isEmpty ? nil : object
+      return object
     }
   }
 
@@ -145,7 +145,7 @@ extension OpenRouter {
       .percentiles(PercentileCutoffs(p50: p50, p75: p75, p90: p90, p99: p99))
     }
 
-    /// Whether this threshold carries no serialized values.
+    /// Whether this threshold is a percentile object with no cutoffs.
     public var isEmpty: Bool {
       switch self {
       case .scalar: false
@@ -162,12 +162,12 @@ extension OpenRouter {
       }
     }
 
-    func encodedJSONValue() -> JSONValue? {
+    func encodedJSONValue() -> JSONValue {
       switch self {
       case .scalar(let value):
         openRouterJSONNumber(value)
       case .percentiles(let cutoffs):
-        cutoffs.encodedJSONObject().map(JSONValue.object)
+        .object(cutoffs.encodedJSONObject())
       }
     }
   }
@@ -211,14 +211,14 @@ extension OpenRouter {
       }
     }
 
-    func encodedJSONObject() -> JSONObject? {
+    func encodedJSONObject() -> JSONObject {
       var object = JSONObject()
       if let prompt { object["prompt"] = openRouterJSONNumber(prompt) }
       if let completion { object["completion"] = openRouterJSONNumber(completion) }
       if let image { object["image"] = openRouterJSONNumber(image) }
       if let audio { object["audio"] = openRouterJSONNumber(audio) }
       if let request { object["request"] = openRouterJSONNumber(request) }
-      return object.isEmpty ? nil : object
+      return object
     }
   }
 
@@ -357,12 +357,12 @@ extension OpenRouter {
       func encodedJSONValue() -> JSONValue {
         switch representation {
         case .strategy(let strategy):
-          return .string(strategy.trimmedRawValue)
+          return .string(strategy.rawValue)
         case .byStrategy(let strategy):
-          return .object(["by": .string(strategy.trimmedRawValue)])
+          return .object(["by": .string(strategy.rawValue)])
         case .partitioned(let strategy, let partition):
           return .object([
-            "by": .string(strategy.trimmedRawValue),
+            "by": .string(strategy.rawValue),
             "partition": .string(partition.rawValue),
           ])
         case .partitionOnly(let partition):
@@ -429,21 +429,21 @@ extension OpenRouter {
       self.maxPrice = maxPrice
     }
 
-    /// Whether no preference field would be serialized into the `provider` request object.
+    /// Whether all preferences are `nil`, treating explicitly supplied empty arrays and objects as present.
     public var isEmpty: Bool {
-      (order?.isEmpty ?? true)
+      order == nil
         && allowFallbacks == nil
         && requireParameters == nil
         && dataCollection == nil
         && zdr == nil
         && enforceDistillableText == nil
-        && (only?.isEmpty ?? true)
-        && (ignore?.isEmpty ?? true)
-        && (quantizations?.isEmpty ?? true)
+        && only == nil
+        && ignore == nil
+        && quantizations == nil
         && sort == nil
-        && (preferredMinThroughput?.isEmpty ?? true)
-        && (preferredMaxLatency?.isEmpty ?? true)
-        && (maxPrice?.isEmpty ?? true)
+        && preferredMinThroughput == nil
+        && preferredMaxLatency == nil
+        && maxPrice == nil
     }
 
     func validate() throws {
@@ -457,11 +457,9 @@ extension OpenRouter {
       try maxPrice?.validate()
     }
 
-    func encodedJSONObject() -> JSONObject? {
+    func encodedJSONObject() -> JSONObject {
       var object = JSONObject()
-      if let order, !order.isEmpty {
-        object["order"] = .array(order.map { .string($0.trimmingCharacters(in: .whitespacesAndNewlines)) })
-      }
+      if let order { object["order"] = .array(order.map(JSONValue.string)) }
       if let allowFallbacks {
         object["allow_fallbacks"] = .bool(allowFallbacks)
       }
@@ -477,30 +475,24 @@ extension OpenRouter {
       if let enforceDistillableText {
         object["enforce_distillable_text"] = .bool(enforceDistillableText)
       }
-      if let only, !only.isEmpty {
-        object["only"] = .array(only.map { .string($0.trimmingCharacters(in: .whitespacesAndNewlines)) })
-      }
-      if let ignore, !ignore.isEmpty {
-        object["ignore"] = .array(ignore.map { .string($0.trimmingCharacters(in: .whitespacesAndNewlines)) })
-      }
-      if let quantizations, !quantizations.isEmpty {
-        object["quantizations"] = .array(
-          quantizations.map { .string($0.rawValue.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        )
+      if let only { object["only"] = .array(only.map(JSONValue.string)) }
+      if let ignore { object["ignore"] = .array(ignore.map(JSONValue.string)) }
+      if let quantizations {
+        object["quantizations"] = .array(quantizations.map { .string($0.rawValue) })
       }
       if let sort {
         object["sort"] = sort.encodedJSONValue()
       }
-      if let preferredMinThroughput, let encoded = preferredMinThroughput.encodedJSONValue() {
-        object["preferred_min_throughput"] = encoded
+      if let preferredMinThroughput {
+        object["preferred_min_throughput"] = preferredMinThroughput.encodedJSONValue()
       }
-      if let preferredMaxLatency, let encoded = preferredMaxLatency.encodedJSONValue() {
-        object["preferred_max_latency"] = encoded
+      if let preferredMaxLatency {
+        object["preferred_max_latency"] = preferredMaxLatency.encodedJSONValue()
       }
-      if let maxPrice, let encoded = maxPrice.encodedJSONObject() {
-        object["max_price"] = .object(encoded)
+      if let maxPrice {
+        object["max_price"] = .object(maxPrice.encodedJSONObject())
       }
-      return object.isEmpty ? nil : object
+      return object
     }
   }
 
@@ -526,12 +518,13 @@ extension OpenRouter {
       case replay(scope: ReasoningReplayScope = .currentTurn)
     }
 
-    /// Upstream provider routing preferences serialized to OpenRouter's `provider` object when non-empty.
+    /// Upstream provider routing preferences, omitted only when `nil`.
     public var provider: ProviderPreferences?
     /// Ordered backup model identifiers serialized to OpenRouter's `models` failover array
     /// alongside the model's primary `id` (`model`, tried first).
     ///
-    /// When non-`nil`, must contain at least one non-blank model identifier.
+    /// An empty array sends `models: []` without enabling cross-model replay restrictions.
+    /// Model identifiers must be nonblank.
     public var fallbackModels: [String]?
     /// Opaque reasoning replay policy across turns (defaults to ``ReasoningReplay/automatic``).
     public var reasoningReplay: ReasoningReplay
@@ -556,25 +549,15 @@ extension OpenRouter {
 
     func validate() throws {
       try provider?.validate()
-
-      if let fallbackModels {
-        guard !fallbackModels.isEmpty else {
-          throw RemoteModelError.invalidConfiguration(
-            message: "OpenRouter `fallbackModels` must contain at least one model identifier."
-          )
-        }
-        try validateNonBlankStrings(fallbackModels, fieldPath: "`fallbackModels`")
-      }
+      try validateNonBlankStrings(fallbackModels, fieldPath: "`fallbackModels`")
     }
 
     func apply(to body: inout JSONObject) {
       if let providerObject = provider?.encodedJSONObject() {
         body["provider"] = .object(providerObject)
       }
-      if let fallbackModels, !fallbackModels.isEmpty {
-        body["models"] = .array(
-          fallbackModels.map { .string($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        )
+      if let fallbackModels {
+        body["models"] = .array(fallbackModels.map(JSONValue.string))
       }
     }
   }

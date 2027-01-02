@@ -47,14 +47,23 @@ extension OpenAIResponsesModel {
       }
     }
 
-    if turnControls?.imageGenerationMask != nil {
-      guard activeHostedTools.contains(where: { $0.kind == .imageGeneration }),
-        effectiveChoice != .disallowed
+    var imageGenerationMask: JSONObject?
+    if let mask = turnControls?.imageGenerationMask {
+      guard case .imageGeneration(let image) = activeHostedTools.first(where: { $0.kind == .imageGeneration }),
+        isHostedToolPermitted(.imageGeneration, by: effectiveChoice)
       else {
         throw RemoteModelError.invalidRequest(
-          message: "imageGenerationMask requires an authorized, active imageGeneration hosted tool."
+          message: "imageGenerationMask requires image generation to be active and permitted by toolChoice."
         )
       }
+      if image.outputFormat == .gif {
+        throw RemoteModelError.invalidRequest(message: "imageGenerationMask is not supported for GIF output.")
+      }
+      guard image.action != .generate, let input = firstInputImage(in: bridged.turns) else {
+        throw RemoteModelError.invalidRequest(
+          message: "imageGenerationMask requires an input image and an edit-capable action.")
+      }
+      imageGenerationMask = try mask.encodeWire(for: input)
     }
 
     var body = JSONObject()
@@ -121,7 +130,6 @@ extension OpenAIResponsesModel {
       body["top_p"] = .double(topP)
     }
 
-    // Reasoning effort (whitespace-trimmed by `BridgedGenerationRequest`)
     if let effort = bridged.options.reasoningEffort {
       body["reasoning"] = .object(["effort": .string(effort)])
     }
@@ -140,7 +148,7 @@ extension OpenAIResponsesModel {
         wireTools.append(.object(toolObj))
       }
       for hosted in activeHostedTools {
-        wireTools.append(.object(hosted.encodeWire(imageGenerationMask: turnControls?.imageGenerationMask)))
+        wireTools.append(.object(hosted.encodeWire(imageGenerationMask: imageGenerationMask)))
       }
 
       if !wireTools.isEmpty {
@@ -161,6 +169,18 @@ extension OpenAIResponsesModel {
       allowedFunctionNames: allowedFunctionNames(for: effectiveChoice),
       commitsOnServerAcceptance: commitsOnServerAcceptance,
     )
+  }
+
+  private static func firstInputImage(in turns: [BridgedGenerationRequest.Turn]) -> EncodedImage? {
+    for turn in turns {
+      switch turn {
+      case .prompt(let content), .toolOutput(_, _, let content):
+        for case .image(let image, _) in content.parts { return image }
+      case .instructions, .assistant:
+        continue
+      }
+    }
+    return nil
   }
 
   private static func isHostedToolPermitted(_ kind: HostedToolKind, by choice: TurnControls.ToolChoice) -> Bool {
@@ -200,6 +220,13 @@ extension OpenAIResponsesModel {
     authorizedHosted: [HostedToolKind: HostedTool],
     disabledHosted: Set<HostedToolKind>,
   ) throws -> TurnControls.ToolChoice {
+    if explicitMode == .required || turnChoice == .required,
+      enabledFunctions.isEmpty, authorizedHosted.keys.allSatisfy(disabledHosted.contains)
+    {
+      throw RemoteModelError.invalidRequest(
+        message: "Required tool calling needs at least one enabled local or hosted tool."
+      )
+    }
     if let turnChoice {
       // Enforce strict consistency with any explicit GenerationOptions.toolCallingMode.
       let choiceMode: GenerationOptions.ToolCallingMode.Kind =
@@ -210,18 +237,9 @@ extension OpenAIResponsesModel {
         }
       try TurnControlsCoding.validateToolChoiceCompatibility(explicitMode: explicitMode, choiceMode: choiceMode)
 
-      let activeHostedCount = authorizedHosted.keys.count(where: { !disabledHosted.contains($0) })
-      let totalActiveTools = enabledFunctions.count + activeHostedCount
-
       switch turnChoice {
-      case .auto, .disallowed:
+      case .auto, .disallowed, .required:
         break
-      case .required:
-        guard totalActiveTools > 0 else {
-          throw RemoteModelError.invalidRequest(
-            message: "TurnControls.toolChoice (.required) requires at least one enabled local or hosted tool."
-          )
-        }
       case .function(let name):
         guard enabledFunctions.contains(name) else {
           throw RemoteModelError.invalidRequest(
@@ -264,13 +282,6 @@ extension OpenAIResponsesModel {
     case .disallowed:
       return .disallowed
     case .required:
-      let activeHostedCount = authorizedHosted.keys.count(where: { !disabledHosted.contains($0) })
-      if !disabledHosted.isEmpty && enabledFunctions.isEmpty && activeHostedCount == 0 {
-        throw RemoteModelError.invalidRequest(
-          message:
-            "TurnControls.disabledHostedTools leaves no active tools for GenerationOptions.toolCallingMode (.required)."
-        )
-      }
       return .required
     case .allowed, nil:
       return .auto
