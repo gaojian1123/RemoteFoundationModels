@@ -29,29 +29,17 @@ extension OpenAIResponsesModel {
   /// for local Swift `Tool` implementations.
   @nonexhaustive
   public enum HostedTool: Sendable, Hashable {
-    /// Extensible memory tier identifier for an auto-provisioned hosted container (`code_interpreter` or `shell`).
-    public struct ContainerMemoryLimit: RawRepresentable, ExpressibleByStringLiteral, Sendable, Hashable, Codable {
-      /// Wire container memory tier string (for example `"4g"`).
-      public let rawValue: String
-
-      /// Creates a container memory limit from its wire string.
-      public init(rawValue: String) {
-        self.rawValue = rawValue
-      }
-
-      /// Creates a container memory limit from a string literal.
-      public init(stringLiteral value: String) {
-        self.rawValue = value
-      }
-
+    /// Memory tier for an auto-provisioned hosted container (`code_interpreter` or `shell`).
+    @nonexhaustive
+    public enum ContainerMemoryLimit: String, Sendable, Hashable, Codable {
       /// 1 GiB container memory (`"1g"`).
-      public static let oneGB = Self(rawValue: "1g")
+      case oneGB = "1g"
       /// 4 GiB container memory (`"4g"`).
-      public static let fourGB = Self(rawValue: "4g")
+      case fourGB = "4g"
       /// 16 GiB container memory (`"16g"`).
-      public static let sixteenGB = Self(rawValue: "16g")
+      case sixteenGB = "16g"
       /// 64 GiB container memory (`"64g"`).
-      public static let sixtyFourGB = Self(rawValue: "64g")
+      case sixtyFourGB = "64g"
     }
 
     /// Keyless outbound network policy for an auto-provisioned hosted container (`code_interpreter` or `shell`).
@@ -100,33 +88,21 @@ extension OpenAIResponsesModel {
         case edit
       }
 
-      /// Extensible image rendering quality tier identifier.
-      public struct Quality: RawRepresentable, ExpressibleByStringLiteral, Sendable, Hashable, Codable {
-        /// Wire quality string (for example `"high"` or `"auto"`).
-        public let rawValue: String
-
-        /// Creates an image quality tier from its wire string.
-        public init(rawValue: String) {
-          self.rawValue = rawValue
-        }
-
-        /// Creates an image quality tier from a string literal.
-        public init(stringLiteral value: String) {
-          self.rawValue = value
-        }
-
+      /// Rendering quality requested from the image model.
+      @nonexhaustive
+      public enum Quality: String, Sendable, Hashable, Codable {
         /// Server-selected quality (`"auto"`).
-        public static let auto = Self(rawValue: "auto")
+        case auto
         /// Low quality (`"low"`).
-        public static let low = Self(rawValue: "low")
+        case low
         /// Medium quality (`"medium"`).
-        public static let medium = Self(rawValue: "medium")
+        case medium
         /// High quality (`"high"`).
-        public static let high = Self(rawValue: "high")
+        case high
         /// Extra-high quality (`"xhigh"`).
-        public static let xhigh = Self(rawValue: "xhigh")
+        case xhigh
         /// Maximum quality (`"max"`).
-        public static let max = Self(rawValue: "max")
+        case max
       }
 
       /// Background transparency policy.
@@ -226,7 +202,6 @@ extension OpenAIResponsesModel {
       }
 
       func validate() throws {
-        try quality?.requireNonBlankRawValue(message: "ImageGeneration.quality must not be empty.")
         if let model, model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
           throw RemoteModelError.invalidConfiguration(message: "ImageGeneration.model must not be blank.")
         }
@@ -548,10 +523,9 @@ extension OpenAIResponsesModel {
 
       func validate() throws {
         switch container {
-        case .auto(let fileIDs, let memoryLimit, let networkPolicy):
+        case .auto(let fileIDs, _, let networkPolicy):
           try OpenAIResponsesModel.HostedTool.validateAutoContainer(
             fileIDs: fileIDs,
-            memoryLimit: memoryLimit,
             networkPolicy: networkPolicy,
             toolLabel: "CodeInterpreter",
           )
@@ -647,10 +621,9 @@ extension OpenAIResponsesModel {
 
       func validate() throws {
         switch environment {
-        case .auto(let fileIDs, let memoryLimit, let networkPolicy, let skills):
+        case .auto(let fileIDs, _, let networkPolicy, let skills):
           try OpenAIResponsesModel.HostedTool.validateAutoContainer(
             fileIDs: fileIDs,
-            memoryLimit: memoryLimit,
             networkPolicy: networkPolicy,
             toolLabel: "Shell",
           )
@@ -810,7 +783,6 @@ extension OpenAIResponsesModel {
 
     static func validateAutoContainer(
       fileIDs: [String]?,
-      memoryLimit: ContainerMemoryLimit?,
       networkPolicy: ContainerNetworkPolicy?,
       toolLabel: String,
     ) throws {
@@ -824,7 +796,6 @@ extension OpenAIResponsesModel {
           )
         }
       }
-      try memoryLimit?.requireNonBlankRawValue(message: "\(toolLabel) container memoryLimit must not be empty.")
       try networkPolicy?.validate()
     }
 

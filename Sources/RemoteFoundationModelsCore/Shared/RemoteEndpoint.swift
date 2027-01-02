@@ -20,18 +20,15 @@ package struct RemoteEndpointCatalog: Sendable {
   package let url: URL
   package let pageTokenName: String
   package let resourcePrefix: String?
-  package let configurationError: String?
 
   package init(
     url: URL,
     pageTokenName: String = "page_token",
     resourcePrefix: String? = nil,
-    configurationError: String? = nil,
   ) {
     self.url = url
     self.pageTokenName = pageTokenName
     self.resourcePrefix = resourcePrefix
-    self.configurationError = configurationError
   }
 }
 
@@ -242,9 +239,6 @@ public struct RemoteEndpoint<API: Sendable>: Sendable {
     maxPages: Int,
   ) async throws -> [DiscoveredModel] {
     try Task.checkCancellation()
-    if let configurationError = catalog.configurationError {
-      throw RemoteModelError.invalidConfiguration(message: configurationError)
-    }
     let headers = try await prepareHeaders(for: .modelDiscovery)
     let errorFamily: WireErrorFamily = authStyle == .googleAPIKey ? .gemini : .openAI
     let httpClient = RemoteHTTPClient(transport: transport, retryPolicy: retryPolicy, errorFamily: errorFamily)

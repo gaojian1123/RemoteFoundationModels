@@ -47,29 +47,17 @@ extension GeminiInteractionsModel {
     public static let `default`: ThinkingSummaries = .auto
   }
 
-  /// Extensible `resolution` identifier serialized on inline image content blocks for Gemini Interactions.
-  public struct ImageResolution: RawRepresentable, ExpressibleByStringLiteral, Sendable, Hashable, Codable {
-    /// Wire image tokenization resolution string (for example `"high"` or `"ultra_high"`).
-    public let rawValue: String
-
-    /// Creates an image resolution from its wire string.
-    public init(rawValue: String) {
-      self.rawValue = rawValue
-    }
-
-    /// Creates an image resolution from a string literal.
-    public init(stringLiteral value: String) {
-      self.rawValue = value
-    }
-
+  /// Tokenization resolution for inline input images, independent of the generated image size.
+  @nonexhaustive
+  public enum ImageResolution: String, Sendable, Hashable, Codable {
     /// Low image tokenization resolution (`"low"`).
-    public static let low = Self(rawValue: "low")
+    case low
     /// Medium image tokenization resolution (`"medium"`).
-    public static let medium = Self(rawValue: "medium")
+    case medium
     /// High image tokenization resolution (`"high"`).
-    public static let high = Self(rawValue: "high")
+    case high
     /// Ultra-high image tokenization resolution (`"ultra_high"`).
-    public static let ultraHigh = Self(rawValue: "ultra_high")
+    case ultraHigh = "ultra_high"
   }
 
   /// Pure-value protocol options for `GeminiInteractionsModel` (zero credentials or closures).

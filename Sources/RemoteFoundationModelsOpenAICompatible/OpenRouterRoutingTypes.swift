@@ -348,7 +348,9 @@ extension OpenRouter {
       func validate() throws {
         switch representation {
         case .strategy(let strategy), .byStrategy(let strategy), .partitioned(by: let strategy, _):
-          try strategy.requireNonBlankRawValue(message: "OpenRouter provider.sort strategy must not be empty.")
+          if strategy.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw RemoteModelError.invalidConfiguration(message: "OpenRouter provider.sort strategy must not be empty.")
+          }
         case .partitionOnly:
           break
         }

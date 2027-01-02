@@ -186,47 +186,77 @@ extension GeminiInteractionsModel {
   /// Native output modality requested via top-level `response_format` in Gemini Interactions.
   @nonexhaustive
   public enum ResponseFormat: Sendable, Hashable, Codable {
-    /// Extensible target image output resolution tier identifier (case-sensitive on the wire).
-    public struct ImageSize: RawRepresentable, ExpressibleByStringLiteral, Sendable, Hashable, Codable {
-      /// Wire image size string (for example `"1K"` or `"4K"`).
-      public let rawValue: String
+    /// Width-to-height ratio of a generated image.
+    @nonexhaustive
+    public enum AspectRatio: String, Sendable, Hashable, Codable {
+      /// Square.
+      case ratio1x1 = "1:1"
+      /// 2:3 portrait.
+      case ratio2x3 = "2:3"
+      /// 3:2 landscape.
+      case ratio3x2 = "3:2"
+      /// 3:4 portrait.
+      case ratio3x4 = "3:4"
+      /// 4:3 landscape.
+      case ratio4x3 = "4:3"
+      /// 4:5 portrait.
+      case ratio4x5 = "4:5"
+      /// 5:4 landscape.
+      case ratio5x4 = "5:4"
+      /// 9:16 portrait.
+      case ratio9x16 = "9:16"
+      /// 16:9 landscape.
+      case ratio16x9 = "16:9"
+      /// 21:9 landscape.
+      case ratio21x9 = "21:9"
+      /// 1:4 portrait.
+      case ratio1x4 = "1:4"
+      /// 4:1 landscape.
+      case ratio4x1 = "4:1"
+      /// 1:8 portrait.
+      case ratio1x8 = "1:8"
+      /// 8:1 landscape.
+      case ratio8x1 = "8:1"
+    }
 
-      /// Creates an image size tier from its wire string.
-      public init(rawValue: String) {
-        self.rawValue = rawValue
-      }
-
-      /// Creates an image size tier from a string literal.
-      public init(stringLiteral value: String) {
-        self.rawValue = value
-      }
-
+    /// Requested size tier for a generated image.
+    @nonexhaustive
+    public enum ImageSize: String, Sendable, Hashable, Codable {
       /// 512 px image tier (`"512"`).
-      public static let size512 = Self(rawValue: "512")
+      case size512 = "512"
       /// 1K image tier (`"1K"`).
-      public static let size1K = Self(rawValue: "1K")
+      case size1K = "1K"
       /// 2K image tier (`"2K"`).
-      public static let size2K = Self(rawValue: "2K")
+      case size2K = "2K"
       /// 4K image tier (`"4K"`).
-      public static let size4K = Self(rawValue: "4K")
-      /// 8K image tier (`"8K"`).
-      public static let size8K = Self(rawValue: "8K")
+      case size4K = "4K"
+      /// 8K image tier (`"8K"`), available on `v1beta` with a supporting model.
+      case size8K = "8K"
+    }
+
+    /// Image formats that Gemini Interactions accepts in an output request.
+    @nonexhaustive
+    public enum ImageMIMEType: String, Sendable, Hashable, Codable {
+      /// JPEG image.
+      case jpeg = "image/jpeg"
+      /// PNG image, available on `v1beta` with a supporting model.
+      case png = "image/png"
     }
 
     /// Image output configuration inside `response_format: { "type": "image", ... }`.
     public struct ImageConfig: Sendable, Hashable, Codable {
-      /// Requested aspect ratio (for example `"16:9"`, `"1:1"`, `"3:4"`).
-      public var aspectRatio: String?
-      /// Requested resolution tier (`512`, `1K`, `2K`, `4K`, `8K`, or custom wire tier).
+      /// Requested width-to-height ratio.
+      public var aspectRatio: AspectRatio?
+      /// Requested output size tier.
       public var imageSize: ImageSize?
-      /// Requested nonblank image MIME type (for example `"image/png"` or `"image/jpeg"`).
-      public var mimeType: String?
+      /// Requested image MIME type, or `nil` to let Gemini choose.
+      public var mimeType: ImageMIMEType?
 
       /// Creates a Gemini image output format configuration.
       public init(
-        aspectRatio: String? = nil,
+        aspectRatio: AspectRatio? = nil,
         imageSize: ImageSize? = nil,
-        mimeType: String? = nil,
+        mimeType: ImageMIMEType? = nil,
       ) {
         self.aspectRatio = aspectRatio
         self.imageSize = imageSize
@@ -235,11 +265,9 @@ extension GeminiInteractionsModel {
 
       func encodeWire() -> JSONObject {
         var obj = JSONObject([("type", .string("image"))])
-        if let aspectRatio { obj["aspect_ratio"] = .string(aspectRatio) }
-        if let imageSize {
-          obj["image_size"] = .string(imageSize.rawValue)
-        }
-        if let mimeType { obj["mime_type"] = .string(mimeType) }
+        if let aspectRatio { obj["aspect_ratio"] = .string(aspectRatio.rawValue) }
+        if let imageSize { obj["image_size"] = .string(imageSize.rawValue) }
+        if let mimeType { obj["mime_type"] = .string(mimeType.rawValue) }
         return obj
       }
     }
@@ -256,16 +284,11 @@ extension GeminiInteractionsModel {
       return false
     }
 
-    func validate(asRequestError: Bool = false) throws {
-      guard case .image(let config) = self else { return }
-      let message: String
-      if let imageSize = config.imageSize, imageSize.trimmedRawValue.isEmpty {
-        message = "Gemini ResponseFormat.ImageConfig.imageSize must not be empty."
-      } else if let mimeType = config.mimeType, mimeType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        message = "Gemini ResponseFormat.ImageConfig.mimeType must not be blank."
-      } else {
-        return
-      }
+    func validate(for apiVersion: GeminiAPIVersion, asRequestError: Bool = false) throws {
+      guard apiVersion == .v1, case .image(let config) = self,
+        config.imageSize == .size8K || config.mimeType == .png
+      else { return }
+      let message = "Gemini Interactions requires v1beta for 8K or PNG image output."
       throw asRequestError
         ? RemoteModelError.invalidRequest(message: message)
         : RemoteModelError.invalidConfiguration(message: message)

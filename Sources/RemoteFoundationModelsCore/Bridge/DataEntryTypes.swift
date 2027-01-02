@@ -100,23 +100,12 @@ package enum TurnControlsCoding {
   }
 
   package static func validateToolChoiceCompatibility(
-    explicitMode: GenerationOptions.ToolCallingMode.Kind?,
-    choiceMode: GenerationOptions.ToolCallingMode.Kind?,
+    explicitMode: BridgedGenerationRequest.ToolCallingMode?,
+    choiceMode: BridgedGenerationRequest.ToolCallingMode?,
   ) throws {
     guard let explicitMode, explicitMode != choiceMode else { return }
-    let label: String
-    switch explicitMode {
-    case .disallowed:
-      label = ".disallowed"
-    case .required:
-      label = ".required"
-    case .allowed:
-      label = ".allowed"
-    @unknown default:
-      return
-    }
     throw RemoteModelError.invalidRequest(
-      message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (\(label))."
+      message: "TurnControls.toolChoice conflicts with GenerationOptions.toolCallingMode (.\(explicitMode.rawValue))."
     )
   }
 }

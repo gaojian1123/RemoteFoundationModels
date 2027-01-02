@@ -575,22 +575,20 @@ struct BridgedGenerationRequestTests {
     }
   }
 
-  @Test("Normalizes tool choices, activeTools, sampling folding, maximumResponseTokens, and schema")
+  @Test("Preserves explicit tool policy independently of local tools, sampling, token limits and schema")
   func normalizesToolsSamplingAndSchema() throws {
     let tool = makeToolDefinition()
 
-    // Empty tools -> .none even when mode is .required.
+    // A hosted tool may still satisfy the requirement.
     let noToolsReq = makeRequest(
       entries: [],
       tools: [],
       generationOptions: GenerationOptions(toolCallingMode: .required),
     )
     let noToolsOpts = try BridgedGenerationRequest.Options(request: noToolsReq)
-    #expect(noToolsOpts.toolChoice == .none)
-    #expect(noToolsOpts.hasActiveTools == false)
-    #expect(noToolsOpts.activeTools == nil)
+    #expect(noToolsOpts.explicitToolCallingMode == .required)
+    #expect(noToolsOpts.effectiveTools.isEmpty)
 
-    // Tools + .disallowed -> .none.
     let disallowedReq = makeRequest(
       entries: [],
       tools: [tool],
@@ -598,19 +596,19 @@ struct BridgedGenerationRequestTests {
     )
     let disallowedOpts = try BridgedGenerationRequest.Options(request: disallowedReq)
     #expect(disallowedOpts.effectiveTools.isEmpty)
-    #expect(disallowedOpts.toolChoice == .none)
-    #expect(disallowedOpts.hasActiveTools == false)
-    #expect(disallowedOpts.activeTools == nil)
+    #expect(disallowedOpts.explicitToolCallingMode == .disallowed)
 
-    // Tools + nil mode -> .allowed.
     let defaultModeReq = makeRequest(entries: [], tools: [tool])
     let defaultModeOpts = try BridgedGenerationRequest.Options(request: defaultModeReq)
-    #expect(defaultModeOpts.toolChoice == .allowed)
-    #expect(defaultModeOpts.hasActiveTools == true)
-    #expect(defaultModeOpts.activeTools?.choice == .allowed)
-    #expect(defaultModeOpts.activeTools?.definitions.map(\.name) == ["lookup"])
+    #expect(defaultModeOpts.explicitToolCallingMode == nil)
+    #expect(defaultModeOpts.effectiveTools.map(\.name) == ["lookup"])
 
-    // Tools + .required -> .required.
+    let allowed = try BridgedGenerationRequest.Options(
+      request: makeRequest(entries: [], tools: [tool], generationOptions: .init(toolCallingMode: .allowed))
+    )
+    #expect(allowed.explicitToolCallingMode == .allowed)
+    #expect(allowed.effectiveTools.map(\.name) == ["lookup"])
+
     let requiredReq = makeRequest(
       entries: [],
       tools: [tool],
@@ -624,8 +622,8 @@ struct BridgedGenerationRequestTests {
     )
     let bridgedRequired = try BridgedGenerationRequest(requiredReq)
     #expect(bridgedRequired.schema != nil)
-    #expect(bridgedRequired.options.toolChoice == .required)
-    #expect(bridgedRequired.options.activeTools?.choice == .required)
+    #expect(bridgedRequired.options.explicitToolCallingMode == .required)
+    #expect(bridgedRequired.options.effectiveTools.map(\.name) == ["lookup"])
     #expect(bridgedRequired.options.maximumResponseTokens == 512)
     #expect(
       bridgedRequired.options.sampling

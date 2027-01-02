@@ -138,7 +138,7 @@ extension OpenAIChatCompletionsModel {
   }
 
   private static func resolveToolChoice(
-    explicitMode: GenerationOptions.ToolCallingMode.Kind?,
+    explicitMode: BridgedGenerationRequest.ToolCallingMode?,
     turnChoice: TurnControls.ToolChoice?,
     enabledFunctions: Set<String>,
   ) throws -> TurnControls.ToolChoice {
@@ -146,7 +146,7 @@ extension OpenAIChatCompletionsModel {
       throw RemoteModelError.invalidRequest(message: "Required tool calling needs at least one enabled function tool.")
     }
     if let turnChoice {
-      let choiceMode: GenerationOptions.ToolCallingMode.Kind =
+      let choiceMode: BridgedGenerationRequest.ToolCallingMode =
         switch turnChoice {
         case .disallowed: .disallowed
         case .required, .function, .allowedTools(mode: .required, _): .required
@@ -184,8 +184,6 @@ extension OpenAIChatCompletionsModel {
     case .required:
       return .required
     case .allowed, nil:
-      return .auto
-    @unknown default:
       return .auto
     }
   }

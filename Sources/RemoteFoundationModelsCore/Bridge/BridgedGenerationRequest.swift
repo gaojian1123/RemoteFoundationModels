@@ -226,26 +226,15 @@ package struct BridgedGenerationRequest: Sendable {
     }
   }
 
+  /// Tool policies understood by every adapter, including turns with only hosted tools.
+  package enum ToolCallingMode: String, Sendable {
+    case allowed
+    case required
+    case disallowed
+  }
+
   /// Normalized generation, sampling, reasoning, and tool-calling options.
   package struct Options: Sendable {
-    /// Effective tool calling choice after reconciling tool definitions and `toolCallingMode`.
-    package enum ToolChoice: Sendable, Equatable {
-      case none
-      case allowed
-      case required
-    }
-
-    /// Non-empty active tool definitions paired with their resolved non-`.none` choice.
-    package struct ActiveTools: Sendable {
-      package enum Choice: Sendable, Equatable {
-        case allowed
-        case required
-      }
-
-      package let definitions: [Transcript.ToolDefinition]
-      package let choice: Choice
-    }
-
     /// Folded sampling controls (`.greedy` folds into `temperature = 0.0` when unset).
     package struct Sampling: Sendable, Equatable {
       package let temperature: Double?
@@ -254,45 +243,21 @@ package struct BridgedGenerationRequest: Sendable {
     }
 
     package let effectiveTools: [Transcript.ToolDefinition]
-    package let toolChoice: ToolChoice
-    package let explicitToolCallingMode: GenerationOptions.ToolCallingMode.Kind?
+    package let explicitToolCallingMode: ToolCallingMode?
     package let reasoningEffort: String?
     package let sampling: Sampling
     package let maximumResponseTokens: Int?
 
-    package var hasActiveTools: Bool {
-      !effectiveTools.isEmpty
-    }
-
-    package var activeTools: ActiveTools? {
-      guard !effectiveTools.isEmpty else { return nil }
-      switch toolChoice {
-      case .required:
-        return ActiveTools(definitions: effectiveTools, choice: .required)
-      case .allowed:
-        return ActiveTools(definitions: effectiveTools, choice: .allowed)
-      case .none:
-        return nil
-      }
-    }
-
     init(request: LanguageModelExecutorGenerationRequest) throws {
-      let mode = request.generationOptions.toolCallingMode
-      self.explicitToolCallingMode = mode?.kind
-      if request.enabledToolDefinitions.isEmpty || mode?.kind == .disallowed {
-        self.effectiveTools = []
-        self.toolChoice = .none
-      } else {
-        self.effectiveTools = request.enabledToolDefinitions
-        switch mode?.kind {
-        case .required:
-          self.toolChoice = .required
-        case .allowed, .none, .disallowed:
-          self.toolChoice = .allowed
-        @unknown default:
-          self.toolChoice = .allowed
-        }
+      switch request.generationOptions.toolCallingMode?.kind {
+      case nil: explicitToolCallingMode = nil
+      case .allowed: explicitToolCallingMode = .allowed
+      case .required: explicitToolCallingMode = .required
+      case .disallowed: explicitToolCallingMode = .disallowed
+      @unknown default:
+        throw RemoteModelError.invalidRequest(message: "Unsupported tool calling mode.")
       }
+      effectiveTools = explicitToolCallingMode == .disallowed ? [] : request.enabledToolDefinitions
 
       self.reasoningEffort = try request.contextOptions.reasoningLevel.map(
         BridgedGenerationRequest.resolveReasoningEffort)
@@ -389,7 +354,7 @@ package struct BridgedGenerationRequest: Sendable {
   ) throws {
     self.options = try Options(request: request)
     self.requestMetadata = request.metadata
-    if options.hasActiveTools { try support.require(.toolCalling, for: "tool calling") }
+    if !options.effectiveTools.isEmpty { try support.require(.toolCalling, for: "tool calling") }
     if request.schema != nil { try support.require(.guidedGeneration, for: "guided generation") }
     if options.reasoningEffort != nil { try support.require(.reasoning, for: "reasoning") }
 

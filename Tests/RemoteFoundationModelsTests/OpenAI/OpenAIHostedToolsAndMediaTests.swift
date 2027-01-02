@@ -192,6 +192,7 @@ struct OpenAIHostedToolsAndMediaTests {
       let body1 = try TestJSON.parse(try #require(transport.recordedRequests[0].body))
       #expect(body1["tool_choice"]?["type"] == .string("image_generation"))
       #expect(body1["tools"]?[0]?["partial_images"] == .integer(1))
+      #expect(body1["tools"]?[0]?["quality"] == .string("high"))
 
       let body2 = try TestJSON.parse(try #require(transport.recordedRequests[1].body))
       let inputs2 = try #require(body2["input"]?.arrayValue)
@@ -1487,7 +1488,7 @@ struct OpenAIHostedToolsAndMediaTests {
             maxNumResults: 5,
             filters: filter,
             rankingOptions: .init(
-              ranker: "default-2024-11-15",
+              ranker: .default20241115,
               scoreThreshold: 0.45,
               hybridSearch: .init(embeddingWeight: 0.7, textWeight: 0.3),
             ),
@@ -1645,25 +1646,6 @@ struct OpenAIHostedToolsAndMediaTests {
     #expect(emptyImageBody["include"] == .array([.string("web_search_call.action.sources")]))
     #expect(emptyImageBody["tools"]?[0]?["image_settings"] == .object([:]))
 
-    // Open RawRepresentable wire structs support custom string literals and single-string Codable.
-    let customRanker: OpenAIResponsesModel.HostedTool.FileSearch.Ranker = "default-2024-11-15"
-    let customMemory: OpenAIResponsesModel.HostedTool.ContainerMemoryLimit = "128g"
-    let customQuality: OpenAIResponsesModel.HostedTool.ImageGeneration.Quality = "ultra"
-    let encoder = JSONEncoder()
-    let decoder = JSONDecoder()
-    #expect(
-      try decoder.decode(
-        OpenAIResponsesModel.HostedTool.FileSearch.Ranker.self, from: encoder.encode(customRanker),
-      ) == customRanker)
-    #expect(
-      try decoder.decode(
-        OpenAIResponsesModel.HostedTool.ContainerMemoryLimit.self, from: encoder.encode(customMemory),
-      ) == customMemory)
-    #expect(
-      try decoder.decode(
-        OpenAIResponsesModel.HostedTool.ImageGeneration.Quality.self, from: encoder.encode(customQuality),
-      ) == customQuality)
-
     // Shared UserLocation and FileSearchAttributeValue are identical across nested typealiases.
     let sharedLocation = UserLocation(city: "Tokyo", country: "JP")
     let chatLocation: OpenAIChatCompletionsModel.WebSearchOptions.UserLocation = sharedLocation
@@ -1737,6 +1719,14 @@ struct OpenAIHostedToolsAndMediaTests {
         return true
       }
     }
+  }
+
+  @Test("Responses rejects unknown container tiers, image quality and file search rankers")
+  func unknownHostedToolSettings() {
+    typealias Tool = OpenAIResponsesModel.HostedTool
+    #expect(Tool.ContainerMemoryLimit(rawValue: "4gb") == nil)
+    #expect(Tool.ImageGeneration.Quality(rawValue: "ultra") == nil)
+    #expect(Tool.FileSearch.Ranker(rawValue: "autoo") == nil)
   }
 
   @Test("Responses search versions cannot name other tools or cross search families")
@@ -2034,23 +2024,6 @@ struct OpenAIHostedToolsAndMediaTests {
       endpoint.responsesModel(
         id: "gpt-6.3-astra",
         hostedTools: [.webSearchPreview(), .webSearchPreview(.init(wireType: .webSearchPreview20250311))],
-      ),
-      // Blank open RawRepresentable wire strings
-      endpoint.responsesModel(
-        id: "gpt-6.3-astra",
-        hostedTools: [.fileSearch(.init(vectorStoreIDs: ["vs_1"], rankingOptions: .init(ranker: "")))],
-      ),
-      endpoint.responsesModel(
-        id: "gpt-6.3-astra",
-        hostedTools: [.codeInterpreter(.init(container: .auto(memoryLimit: " ")))],
-      ),
-      endpoint.responsesModel(
-        id: "gpt-6.3-astra",
-        hostedTools: [.shell(.init(environment: .auto(memoryLimit: "\t")))],
-      ),
-      endpoint.responsesModel(
-        id: "gpt-6.3-astra",
-        hostedTools: [.imageGeneration(.init(quality: "  "))],
       ),
     ]
 

@@ -44,7 +44,7 @@ enum GeminiTranscriptEncoder {
     }
     if case .set(let formats) = turnControls.responseFormats {
       for format in formats {
-        try format.validate(asRequestError: true)
+        try format.validate(for: configuration.apiVersion, asRequestError: true)
       }
     }
     let effectiveFormats = turnControls.responseFormats.resolved(over: options.responseFormats)
@@ -206,7 +206,7 @@ enum GeminiTranscriptEncoder {
   }
 
   private static func resolveToolChoice(
-    explicitMode: GenerationOptions.ToolCallingMode.Kind?,
+    explicitMode: BridgedGenerationRequest.ToolCallingMode?,
     turnChoice: GeminiInteractionsModel.TurnControls.ToolChoice?,
     enabledFunctions: Set<String>,
     activeHostedKinds: Set<GeminiInteractionsModel.HostedToolKind>,
@@ -217,7 +217,7 @@ enum GeminiTranscriptEncoder {
       )
     }
     if let turnChoice {
-      let choiceMode: GenerationOptions.ToolCallingMode.Kind? =
+      let choiceMode: BridgedGenerationRequest.ToolCallingMode? =
         switch turnChoice {
         case .disallowed: .disallowed
         case .any, .allowedTools(mode: .any, _): .required
@@ -264,8 +264,6 @@ enum GeminiTranscriptEncoder {
         return nil
       }
       return enabledFunctions.isEmpty ? nil : .auto
-    @unknown default:
-      return nil
     }
   }
 

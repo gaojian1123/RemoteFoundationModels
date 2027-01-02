@@ -298,7 +298,7 @@
         $0.execution = execution
         $0.thinkingSummaries = .none
         $0.maxContinuations = 2
-        $0.responseFormats = [.text, .image(.init(aspectRatio: "1:1", imageSize: .size512))]
+        $0.responseFormats = [.text, .image(.init(aspectRatio: .ratio1x1, imageSize: .size512))]
       }
       let session = LanguageModelSession(model: model)
       let first = try await session.respond(to: "Draw a minimal blue square on a white background.")

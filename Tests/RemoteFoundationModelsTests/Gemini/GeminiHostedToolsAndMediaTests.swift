@@ -141,7 +141,7 @@ struct GeminiHostedToolsAndMediaTests {
     let response = try StubHTTPResponse.sseFixture(named: "gemini-text-streaming.sse")
     let transport = StubHTTPTransport(Array(repeating: response, count: 5))
     let endpoint = RemoteEndpoint.gemini(authentication: .none, transport: transport)
-    let draw = Gemini.TurnControls(responseFormats: .set([.image(.init(aspectRatio: "1:1"))]))
+    let draw = Gemini.TurnControls(responseFormats: .set([.image(.init(aspectRatio: .ratio1x1))]))
     for defaults: [Gemini.ResponseFormat]? in [nil, []] {
       let model = endpoint.interactionsModel(id: "m") { $0.responseFormats = defaults }
       try await LanguageModelSession(model: model).respond(to: "Draw", metadata: draw.requestMetadata)
@@ -435,7 +435,7 @@ struct GeminiHostedToolsAndMediaTests {
         id: "gemini-3-pro-image",
         configure: {
           $0.options = .init(
-            responseFormats: [.text, .image(.init(aspectRatio: "16:9", imageSize: .size2K, mimeType: "image/png"))]
+            responseFormats: [.text, .image(.init(aspectRatio: .ratio16x9, imageSize: .size2K, mimeType: .png))]
           )
         },
       )

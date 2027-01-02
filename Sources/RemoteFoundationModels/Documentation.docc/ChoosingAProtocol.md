@@ -61,7 +61,7 @@ Omit `baseURL` to use the official endpoint without `try`, including when select
 The factories join paths at a slash, preserve encoded path components and routing queries, and drop the fragment. They **never** infer a version from a host or path, or remove a version or operation suffix.
 
 - **OpenAI-compatible**: The default prefix is `https://api.openai.com/v1`. Any custom `baseURL` replaces that entire prefix. The adapter appends only `models`, `responses`, or `chat/completions`.
-- **Native Gemini**: The default root is `https://generativelanguage.googleapis.com`. The endpoint appends the selected ``GeminiAPIVersion`` (`.v1beta` by default or `.v1`), then `models` or `interactions`. The version applies to both operations.
+- **Native Gemini**: The default root is `https://generativelanguage.googleapis.com`. Choose a supported ``GeminiAPIVersion`` (`.v1beta` by default or `.v1`) for both discovery and inference. Even for a proxy, the endpoint appends that version to `baseURL`, then `models` or `interactions`.
 
 | Supplied prefix | Operation | Resulting path and query |
 | --- | --- | --- |
@@ -123,6 +123,7 @@ let response = try await session.respond(
 - ``GeminiInteractionsModel/Options/cacheWrites`` defaults to `.providerDefault`; `.off` requests no new implicit cache writes, not removal of existing entries or disabling cached reads.
 - ``GeminiInteractionsModel/Options/thinkingSummaries`` controls summary emission independently of reasoning effort.
 - ``GeminiInteractionsModel/Options/functionCallArguments`` defaults to `.providerDefault`. Selecting ``GeminiInteractionsModel/FunctionCallArguments/streaming`` ([argument streaming](https://aistudio.google.com/docs/function-calling#stream-function-call-arguments)) currently requires a `v1beta` Gemini endpoint and a supporting model; selecting it on `v1` fails at executor creation with ``RemoteModelError/invalidConfiguration(message:)``. With no active functions the adapter omits the field, even on `v1beta`.
+- ``GeminiInteractionsModel/Options/responseFormats`` controls default output formats. PNG and 8K image output require `.v1beta`, including when requested through [turn controls](doc:DataEntriesAndHostedTools#Override-Gemini-output-formats-for-one-turn).
 - ``GeminiInteractionsModel/Options/maxContinuations``: bounds automatic intra-turn `requires_continuation` hops (default `4`; set `0` to disable).
 
 Setting `temperature` or `samplingMode` explicitly, including greedy or random modes, throws ``RemoteModelError/invalidRequest(message:)`` before credential lookup or network I/O. This adapter policy avoids silently changing the caller's intent on models that [ignore or reject sampling parameters](https://aistudio.google.com/docs/whats-new-gemini-3.6#sampling-parameter-deprecation). You can still set `maximumResponseTokens`, `toolCallingMode`, and `ContextOptions.reasoningLevel`.

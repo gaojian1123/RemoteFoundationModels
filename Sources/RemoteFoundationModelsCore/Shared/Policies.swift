@@ -80,20 +80,3 @@ extension Double {
     return clamped == 0.0 ? 0.0 : clamped
   }
 }
-
-extension RawRepresentable where RawValue == String {
-  /// The wire string trimmed of surrounding whitespace and newlines.
-  package var trimmedRawValue: String {
-    rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-  }
-
-  /// Validates that ``trimmedRawValue`` is non-empty, throwing `RemoteModelError.invalidConfiguration`.
-  @discardableResult
-  package func requireNonBlankRawValue(message: String) throws -> String {
-    let trimmed = trimmedRawValue
-    guard !trimmed.isEmpty else {
-      throw RemoteModelError.invalidConfiguration(message: message)
-    }
-    return trimmed
-  }
-}

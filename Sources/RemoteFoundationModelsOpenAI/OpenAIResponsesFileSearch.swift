@@ -143,23 +143,13 @@ extension OpenAIResponsesModel.HostedTool {
       }
     }
 
-    /// Extensible ranker algorithm identifier used for file search result scoring.
-    public struct Ranker: RawRepresentable, ExpressibleByStringLiteral, Sendable, Hashable, Codable {
-      /// Wire ranker string (for example `"auto"`).
-      public let rawValue: String
-
-      /// Creates a ranker identifier from its wire string.
-      public init(rawValue: String) {
-        self.rawValue = rawValue
-      }
-
-      /// Creates a ranker identifier from a string literal.
-      public init(stringLiteral value: String) {
-        self.rawValue = value
-      }
-
+    /// Ranking algorithm for file search results.
+    @nonexhaustive
+    public enum Ranker: String, Sendable, Hashable, Codable {
       /// Automatic server-selected ranker (`"auto"`).
-      public static let auto = Self(rawValue: "auto")
+      case auto
+      /// Default ranker snapshot dated November 15, 2024.
+      case default20241115 = "default-2024-11-15"
     }
 
     /// Reciprocal rank fusion weights balancing semantic embeddings and sparse keyword search.
@@ -215,7 +205,6 @@ extension OpenAIResponsesModel.HostedTool {
       }
 
       func validate() throws {
-        try ranker?.requireNonBlankRawValue(message: "FileSearch rankingOptions.ranker must not be empty.")
         if let scoreThreshold, !scoreThreshold.isFinite || !(0...1).contains(scoreThreshold) {
           throw RemoteModelError.invalidConfiguration(
             message: "FileSearch rankingOptions.scoreThreshold must be in 0...1.")

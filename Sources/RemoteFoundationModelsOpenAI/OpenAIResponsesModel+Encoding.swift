@@ -214,7 +214,7 @@ extension OpenAIResponsesModel {
   }
 
   private static func resolveToolChoice(
-    explicitMode: GenerationOptions.ToolCallingMode.Kind?,
+    explicitMode: BridgedGenerationRequest.ToolCallingMode?,
     turnChoice: TurnControls.ToolChoice?,
     enabledFunctions: Set<String>,
     authorizedHosted: [HostedToolKind: HostedTool],
@@ -229,7 +229,7 @@ extension OpenAIResponsesModel {
     }
     if let turnChoice {
       // Enforce strict consistency with any explicit GenerationOptions.toolCallingMode.
-      let choiceMode: GenerationOptions.ToolCallingMode.Kind =
+      let choiceMode: BridgedGenerationRequest.ToolCallingMode =
         switch turnChoice {
         case .disallowed: .disallowed
         case .required, .function, .hostedTool, .allowedTools(mode: .required, _): .required
@@ -284,8 +284,6 @@ extension OpenAIResponsesModel {
     case .required:
       return .required
     case .allowed, nil:
-      return .auto
-    @unknown default:
       return .auto
     }
   }

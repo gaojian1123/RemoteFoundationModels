@@ -108,7 +108,7 @@ remain nonoptional: `[]` authorizes no hosted tools or disables none, respective
 - **Search settings**: An explicit `imageSettings: .init()` or `rankingOptions: .init()` sends an empty object. File search requires `maxNumResults` in `1...50` and a finite `scoreThreshold` in `0...1` when specified.
 - **Responses images**: `model` and `size` must be nonblank when supplied. Transparent backgrounds require PNG or WebP output. The [Responses image generation tool](https://developers.openai.com/api/reference/resources/responses/methods/create) accepts `frameCount` (`2...16`) and `frameDurationMs` (`20...2000`) only with `outputFormat: .gif`. GIF output allows streaming the response but not positive `partialImages`, custom `outputCompression`, or a per-turn `imageGenerationMask`.
 - **Speech**: Chat audio requires a nonblank `voice`. Gemini preserves empty `voices` and `speakers` arrays and requires nonblank names in each supplied entry.
-- **Gemini images and Maps**: An explicit image `mimeType` cannot be blank, including in a turn override. Google Maps coordinates are independently optional and must be finite and in range (latitude `-90...90`, longitude `-180...180`).
+- **Gemini Maps**: Google Maps coordinates are independently optional and must be finite and in range (latitude `-90...90`, longitude `-180...180`).
 
 Gemini's `allowedTools` selects tools by name. Use `GeminiInteractionsModel.HostedToolKind.googleSearch.rawValue`
 for Google Search, for example. If a selected name matches both an enabled local function and an active
@@ -122,8 +122,9 @@ input image. For inline masks, set `imageEncoding` to `.losslessPNG` and match t
 **after** scaling, or use `ImageEncoding(format: .png, maxLongEdge: nil)` to preserve the original size.
 The encoded input and mask must each be smaller than 50 MB. The adapter checks inline PNG metadata
 without changing the mask; the endpoint checks uploaded files.
-Violations of these turn controls, impossible tool requirements, ambiguous selections, and blank
-per-turn MIME types throw ``RemoteModelError/invalidRequest(message:)`` before authentication.
+Violations of these turn controls, impossible tool requirements, ambiguous selections, and
+unrecognized `GenerationOptions.toolCallingMode` values throw ``RemoteModelError/invalidRequest(message:)``
+before authentication. The adapters never interpret an unknown mode as permission to use tools.
 
 ### Override model defaults for one turn
 
@@ -180,7 +181,9 @@ that supports text and image generation:
 ```swift
 let model = gemini.interactionsModel(id: modelID) { $0.responseFormats = [.text] }
 let session = LanguageModelSession(model: model)
-let draw = GeminiInteractionsModel.TurnControls(responseFormats: .set([.text, .image()]))
+let draw = GeminiInteractionsModel.TurnControls(
+  responseFormats: .set([.text, .image(.init(aspectRatio: .ratio16x9, imageSize: .size2K, mimeType: .jpeg))])
+)
 
 try await session.respond(to: "Describe a lighthouse.")
 try await session.respond(to: "Illustrate it.", metadata: draw.requestMetadata)
@@ -193,6 +196,16 @@ plain text but still sends the required text schema for structured output. `.set
 `"response_format": []` for an unstructured turn. For structured output, an explicit selection
 must include `.text`.
 
+For image output, ``GeminiInteractionsModel/ResponseFormat/ImageConfig`` accepts an optional
+``GeminiInteractionsModel/ResponseFormat/AspectRatio``, ``GeminiInteractionsModel/ResponseFormat/ImageSize``,
+and ``GeminiInteractionsModel/ResponseFormat/ImageMIMEType``. Leave a field `nil` to omit it.
+[Gemini v1](https://aistudio.google.com/api-reference/interactions-api/create-interaction?api-version=v1)
+supports explicit JPEG output and sizes through 4K. [Gemini v1beta](https://aistudio.google.com/api-reference/interactions-api/create-interaction)
+also supports `.png` and `.size8K`. Individual models may support fewer combinations.
+On `.v1`, requesting either beta-only option throws ``RemoteModelError/invalidConfiguration(message:)``
+at executor creation for a model default, or ``RemoteModelError/invalidRequest(message:)`` before
+authentication for a turn override. These restrictions do not apply to image attachments.
+
 Format defaults are not permission checks. An override does not change ``ModelSupport/dataOutputs``
 or authorize hosted tools. Enforce any restrictions on media generation or spending in your app
 or backend, not by setting a text-only default.
@@ -204,6 +217,13 @@ Code Interpreter and Shell accept up to 50 `fileIDs` each. Shell also accepts up
 The lists are independent: `.auto()` omits both fields, while `.auto(fileIDs: [], skills: [])`
 on Shell sends `"file_ids": []` and `"skills": []`. Oversized lists fail at executor creation
 rather than being truncated.
+
+Select a container memory tier with `.oneGB`, `.fourGB`, `.sixteenGB`, or `.sixtyFourGB`.
+Use ``OpenAIResponsesModel/HostedTool/FileSearch/Ranker`` (`.auto` or `.default20241115`) for file
+search and ``OpenAIResponsesModel/HostedTool/ImageGeneration/Quality`` (`.auto`, `.low`, `.medium`,
+`.high`, `.xhigh`, or `.max`) for image generation. Omitting a setting leaves it out of the
+request; explicitly choosing `.auto` sends `"auto"`. Image dimensions remain a string so models
+that accept custom sizes can receive values such as `"1536x864"`.
 
 - **Hosted `shell`**: Authorize `.shell(.init(environment: .auto(fileIDs:memoryLimit:networkPolicy:skills:)))` for auto-provisioned Linux containers (`container_auto`) or `.shell(.init(environment: .existing(containerID)))` to reuse a container (`container_reference`). Both `shell` and `code_interpreter` share ``OpenAIResponsesModel/HostedTool/ContainerMemoryLimit`` and keyless ``OpenAIResponsesModel/HostedTool/ContainerNetworkPolicy`` (`.disabled` or `.allowlist(allowedDomains:)`). Paired `shell_call` and `shell_call_output` items merge into one ``HostedToolOutput/Kind/shell(_:)`` entry, and artifacts written under `/mnt/data` appear as ``ResponseCitations/Citation/Kind/containerFile(containerID:fileID:filename:)`` citations.
 - **File search filters and ranking**: Narrow vector-store matches with ``OpenAIResponsesModel/HostedTool/FileSearch/Filter`` (comparison operators and recursive `.and` / `.or` groups) and tune scoring with ``OpenAIResponsesModel/HostedTool/FileSearch/RankingOptions`` (`ranker`, `scoreThreshold`, and `hybridSearch` weights). Matched file attributes decode into ``HostedToolOutput/FileSearch/Result/attributes``.
