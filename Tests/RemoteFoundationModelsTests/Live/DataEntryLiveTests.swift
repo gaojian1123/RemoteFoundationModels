@@ -184,8 +184,12 @@
           Attachment(generated)
         }
         let result = try finalPNG(in: edited.transcriptEntries)
-        if let action = result.action { #expect(action == "edit") }
-        #expect(result.data != generated.data)
+        if let action = result.action {
+          let isEdit = action == "edit"
+          #expect(isEdit, "Expected an image edit action")
+        }
+        let changed = result.data != generated.data
+        #expect(changed, "The masked edit returned the original image")
         return
       }
 
@@ -238,7 +242,8 @@
         attachment
       }
       let answer = response.content.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-      #expect(answer.lowercased() == "tone")
+      let recognizedTone = answer.lowercased() == "tone"
+      #expect(recognizedTone, "Expected the synthetic tone to be recognized")
     }
 
     // MARK: - OpenAI Chat Completions Audio & Search (opt-in model env overrides)
@@ -274,7 +279,8 @@
         "Transcribe the exact words spoken in this audio clip."
         Attachment(generatedAudio)
       }
-      #expect(chatHeard.content.lowercased().contains("cedar"))
+      let recognizedMarker = chatHeard.content.lowercased().contains("cedar")
+      #expect(recognizedMarker, "WAV round-trip lost the spoken marker")
     }
 
     private struct StreamingChatTransport: HTTPTransport {
@@ -292,11 +298,11 @@
 
     @Test(
       "Live Chat PCM16 audio streams into one entry and a spoken transcript",
-      .enabled(if: OpenAILiveSmokeEnvironment.isEnabled && envModel("RFM_LIVE_OPENAI_AUDIO_MODEL") != nil),
+      .enabled(if: OpenAILiveSmokeEnvironment.isEnabled && envModel("RFM_LIVE_OPENAI_PCM_MODEL") != nil),
     )
     func liveChatStreamingAudio() async throws {
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }
-      let id = try #require(Self.envModel("RFM_LIVE_OPENAI_AUDIO_MODEL"))
+      let id = try #require(Self.envModel("RFM_LIVE_OPENAI_PCM_MODEL"))
       let endpoint = try OpenAILiveSmokeEnvironment.endpoint(transport: StreamingChatTransport())
       let model = endpoint.chatModel(id: id) { $0.execution = execution }
       let controls = OpenAIChatCompletionsModel.TurnControls(audio: .set(.init(voice: "alloy", format: .pcm16)))
@@ -314,8 +320,10 @@
       #expect(!clip.data.isEmpty && clip.data.count.isMultiple(of: 2))
       #expect(clip.bitsPerSample == 16)
       let transcript = try #require(clip.transcript)
-      #expect(transcript.lowercased().contains("cedar"))
-      #expect(spoken.content.contains(transcript))
+      let recognizedMarker = transcript.lowercased().contains("cedar")
+      let includesTranscript = spoken.content.contains(transcript)
+      #expect(recognizedMarker, "PCM16 transcript lost the spoken marker")
+      #expect(includesTranscript, "Response text did not include the spoken transcript")
     }
 
     @Test(
@@ -487,7 +495,8 @@
       }
       let img2 = try #require(images2.first)
       #expect(!img2.data.isEmpty)
-      #expect(img2.data != img1.data)
+      let changed = img2.data != img1.data
+      #expect(changed, "The follow-up returned the original image")
     }
   }
 #endif

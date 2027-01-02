@@ -96,7 +96,7 @@ RFM_LIVE_TESTS=1 swift test --filter FileAttachmentLiveTests
 RFM_LIVE_TESTS=1 swift test --filter DataEntryLiveTests/liveResponsesImageGenerationAndEdit
 RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_RESPONSES_AUDIO_MODEL="gpt-6.3-astra" swift test --filter DataEntryLiveTests/liveResponsesAudioInput
 RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_AUDIO_MODEL="gpt-audio-1.5" swift test --filter DataEntryLiveTests/liveOpenAIAudioOutputAndInputRoundTrip
-RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_AUDIO_MODEL="gpt-audio-1.5" swift test --filter DataEntryLiveTests/liveChatStreamingAudio
+RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_PCM_MODEL="gpt-audio-1.5" swift test --filter DataEntryLiveTests/liveChatStreamingAudio
 RFM_LIVE_TESTS=1 RFM_LIVE_OPENAI_SEARCH_MODEL="gpt-5-search-api" swift test --filter DataEntryLiveTests/liveChatWebSearch
 RFM_LIVE_TESTS=1 swift test --filter DataEntryLiveTests/liveGeminiTTSAndAudioInput
 RFM_LIVE_TESTS=1 RFM_LIVE_GEMINI_IMAGE_MODEL="gemini-3.1-flash-image" swift test --filter DataEntryLiveTests/liveGeminiImageGenerationAndStatelessEdit
