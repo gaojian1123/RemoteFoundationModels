@@ -300,7 +300,8 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       }
 
       var dataEntries: [OpenAINormalizedDataEntry] = []
-      let audioBytes = accumulator.finalizedAudioBytes()
+      let unfinishedAudio = accumulator.hasUnfinishedAudio
+      let audioBytes = unfinishedAudio ? nil : accumulator.finalizedAudioBytes()
       if let requestedAudio, let audioBytes, !audioBytes.isEmpty {
         let format = requestedAudio.format.outputFormat
         var meta = JSONObject([
@@ -345,7 +346,7 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
       let mediaCorruptionDetail: String?
       if accumulator.hasUnexpectedAudio {
         mediaCorruptionDetail = "Chat Completions returned audio without a requested audio format."
-      } else if audioBytes == nil {
+      } else if audioBytes == nil, !unfinishedAudio {
         mediaCorruptionDetail = "Invalid Base64 in Chat Completions audio."
       } else {
         mediaCorruptionDetail = nil
@@ -358,10 +359,11 @@ public struct OpenAIChatCompletionsModel: LanguageModel, Sendable {
         messages: [.init(entryKey: "response", text: accumulator.answerText)],
         dataEntries: dataEntries,
         mediaCorruptionDetail: mediaCorruptionDetail,
+        hasUnfinishedMedia: unfinishedAudio,
         refusalText: accumulator.refusalText.isEmpty ? nil : accumulator.refusalText,
         isContentFiltered: accumulator.finishReason == "content_filter",
         interruptedReason: accumulator.extensionInterruptedReason ?? extResult?.interruptedReason,
-        incompleteReason: accumulator.finishReason.flatMap { $0 == "length" || $0 == "incomplete" ? $0 : nil },
+        incompleteReason: accumulator.incompleteReason,
         extensionResponseMetadata: extResult?.responseMetadata,
       )
     }

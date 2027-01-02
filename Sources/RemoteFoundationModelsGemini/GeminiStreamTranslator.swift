@@ -76,6 +76,9 @@ final class GeminiStreamTranslator {
     let metadata: GeneratedContent?
   }
   private var pendingToolCalls: [PendingToolCall] = []
+  // A stopped step can have a partial audio tail before the interaction reports truncation.
+  private struct UnfinishedAudio: Error {}
+
   // A step can fail validation before the interaction reports its billable usage.
   private var stepValidationError: (any Error)?
 
@@ -543,7 +546,7 @@ final class GeminiStreamTranslator {
     }
   }
 
-  private func handleStepStop(index: Int) async throws {
+  private func handleStepStop(index: Int, incomplete: Bool = false) async throws {
     guard stepValidationError == nil, let step = activeSteps.removeValue(forKey: index) else {
       return
     }
@@ -569,6 +572,10 @@ final class GeminiStreamTranslator {
       }
 
     case .modelOutput(let output):
+      if output.hasUnfinishedAudio(interactionIncomplete: incomplete) {
+        stepValidationError = UnfinishedAudio()
+        return
+      }
       guard !output.hasInvalidImageData, let audio = output.finalizedAudio() else {
         stepValidationError = RemoteModelError.incompatibleEndpoint(
           statusCode: sink.responseStatusCode, message: "Invalid Gemini media data or conflicting audio format.",
@@ -777,18 +784,19 @@ final class GeminiStreamTranslator {
       throw RemoteModelError.responseInterrupted(message: "Gemini interaction was still pending at completion.")
     }
 
+    let incomplete = statuses.contains("incomplete")
     if isUnary, let steps = interaction["steps"]?.arrayValue {
       for (index, stepValue) in steps.enumerated() {
         guard let step = stepValue.objectValue else { continue }
         try await handleStepStart(index: index, step: step)
-        try await handleStepStop(index: index)
+        try await handleStepStop(index: index, incomplete: incomplete && index == steps.indices.last)
       }
     }
 
     // Flush any open steps in index order if `step.stop` was omitted by the server.
     let openIndices = activeSteps.keys.sorted()
     for index in openIndices {
-      try await handleStepStop(index: index)
+      try await handleStepStop(index: index, incomplete: incomplete)
     }
 
     if statuses.isEmpty, !pendingToolCalls.isEmpty {
@@ -799,8 +807,17 @@ final class GeminiStreamTranslator {
       accumulatedUsage.formAccumulate(usage)
       hasUsage = true
     }
+    if stepValidationError is UnfinishedAudio {
+      if incomplete {
+        if isStructuredOutput { return .completed(status: "incomplete") }
+        throw RemoteModelError.responseInterrupted(message: "Gemini audio generation did not complete.")
+      }
+      throw RemoteModelError.incompatibleEndpoint(
+        statusCode: sink.responseStatusCode, message: "Invalid Base64 in Gemini audio.",
+      )
+    }
     if let stepValidationError { throw stepValidationError }
-    if statuses.contains("incomplete") { return .completed(status: "incomplete") }
+    if incomplete { return .completed(status: "incomplete") }
     if statuses.contains("requires_continuation") {
       // A number such as "3" can be valid JSON and still be the prefix of "3.14".
       if let prefix = finalStructuredText, (try? JSONValue.parse(prefix))?.doubleValue != nil {

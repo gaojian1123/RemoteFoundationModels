@@ -226,6 +226,14 @@ struct OpenAIChatSSEAccumulator: Sendable {
     audioBuffer.finalize()
   }
 
+  var incompleteReason: String? {
+    finishReason == "length" || finishReason == "incomplete" ? finishReason : nil
+  }
+
+  var hasUnfinishedAudio: Bool {
+    incompleteReason != nil && audioBuffer.hasData
+  }
+
   init(isStructuredOutput: Bool, expectsAudio: Bool) {
     self.isStructuredOutput = isStructuredOutput
     self.expectsAudio = expectsAudio
@@ -261,9 +269,7 @@ struct OpenAIChatSSEAccumulator: Sendable {
     else {
       return false
     }
-    if finishReason == "length" || finishReason == "incomplete",
-      isStructuredOutput || !toolCallAssembler.isEmpty
-    {
+    if incompleteReason != nil, isStructuredOutput || !toolCallAssembler.isEmpty || audioBuffer.hasData {
       return false
     }
     return true

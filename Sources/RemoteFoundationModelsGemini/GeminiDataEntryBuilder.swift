@@ -36,7 +36,6 @@ final class GeminiPendingModelOutput {
   var audioChannels: Int?
   var audioExtra = JSONObject()
   var orderedBlocks: [OrderedBlock] = []
-  private var recordedAudioSlot = false
   let suppressIncrementalStreaming: Bool
 
   var allAnnotations: [JSONValue] {
@@ -132,11 +131,9 @@ final class GeminiPendingModelOutput {
     for (key, value) in block where key != "type" && key != "data" && key != "mime_type" && !value.isNull {
       audioExtra[key] = value
     }
+    let hadAudio = audioBuffer.hasData
     audioBuffer.append(block["data"])
-    if !recordedAudioSlot, block["data"]?.stringValue?.isEmpty == false {
-      recordedAudioSlot = true
-      orderedBlocks.append(.audio)
-    }
+    if !hadAudio, audioBuffer.hasData { orderedBlocks.append(.audio) }
   }
 
   // One entry has one layout. Later deltas may fill in missing parameters but cannot replace them.
@@ -191,6 +188,10 @@ final class GeminiPendingModelOutput {
       return false
     }
     return true
+  }
+
+  func hasUnfinishedAudio(interactionIncomplete: Bool) -> Bool {
+    audioBuffer.hasData && (interactionIncomplete || !audioBuffer.canFinalize)
   }
 
   // Apply the PCM default only after every delta has had a chance to declare the format.

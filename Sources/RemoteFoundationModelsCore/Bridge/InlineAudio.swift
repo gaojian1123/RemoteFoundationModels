@@ -183,6 +183,7 @@ package struct InlineAudio: Sendable, Equatable {
 package struct Base64AudioBuffer: Sendable {
   private var decoded: Data? = Data()
   private var carry: [UInt8] = []
+  package private(set) var hasData = false
 
   package init() {}
 
@@ -193,6 +194,7 @@ package struct Base64AudioBuffer: Sendable {
       return
     }
     guard !chunk.isEmpty else { return }
+    hasData = true
     var batch = carry
     batch.append(contentsOf: chunk.utf8)
 

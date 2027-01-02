@@ -255,50 +255,20 @@ struct GeminiHostedToolsAndMediaTests {
     #expect(body["generation_config"]?["tool_choice"]?["allowed_tools"]?["tools"] == .array([.string("google_search")]))
   }
 
-  #if canImport(FoundationModels, _version: 2.1.14)
-    @Test("Gemini rejects explicit unsupported media types instead of labeling the original bytes PNG or PCM")
-    func unsupportedMediaTypes() async throws {
-      let unknownImage = #"{"type":"image","mime_type":"image/x-unknown","data":"AQIDBA=="}"#
-      let steps = [
-        #"{"type":"model_output","content":[\#(unknownImage)]}"#,
-        #"{"type":"code_execution_result","call_id":"c","result":[\#(unknownImage)]}"#,
-        #"{"type":"model_output","content":[{"type":"audio","mime_type":"audio/alaw","data":"AQIDBA=="}]}"#,
-        #"{"type":"model_output","content":[{"type":"audio","mime_type":"audio/mulaw","data":"AQIDBA=="}]}"#,
-        #"{"type":"model_output","content":[{"type":"audio","mime_type":"audio/ogg; codecs=speex","data":"T2dnUw=="}]}"#,
-      ]
-      for step in steps {
-        let usage = Mutex<[Int]>([])
-        let response = #"{"status":"completed","steps":[\#(step)],"usage":{"total_input_tokens":7}}"#
-        let transport = StubHTTPTransport([.json(statusCode: 201, body: response)])
-        let model = RemoteEndpoint.gemini(authentication: .none, transport: transport)
-          .interactionsModel(id: "m", hostedTools: [.codeExecution]) {
-            $0.tokenUsageObserver = { value in usage.withLock { $0.append(value.inputTokens) } }
-          }
-        await #expect {
-          _ = try await LanguageModelSession(model: model).respond(to: "Media")
-        } throws: { error in
-          guard case RemoteModelError.incompatibleEndpoint(201, _, _) = error else { return false }
-          return true
-        }
-        #expect(usage.withLock { $0 } == [7])
-      }
-    }
-
-    @Test(
-      "Gemini rejects malformed inline media despite accompanying text or a tool image URL",
-      arguments: [
-        #"{"type":"model_output","content":[{"type":"image","data":"AQ!ID"}]}"#,
-        #"{"type":"code_execution_result","call_id":"c","result":[{"type":"image","data":"!!!!","url":"https://example.com/plot"}]}"#,
-        #"{"type":"model_output","content":[{"type":"audio","data":"AQID"},{"type":"audio","data":"B"}]}"#,
-        #"{"type":"model_output","content":[{"type":"audio","data":"AA=A"},{"type":"audio","data":"AQID"}]}"#,
-      ],
-    )
-    func invalidInlineMedia(step: String) async throws {
-      let payload = """
-        {"status":"completed","steps":[{"type":"model_output","text":"Here"},\(step)],"usage":{"total_input_tokens":7}}
-        """
+  @Test("Gemini rejects explicit unsupported media types instead of labeling the original bytes PNG or PCM")
+  func unsupportedMediaTypes() async throws {
+    let unknownImage = #"{"type":"image","mime_type":"image/x-unknown","data":"AQIDBA=="}"#
+    let steps = [
+      #"{"type":"model_output","content":[\#(unknownImage)]}"#,
+      #"{"type":"code_execution_result","call_id":"c","result":[\#(unknownImage)]}"#,
+      #"{"type":"model_output","content":[{"type":"audio","mime_type":"audio/alaw","data":"AQIDBA=="}]}"#,
+      #"{"type":"model_output","content":[{"type":"audio","mime_type":"audio/mulaw","data":"AQIDBA=="}]}"#,
+      #"{"type":"model_output","content":[{"type":"audio","mime_type":"audio/ogg; codecs=speex","data":"T2dnUw=="}]}"#,
+    ]
+    for step in steps {
       let usage = Mutex<[Int]>([])
-      let transport = StubHTTPTransport([.json(statusCode: 201, body: payload)])
+      let response = #"{"status":"completed","steps":[\#(step)],"usage":{"total_input_tokens":7}}"#
+      let transport = StubHTTPTransport([.json(statusCode: 201, body: response)])
       let model = RemoteEndpoint.gemini(authentication: .none, transport: transport)
         .interactionsModel(id: "m", hostedTools: [.codeExecution]) {
           $0.tokenUsageObserver = { value in usage.withLock { $0.append(value.inputTokens) } }
@@ -311,7 +281,65 @@ struct GeminiHostedToolsAndMediaTests {
       }
       #expect(usage.withLock { $0 } == [7])
     }
+  }
 
+  @Test(
+    "Gemini rejects malformed inline media despite accompanying text or a tool image URL",
+    arguments: [
+      #"{"type":"model_output","content":[{"type":"image","data":"AQ!ID"}]}"#,
+      #"{"type":"code_execution_result","call_id":"c","result":[{"type":"image","data":"!!!!","url":"https://example.com/plot"}]}"#,
+      #"{"type":"model_output","content":[{"type":"audio","data":"AQID"},{"type":"audio","data":"B"}]}"#,
+      #"{"type":"model_output","content":[{"type":"audio","data":"AA=A"},{"type":"audio","data":"AQID"}]}"#,
+    ],
+  )
+  func invalidInlineMedia(step: String) async throws {
+    let payload = """
+      {"status":"completed","steps":[{"type":"model_output","text":"Here"},\(step)],"usage":{"total_input_tokens":7}}
+      """
+    let usage = Mutex<[Int]>([])
+    let transport = StubHTTPTransport([.json(statusCode: 201, body: payload)])
+    let model = RemoteEndpoint.gemini(authentication: .none, transport: transport)
+      .interactionsModel(id: "m", hostedTools: [.codeExecution]) {
+        $0.tokenUsageObserver = { value in usage.withLock { $0.append(value.inputTokens) } }
+      }
+    await #expect {
+      _ = try await LanguageModelSession(model: model).respond(to: "Media")
+    } throws: { error in
+      guard case RemoteModelError.incompatibleEndpoint(201, _, _) = error else { return false }
+      return true
+    }
+    #expect(usage.withLock { $0 } == [7])
+  }
+
+  @Test("Incomplete Gemini audio reports interruption after usage", arguments: [true, false])
+  func incompleteAudio(streaming: Bool) async throws {
+    let sse = """
+      data: {"event_type":"step.delta","index":0,"delta":{"type":"audio","data":"AQIDB"}}
+
+      data: {"event_type":"step.stop","index":0}
+
+      data: {"event_type":"interaction.completed","interaction":{"status":"incomplete","usage":{"total_input_tokens":7}}}
+
+      """
+    let body = """
+      {"status":"incomplete","steps":[{"type":"model_output","content":[{"type":"audio","data":"AQID"}]}],"usage":{"total_input_tokens":7}}
+      """
+    let transport = StubHTTPTransport([streaming ? .stream(chunks: [Data(sse.utf8)]) : .json(body: body)])
+    let usage = Mutex<[Int]>([])
+    let model = RemoteEndpoint.gemini(authentication: .none, transport: transport).interactionsModel(id: "m") {
+      $0.responseFormats = [.audio]
+      $0.tokenUsageObserver = { value in usage.withLock { $0.append(value.inputTokens) } }
+    }
+    await #expect {
+      _ = try await LanguageModelSession(model: model).respond(to: "Speak")
+    } throws: { error in
+      guard case RemoteModelError.responseInterrupted = error else { return false }
+      return true
+    }
+    #expect(usage.withLock { $0 } == [7])
+  }
+
+  #if canImport(FoundationModels, _version: 2.1.14)
     @Test("Gemini keeps the declared PCM layout across partial metadata and replays it on the next turn")
     func streamedPCMLayout() async throws {
       guard #available(iOS 27.2, macOS 27.2, tvOS 27.2, visionOS 27.2, watchOS 27.2, *) else { return }

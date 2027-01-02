@@ -236,11 +236,13 @@ that accept custom sizes can receive values such as `"1536x864"`.
 - **Pure-media turns**: When a free-text turn produces data entries without assistant text, the adapter emits an empty response text entry so `LanguageModelSession` completes cleanly with `response.content == ""` and accurate `response.usage`. Structured-output (`@Generable`) turns still enforce schema validation strictly.
 - **Streaming audio**: Audio chunks buffer within the turn and emit one complete ``GeneratedAudio`` entry. On Chat Completions, when `delta.content` is absent, `delta.audio.transcript` streams live into the response text while remaining stored in ``GeneratedAudio/transcript``.
 
-Malformed Base64 in an inline image, preview, or audio stream causes
+A completed response with malformed Base64 in an inline image, preview, or audio stream raises
 ``RemoteModelError/incompatibleEndpoint(statusCode:providerCode:message:)`` even if the response
 also includes text. Audio may span Base64 groups, contain independently padded frames, or end in
-a two- or three-character unpadded group. A single trailing character cannot be decoded.
-A Responses image generation call without a final result is interrupted, not a successful preview.
+a two- or three-character unpadded group. Unused bits in the final group must be zero.
+If the provider reports truncation while audio is still being generated, the adapter reports
+``RemoteModelError/responseInterrupted(message:)`` rather than delivering the partial audio.
+The same error applies to a Responses image generation call without a final result.
 
 The adapters preserve the original media bytes, not transcoded copies. If the response omits the
 format or sends `null`, Responses uses the requested image format (PNG by default), and Gemini
