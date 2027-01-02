@@ -1646,16 +1646,11 @@ struct OpenAIHostedToolsAndMediaTests {
     #expect(emptyImageBody["tools"]?[0]?["image_settings"] == .object([:]))
 
     // Open RawRepresentable wire structs support custom string literals and single-string Codable.
-    let customWireType: OpenAIResponsesModel.HostedTool.WebSearch.WireType = "web_search_2026_01_01"
     let customRanker: OpenAIResponsesModel.HostedTool.FileSearch.Ranker = "default-2024-11-15"
     let customMemory: OpenAIResponsesModel.HostedTool.ContainerMemoryLimit = "128g"
     let customQuality: OpenAIResponsesModel.HostedTool.ImageGeneration.Quality = "ultra"
     let encoder = JSONEncoder()
     let decoder = JSONDecoder()
-    #expect(
-      try decoder.decode(
-        OpenAIResponsesModel.HostedTool.WebSearch.WireType.self, from: encoder.encode(customWireType),
-      ) == customWireType)
     #expect(
       try decoder.decode(
         OpenAIResponsesModel.HostedTool.FileSearch.Ranker.self, from: encoder.encode(customRanker),
@@ -1744,6 +1739,77 @@ struct OpenAIHostedToolsAndMediaTests {
     }
   }
 
+  @Test("Responses search versions cannot name other tools or cross search families")
+  func searchWireTypes() throws {
+    typealias Standard = OpenAIResponsesModel.HostedTool.WebSearch.WireType
+    typealias Preview = OpenAIResponsesModel.HostedTool.WebSearchPreview.WireType
+    let decoder = JSONDecoder()
+    for name in [
+      "local_shell", "image_generation", "function", "tool_search", "custom_search", "web_search_2099_01_01",
+    ] {
+      #expect(Standard(rawValue: name) == nil)
+      #expect(Preview(rawValue: name) == nil)
+    }
+    let standard = try JSONEncoder().encode(Standard.webSearch20250826)
+    let preview = try JSONEncoder().encode(Preview.webSearchPreview20250311)
+    #expect(throws: DecodingError.self) { try decoder.decode(Standard.self, from: preview) }
+    #expect(throws: DecodingError.self) { try decoder.decode(Preview.self, from: standard) }
+  }
+
+  @Test("Responses selects and disables standard and preview search independently, preserving pinned versions")
+  func searchToolSelection() async throws {
+    typealias Controls = OpenAIResponsesModel.TurnControls
+    let response = try StubHTTPResponse.sseFixture(named: "openai-responses-basic-stream.sse")
+    let transport = StubHTTPTransport(Array(repeating: response, count: 3))
+    let endpoint = RemoteEndpoint.openAI(authentication: .none, transport: transport)
+    let model = endpoint.responsesModel(
+      id: "m",
+      hostedTools: [
+        .webSearch(.init(wireType: .webSearch20250826, allowedDomains: [], includesSources: false)),
+        .webSearchPreview(
+          .init(wireType: .webSearchPreview20250311, searchContextSize: .low, userLocation: .init(city: "Tokyo"))),
+      ],
+    )
+    let session = LanguageModelSession(model: model)
+    let preview = Controls(toolChoice: .hostedTool(.webSearchPreview), disabledHostedTools: [.webSearch])
+    try await session.respond(to: "Preview only", metadata: preview.requestMetadata)
+    let standard = Controls(
+      toolChoice: .allowedTools(mode: .auto, tools: [.hostedTool(.webSearch)]),
+      disabledHostedTools: [.webSearchPreview],
+    )
+    try await session.respond(to: "Standard only", metadata: standard.requestMetadata)
+    let previewOnly = endpoint.responsesModel(id: "m", hostedTools: [.webSearchPreview()])
+    try await LanguageModelSession(model: previewOnly).respond(to: "Default preview")
+    await #expect {
+      _ = try await LanguageModelSession(model: previewOnly).respond(
+        to: "Unauthorized", metadata: Controls(toolChoice: .hostedTool(.webSearch)).requestMetadata,
+      )
+    } throws: { error in
+      guard case RemoteModelError.invalidRequest = error else { return false }
+      return true
+    }
+
+    let bodies = try transport.recordedRequests.map { try TestJSON.parse(try #require($0.body)) }
+    try #require(bodies.count == 3)
+    #expect(
+      bodies[0]["tools"]?.arrayValue == [
+        .object([
+          "type": .string("web_search_preview_2025_03_11"),
+          "search_context_size": .string("low"),
+          "user_location": .object(["type": .string("approximate"), "city": .string("Tokyo")]),
+        ])
+      ])
+    #expect(bodies[0]["tool_choice"] == .object(["type": .string("web_search_preview_2025_03_11")]))
+    #expect(bodies[0]["include"] == .array([.string("web_search_call.action.sources")]))
+    #expect(
+      bodies[1]["tools"]?.arrayValue == [
+        .object(["type": .string("web_search_2025_08_26"), "filters": .object(["allowed_domains": .array([])])])
+      ])
+    #expect(bodies[1]["tool_choice"]?["tools"]?[0]?["type"] == .string("web_search_2025_08_26"))
+    #expect(bodies[1]["include"] == nil)
+    #expect(bodies[2]["tools"]?.arrayValue == [.object(["type": .string("web_search_preview")])])
+  }
+
   @Test("Responses preserves explicit empty search filters and nested options, but omits nil fields")
   func searchParameterPresence() async throws {
     let response = try StubHTTPResponse.sseFixture(named: "openai-responses-basic-stream.sse")
@@ -1795,22 +1861,12 @@ struct OpenAIHostedToolsAndMediaTests {
     ranking.scoreThreshold = -.infinity
     let invalid: [OpenAIResponsesModel.HostedTool] = [
       .webSearch(.init(searchContentTypes: [])),
-      .webSearch(.init(wireType: "image_generation", includesSources: false)),
-      .webSearch(.init(wireType: "function")),
-      .webSearch(.init(wireType: "tool_search", includesSources: false)),
-      .webSearch(.init(wireType: "local_shell", includesSources: false)),
       .webSearch(.init(allowedDomains: ["example.org", "  "])),
       .webSearch(.init(blockedDomains: [""])),
       .webSearch(.init(allowedDomains: oversized)),
       .webSearch(.init(blockedDomains: oversized)),
       .webSearch(.init(allowedDomains: ["https://example.org/"])),
-      .webSearch(.init(wireType: "web_search_2025_08_26", blockedDomains: ["HTTP://example.org"])),
-      .webSearch(.init(wireType: "web_search_preview", allowedDomains: [])),
-      .webSearch(.init(wireType: "web_search_preview_2025_03_11", blockedDomains: ["example.org"])),
-      .webSearch(.init(wireType: "web_search_preview", searchContentTypes: [.text])),
-      .webSearch(.init(wireType: "web_search_preview", imageSettings: .init())),
-      .webSearch(.init(wireType: "web_search_preview", externalWebAccess: false)),
-      .webSearch(.init(wireType: "web_search_preview", returnTokenBudget: .unlimited)),
+      .webSearch(.init(wireType: .webSearch20250826, blockedDomains: ["HTTP://example.org"])),
       .fileSearch(.init(vectorStoreIDs: ["vs"], maxNumResults: 0)),
       .fileSearch(.init(vectorStoreIDs: ["vs"], maxNumResults: 51)),
       .fileSearch(.init(vectorStoreIDs: ["vs"], rankingOptions: ranking)),
@@ -1843,8 +1899,6 @@ struct OpenAIHostedToolsAndMediaTests {
     }
     for search in [
       OpenAIResponsesModel.HostedTool.WebSearch(allowedDomains: domains), .init(blockedDomains: domains),
-      .init(wireType: "web_search_preview", searchContextSize: .medium),
-      .init(wireType: "custom_search", allowedDomains: oversized),
     ] {
       let model = endpoint.responsesModel(id: "m", hostedTools: [.webSearch(search)])
       _ = try OpenAIResponsesModel.Executor(configuration: model.executorConfiguration)
@@ -1977,11 +2031,11 @@ struct OpenAIHostedToolsAndMediaTests {
         id: "gpt-6.3-astra",
         hostedTools: [.webSearch(), .webSearch()],
       ),
-      // Blank open RawRepresentable wire strings
       endpoint.responsesModel(
         id: "gpt-6.3-astra",
-        hostedTools: [.webSearch(.init(wireType: "  "))],
+        hostedTools: [.webSearchPreview(), .webSearchPreview(.init(wireType: .webSearchPreview20250311))],
       ),
+      // Blank open RawRepresentable wire strings
       endpoint.responsesModel(
         id: "gpt-6.3-astra",
         hostedTools: [.fileSearch(.init(vectorStoreIDs: ["vs_1"], rankingOptions: .init(ranker: "")))],

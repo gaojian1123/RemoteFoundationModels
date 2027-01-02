@@ -66,6 +66,36 @@ OS < 27.2 or builds compiled with an Xcode SDK earlier than 27.2 throws
 ``RemoteModelError/unsupportedEnvironment(message:)``. If the provider completed the request
 and reported usage, `tokenUsageObserver` still receives it.
 
+### Choose a Responses web search tool
+
+Use ``OpenAIResponsesModel/HostedTool/WebSearch`` for new integrations. It supports domain
+filters, `externalWebAccess`, image search, `searchContentTypes`, and `returnTokenBudget`.
+``OpenAIResponsesModel/HostedTool/WebSearchPreview`` is a separate [legacy search tool](https://developers.openai.com/api/docs/guides/tools-web-search)
+with just `searchContextSize` and `userLocation` as search parameters.
+
+```swift
+let standard = openAI.responsesModel(
+  id: modelID,
+  hostedTools: [.webSearch(.init(allowedDomains: ["apple.com"]))]
+)
+let preview = openAI.responsesModel(
+  id: modelID,
+  hostedTools: [.webSearchPreview(.init(searchContextSize: .low))]
+)
+let controls = OpenAIResponsesModel.TurnControls(toolChoice: .hostedTool(.webSearchPreview))
+try await LanguageModelSession(model: preview).respond(to: "Find recent news.", metadata: controls.requestMetadata)
+```
+
+`.webSearch()` and `.webSearchPreview()` use `web_search` and `web_search_preview`, respectively.
+To pin a [documented snapshot](https://developers.openai.com/api/reference/resources/responses/methods/create),
+pass `wireType: .webSearch20250826` for standard search or `wireType: .webSearchPreview20250311`
+for preview. Each version belongs to exactly one tool. Authorizing, selecting, or disabling
+one does not authorize, select, or disable the other.
+
+Both tools return `web_search_call` items, decoded as ``HostedToolOutput/Kind/webSearch(_:)``.
+`includesSources` and `includesResults` control the response's top-level `include` list, not the
+search parameters. Both tools request sources by default.
+
 ### Validate model options and turn controls
 
 Static settings are checked when the executor is created, before credentials are requested.
@@ -75,7 +105,6 @@ how to interpret it. Local policy collections such as `hostedTools` and `disable
 remain nonoptional: `[]` authorizes no hosted tools or disables none, respectively.
 
 - **Web search**: `allowedDomains: []` sends `"filters": {"allowed_domains": []}`. The same rule applies to `blockedDomains`. Omit both to omit `filters`. Neither list accepts blank entries. The standard [`web_search` tool](https://developers.openai.com/api/docs/guides/tools-web-search#domain-filtering) accepts up to 100 domains per list, without `http://` or `https://` prefixes. Don't rely on an empty list to disable search; use `disabledHostedTools: [.webSearch]`. Unlike these filters, `searchContentTypes` and the container network policy `.allowlist(allowedDomains:)` require at least one entry. Gemini `GoogleSearch.searchTypes` preserves `[]`.
-- **Search tool types**: The adapter rejects `wireType` values that name other known [Responses tools](https://developers.openai.com/api/reference/resources/responses/methods/create), such as `function`, `image_generation`, and `tool_search`. Use only trusted custom search types. `web_search_preview` and `web_search_preview_2025_03_11` reject domain filters (including empty lists), `externalWebAccess`, `searchContentTypes`, `imageSettings`, and `returnTokenBudget` at executor creation. Use `web_search` for these controls.
 - **Search settings**: An explicit `imageSettings: .init()` or `rankingOptions: .init()` sends an empty object. File search requires `maxNumResults` in `1...50` and a finite `scoreThreshold` in `0...1` when specified.
 - **Responses images**: `model` and `size` must be nonblank when supplied. Transparent backgrounds require PNG or WebP output. The [Responses image generation tool](https://developers.openai.com/api/reference/resources/responses/methods/create) accepts `frameCount` (`2...16`) and `frameDurationMs` (`20...2000`) only with `outputFormat: .gif`. GIF output allows streaming the response but not positive `partialImages`, custom `outputCompression`, or a per-turn `imageGenerationMask`.
 - **Speech**: Chat audio requires a nonblank `voice`. Gemini preserves empty `voices` and `speakers` arrays and requires nonblank names in each supplied entry.

@@ -12,6 +12,8 @@ extension OpenAIResponsesModel {
     case imageGeneration = "image_generation"
     /// Hosted web search tool (`web_search`).
     case webSearch = "web_search"
+    /// Legacy hosted web search preview (`web_search_preview`).
+    case webSearchPreview = "web_search_preview"
     /// Hosted code interpreter container tool (`code_interpreter`).
     case codeInterpreter = "code_interpreter"
     /// Hosted vector-store file search tool (`file_search`).
@@ -282,25 +284,15 @@ extension OpenAIResponsesModel {
       }
     }
 
-    /// Hosted web search (`type: "web_search"` or custom wire type).
+    /// Standard Responses web search, including domain filters and image search.
     public struct WebSearch: Sendable, Hashable {
-      /// Extensible wire tool type string sent in `tools[]`.
-      public struct WireType: RawRepresentable, ExpressibleByStringLiteral, Sendable, Hashable, Codable {
-        /// Wire tool type string (for example `"web_search"`).
-        public let rawValue: String
-
-        /// Creates a web search wire type from its wire string.
-        public init(rawValue: String) {
-          self.rawValue = rawValue
-        }
-
-        /// Creates a web search wire type from a string literal.
-        public init(stringLiteral value: String) {
-          self.rawValue = value
-        }
-
-        /// Current GA web search tool (`"web_search"`).
-        public static let webSearch = Self(rawValue: "web_search")
+      /// Standard web search versions supported by the adapter.
+      @nonexhaustive
+      public enum WireType: String, Sendable, Hashable, Codable {
+        /// Current standard web search tool.
+        case webSearch = "web_search"
+        /// Standard web search snapshot dated August 26, 2025.
+        case webSearch20250826 = "web_search_2025_08_26"
       }
 
       /// Search context size hint.
@@ -361,7 +353,7 @@ extension OpenAIResponsesModel {
       /// Approximate user location hint for localized search results.
       public typealias UserLocation = RemoteFoundationModelsOpenAI.UserLocation
 
-      /// Web search wire type (default `.webSearch`), not a function or another hosted tool's identifier.
+      /// Standard web search version (default `.webSearch`).
       public var wireType: WireType
       /// Whether live web access is enabled (`external_web_access`).
       public var externalWebAccess: Bool?
@@ -423,36 +415,15 @@ extension OpenAIResponsesModel {
             || imageSettings?.maxResults != nil || imageSettings?.caption != nil)
       }
 
-      // Keep custom search variants open without letting them select another Responses tool.
-      private static let otherToolTypes = Set(HostedToolKind.allCases.filter { $0 != .webSearch }.map(\.rawValue))
-        .union([
-          "function", "custom", "namespace", "tool_search", "computer", "computer_use_preview",
-          "mcp", "clock", "programmatic_tool_calling", "apply_patch", "video_read", "local_shell",
-        ])
-
       func validate() throws {
-        let type = try wireType.requireNonBlankRawValue(message: "WebSearch.wireType must not be empty.")
-        if Self.otherToolTypes.contains(type) {
-          throw RemoteModelError.invalidConfiguration(message: "WebSearch.wireType must not identify another tool.")
-        }
-        if type == "web_search_preview" || type == "web_search_preview_2025_03_11",
-          allowedDomains != nil || blockedDomains != nil || externalWebAccess != nil
-            || searchContentTypes != nil || imageSettings != nil || returnTokenBudget != nil
-        {
-          throw RemoteModelError.invalidConfiguration(
-            message:
-              "Use web_search for domain filters, external access controls, content types, image settings or return token budgets."
-          )
-        }
         if searchContentTypes?.isEmpty == true {
           throw RemoteModelError.invalidConfiguration(
             message: "WebSearch.searchContentTypes must contain at least one content type."
           )
         }
-        let standard = type == HostedToolKind.webSearch.rawValue || type == "web_search_2025_08_26"
         for (name, domains) in [("allowedDomains", allowedDomains), ("blockedDomains", blockedDomains)] {
           guard let domains else { continue }
-          if standard, domains.count > 100 {
+          if domains.count > 100 {
             throw RemoteModelError.invalidConfiguration(message: "WebSearch.\(name) supports at most 100 domains.")
           }
           for domain in domains {
@@ -460,7 +431,7 @@ extension OpenAIResponsesModel {
             if normalized.isEmpty {
               throw RemoteModelError.invalidConfiguration(message: "WebSearch.\(name) must not contain blank entries.")
             }
-            if standard, normalized.hasPrefix("http://") || normalized.hasPrefix("https://") {
+            if normalized.hasPrefix("http://") || normalized.hasPrefix("https://") {
               throw RemoteModelError.invalidConfiguration(
                 message: "WebSearch.\(name) must omit HTTP and HTTPS prefixes.")
             }
@@ -470,7 +441,9 @@ extension OpenAIResponsesModel {
       }
 
       func encodeWire() -> JSONObject {
-        var obj = JSONObject([("type", .string(wireType.rawValue))])
+        var obj = HostedTool.searchFields(
+          type: wireType.rawValue, contextSize: searchContextSize, location: userLocation,
+        )
         if let externalWebAccess { obj["external_web_access"] = .bool(externalWebAccess) }
         var filters = JSONObject()
         if let allowedDomains {
@@ -480,8 +453,6 @@ extension OpenAIResponsesModel {
           filters["blocked_domains"] = .array(blockedDomains.map(JSONValue.string))
         }
         if !filters.isEmpty { obj["filters"] = .object(filters) }
-        if let searchContextSize { obj["search_context_size"] = .string(searchContextSize.rawValue) }
-        if let userLocation { obj["user_location"] = .object(userLocation.responsesWireObject) }
         if let searchContentTypes {
           obj["search_content_types"] = .array(searchContentTypes.map { .string($0.rawValue) })
         }
@@ -491,6 +462,60 @@ extension OpenAIResponsesModel {
         }
         return obj
       }
+    }
+
+    /// Legacy Responses web search preview.
+    ///
+    /// Use ``WebSearch`` for new integrations.
+    public struct WebSearchPreview: Sendable, Hashable {
+      /// Preview web search versions supported by the adapter.
+      @nonexhaustive
+      public enum WireType: String, Sendable, Hashable, Codable {
+        /// Current preview web search tool.
+        case webSearchPreview = "web_search_preview"
+        /// Preview web search snapshot dated March 11, 2025.
+        case webSearchPreview20250311 = "web_search_preview_2025_03_11"
+      }
+
+      /// Search context size hint shared with standard web search.
+      public typealias SearchContextSize = WebSearch.SearchContextSize
+      /// Approximate user location hint for localized search results.
+      public typealias UserLocation = RemoteFoundationModelsOpenAI.UserLocation
+
+      /// Preview web search version (default `.webSearchPreview`).
+      public var wireType: WireType
+      /// Search context size hint.
+      public var searchContextSize: SearchContextSize?
+      /// Approximate user location for localized search.
+      public var userLocation: UserLocation?
+      /// Add `"web_search_call.action.sources"` to the response `include` list (default `true`).
+      public var includesSources: Bool
+      /// Add `"web_search_call.results"` to the response `include` list (default `false`).
+      public var includesResults: Bool
+
+      /// Creates a preview search configuration without standard-only search parameters.
+      public init(
+        wireType: WireType = .webSearchPreview,
+        searchContextSize: SearchContextSize? = nil,
+        userLocation: UserLocation? = nil,
+        includesSources: Bool = true,
+        includesResults: Bool = false,
+      ) {
+        self.wireType = wireType
+        self.searchContextSize = searchContextSize
+        self.userLocation = userLocation
+        self.includesSources = includesSources
+        self.includesResults = includesResults
+      }
+    }
+
+    private static func searchFields(
+      type: String, contextSize: WebSearch.SearchContextSize?, location: UserLocation?,
+    ) -> JSONObject {
+      var obj = JSONObject([("type", .string(type))])
+      if let contextSize { obj["search_context_size"] = .string(contextSize.rawValue) }
+      if let location { obj["user_location"] = .object(location.responsesWireObject) }
+      return obj
     }
 
     /// Hosted code interpreter (`type: "code_interpreter"`).
@@ -671,8 +696,10 @@ extension OpenAIResponsesModel {
 
     /// Authorize hosted image generation.
     case imageGeneration(ImageGeneration = .init())
-    /// Authorize hosted web search.
+    /// Authorize standard web search.
     case webSearch(WebSearch = .init())
+    /// Authorize legacy web search preview independently of standard web search.
+    case webSearchPreview(WebSearchPreview = .init())
     /// Authorize hosted code interpreter execution.
     case codeInterpreter(CodeInterpreter = .init())
     /// Authorize hosted vector-store file search.
@@ -685,6 +712,7 @@ extension OpenAIResponsesModel {
       switch self {
       case .imageGeneration: .imageGeneration
       case .webSearch: .webSearch
+      case .webSearchPreview: .webSearchPreview
       case .codeInterpreter: .codeInterpreter
       case .fileSearch: .fileSearch
       case .shell: .shell
@@ -693,23 +721,27 @@ extension OpenAIResponsesModel {
 
     var forcedWireType: String {
       switch self {
-      case .imageGeneration: "image_generation"
       case .webSearch(let config): config.wireType.rawValue
-      case .codeInterpreter: "code_interpreter"
-      case .fileSearch: "file_search"
-      case .shell: "shell"
+      case .webSearchPreview(let config): config.wireType.rawValue
+      case .imageGeneration, .codeInterpreter, .fileSearch, .shell: kind.rawValue
       }
     }
 
     var autoIncludeSelectors: [String] {
+      func searchSelectors(sources: Bool, results: Bool) -> [String] {
+        var selectors: [String] = []
+        if sources { selectors.append("web_search_call.action.sources") }
+        if results { selectors.append("web_search_call.results") }
+        return selectors
+      }
+
       switch self {
       case .imageGeneration, .shell:
         return []
       case .webSearch(let config):
-        var selectors: [String] = []
-        if config.includesSources { selectors.append("web_search_call.action.sources") }
-        if config.effectiveIncludesResults { selectors.append("web_search_call.results") }
-        return selectors
+        return searchSelectors(sources: config.includesSources, results: config.effectiveIncludesResults)
+      case .webSearchPreview(let config):
+        return searchSelectors(sources: config.includesSources, results: config.includesResults)
       case .codeInterpreter(let config):
         return config.includesOutputs ? ["code_interpreter_call.outputs"] : []
       case .fileSearch(let config):
@@ -735,7 +767,7 @@ extension OpenAIResponsesModel {
           if case .allowlist = networkPolicy { return true }
           return false
         }
-      case .imageGeneration, .webSearch, .fileSearch:
+      case .imageGeneration, .webSearch, .webSearchPreview, .fileSearch:
         return false
       }
     }
@@ -746,6 +778,8 @@ extension OpenAIResponsesModel {
         try config.validate()
       case .webSearch(let config):
         try config.validate()
+      case .webSearchPreview:
+        break
       case .codeInterpreter(let config):
         try config.validate()
       case .fileSearch(let config):
@@ -761,6 +795,10 @@ extension OpenAIResponsesModel {
         config.encodeWire(mask: imageGenerationMask)
       case .webSearch(let config):
         config.encodeWire()
+      case .webSearchPreview(let config):
+        Self.searchFields(
+          type: config.wireType.rawValue, contextSize: config.searchContextSize, location: config.userLocation,
+        )
       case .codeInterpreter(let config):
         config.encodeWire()
       case .fileSearch(let config):
